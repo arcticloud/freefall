@@ -34,6 +34,17 @@ pub const BRAIN_RETRIES: u32 = 3;
 const CLIENT_STATE_EVERY: Duration = Duration::from_millis(500);
 const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
 const INSERT_DELAY: Duration = Duration::from_millis(350);
+/// After a command from outside a task (an MCP client's `act`), the app
+/// stays busy this long: the next one may follow (S7g).
+pub const ACT_QUIET: Duration = Duration::from_secs(10);
+/// A command or an insert that never says it is done stops counting after
+/// this long, so a lost reply cannot lock the settings for good.
+pub const ACT_STUCK: Duration = Duration::from_secs(120);
+
+/// `at` was less than `span` before `now`.
+pub fn within(at: Option<Instant>, now: Instant, span: Duration) -> bool {
+    at.is_some_and(|t| now.saturating_duration_since(t) < span)
+}
 const MAX_NOTICES: usize = 5;
 /// No "yes" counts this soon after a confirmation appears, in the panel or
 /// on the pill (`overlay::model::ANSWER_AFTER`: the fade-in, then a full
@@ -164,9 +175,13 @@ pub struct Controller {
     tasks: HashMap<String, TaskRec>,
     active_task: Option<String>,
     cmd_lines: HashMap<String, String>,
+    /// Commands sent to the screen and not yet done, by when they came.
+    in_flight: HashMap<String, Instant>,
+    /// The last command that came outside a task and outside an insert.
+    act_seen: Option<Instant>,
     remembered: HashSet<String>,
     replays: Vec<String>,
-    insert_pending: bool,
+    insert_pending: Option<Instant>,
     /// The panel's notice while frames are held (S8).
     held_notice: Option<String>,
     trace: Vec<String>,
@@ -248,8 +263,9 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
 
 /// What a settings change would weaken, when it does: confirmations off,
 /// Drive allowed or picked, another model, decider or brain, a brain the app
-/// does not start, the model seeing Freefall, or more of the screen shared.
-/// Refused while a task runs or Live is on ([`Controller::busy`]).
+/// does not start, the model seeing Freefall, more of the screen shared,
+/// another speech recognizer or speech model, or memory turned on.
+/// Refused while the agent acts or Live is on ([`Controller::busy`]).
 pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
     let private = |s: &Settings| s.capture_mode.trim() == "private";
     if old.confirm_risky && !new.confirm_risky {
@@ -266,6 +282,10 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("what Heffy shares")
     } else if !old.disclosure_accepted && new.disclosure_accepted {
         Some("screen sharing")
+    } else if old.stt != new.stt || old.voice_local != new.voice_local || old.speech_model != new.speech_model {
+        Some("speech recognition")
+    } else if !old.memory_enabled && new.memory_enabled {
+        Some("memory")
     } else {
         None
     }
@@ -384,9 +404,11 @@ impl Controller {
             tasks: HashMap::new(),
             active_task: None,
             cmd_lines: HashMap::new(),
+            in_flight: HashMap::new(),
+            act_seen: None,
             remembered: HashSet::new(),
             replays: Vec::new(),
-            insert_pending: false,
+            insert_pending: None,
             held_notice: None,
             trace: Vec::new(),
             quit: false,
@@ -626,7 +648,7 @@ impl Controller {
                 Timer::Reconnect => self.connect(),
                 Timer::Insert(text) => {
                     if self.conn == Conn::Connected {
-                        self.insert_pending = true;
+                        self.insert_pending = Some(Instant::now());
                         self.send(Inbound::InsertAnswer(text));
                     } else {
                         self.notice("Not connected to the brain.");
@@ -648,8 +670,11 @@ impl Controller {
         if let Some(s) = self.session.take() {
             s.close();
         }
-        // Its tasks ended with it.
+        // Its tasks, commands and insert ended with it.
         self.active_task = None;
+        self.in_flight.clear();
+        self.act_seen = None;
+        self.insert_pending = None;
         self.session_serial += 1;
         lock(&self.route).tx = None;
         self.drop_confirm();
@@ -977,8 +1002,16 @@ impl Controller {
     /// A task runs or Live listens: the agent may be acting on the screen,
     /// and what it sees (a page, a document) could tell it to open
     /// Freefall's own windows. Keys and safety settings stay as they are.
+    /// Typing the answer into the user's app and commands from outside a
+    /// task (an MCP client's `act`) count as well (S7g).
     pub fn busy(&self) -> bool {
-        self.active_task.is_some() || self.live_on
+        let now = Instant::now();
+        self.active_task.is_some()
+            || self.live_on
+            || self.timers.iter().any(|(_, t)| matches!(t, Timer::Insert(_)))
+            || within(self.insert_pending, now, ACT_STUCK)
+            || within(self.act_seen, now, ACT_QUIET)
+            || self.in_flight.values().any(|t| within(Some(*t), now, ACT_STUCK))
     }
 
     /// Says in the panel why a change did not happen.
@@ -986,7 +1019,7 @@ impl Controller {
         log(&format!("refused while busy: {what}"));
         self.trace(format!("refused:{what}"));
         self.notice(format!(
-            "Stop the task first: Heffy does not change {what} while a task runs or Live is on."
+            "Stop the task first: Heffy does not change {what} while the agent acts on the screen or Live is on."
         ));
     }
 
@@ -1589,13 +1622,19 @@ impl Controller {
                 if verb == "clear" || cmd.line.trim() == "ink clear" {
                     self.overlay(OverlayCmd::Clear);
                 }
+                let now = Instant::now();
+                if self.active_task.is_none() && !within(self.insert_pending, now, ACT_STUCK) {
+                    self.act_seen = Some(now);
+                }
+                self.in_flight.insert(cmd.cmd_id.clone(), now);
                 self.cmd_lines.insert(cmd.cmd_id, cmd.line);
             }
             SessionEvent::CommandDone { cmd_id, ok, error } => {
                 self.trace(format!("command_done:{cmd_id}:{ok}"));
                 let line = self.cmd_lines.remove(&cmd_id).unwrap_or_default();
-                if book::is_type_line(&line) && self.insert_pending {
-                    self.insert_pending = false;
+                self.in_flight.remove(&cmd_id);
+                if book::is_type_line(&line) && self.insert_pending.is_some() {
+                    self.insert_pending = None;
                     self.notice(if !ok {
                         "Insert did not run"
                     } else if self.session_mode == "dry-run" {
@@ -1689,7 +1728,7 @@ impl Controller {
                 self.trace(format!("error:{code}"));
                 log(&format!("error {code}: {}", applog::kind(&message)));
                 if code == "insert" || code == "bad_event" {
-                    self.insert_pending = false;
+                    self.insert_pending = None;
                 }
                 self.show_error(&message);
                 self.show_notice(message);

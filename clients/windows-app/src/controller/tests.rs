@@ -1118,3 +1118,101 @@ fn an_answer_to_no_waiting_request_is_ignored() {
     h.act(UiAction::ConfirmReply { id: "c0".into(), ok: true, injected: false });
     assert!(h.confirms().is_empty(), "another id does not answer c1");
 }
+
+/// S7g: speech and memory settings count as safety settings too.
+#[test]
+fn speech_and_memory_settings_wait_until_the_task_ends() {
+    let mut s = accepted();
+    s.voice_local = true;
+    s.speech_model = Some("parakeet:v3".into());
+    s.memory_enabled = false;
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "read the page"));
+    let before = h.ctl.settings().clone();
+    let weaker: Vec<Box<dyn Fn(&mut Settings)>> = vec![
+        Box::new(|s| s.stt = "openai-compatible:evil".into()),
+        Box::new(|s| s.voice_local = false),
+        Box::new(|s| s.speech_model = Some("whisper:small".into())),
+        Box::new(|s| s.memory_enabled = true),
+    ];
+    for f in &weaker {
+        let mut w = before.clone();
+        f(&mut w);
+        assert!(weakens_safety(&before, &w).is_some(), "{w:?}");
+        h.act(UiAction::SaveSettings { settings: w });
+        assert_eq!(h.ctl.settings(), &before);
+    }
+    // Turning memory off only keeps less.
+    let mut on = before.clone();
+    on.memory_enabled = true;
+    let mut off = on.clone();
+    off.memory_enabled = false;
+    assert!(weakens_safety(&on, &off).is_none());
+}
+
+fn command(id: &str, line: &str) -> SessionEvent {
+    SessionEvent::Command {
+        cmd: WireCommand {
+            cmd_id: id.into(),
+            line: line.into(),
+            seq: None,
+            frame_seq: None,
+            mode: None,
+            target: None,
+            element: None,
+        },
+        at: None,
+        mapping: None,
+    }
+}
+
+/// S7g: while the answer is being typed into the user's app, keys and
+/// safety settings stay as they are.
+#[test]
+fn inserting_the_answer_counts_as_busy() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "write a reply"));
+    h.event(SessionEvent::Say("Dear Sir".into()));
+    h.event(task(1, "done", "write a reply"));
+    assert!(!h.ctl.busy());
+    h.act(UiAction::InsertAnswer);
+    assert!(h.ctl.busy(), "the insert is queued");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.ctl.tick();
+    assert!(h.sent().iter().any(|i| matches!(i, Inbound::InsertAnswer(_))));
+    assert!(h.ctl.busy(), "the insert runs");
+    h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "x".into() });
+    assert!(h.rec.borrow().keys.is_empty());
+    h.event(command("i1", "type \"Dear Sir\""));
+    assert!(h.ctl.busy());
+    h.event(SessionEvent::CommandDone { cmd_id: "i1".into(), ok: true, error: None });
+    assert!(!h.ctl.busy(), "the insert is done");
+}
+
+/// S7g: commands from outside a task (an MCP client's `act`) make the app
+/// busy while they run and for a short while after the last one.
+#[test]
+fn commands_outside_a_task_count_as_busy() {
+    let mut h = Harness::connected(accepted());
+    assert!(!h.ctl.busy());
+    h.event(command("m1", "click 10 20"));
+    assert!(h.ctl.busy());
+    let mut s = h.ctl.settings().clone();
+    s.confirm_risky = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.ctl.settings().confirm_risky);
+    h.event(SessionEvent::CommandDone { cmd_id: "m1".into(), ok: true, error: None });
+    assert!(h.ctl.busy(), "the next act may follow");
+    // The session ends: nothing of it runs any more.
+    h.event(SessionEvent::Closed);
+    assert!(!h.ctl.busy());
+}
+
+#[test]
+fn the_act_window_and_stuck_commands_expire() {
+    let t0 = std::time::Instant::now();
+    assert!(within(Some(t0), t0 + ACT_QUIET / 2, ACT_QUIET));
+    assert!(!within(Some(t0), t0 + ACT_QUIET * 2, ACT_QUIET));
+    assert!(!within(None, t0, ACT_QUIET));
+    assert!(ACT_STUCK > ACT_QUIET);
+}
