@@ -300,6 +300,41 @@ mod tests {
         assert_eq!(nonce().len(), 32);
     }
 
+    /// Merge 3, the onboarding of four branches: Connect a brain first
+    /// (connect), then the disclosure, permissions, voice with the wake word
+    /// box (voice), Choose your companion (companion) and practice. Every
+    /// step has its title, body and hero, the pills count the tabs the steps
+    /// name, and the step line says "of" that count, not a fixed three.
+    #[test]
+    fn the_onboarding_has_every_branchs_step_in_order_and_pills_for_each() {
+        let ob = &JS[JS.find("function OnboardingPage()").unwrap()..];
+        let ob = &ob[..ob.find("\n  }\n").or_else(|| ob.find("\n  }\r\n")).unwrap()];
+        let list = |name: &str| -> Vec<String> {
+            let at = ob.find(&format!("const {name} = ")).unwrap_or_else(|| panic!("{name}"));
+            let line = &ob[at..at + ob[at..].find(';').unwrap()];
+            line.split(['[', '{']).nth(1).unwrap().split([',', ']', '}']).map(|t| t.trim().trim_matches('\'').to_string()).filter(|t| !t.is_empty()).collect()
+        };
+        let steps = list("STEPS");
+        assert_eq!(steps, ["agent", "share", "permissions", "voice", "companion", "practice"]);
+        let tabs = list("TABS");
+        assert_eq!(tabs, ["Brain", "Permissions", "Voice", "Companion"]);
+        let tab_of = list("TAB_OF");
+        let mut indices: Vec<i32> = tab_of.iter().map(|kv| kv.split(':').nth(1).unwrap().trim().parse().unwrap()).collect();
+        assert_eq!(tab_of.len(), steps.len(), "every step has a pill: {tab_of:?}");
+        indices.retain(|i| *i >= 0);
+        indices.dedup();
+        assert_eq!(indices, (0..tabs.len() as i32).collect::<Vec<_>>(), "each pill is one step's or more, in order");
+        for key in ["COPY", "bodies", "heroes"] {
+            let at = ob.find(&format!("const {key} = ")).unwrap();
+            let block = &ob[at..at + ob[at..].find("};").unwrap()];
+            for s in &steps {
+                assert!(block.contains(&format!("{s}:")), "{key} has no {s}");
+            }
+        }
+        assert!(ob.contains("' of ' + TABS.length"), "the step line counts the pills");
+        assert!(!ob.contains("of 3"), "no fixed count of three");
+    }
+
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
     /// than 2 MB, and the page becomes a base64 `data:` URL (4/3 the size).
     /// The companions ride inline in Settings and the onboarding, so a heavy
