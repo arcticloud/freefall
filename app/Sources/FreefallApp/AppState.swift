@@ -326,6 +326,9 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
+    /// Set on a launch where safety settings changed outside Heffy were put
+    /// back, or went to their safer value (SettingsSeal).
+    @Published var sealNote: String?
     /// The latest answer Freefall gave in words (Copy / Insert).
     @Published var answer: String?
     @Published var answerNote: String?

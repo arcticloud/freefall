@@ -47,6 +47,9 @@ struct PopoverView: View {
             if let note = state.updateNote {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
+            if let note = state.sealNote {
+                sealNotice(note).padding(.horizontal, 14).padding(.top, 6)
+            }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             if maximumHeight != nil {
                 // Its natural height until the screen runs out; then only the
@@ -221,6 +224,18 @@ struct PopoverView: View {
             Text(line.text).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if line.problem { Button("Settings") { state.settingsPane = "Voice"; openSettings() }.buttonStyle(LinkButton()) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Safety settings changed outside Heffy were put back, or went to their
+    /// safer value (SettingsSeal): said once, until OK.
+    func sealNotice(_ note: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "lock.shield").font(.system(size: 10)).foregroundStyle(P.hold)
+            Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("OK") { state.sealNote = nil }.buttonStyle(LinkButton())
         }
         .accessibilityElement(children: .combine)
     }
