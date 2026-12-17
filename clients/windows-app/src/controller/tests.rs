@@ -1582,7 +1582,7 @@ fn a_huge_answer_is_clamped_where_it_is_stored() {
 /// so plainly for as long as it is connected.
 #[test]
 fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
-    let mut s = accepted();
+    let mut s = wake_on();
     s.auto_start_brain = false;
     let mut h = harness_with(s);
     h.ctl.start();
@@ -1600,6 +1600,12 @@ fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
     assert_eq!(v.brain.state, BrainState::Ready);
     assert!(v.brain_unverified);
     assert_eq!(v.brain.detail.as_deref(), Some(BRAIN_NOT_VERIFIED));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
 
     // The app's own brain proves itself: no warning.
     let mut h = Harness::connected(accepted());
@@ -1676,13 +1682,13 @@ fn listening_for_the_name_shows_and_the_talk_key_takes_the_microphone() {
     assert!(h.overlay().contains(&OverlayCmd::Wake { on: true }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Idle, "the companion rests while it waits for its name");
     h.chunk(1);
-    assert_eq!(h.sent(), vec![Inbound::Audio(vec![1; 4])]);
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4])]);
 
     // Ctrl+Space: the wake stream ends first, then push to talk as before.
     h.act(UiAction::TalkDown);
     assert_eq!(
         h.sent(),
-        vec![Inbound::Audio(vec![9; 10]), Inbound::WakeStop, Inbound::Resume],
+        vec![Inbound::WakeAudio(vec![9; 10]), Inbound::WakeStop, Inbound::Resume],
         "wake.stop before the talk key's audio"
     );
     assert_eq!(h.rec.borrow().mic_starts, 2);
@@ -1736,14 +1742,14 @@ fn a_reply_being_spoken_pauses_listening_for_the_name() {
     std::thread::sleep(std::time::Duration::from_millis(1600));
     h.ctl.tick();
     h.chunk(2);
-    let audio = |h: &Harness| -> Vec<Inbound> { h.sent().into_iter().filter(|m| matches!(m, Inbound::Audio(_))).collect() };
+    let audio = |h: &Harness| -> Vec<Inbound> { h.sent().into_iter().filter(|m| matches!(m, Inbound::WakeAudio(_))).collect() };
     assert!(audio(&h).is_empty(), "still speaking");
     h.rec.borrow_mut().speaking = false;
     h.ctl.tick();
     std::thread::sleep(std::time::Duration::from_millis(450));
     h.ctl.tick();
     h.chunk(3);
-    assert_eq!(audio(&h), vec![Inbound::Audio(vec![3; 4])], "after the voice and its short tail");
+    assert_eq!(audio(&h), vec![Inbound::WakeAudio(vec![3; 4])], "after the voice and its short tail");
 }
 
 #[test]
@@ -1752,8 +1758,9 @@ fn a_new_name_applies_live_and_a_refusal_is_not_repeated() {
     let mut s = h.ctl.settings().clone();
     s.wake_word = "Jarvis".into();
     h.act(UiAction::SaveSettings { settings: s.clone() });
-    assert_eq!(h.sent(), vec![wake_start("Jarvis")]);
-    assert_eq!(h.rec.borrow().mic_starts, 1, "the same stream, a new detector");
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![9; 10]), Inbound::WakeStop, wake_start("Jarvis")]);
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert!(!h.ctl.view().wake.listening, "waiting for the replacement detector");
 
     h.event(SessionEvent::WakeState(WakeState {
         on: false,
@@ -1761,7 +1768,7 @@ fn a_new_name_applies_live_and_a_refusal_is_not_repeated() {
         heard_as: None,
         error: Some("The model cannot spell it.".into()),
     }));
-    assert_eq!(h.sent(), vec![Inbound::Audio(vec![9; 10]), Inbound::WakeStop]);
+    assert_eq!(h.sent(), vec![Inbound::WakeStop]);
     assert_eq!(h.ctl.view().wake.error.as_deref(), Some("The model cannot spell it."));
     assert!(h.ctl.view().notices.iter().any(|n| n.contains("cannot listen for its name")));
     h.ctl.tick();
@@ -1811,11 +1818,28 @@ fn live_and_a_lost_brain_close_the_wake_stream() {
     h.act(UiAction::Live { on: false });
     assert!(h.sent().contains(&wake_start("Heffy")));
     h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None });
-    assert!(h.sent().contains(&Inbound::WakeStop));
+    assert!(h.sent().is_empty(), "nothing sent to the lost connection");
     assert!(!h.ctl.view().wake.listening);
     let stops = h.rec.borrow().mic_stops;
     h.ctl.tick();
     assert_eq!(h.rec.borrow().mic_stops, stops, "closed once");
+}
+
+#[test]
+fn reconnect_in_one_tick_still_needs_a_new_wake_acknowledgement() {
+    let mut h = Harness::listening_for_name(wake_on());
+    let events = h.rec.borrow().drivers.last().unwrap().events.clone();
+    events.send(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None }).unwrap();
+    events.send(SessionEvent::Connected(created())).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+    assert!(!h.ctl.view().wake.listening);
+    let sent = h.sent();
+    assert!(sent.contains(&wake_start("Heffy")));
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::Audio(_) | Inbound::WakeAudio(_))));
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 2);
+    assert!(h.ctl.view().wake.listening);
 }
 
 // ------------------------------------------------------------------ S20: the microphone follows the brain's answer
@@ -1907,6 +1931,21 @@ fn the_brain_turning_listening_off_closes_the_microphone() {
     assert_eq!(h.rec.borrow().mic_stops, stops + 1, "the microphone closes");
     assert!(!h.ctl.view().wake.listening);
     assert!(h.overlay().contains(&OverlayCmd::Wake { on: false }));
+    h.sent();
+    h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None });
+    h.event(SessionEvent::Connected(created()));
+    assert!(!h.sent().contains(&wake_start("Heffy")), "a refusal survives reconnect");
+}
+
+#[test]
+fn a_request_ending_while_muted_gets_no_sound_report() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.rec.borrow_mut().speaking = true;
+    h.ctl.tick();
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert!(!h.ctl.view().wake.heard);
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeSound(_) | Inbound::Resume)));
 }
 
 // ------------------------------------------------------------------ S21: when not to listen
@@ -1972,7 +2011,7 @@ fn heffys_voice_is_muted_while_a_request_is_said_too() {
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
     h.sent();
     h.chunk(1);
-    assert_eq!(h.sent(), vec![Inbound::Audio(vec![1; 4])], "the request is heard");
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4])], "the request is heard");
 
     h.event(SessionEvent::Say("Opening the page".into()));
     assert!(h.rec.borrow().spoken.is_empty(), "not spoken over the request");
@@ -1990,8 +2029,8 @@ fn heffys_voice_is_muted_while_a_request_is_said_too() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     h.ctl.tick();
     h.chunk(4);
-    let audio: Vec<Inbound> = h.sent().into_iter().filter(|m| matches!(m, Inbound::Audio(_))).collect();
-    assert_eq!(audio, vec![Inbound::Audio(vec![4; 4])]);
+    let audio: Vec<Inbound> = h.sent().into_iter().filter(|m| matches!(m, Inbound::WakeAudio(_))).collect();
+    assert_eq!(audio, vec![Inbound::WakeAudio(vec![4; 4])]);
 }
 
 // ------------------------------------------------------------------ S22: where the audio after the name goes
@@ -2238,8 +2277,8 @@ fn wake_events_act_only_on_the_apps_own_stream_and_never_clear_a_stop() {
     let sent = h.hear_request();
     assert_eq!(
         sent,
-        vec![Inbound::Resume, Inbound::WakeSound(Sound::Silent)],
-        "a silent request passed the rule: it resumes, then reports"
+        vec![Inbound::WakeSound(Sound::Silent)],
+        "only the driver with a matching request may resume"
     );
 
     // An end with no detection the app took is dropped.
@@ -2251,7 +2290,8 @@ fn wake_events_act_only_on_the_apps_own_stream_and_never_clear_a_stop() {
     let mut s = h.ctl.settings().clone();
     s.wake_word = "Jarvis".into();
     h.act(UiAction::SaveSettings { settings: s });
-    assert_eq!(h.sent(), vec![wake_start("Jarvis")]);
+    assert!(h.sent().contains(&wake_start("Jarvis")));
+    h.brain_listens("Jarvis");
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
     assert!(!h.ctl.view().wake.heard);
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "jarvis".into(), at: 1.0 }));

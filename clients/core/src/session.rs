@@ -300,7 +300,8 @@ pub struct Client<T: Transport> {
     /// This client asked the brain to listen for the name on this
     /// connection (wake.start, no wake.stop since). Wake events count only
     /// then (S19).
-    wake_listen: bool,
+    wake_name: Option<String>,
+    wake_listen: bool, // the brain acknowledged this name
     /// A detection was taken; its wake.ended is awaited.
     wake_heard: bool,
     /// When detections were taken, for the rate limit (S19).
@@ -393,6 +394,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            wake_name: None,
             wake_listen: false,
             wake_heard: false,
             wake_hits: VecDeque::new(),
@@ -505,6 +507,7 @@ impl<T: Transport> Client<T> {
     pub fn link_lost(&mut self) {
         self.broken = true;
         self.session = None;
+        self.wake_name = None;
         self.wake_listen = false;
         self.wake_heard = false;
         self.wake_request = false;
@@ -726,11 +729,24 @@ impl<T: Transport> Client<T> {
         if !self.brain_wake {
             return Err("this brain does not listen for a name".into());
         }
-        self.wake_listen = true;
-        self.send(ev::WAKE_START, wake)
+        self.send(ev::WAKE_START, wake)?;
+        self.wake_name = wake.words.first().map(|s| s.trim().to_lowercase());
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
+        Ok(())
+    }
+
+    /// A chunk from an earlier connection must never turn into talk-key or Live input.
+    pub fn send_wake_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.wake_listen && !self.live_on() {
+            self.send_audio(pcm)?;
+        }
+        Ok(())
     }
 
     pub fn stop_wake(&mut self) -> Result<(), String> {
+        self.wake_name = None;
         self.wake_listen = false;
         self.wake_heard = false;
         self.wake_request = false;
@@ -746,8 +762,10 @@ impl<T: Transport> Client<T> {
 
     /// A wake.detected counts only from a proven brain, while this client
     /// listens for the name, and within the rate (S19).
-    fn take_wake_detected(&mut self, now: Instant) -> bool {
-        if self.session.is_none() || !self.wake_listen {
+    fn take_wake_detected(&mut self, word: &str, now: Instant) -> bool {
+        if self.session.is_none() || !self.wake_listen || self.live_on()
+            || !self.wake_name.as_ref().is_some_and(|name| *name == word.trim().to_lowercase())
+        {
             return false;
         }
         if !wake_rate_ok(&mut self.wake_hits, now) {
@@ -1234,13 +1252,22 @@ impl<T: Transport> Client<T> {
             BrainEvent::LiveActivity(l) => self.emit(SessionEvent::LiveActivity(l.clone())),
             BrainEvent::WakeState(w) => {
                 if self.session.is_some() {
+                    if !w.on || w.error.is_some() {
+                        self.wake_listen = false;
+                        self.wake_heard = false;
+                        self.wake_request = false;
+                    } else if let (Some(name), Some(word)) = (&self.wake_name, &w.word)
+                        && *name == word.trim().to_lowercase()
+                    {
+                        self.wake_listen = true;
+                    }
                     self.emit(SessionEvent::WakeState(w.clone()));
                 }
             }
             // S19: what the brain says it heard counts only while this client
             // listens for the name, after the proof, paired and rate limited.
             BrainEvent::WakeDetected(w) => {
-                if self.take_wake_detected(Instant::now()) {
+                if self.take_wake_detected(&w.word, Instant::now()) {
                     self.emit(SessionEvent::WakeDetected(w.clone()));
                 } else {
                     self.note("wake: a detection this client did not listen for, dropped".into());

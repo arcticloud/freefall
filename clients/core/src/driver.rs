@@ -47,14 +47,14 @@ pub enum Inbound {
     LiveStop,
     /// Listen for the assistant's name (`wake.start`), only to a brain whose
     /// session.created says `wake` (S20). Not kept across a reconnect: the
-    /// app asks the new brain itself. While it is on, [`Inbound::Audio`] is
-    /// the wake listening stream: the UI stops it (or sends `WakeStop`)
-    /// while push to talk is held.
+    /// app asks the new brain itself. Wake audio is never buffered for
+    /// push to talk and is dropped until this connection acknowledges it.
     WakeStart {
         words: Vec<String>,
         sensitivity: WakeSensitivity,
     },
     WakeStop,
+    WakeAudio(Vec<u8>),
     /// After `wake.ended {heard: true}`: was this computer playing sound
     /// while the name and the request were heard (`wake.sound`, S17).
     WakeSound(Sound),
@@ -697,39 +697,11 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             return e;
         }
         let pumped = c.pump(PUMP);
-        // A request said after the wake word ended on the brain's side: like
-        // the end of push to talk, it gets a fresh frame (the brain is now
-        // transcribing it), so the planner never starts from a stale one.
-        // Only one this client listened for counts, and it never clears the
-        // person's stop: the app resumes when the request passed S17's rule
-        // (a silent report or a real yes), S19.
-        let wake_request = c.take_wake_request();
         if let Err(e) = check(c, pumped.map(drop), "brain", out) {
             return e;
         }
         if c.busy() {
             last_cmd = Some(Instant::now());
-        }
-        if wake_request {
-            // As a typed request's frame (N1, U3-7). Until one is taken the
-            // request does not start hands-free and a yes to it is a no
-            // (`request`). A stopped client takes none: the app's resume for
-            // the request does (S19).
-            kept.wake_unframed = Some("stopped".into());
-            if !c.stopped() {
-                match try_fresh(c, kept, out, &mut last_frame, FRESH_WAIT) {
-                    Ok(None) => {}
-                    Ok(Some(why)) => {
-                        out.send(SessionEvent::Log(format!("no frame for the request after the name: {why}")));
-                        kept.wake_unframed = Some(why);
-                    }
-                    Err(e) => {
-                        if let Err(x) = check(c, Err(e), "client", out) {
-                            return x;
-                        }
-                    }
-                }
-            }
         }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             let captured = c.capture_once();
@@ -890,26 +862,32 @@ fn request<T: Transport>(
             sensitivity: Some(sensitivity),
         }),
         Inbound::WakeStop => c.stop_wake(),
-        // N1 for a request heard after the name: the brain has it already,
-        // so it cannot stay unsent. Without a frame taken after the name it
-        // never starts hands-free: "silent" goes as "unknown", and the brain
-        // asks "Heard: ..." first.
-        Inbound::WakeSound(Sound::Silent) if kept.wake_unframed.is_some() => {
-            let sound = match try_fresh(c, kept, out, last_frame, Duration::ZERO)? {
-                None => Sound::Silent,
-                Some(why) => {
+        Inbound::WakeAudio(pcm) => c.send_wake_audio(&pcm),
+        Inbound::WakeSound(mut sound) => {
+            // Only the controller knows the microphone was open and unmuted.
+            // Wait for its report before taking a frame or clearing a stop.
+            if !c.take_wake_request() {
+                return Ok(());
+            }
+            if sound == Sound::Silent {
+                c.resume();
+            }
+            // N1: a held frame still goes through the hold watch. Never
+            // report silence without a fresh frame for this utterance.
+            if let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                if sound == Sound::Silent {
                     out.send(SessionEvent::Error {
                         code: "no_frame".into(),
                         message: format!(
                             "Heffy has no current picture of the screen ({why}), so it asks before it starts what it heard."
                         ),
                     });
-                    Sound::Unknown
+                    sound = Sound::Unknown;
                 }
-            };
+                kept.wake_unframed = Some(why);
+            }
             c.send_wake_sound(sound)
         }
-        Inbound::WakeSound(sound) => c.send_wake_sound(sound),
         // ... and a yes to it, while there is still no such frame, is a no.
         Inbound::Confirm { id, ok: true } if kept.wake_unframed.is_some() => {
             if let Some(why) = try_fresh(c, kept, out, last_frame, Duration::ZERO)? {
@@ -1006,6 +984,7 @@ fn offline<T: Transport>(
             Inbound::Audio(_)
             | Inbound::LiveStop
             | Inbound::Confirm { .. }
+            | Inbound::WakeAudio(_)
             | Inbound::WakeSound(_)
             | Inbound::WakeStart { .. }
             | Inbound::WakeStop => {}
