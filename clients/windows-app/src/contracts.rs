@@ -208,11 +208,15 @@ pub fn check_wake_word(word: &str) -> Result<String, String> {
     let ok = |is: &dyn Fn(char) -> bool| {
         w.split([' ', '-']).all(|part| !part.is_empty() && part.chars().all(is))
     };
-    if ok(&latin) || ok(&cyr) {
-        Ok(w)
-    } else {
-        Err("Use only Latin or only Cyrillic letters, with a space or hyphen between words.".into())
+    if !(ok(&latin) || ok(&cyr)) {
+        return Err("Use only Latin or only Cyrillic letters, with a space or hyphen between words.".into());
     }
+    // S24: "Ъъ" or "Hmm" give the models nothing to listen for (wake.py NO_VOWEL).
+    let vowel = |c: char| "AEIOUYaeiouy\u{0410}\u{0415}\u{0401}\u{0418}\u{041E}\u{0423}\u{042B}\u{042D}\u{042E}\u{042F}\u{0430}\u{0435}\u{0451}\u{0438}\u{043E}\u{0443}\u{044B}\u{044D}\u{044E}\u{044F}".contains(c);
+    if !w.chars().any(vowel) {
+        return Err("The name needs a vowel, or Heffy cannot hear it.".into());
+    }
+    Ok(w)
 }
 
 /// Wake word listening as the panel shows it.

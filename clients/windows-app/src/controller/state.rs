@@ -1459,7 +1459,9 @@ impl Controller {
             self.reconnect_if_running();
         }
         if s.wake_on && !old.wake_on {
+            // S24: turning it on again tries again what failed before.
             self.view.wake.error = None;
+            self.wake_word.refused = None;
             let m = &self.view.wake.model;
             if !m.installed && !m.checking && m.progress.is_none() {
                 self.wake_word.auto_installed = true;

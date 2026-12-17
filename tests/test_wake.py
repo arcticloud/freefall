@@ -37,9 +37,16 @@ def test_a_name_is_2_to_20_latin_or_cyrillic_letters(word):
     assert wake.check_word(word) == " ".join(word.split())
 
 
-@pytest.mark.parametrize("word", ["H", "Heffy2", "Heffyheffyheffyheffyx", "Хеffy", "-he", "", "hey!", 7])
+@pytest.mark.parametrize("word", ["H", "Heffy2", "Heffyheffyheffyheffyx", "Хеffy", "-he", "", "hey!", 7, "Ъъ", "Hmm"])
 def test_other_names_are_refused_with_a_reason(word):
     with pytest.raises(ValueError):
+        wake.check_word(word)
+
+
+@pytest.mark.parametrize("word", ["Ъъ", "Hmm", "Brr-zzt"])
+def test_a_name_without_a_vowel_cannot_be_heard(word):
+    """S24: refused with the same reason the app gives."""
+    with pytest.raises(ValueError, match="vowel"):
         wake.check_word(word)
 
 

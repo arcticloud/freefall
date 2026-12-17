@@ -99,13 +99,35 @@ For one part at a time, without the brain:
   microphone path, and it passes when the brain heard the name and the
   request became a task.
 
-Wake word (Settings > Voice > Wake word, off by default): the app opens the
-microphone and sends `wake.start` once the brain is connected and the name
-detector's models (61 MB, `freefall wake-model install`) are on this PC. The
-stream goes only to the brain's local detector until it hears the name; then
-the request is said as with the talk key. The talk key, Live and the agent's
-own speech pause it. The tray tip and a faint ring around the idle companion
-show that it listens.
+Wake word (Settings > Voice > Wake word, off by default). When the brain is
+connected, says `wake: true` in `session.created` and the name detector's
+models (61 MB, `freefall wake-model install`, checked by SHA-256 before each
+brain run uses them) are on this PC, the app sends `wake.start` and opens the
+microphone only when the brain answers `wake.state {on: true}` for that name
+(no answer in 20 s, an error or a lost brain close it). While it is open the
+tray icon has a red dot, the tray tip and the panel say so, and the idle
+companion shows a faint ring. The talk key, Live, a locked Windows session or
+secure desktop, and Heffy's own speech (from the moment a line is queued
+until it has played out) close or mute it.
+
+What stays on this PC: until the name is heard, the stream goes only to the
+brain's local detector; nothing is transcribed, sent or written, and at most
+1.5 s is kept in memory. What leaves it: what is said after the name (up to
+15 s, until a pause) goes to the speech-to-text provider in Settings
+(OpenAI by default, over the internet), or stays on this PC with a local
+speech model; Settings > Voice names which, and offers the local model when
+one is installed. Nothing is sent when nothing is said after the name, and
+the brain then ignores the name for 5 s (longer when it repeats). The app
+says whether this computer was playing sound meanwhile (`wake.sound`, from
+the output devices' peak meters, not counting Heffy's own voice): only a
+silent room starts the request hands-free; otherwise the panel and the pill
+ask "Heard: ..." and only a real click on Yes starts it. Such a task never
+takes an instant command and always asks before risky steps. "Heffy, stop"
+always stops and the panel says a spoken stop was heard (and how often in
+the last 10 minutes). Turning it on, renaming it or raising its sensitivity
+waits until the agent stops and is part of the settings seal. To switch it
+off, turn off **Listen for the name**; turning it off and on also retries
+after the microphone failed.
 
 The unit tests cover the state machine with fakes, the brain host with a
 stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state

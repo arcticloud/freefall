@@ -200,8 +200,9 @@
     if (letters < 2 || letters > 20) return { err: 'The name needs 2 to 20 letters.' };
     const parts = w.split(/[ -]/);
     const all = (re) => parts.every((p) => p && re.test(p));
-    if (all(/^[A-Za-z]+$/) || all(/^[\u0410-\u044F\u0401\u0451]+$/)) return { w };
-    return { err: 'Use only Latin or only Cyrillic letters, with a space or hyphen between words.' };
+    if (!(all(/^[A-Za-z]+$/) || all(/^[\u0410-\u044F\u0401\u0451]+$/))) return { err: 'Use only Latin or only Cyrillic letters, with a space or hyphen between words.' };
+    if (!/[AEIOUYaeiouy\u0410\u0415\u0401\u0418\u041E\u0423\u042B\u042D\u042E\u042F\u0430\u0435\u0451\u0438\u043E\u0443\u044B\u044D\u044E\u044F]/.test(w)) return { err: 'The name needs a vowel, or Heffy cannot hear it.' };
+    return { w };
   }
   function listWords(a) {
     if (a.length <= 1) return a.join('');

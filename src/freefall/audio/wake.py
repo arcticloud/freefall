@@ -366,6 +366,9 @@ def remove() -> None:
 
 # ---------------------------------------------------------------- the name
 
+# S24: a name the models can hear has a vowel (the same rule in the app).
+_VOWEL = re.compile(r"[AEIOUYaeiouyАЕЁИОУЫЭЮЯаеёиоуыэюя]")
+NO_VOWEL = "The name needs a vowel, or Heffy cannot hear it."
 _LATIN = re.compile(r"^[A-Za-z]+(?:[ -][A-Za-z]+)*$")
 _CYRILLIC = re.compile(r"^[А-Яа-яЁё]+(?:[ -][А-Яа-яЁё]+)*$")
 
@@ -380,6 +383,9 @@ def check_word(word) -> str:
         raise ValueError(f"The name needs {MIN_LETTERS} to {MAX_LETTERS} letters.")
     if not (_LATIN.match(w) or _CYRILLIC.match(w)):
         raise ValueError("Use only Latin or only Cyrillic letters, with a space or hyphen between words.")
+    if not _VOWEL.search(w):
+        # S24: "Ъъ" or "Hmm" give the models nothing to listen for.
+        raise ValueError(NO_VOWEL)
     return w
 
 

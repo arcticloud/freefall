@@ -178,13 +178,17 @@ pub fn parse_line(line: &str) -> Option<Line> {
     }
 }
 
-/// `%FREEFALL_MODELS_DIR%` or `~\.freefall\models` (`local_speech.models_root`).
+/// `~\.freefall\models`: where the brain and the `speech-model` process
+/// keep the models (`local_speech.models_root`). Both get no `FREEFALL_*`
+/// variable (brainhost `stripped`), so `FREEFALL_MODELS_DIR` is not followed
+/// here either: the app cleans the folder they use (S24).
 pub fn models_root() -> PathBuf {
-    if let Some(d) = std::env::var_os("FREEFALL_MODELS_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
-    }
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    models_root_with(|k| std::env::var_os(k))
+}
+
+fn models_root_with(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    env("USERPROFILE")
+        .or_else(|| env("HOME"))
         .map(PathBuf::from)
         .unwrap_or_default()
         .join(".freefall")
@@ -442,6 +446,25 @@ mod tests {
         let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["PATH", "HTTPS_PROXY", "PYTHONUNBUFFERED", "PYTHONUTF8"]);
         assert!(env.iter().any(|(k, v)| k == "PYTHONUTF8" && v == "1"));
+    }
+
+    /// S24: the app, the model-install process and the brain agree on the
+    /// models folder. Both children get no `FREEFALL_*` variable, so the
+    /// app's own cleanup must not follow `FREEFALL_MODELS_DIR` either: it is
+    /// always the profile's `.freefall\models`, as for them.
+    #[test]
+    fn the_models_folder_is_the_one_the_children_use() {
+        let env = |k: &str| match k {
+            "FREEFALL_MODELS_DIR" => Some(OsString::from("C:\\elsewhere")),
+            "USERPROFILE" => Some(OsString::from("C:\\Users\\me")),
+            _ => None,
+        };
+        assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".freefall").join("models"));
+        let child = speech_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
+        assert!(!child.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
+        assert!(child.iter().any(|(k, v)| k == "USERPROFILE" && v == "C:\\Users\\me"));
+        let brain = crate::brainhost::child_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t");
+        assert!(!brain.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
     }
 
     #[test]

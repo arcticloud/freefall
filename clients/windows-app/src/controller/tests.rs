@@ -71,6 +71,8 @@ struct Recorder {
     sound_stops: usize,
     /// Windows is locked, disconnected or on the secure desktop (S21).
     away: bool,
+    /// The microphone cannot be opened, and why (S24).
+    mic_fail: Option<String>,
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -101,6 +103,9 @@ struct FakeMic(Shared, Arc<Mutex<Option<ChunkFn>>>);
 unsafe impl Send for FakeMic {}
 impl MicSource for FakeMic {
     fn start(&mut self, _: Option<&str>, on_chunk: ChunkFn, _: Box<dyn FnMut(f32) + Send>) -> Result<(), String> {
+        if let Some(why) = self.0.borrow().mic_fail.clone() {
+            return Err(why);
+        }
         self.0.borrow_mut().mic_starts += 1;
         *lock(&self.1) = Some(on_chunk);
         Ok(())
@@ -1753,6 +1758,56 @@ fn settings_name_who_gets_the_audio_after_the_name() {
     s.wake_on = false;
     h.act(UiAction::SaveSettings { settings: s });
     assert!(h.ctl.view().wake.audio_to.is_empty());
+}
+
+// ------------------------------------------------------------------ S24: names and retries
+
+/// S24: a name with no vowel cannot be heard ("Ъъ", "Hmm"): refused in the
+/// app as in the brain, so no wake.start goes out for it.
+#[test]
+fn a_name_without_a_vowel_is_refused() {
+    for bad in ["\u{042A}\u{044A}", "Hmm", "Brr-zzt"] {
+        assert!(crate::contracts::check_wake_word(bad).unwrap_err().contains("vowel"), "{bad}");
+    }
+    for good in ["Heffy", "Nyx", "\u{0425}\u{0435}\u{0444}\u{0444}\u{0438}", "Hey Nova"] {
+        assert!(crate::contracts::check_wake_word(good).is_ok(), "{good}");
+    }
+    let mut h = Harness::listening_for_name(wake_on());
+    let mut s = h.ctl.settings().clone();
+    s.wake_word = "\u{042A}\u{044A}".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+}
+
+/// S24: when the microphone could not be opened, Settings says why, and
+/// turning the switch off and on tries again (it is not stuck refused).
+#[test]
+fn turning_the_wake_word_off_and_on_tries_again_after_a_failure() {
+    let mut h = Harness::connected(wake_on());
+    h.rec.borrow_mut().mic_fail = Some("The device is in use by another app.".into());
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    h.brain_listens("Heffy");
+    assert_eq!(h.sent(), vec![Inbound::WakeStop]);
+    let error = h.ctl.view().wake.error.clone().unwrap_or_default();
+    assert!(error.contains("in use by another app"), "{error}");
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "not retried by itself");
+
+    h.rec.borrow_mut().mic_fail = None;
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = false;
+    h.act(UiAction::SaveSettings { settings: s.clone() });
+    s.wake_on = true;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.sent(), vec![wake_start("Heffy")], "off and on asks again");
+    assert_eq!(h.ctl.view().wake.error, None);
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert!(h.ctl.view().wake.listening);
 }
 
 // ------------------------------------------------------------------ S17: a heard request is not a key
