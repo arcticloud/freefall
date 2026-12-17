@@ -20,9 +20,9 @@ mod imp {
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, HWND_BROADCAST, MSG,
-        PostMessageW, RegisterClassW, RegisterWindowMessageW, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
+        GetWindowThreadProcessId, MSG, RegisterClassW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+        SendMessageTimeoutW, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -99,18 +99,78 @@ mod imp {
 
     /// The process-wide guard. Held for the app's life (the handle closes
     /// with the process).
-    pub struct Instance(#[allow(dead_code)] HANDLE);
+    pub struct Instance {
+        #[allow(dead_code)]
+        handle: HANDLE,
+        /// Why this one started although the guard was taken.
+        pub notice: Option<String>,
+    }
 
-    /// None: another Freefall runs; it was asked to open its panel.
+    /// How long a second launch looks for the running Freefall's window.
+    const FIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// None: another Freefall runs; it was asked to open its panel. When
+    /// the guard is taken but no Freefall window (of a `freefall-app.exe`)
+    /// answers within 2 s, something else squats the name: start anyway,
+    /// with a notice, instead of quietly not starting at all.
     pub fn acquire() -> Option<Instance> {
         // SAFETY: a named mutex in this session's namespace.
-        unsafe {
+        let (h, taken) = unsafe {
             let h = CreateMutexW(None, true, w!("Local\\FreefallApp")).ok();
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                let _ = PostMessageW(Some(HWND_BROADCAST), open_message(), WPARAM(0), LPARAM(0));
+            (h, GetLastError() == ERROR_ALREADY_EXISTS)
+        };
+        if !taken {
+            return Some(Instance { handle: h.unwrap_or_default(), notice: None });
+        }
+        let deadline = std::time::Instant::now() + FIND_WAIT;
+        loop {
+            if let Some(w) = running_window() {
+                // Only this window, never a broadcast to every app; and only
+                // the one message, which opens the panel and nothing else.
+                let mut result = 0usize;
+                // SAFETY: a registered message with no pointers in it.
+                let answered = unsafe {
+                    SendMessageTimeoutW(w, open_message(), WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, Some(&mut result))
+                };
+                if answered.0 != 0 {
+                    return None;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Some(Instance {
+            handle: h.unwrap_or_default(),
+            notice: Some(
+                "Another program holds Freefall's start-up lock and no Freefall answered, so this one started anyway.".into(),
+            ),
+        })
+    }
+
+    /// The running Freefall's instance window, when a `freefall-app.exe`
+    /// owns it.
+    fn running_window() -> Option<HWND> {
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        };
+        // SAFETY: plain lookups; the process handle is closed below.
+        unsafe {
+            let hwnd = FindWindowW(w!("FreefallAppInstance"), PCWSTR::null()).ok()?;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = windows::Win32::Foundation::CloseHandle(p);
+            if !ok {
                 return None;
             }
-            Some(Instance(h.unwrap_or_default()))
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            let name = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
+            (name == "freefall-app.exe").then_some(hwnd)
         }
     }
 

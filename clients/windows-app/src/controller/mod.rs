@@ -170,10 +170,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     platform::dpi_aware();
     applog::init(&applog::default_path());
     #[cfg(windows)]
-    let Some(_instance) = platform::acquire() else {
+    let Some(instance) = platform::acquire() else {
         log("another Freefall runs: asked it to open its panel");
         return Ok(());
     };
+    #[cfg(windows)]
+    if let Some(n) = &instance.notice {
+        log(n);
+    }
+    #[cfg(windows)]
+    return run_app(opts, instance.notice.clone());
+    #[cfg(not(windows))]
     run_app(opts)
 }
 
@@ -197,7 +204,7 @@ fn first_run_talk_key() -> Option<String> {
 }
 
 #[cfg(windows)]
-fn run_app(mut opts: Options) -> Result<(), String> {
+fn run_app(mut opts: Options, instance_notice: Option<String>) -> Result<(), String> {
     opts.shell_pages = true;
     let first_notice = first_run_talk_key();
     let (atx, arx) = channel();
@@ -229,6 +236,9 @@ fn run_app(mut opts: Options) -> Result<(), String> {
     let mut ctl = Controller::new(opts, ports, arx, wake, (itx, irx));
     ctl.start();
     if let Some(n) = first_notice {
+        ctl.add_notice(n);
+    }
+    if let Some(n) = instance_notice {
         ctl.add_notice(n);
     }
     let result = shell.run(|shell| {
