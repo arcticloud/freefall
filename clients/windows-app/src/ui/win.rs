@@ -623,6 +623,8 @@ impl Shell {
             return;
         }
         self.view = view.clone();
+        // Only while a confirmation waits: is a click on its buttons real?
+        super::clicks::watch(view.confirm.is_some());
         self.update_tip();
         self.push_view();
     }
@@ -1103,7 +1105,14 @@ impl Shell {
                 self.extras.apps = running_apps();
                 self.push_view();
             }
-            PageMsg::Action(a) => {
+            PageMsg::Action(mut a) => {
+                if let UiAction::ConfirmReply { injected, .. } = &mut a {
+                    // Only the panel shows the request, and only a click
+                    // from the mouse (not SendInput) answers it there.
+                    if kind != PageKind::Panel || !super::clicks::last_click_real() {
+                        *injected = true;
+                    }
+                }
                 self.local(&a);
                 let _ = self.actions.send(a);
             }
@@ -1434,6 +1443,7 @@ impl Shell {
             return;
         }
         self.cleaned = true;
+        super::clicks::watch(false);
         if let Some(mut h) = self.hook.take() {
             h.stop();
         }

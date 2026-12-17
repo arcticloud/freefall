@@ -1,0 +1,396 @@
+//! The speech models on this PC, the port of macOS `SpeechModel.swift`: the
+//! brain's own `speech-model status|install|remove <spec>` command (found
+//! the way the brain host finds the brain), one at a time on a worker
+//! thread, its output lines turned into [`SpeechMsg`]s for the UI thread.
+//!
+//! Output (`freefall.cli.cmd_speech_model`): status prints `unavailable`
+//! (wrong Python) or `needs-runtime` (no local-stt extra), then
+//! `<spec> ready|missing` per model; install prints `progress 0.42` lines,
+//! then `ready` or `error <why>`; remove prints `missing` or `error <why>`.
+//! Cancel kills the download; the partial `*.part` file is deleted here
+//! (the CLI only cleans up on SIGTERM, which Windows has not).
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use super::applog::log;
+use super::ports::{Internal, Wake, lock};
+use crate::brainhost::Launcher;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// One model the brain can run on this PC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelInfo {
+    pub spec: &'static str,
+    pub name: &'static str,
+    /// Its folder under the models folder (`local_speech.MODELS[spec].folder`).
+    pub folder: &'static str,
+    pub size_mb: f64,
+    pub note: &'static str,
+}
+
+/// The brain's catalog (`src/freefall/audio/local_speech.py`), sizes summed
+/// from its file list.
+pub const CATALOG: [ModelInfo; 4] = [
+    ModelInfo {
+        spec: "parakeet:v3",
+        name: "Parakeet v3",
+        folder: "parakeet-tdt-0.6b-v3-int8",
+        size_mb: 670.0,
+        note: "Recommended. Accurate and quick, 25 European languages.",
+    },
+    ModelInfo {
+        spec: "canary:180m-flash",
+        name: "Canary 180M Flash",
+        folder: "canary-180m-flash-mix",
+        size_mb: 582.0,
+        note: "Fastest, but misses more words. English, French, German or Spanish.",
+    },
+    ModelInfo {
+        spec: "whisper:small",
+        name: "Whisper Small",
+        folder: "whisper-small-quantized",
+        size_mb: 250.0,
+        note: "Smallest, 99 languages. Weak on single words.",
+    },
+    ModelInfo {
+        spec: "whisper:turbo",
+        name: "Whisper Turbo",
+        folder: "whisper-large-v3-turbo-quantized",
+        size_mb: 1086.0,
+        note: "Accurate, 99 languages. Slow on older PCs; uses up to 4 GB of memory.",
+    },
+];
+
+pub fn info(spec: &str) -> Option<&'static ModelInfo> {
+    CATALOG.iter().find(|m| m.spec == spec)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeechReq {
+    Status,
+    Install(String),
+    Remove(String),
+    /// Stop the running download.
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeechMsg {
+    /// Which models are ready; `problem` when this brain cannot run any.
+    Status {
+        ready: Vec<String>,
+        problem: Option<String>,
+    },
+    Progress {
+        spec: String,
+        progress: f64,
+    },
+    Installed {
+        spec: String,
+    },
+    Removed {
+        spec: String,
+    },
+    Failed {
+        spec: String,
+        why: String,
+    },
+    Cancelled {
+        spec: String,
+    },
+}
+
+pub trait SpeechPort {
+    fn send(&mut self, req: SpeechReq);
+}
+
+/// The line for the user when the status says this brain has no local speech.
+pub const UNAVAILABLE: &str = "On-device speech needs the brain's Python 3.12 or 3.13. Reinstall Freefall to get it back.";
+pub const NO_RUNTIME: &str =
+    "On-device speech is not part of this brain. The Freefall installer includes it; reinstall Freefall to use it.";
+
+/// What one output line of `speech-model` means.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Unavailable,
+    NeedsRuntime,
+    Model { spec: String, ready: bool },
+    Progress(f64),
+    Ready,
+    Missing,
+    Error(String),
+}
+
+pub fn parse_line(line: &str) -> Option<Line> {
+    let l = line.trim();
+    match l {
+        "unavailable" => return Some(Line::Unavailable),
+        "needs-runtime" => return Some(Line::NeedsRuntime),
+        "ready" => return Some(Line::Ready),
+        "missing" => return Some(Line::Missing),
+        _ => {}
+    }
+    if let Some(p) = l.strip_prefix("progress ") {
+        return p.trim().parse::<f64>().ok().filter(|p| p.is_finite()).map(|p| Line::Progress(p.clamp(0.0, 1.0)));
+    }
+    if let Some(why) = l.strip_prefix("error ") {
+        return Some(Line::Error(why.trim().to_string()));
+    }
+    let (spec, state) = l.split_once(' ')?;
+    info(spec)?;
+    match state {
+        "ready" => Some(Line::Model { spec: spec.into(), ready: true }),
+        "missing" => Some(Line::Model { spec: spec.into(), ready: false }),
+        _ => None,
+    }
+}
+
+/// `%FREEFALL_MODELS_DIR%` or `~\.freefall\models` (`local_speech.models_root`).
+pub fn models_root() -> PathBuf {
+    if let Some(d) = std::env::var_os("FREEFALL_MODELS_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".freefall")
+        .join("models")
+}
+
+/// Deletes what a stopped download left (`<file>.<random>.part`).
+pub fn remove_partial(spec: &str) -> usize {
+    let Some(m) = info(spec) else { return 0 };
+    let Ok(dir) = std::fs::read_dir(models_root().join(m.folder)) else {
+        return 0;
+    };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
+}
+
+/// The real worker: one `speech-model` process at a time.
+pub struct SpeechWorker {
+    tx: Sender<SpeechReq>,
+    running: Arc<Mutex<Option<Child>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl SpeechWorker {
+    pub fn spawn(out: Sender<Internal>, wake: Wake) -> Result<SpeechWorker, String> {
+        let (tx, rx) = channel::<SpeechReq>();
+        let running: Arc<Mutex<Option<Child>>> = Arc::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (run, cancel) = (running.clone(), cancelled.clone());
+        std::thread::Builder::new()
+            .name("freefall-speech-models".into())
+            .spawn(move || {
+                let send = |m: SpeechMsg| {
+                    if out.send(Internal::Speech(m)).is_ok() {
+                        wake();
+                    }
+                };
+                while let Ok(req) = rx.recv() {
+                    match req {
+                        SpeechReq::Status => send(status(&run)),
+                        SpeechReq::Install(spec) => {
+                            cancel.store(false, Ordering::SeqCst);
+                            let m = install(&spec, &run, &cancel, &send);
+                            send(m);
+                        }
+                        SpeechReq::Remove(spec) => send(remove(&spec, &run)),
+                        SpeechReq::Cancel => {}
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot start the speech model thread: {e}"))?;
+        Ok(SpeechWorker {
+            tx,
+            running,
+            cancelled,
+        })
+    }
+}
+
+impl SpeechPort for SpeechWorker {
+    fn send(&mut self, req: SpeechReq) {
+        if req == SpeechReq::Cancel {
+            // Now, from this thread: the worker is busy reading the download.
+            self.cancelled.store(true, Ordering::SeqCst);
+            if let Some(c) = lock(&self.running).as_mut() {
+                let _ = c.kill();
+            }
+            return;
+        }
+        let _ = self.tx.send(req);
+    }
+}
+
+/// The brain's `speech-model <args>` with no console window, inside a
+/// kill-on-close job, its stdout piped. No model keys in its environment.
+fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let launcher = Launcher::find(&exe).ok_or(
+        "The brain is missing, so speech models cannot be checked. Reinstall Freefall.",
+    )?;
+    let mut cmd = Command::new(&launcher.program);
+    cmd.args(&launcher.prefix)
+        .arg("speech-model")
+        .args(args)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().to_uppercase().ends_with("_API_KEY") {
+            cmd.env_remove(k);
+        }
+    }
+    if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
+        cmd.current_dir(dir);
+    }
+    freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
+        .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
+}
+
+/// Runs `args`, calling `each` per output line. Returns whether it exited 0.
+fn run(args: &[&str], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)) -> Result<bool, String> {
+    // The job kills the process if the app goes away; it is dropped only
+    // after the process has been waited for.
+    let (mut child, _job) = start(args)?;
+    let stdout = child.stdout.take();
+    *lock(running) = Some(child);
+    if let Some(out) = stdout {
+        for line in BufReader::new(out).lines() {
+            match line {
+                Ok(l) => each(&l),
+                Err(_) => break,
+            }
+        }
+    }
+    let child = lock(running).take();
+    let ok = match child {
+        Some(mut c) => c.wait().map(|s| s.success()).unwrap_or(false),
+        None => false,
+    };
+    Ok(ok)
+}
+
+fn status(running: &Mutex<Option<Child>>) -> SpeechMsg {
+    let mut ready = Vec::new();
+    let mut problem = None;
+    let r = run(&["status"], running, |l| match parse_line(l) {
+        Some(Line::Unavailable) => problem = Some(UNAVAILABLE.to_string()),
+        Some(Line::NeedsRuntime) => problem = Some(NO_RUNTIME.to_string()),
+        Some(Line::Model { spec, ready: true }) => ready.push(spec),
+        _ => {}
+    });
+    if let Err(e) = r {
+        problem = Some(e);
+    }
+    log(&format!("speech models: {} ready{}", ready.len(), if problem.is_some() { ", not available" } else { "" }));
+    SpeechMsg::Status { ready, problem }
+}
+
+fn install(
+    spec: &str,
+    running: &Mutex<Option<Child>>,
+    cancelled: &AtomicBool,
+    send: &dyn Fn(SpeechMsg),
+) -> SpeechMsg {
+    let mut result: Option<Result<(), String>> = None;
+    let mut last = -1.0;
+    log(&format!("speech model {spec}: install"));
+    let r = run(&["install", spec], running, |l| match parse_line(l) {
+        Some(Line::Progress(p)) if p - last >= 0.01 || p >= 1.0 => {
+            last = p;
+            send(SpeechMsg::Progress {
+                spec: spec.into(),
+                progress: p,
+            });
+        }
+        Some(Line::Ready) => result = Some(Ok(())),
+        Some(Line::Error(why)) => result = Some(Err(why)),
+        _ => {}
+    });
+    if cancelled.swap(false, Ordering::SeqCst) {
+        let n = remove_partial(spec);
+        log(&format!("speech model {spec}: cancelled ({n} partial files removed)"));
+        return SpeechMsg::Cancelled { spec: spec.into() };
+    }
+    let msg = match (r, result) {
+        (Ok(true), Some(Ok(()))) => SpeechMsg::Installed { spec: spec.into() },
+        (Err(e), _) | (_, Some(Err(e))) => SpeechMsg::Failed {
+            spec: spec.into(),
+            why: e,
+        },
+        _ => SpeechMsg::Failed {
+            spec: spec.into(),
+            why: "The download stopped. Try again.".into(),
+        },
+    };
+    log(&format!("speech model {spec}: {}", if matches!(msg, SpeechMsg::Installed { .. }) { "ready" } else { "failed" }));
+    msg
+}
+
+fn remove(spec: &str, running: &Mutex<Option<Child>>) -> SpeechMsg {
+    let mut why = None;
+    log(&format!("speech model {spec}: remove"));
+    let r = run(&["remove", spec], running, |l| {
+        if let Some(Line::Error(e)) = parse_line(l) {
+            why = Some(e);
+        }
+    });
+    match (r, why) {
+        (Ok(true), None) => SpeechMsg::Removed { spec: spec.into() },
+        (Err(e), _) | (_, Some(e)) => SpeechMsg::Failed {
+            spec: spec.into(),
+            why: e,
+        },
+        (Ok(false), None) => SpeechMsg::Failed {
+            spec: spec.into(),
+            why: "Could not remove the model. Close Freefall and try again.".into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_lines_are_read_like_macos() {
+        assert_eq!(parse_line("unavailable"), Some(Line::Unavailable));
+        assert_eq!(parse_line("needs-runtime"), Some(Line::NeedsRuntime));
+        assert_eq!(
+            parse_line("parakeet:v3 ready"),
+            Some(Line::Model { spec: "parakeet:v3".into(), ready: true })
+        );
+        assert_eq!(
+            parse_line("whisper:small missing\r"),
+            Some(Line::Model { spec: "whisper:small".into(), ready: false })
+        );
+        assert_eq!(parse_line("progress 0.42"), Some(Line::Progress(0.42)));
+        assert_eq!(parse_line("progress 7"), Some(Line::Progress(1.0)));
+        assert_eq!(parse_line("progress nan"), None);
+        assert_eq!(parse_line("ready"), Some(Line::Ready));
+        assert_eq!(parse_line("error Download failed (ConnectError)."), Some(Line::Error("Download failed (ConnectError).".into())));
+        assert_eq!(parse_line("other:x ready"), None);
+        assert_eq!(parse_line("hello"), None);
+    }
+
+    #[test]
+    fn the_catalog_matches_the_brain() {
+        let specs: Vec<_> = CATALOG.iter().map(|m| m.spec).collect();
+        assert_eq!(specs, ["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"]);
+        assert!(info("whisper:small").is_some_and(|m| m.size_mb < 600.0));
+    }
+}

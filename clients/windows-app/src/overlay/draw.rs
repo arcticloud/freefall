@@ -684,6 +684,87 @@ pub fn parse_line(line: &str) -> Result<Parsed, String> {
     Ok(Parsed::Draw(spec))
 }
 
+/// Whether `line` is a draw line (by its verb, aliases included), so the
+/// client draws it instead of treating it as input.
+pub fn is_draw_line(line: &str) -> bool {
+    let word = line.trim().split(char::is_whitespace).next().unwrap_or("");
+    let word = word.to_lowercase();
+    let verb = alias(&word);
+    verb == "clear" || Shape::from_verb(verb).is_some()
+}
+
+/// `line` with its coordinates moved from frame pixels to screen pixels:
+/// every point through `point`, sizes (W H, R, the moves of pen and
+/// marker) times `scale`. Text, ids and options stay as written. Element
+/// lines, `clear` and lines without numbers come back as they are.
+pub fn map_line(line: &str, point: impl Fn(f64, f64) -> (f64, f64), scale: (f64, f64)) -> Result<String, String> {
+    let line = line.trim();
+    let Parsed::Draw(spec) = parse_line(line)? else {
+        return Ok(line.to_string());
+    };
+    if spec.element.is_some() || spec.nums.is_empty() {
+        return Ok(line.to_string());
+    }
+    let shape = spec.shape();
+    let n = &spec.nums;
+    let pt = |x: i64, y: i64| {
+        let (a, b) = point(x as f64, y as f64);
+        [a.round() as i64, b.round() as i64]
+    };
+    let size = |v: i64, s: f64| ((v as f64 * s).round() as i64).max(1);
+    let delta = |v: i64, s: f64| (v as f64 * s).round() as i64;
+    let mut out: Vec<i64> = Vec::with_capacity(n.len());
+    match shape {
+        Shape::Box | Shape::Highlight | Shape::Ellipse | Shape::Erase => {
+            out.extend(pt(n[0], n[1]));
+            out.push(size(n[2], scale.0));
+            out.push(size(n[3], scale.1));
+        }
+        Shape::Circle => {
+            out.extend(pt(n[0], n[1]));
+            out.push(size(n[2], (scale.0 + scale.1) / 2.0));
+        }
+        Shape::Pen | Shape::Marker => {
+            out.extend(pt(n[0], n[1]));
+            for d in n[2..].chunks(2) {
+                out.push(delta(d[0], scale.0));
+                out.push(delta(d[1], scale.1));
+            }
+        }
+        // Line, arrow, stroke, step, label, card, text, answer: points only.
+        _ => {
+            for p in n.chunks(2) {
+                out.extend(pt(p[0], p[1]));
+            }
+        }
+    }
+    let (verb, rest) = match line.find(char::is_whitespace) {
+        Some(i) => (&line[..i], line[i..].trim()),
+        None => (line, ""),
+    };
+    let mut toks = tokens(rest).ok_or("unterminated quoted string")?;
+    if shape == Shape::Answer
+        && let Some(f) = toks.first().cloned()
+        && let Some(s) = f.strip_prefix(':')
+    {
+        if s.is_empty() {
+            toks.remove(0);
+        } else {
+            toks[0] = s.to_string();
+        }
+    }
+    let start = usize::from(shape == Shape::Step);
+    if toks.len() < start + out.len() || toks[start..start + out.len()].iter().any(|t| number(t).is_none()) {
+        return Err(needs(shape).into());
+    }
+    for (t, v) in toks[start..start + out.len()].iter_mut().zip(&out) {
+        *t = v.to_string();
+    }
+    let mapped = format!("{verb} {}", toks.join(" "));
+    parse_line(&mapped)?;
+    Ok(mapped)
+}
+
 /// sRGB 0..1 of a colour option; `None` means the accent.
 pub fn color_rgba(c: Option<&str>) -> Option<[f32; 4]> {
     let c = c?.to_lowercase();
@@ -1550,5 +1631,37 @@ mod tests {
                 Block::Rule,
             ]
         );
+    }
+
+    #[test]
+    fn draw_lines_are_told_apart_from_input_lines() {
+        for l in ["box 1 2 3 4", "rect 1 2 3 4", "clear", "answer \"x\"", "Answer hi", "pen 1 1 2 2", "text 1 2 \"a\""] {
+            assert!(is_draw_line(l), "{l}");
+        }
+        for l in ["click 10 20", "type \"box\"", "point 3 4", "press enter", "", "boxes 1 2"] {
+            assert!(!is_draw_line(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn frame_pixels_map_to_screen_pixels() {
+        // Frame 1000 px wide showing a 2000 px region that starts at x = -1920.
+        let point = |x: f64, y: f64| (-1920.0 + x * 2.0, 100.0 + y * 2.0);
+        let m = |l: &str| map_line(l, point, (2.0, 2.0)).unwrap();
+        assert_eq!(m("box 10 20 30 40 \"Save, now\" color=red keep @a"), "box -1900 140 60 80 \"Save, now\" color=red keep @a");
+        assert_eq!(m("circle 5 5 10"), "circle -1910 110 20");
+        assert_eq!(m("arrow 0 0 10, 10 \"here\" straight"), "arrow -1920 100 -1900 120 \"here\" straight");
+        assert_eq!(m("step 3 10 10 \"Open\""), "step 3 -1900 120 \"Open\"");
+        assert_eq!(m("pen 10 10 5 -5 0 3"), "pen -1900 120 10 -10 0 6");
+        assert_eq!(m("stroke 0 0 1 1 2 0"), "stroke -1920 100 -1918 102 -1916 100");
+        assert_eq!(m("answer :4 4 \"Hi\""), "answer -1912 108 \"Hi\"");
+        // Nothing to move: as written.
+        assert_eq!(m("box #3 \"Save\""), "box #3 \"Save\"");
+        assert_eq!(m("answer The menu is at the top"), "answer The menu is at the top");
+        assert_eq!(m("erase @a"), "erase @a");
+        assert_eq!(m("clear"), "clear");
+        // A size never maps to nothing.
+        assert_eq!(map_line("box 1 1 1 1", |x, y| (x, y), (0.4, 0.4)).unwrap(), "box 1 1 1 1");
+        assert!(map_line("box 1 2", point, (2.0, 2.0)).is_err());
     }
 }

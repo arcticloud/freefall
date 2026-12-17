@@ -58,6 +58,7 @@ pub fn base_view() -> AppView {
             step: Some("Heard \u{201C}search for Jev\u{201D}".into()),
             started_at: now() - 3.0,
         }),
+        confirm: None,
         answer: None,
         transcript: None,
         recent: vec![
@@ -77,11 +78,20 @@ pub fn base_view() -> AppView {
                  &["Opened Slack", "Stopped: Esc twice"], None),
         ],
         keys,
-        speech_models: vec![
-            SpeechModelView { spec: "parakeet:v3".into(), installed: true, size_mb: Some(640.0), progress: None },
-            SpeechModelView { spec: "whisper:small".into(), installed: false, size_mb: Some(466.0), progress: None },
-            SpeechModelView { spec: "whisper:large-v3-turbo".into(), installed: false, size_mb: Some(1600.0), progress: None },
-        ],
+        speech_models: crate::controller::speech::CATALOG
+            .iter()
+            .map(|m| SpeechModelView {
+                spec: m.spec.into(),
+                name: m.name.into(),
+                note: m.note.into(),
+                installed: m.spec == "parakeet:v3",
+                size_mb: Some(m.size_mb),
+                progress: (m.spec == "whisper:small").then_some(0.42),
+                error: (m.spec == "whisper:turbo").then(|| "Download failed (ConnectError). Check your connection and try again.".into()),
+                ..SpeechModelView::default()
+            })
+            .collect(),
+        speech_problem: None,
         microphones: vec![
             ("{0.0.1.00000000}.{a1}".into(), "Microphone (Realtek(R) Audio)".into()),
             ("{0.0.1.00000000}.{b2}".into(), "Shure MV7".into()),
@@ -109,6 +119,11 @@ pub fn phase_view(base: &AppView, phase: usize, started: f64) -> AppView {
             set_task(&mut v, "Press Search", "waiting");
             v.buddy = BuddyState::Waiting;
             v.label = "Waiting for you".into();
+            v.confirm = Some(ConfirmView {
+                id: "c-demo".into(),
+                summary: "Send the email to Dana Whitfield with the weekly report attached".into(),
+                seconds_left: 30.0,
+            });
         }
         3 => {
             v.task = None;
@@ -177,6 +192,7 @@ fn apply(v: &mut AppView, a: &UiAction) {
                 m.progress = None;
             });
         }
+        UiAction::CancelSpeechModel => v.speech_models.iter_mut().for_each(|m| m.progress = None),
         UiAction::AcceptDisclosure => v.settings.disclosure_accepted = true,
         UiAction::FinishOnboarding => v.settings.onboarded = true,
         _ => {}
@@ -239,8 +255,8 @@ pub fn demo() -> Result<(), String> {
             }
             changed = true;
         }
-        // Downloads in progress creep forward.
-        for m in base.speech_models.iter_mut() {
+        // Downloads in progress creep forward (held still for screenshots).
+        for m in base.speech_models.iter_mut().filter(|_| fixed.is_none()) {
             if let Some(p) = m.progress {
                 let p = p + 0.02;
                 if p >= 1.0 {

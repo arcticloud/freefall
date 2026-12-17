@@ -13,6 +13,8 @@ pub mod icon;
 pub mod page;
 
 #[cfg(windows)]
+mod clicks;
+#[cfg(windows)]
 mod demo;
 #[cfg(windows)]
 mod win;

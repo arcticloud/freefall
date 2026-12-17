@@ -20,10 +20,12 @@
 pub mod applog;
 pub mod book;
 pub mod brain;
+pub mod drawing;
 pub mod headless;
 pub mod platform;
 pub mod ports;
 pub mod session;
+pub mod speech;
 pub mod state;
 #[cfg(test)]
 mod tests;
@@ -122,7 +124,8 @@ pub fn real_ports(
     speech: Box<dyn Speech>,
     voice: session::SharedVoice,
 ) -> Result<Ports, String> {
-    let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal, wake.clone())?;
+    let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal.clone(), wake.clone())?;
+    let speech_models = speech::SpeechWorker::spawn(internal, wake.clone())?;
     let fake = opts.fake;
     Ok(Ports {
         brain: Box::new(brain),
@@ -133,6 +136,7 @@ pub fn real_ports(
         cursor: Box::new(platform::cursor),
         clipboard: Box::new(platform::copy_text),
         microphones: Box::new(crate::audio::list_inputs),
+        speech_models: Box::new(speech_models),
         data_dir: crate::settings::data_dir(),
     })
 }
@@ -207,7 +211,10 @@ fn run_app(mut opts: Options) -> Result<(), String> {
             None
         }
     };
-    platform::listen(atx.clone(), wake.clone());
+    // A second launch opens this one's panel: the shell shows it (the
+    // controller only hears about pages the shell opened).
+    let (second_tx, second_rx) = channel::<crate::contracts::UiAction>();
+    platform::listen(second_tx, wake.clone());
     let (itx, irx) = channel();
     let voice: session::SharedVoice = Arc::new(Mutex::new(crate::audio::voice().ok()));
     let mic = real_mic(itx.clone(), wake.clone());
@@ -225,6 +232,11 @@ fn run_app(mut opts: Options) -> Result<(), String> {
         ctl.add_notice(n);
     }
     let result = shell.run(|shell| {
+        if second_rx.try_iter().count() > 0 {
+            log("a second launch: open the panel");
+            shell.show_panel();
+            let _ = atx.send(crate::contracts::UiAction::OpenPanel);
+        }
         ctl.tick();
         for e in ctl.take_effects() {
             if let Some(n) = apply(shell, overlay.as_ref(), e) {
