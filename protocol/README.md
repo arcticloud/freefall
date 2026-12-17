@@ -71,8 +71,11 @@ on one side and not here fails the tests.
   (at most 64 characters, never a path). If the element's program is unknown,
   only an unbound session may fall back to the foreground window's program.
   The brain uses this hint to recognize terminals and launchers, keep their
-  typed lines separate and ask before a paste or a command. It must never
-  cancel a confirmation. Older clients, macOS and Linux can omit this field.
+  typed lines separate and ask before a paste or a command. It never
+  cancels a confirmation its role or a terminal program asks for; the one
+  thing it lifts is the window-title guess on a text field of a program
+  that is not an editor (a page field "SSH key" in a browser is not a
+  terminal). Older clients, macOS and Linux can omit this field.
   A pre-S1 Python brain ignores the extra field. A validator using the
   pre-S1 schema rejects it, so update strict receivers before senders.
 - `ax.query` with `at` (capability `ax.at`, the Windows client): before a pixel
