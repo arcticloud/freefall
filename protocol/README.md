@@ -101,8 +101,9 @@ on one side and not here fails the tests.
   runs in a terminal), the brain adds `detail`: the whole text, at most 20,000
   characters, every control and format character written as its escape. The
   Windows app shows it in a scrolling box under the question in its panel
-  (written as text, every hidden character escaped again); the macOS app
-  decodes it but does not show it yet.
+  (written as text, every hidden character escaped again), and its pill
+  then offers only the panel, never Yes, so a yes is given only where the
+  whole text shows; the macOS app decodes it but does not show it yet.
 - `client.state.frames_held` (at most 200 printable characters, never empty)
   says why the client holds every frame (a password field it cannot hide, a
   capture that fails); the brain then starts no turn and sends no line until
@@ -198,7 +199,9 @@ is open, and not while the stream is muted for its own voice). Then:
 - `silent`: the request starts hands-free as a task with origin `wake`.
 - `playing`, `unknown`, or no `wake.sound` within 3 s (an older client): the
   brain does not start it. It sends `confirm.request {wake: true, summary:
-  "Heard: <request>"}` (no `cmd_id`); `confirm.reply` approved starts it as
+  "Heard: <request>"}` (no `cmd_id`; a request over 500 characters shows
+  its start and its end, with the whole text as `detail`); `confirm.reply`
+  approved starts it as
   a task with origin `wake`; no, or no answer within 30 s, drops it. A
   request the person makes meanwhile (typed, push to talk, a re-activated
   task) or a stop withdraws the question first (`computer.label.updated`
@@ -216,11 +219,14 @@ site is not spelled out in the words that were heard (search engines
 included); `data:`, `javascript:` and `vbscript:` addresses are refused in
 every task.
 
-A heard request plans on a screen from after it. The Windows client takes a
-frame right after `wake.ended {heard: true}` (and again when the person's
-own stop is lifted for it); while it has none (frames held, the client
-stopped) it reports `unknown` instead of `silent`, so the brain asks, and
-until a frame goes out it answers a yes with a no and says why. The brain
+A heard request plans on a screen from after it. The Windows client sends
+its `wake.sound` only for a request the app accepted (its microphone open
+and unmuted, the person at the desk, the name the brain acknowledged), and
+takes a frame for it just before (after lifting the person's own stop for a
+`silent` one); while it has none (frames held) it reports `unknown`
+instead of `silent`, so the brain asks. From every `wake.ended {heard:
+true}` until a frame goes out, reported or not, it answers a yes with a no
+and says why (the app's resume for the yes takes one first). The brain
 plans a task with origin `wake` only on a frame shown after the request
 ended (a picture sent again counts from when it was first sent): it waits
 for one as it does after a stop or a hold, and the task fails rather than

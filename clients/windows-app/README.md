@@ -108,11 +108,16 @@ next start. `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in
 debug builds only.
 
 Wake word (Settings > Voice > Wake word, off by default). When the brain is
-connected, says `wake: true` in `session.created` and the name detector's
+connected, is the app's own verified brain, says `wake: true` in
+`session.created` and the name detector's
 models (61 MB, `freefall wake-model install`, checked by SHA-256 before each
 brain run uses them) are on this PC, the app sends `wake.start` and opens the
 microphone only when the brain answers `wake.state {on: true}` for that name
-(no answer in 20 s, an error or a lost brain close it). While it is open the
+(no answer in 20 s, an error or a lost brain close it). After a reconnect,
+or a new name or sensitivity, it closes and waits for that answer again; a
+name the brain refused is not asked for again until it changes or you retry.
+The stream goes only to the connection that answered: it is never kept for
+push to talk or sent again after a reconnect. While it is open the
 tray icon has a red dot, the tray tip and the panel say so, and the idle
 companion shows a faint ring. The talk key, Live, a locked Windows session or
 secure desktop, and Heffy's own speech (from the moment a line is queued
@@ -129,7 +134,7 @@ the brain then ignores the name for 5 s (longer when it repeats). The app
 says whether this computer was playing sound meanwhile (`wake.sound`, from
 the output devices' peak meters, not counting Heffy's own voice): only a
 silent room starts the request hands-free; otherwise the panel and the pill
-ask "Heard: ..." and only a real click on Yes starts it. A request heard after the name gets a screenshot taken after it; without one (frames held), the app's "silent" goes as "unknown" so the brain asks, and a Yes while there is still none goes as No, each with the reason. The brain plans it only on a screenshot from after the request ended. Such a task never
+ask "Heard: ..." and only a real click on Yes starts it. The app reports the sound only for a request it heard with the microphone open and unmuted and the person at the desk, and a screenshot is taken just before that report; without one (frames held), the app's "silent" goes as "unknown" so the brain asks. A Yes while no screenshot has gone out since the request ended goes as No, reported or not, each with the reason. No client approves "Heard: ..." by itself, and a long request shows its start and end, with the whole text in the panel. The brain plans it only on a screenshot from after the request ended. Such a task never
 takes an instant command, always asks before risky steps and asks before
 opening a web address whose site its words did not spell out. "Heffy, stop"
 always stops and the panel says a spoken stop was heard (and how often in
