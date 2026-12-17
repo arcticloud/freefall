@@ -33,6 +33,7 @@ fn item(id: &str, title: &str, status: &str, mode: &str, ago: f64, seconds: f64,
         seconds,
         steps: steps.iter().map(|s| s.to_string()).collect(),
         answer: answer.map(str::to_string),
+        origin: None,
     }
 }
 

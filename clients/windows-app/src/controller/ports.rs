@@ -198,6 +198,8 @@ pub struct Ports {
     pub sessions: SessionFactory,
     pub mic: Box<dyn MicSource>,
     pub speech: Box<dyn Speech>,
+    /// Is this computer playing sound (S17): read while the wake stream is open.
+    pub sound: Box<dyn super::wakesound::SoundMeter>,
     pub keys: Box<dyn KeyPort>,
     /// The pointer in virtual-screen pixels.
     pub cursor: Box<dyn Fn() -> Option<Point>>,

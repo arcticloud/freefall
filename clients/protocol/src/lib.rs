@@ -58,12 +58,14 @@ pub mod ev {
     /// Listen for the assistant's name (capability `wake`), and stop.
     pub const WAKE_START: &str = "wake.start";
     pub const WAKE_STOP: &str = "wake.stop";
+    /// After `wake.ended {heard: true}`: was this computer playing sound (S17).
+    pub const WAKE_SOUND: &str = "wake.sound";
     pub const WAKE_STATE: &str = "wake.state";
     pub const WAKE_DETECTED: &str = "wake.detected";
     pub const WAKE_ENDED: &str = "wake.ended";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 21] = [
+pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -85,6 +87,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::DRAW_EVENT,
     ev::WAKE_START,
     ev::WAKE_STOP,
+    ev::WAKE_SOUND,
 ];
 pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::SESSION_CREATED,
@@ -450,6 +453,10 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// Not a command: a request heard after the wake word while this
+    /// computer played sound (or could not tell). Yes starts it (S17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -620,6 +627,26 @@ impl WakeSensitivity {
             WakeSensitivity::High => "high",
         }
     }
+}
+
+/// Whether this computer itself played sound while the name and the
+/// request after it were heard (`wake.sound`, S17).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Sound {
+    /// Nothing played: the request starts hands-free.
+    Silent,
+    /// Something played: the request is shown and needs a click.
+    Playing,
+    /// The client could not tell: as `Playing`.
+    Unknown,
+}
+
+/// `wake.sound`: sent after `wake.ended {heard: true}`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WakeSound {
+    pub sound: Sound,
 }
 
 /// `wake.state`: the answer to `wake.start` / `wake.stop`.

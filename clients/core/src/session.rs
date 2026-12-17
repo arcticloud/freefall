@@ -63,6 +63,9 @@ pub struct ConfirmAsk {
     pub summary: String,
     /// Seconds before the session denies it by itself.
     pub seconds: f64,
+    /// Not a command: a request heard after the wake word (S17). Asked even
+    /// after a stop; a yes means the person resumes first.
+    pub wake: bool,
 }
 
 /// Task controls the app sends (`task.activate`, `task.dismiss`, `task.finish`).
@@ -697,6 +700,12 @@ impl<T: Transport> Client<T> {
         self.send(ev::WAKE_STOP, &json!({}))
     }
 
+    /// After `wake.ended {heard: true}`: whether this computer was playing
+    /// sound while the name and the request were heard (S17).
+    pub fn send_wake_sound(&mut self, sound: Sound) -> Result<(), String> {
+        self.send(ev::WAKE_SOUND, &WakeSound { sound })
+    }
+
     /// Planner context from the local memory; "" clears it on the brain.
     /// Cut to [`MAX_MEMORY_CHARS`] (the brain refuses longer).
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
@@ -1016,7 +1025,11 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
-            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+            // A heard request is asked even after a stop: only the person's
+            // own yes may start it (and clear the stop, S17/S19).
+            BrainEvent::ConfirmRequest(r)
+                if self.cfg.confirm == ConfirmPolicy::Ask && (!self.stopped || r.wake == Some(true)) =>
+            {
                 let seconds = safety::confirm_wait(r.countdown_s, self.cfg.confirm_countdown);
                 let deadline = Instant::now() + Duration::from_secs_f64(seconds);
                 self.confirms.retain(|(id, _)| *id != r.confirm_id);
@@ -1026,6 +1039,7 @@ impl<T: Transport> Client<T> {
                     cmd_id: r.cmd_id.clone(),
                     summary: r.summary.clone(),
                     seconds,
+                    wake: r.wake == Some(true),
                 }));
             }
             BrainEvent::ConfirmRequest(r) => {

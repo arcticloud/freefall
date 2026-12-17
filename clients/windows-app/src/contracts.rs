@@ -351,6 +351,10 @@ pub struct HistoryItem {
     pub seconds: f64,
     pub steps: Vec<String>,
     pub answer: Option<String>,
+    /// "wake": heard after the wake word, not typed or said with the talk
+    /// key (S17). Absent from items saved before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

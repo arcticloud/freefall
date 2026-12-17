@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::backend::Backends;
 use crate::privacy::TargetBinding;
-use crate::protocol::{BrainEvent, Point, WakeEnded, WakeSensitivity, WakeStart};
+use crate::protocol::{BrainEvent, Point, Sound, WakeEnded, WakeSensitivity, WakeStart};
 use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
 use crate::transport::{Transport, WsTransport, loopback_addr};
 
@@ -54,6 +54,9 @@ pub enum Inbound {
         sensitivity: WakeSensitivity,
     },
     WakeStop,
+    /// After `wake.ended {heard: true}`: was this computer playing sound
+    /// while the name and the request were heard (`wake.sound`, S17).
+    WakeSound(Sound),
     /// The user's answer to a `ConfirmAsk`. The UI drops synthetic clicks
     /// before they get here.
     Confirm {
@@ -633,6 +636,7 @@ fn request<T: Transport>(
             kept.wake = None;
             c.stop_wake()
         }
+        Inbound::WakeSound(sound) => c.send_wake_sound(sound),
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
         Inbound::Stop => c.user_stop(),
         Inbound::Resume => {
@@ -709,7 +713,8 @@ fn offline<T: Transport>(
         match msg {
             Inbound::Shutdown => return true,
             // Microphone chunks of an utterance the brain cannot hear.
-            Inbound::Audio(_) | Inbound::LiveStop | Inbound::Confirm { .. } => {}
+            // A sound report for a request the lost brain will not start.
+            Inbound::Audio(_) | Inbound::LiveStop | Inbound::Confirm { .. } | Inbound::WakeSound(_) => {}
             Inbound::ClientState { pointer, frontmost } => {
                 kept.pointer = Some(pointer);
                 kept.frontmost = frontmost;

@@ -65,6 +65,10 @@ struct Recorder {
     plans: Vec<(Vec<String>, bool)>,
     speaking: bool,
     chimes: usize,
+    /// The output meter's steady peak (S17); None: it cannot read.
+    sound_peak: Option<f32>,
+    sound_starts: usize,
+    sound_stops: usize,
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -131,6 +135,29 @@ impl Speech for FakeSpeech {
     }
     fn chime(&mut self) {
         self.0.borrow_mut().chimes += 1;
+    }
+}
+
+struct FakeSound(Shared);
+impl super::wakesound::SoundMeter for FakeSound {
+    fn start(&mut self) -> Result<(), String> {
+        self.0.borrow_mut().sound_starts += 1;
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.0.borrow_mut().sound_stops += 1;
+    }
+    fn readings(&self, since: std::time::Instant) -> Option<Vec<(std::time::Instant, f32)>> {
+        let peak = self.0.borrow().sound_peak?;
+        let now = std::time::Instant::now();
+        let mut out = Vec::new();
+        let mut t = since;
+        while t < now {
+            out.push((t, peak));
+            t += std::time::Duration::from_millis(25);
+        }
+        out.push((now, peak));
+        Some(out)
     }
 }
 
@@ -209,6 +236,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         sessions,
         mic: Box::new(mic.clone()),
         speech: Box::new(FakeSpeech(rec.clone())),
+        sound: Box::new(FakeSound(rec.clone())),
         keys: Box::new(FakeKeys(rec.clone())),
         cursor: Box::new(|| Some(Point { x: 10.0, y: 20.0 })),
         clipboard: {
@@ -509,6 +537,7 @@ fn only_a_real_click_answers_a_confirmation() {
         cmd_id: None,
         summary: "Send the email".into(),
         seconds: 8.0,
+        wake: false,
     }));
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
         id: "c1".into(),
@@ -571,6 +600,7 @@ fn a_confirmation_summary_is_shown_without_control_or_format_characters() {
         cmd_id: None,
         summary: "Send \u{202E}txt.exe\u{202C}\n\n\n\n(held: \u{2066}shift\u{2069})\u{200B}".into(),
         seconds: 8.0,
+        wake: false,
     }));
     let want = "Send txt.exe (held: shift)";
     assert_eq!(h.ctl.view().confirm.as_ref().unwrap().summary, want);
@@ -590,6 +620,7 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
         cmd_id: None,
         summary: "Delete the file".into(),
         seconds: 5.0,
+        wake: false,
     }));
     h.act(UiAction::ConfirmReply {
         id: "c2".into(),
@@ -602,6 +633,7 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
         cmd_id: None,
         summary: "Pay".into(),
         seconds: 5.0,
+        wake: false,
     }));
     assert!(h.ctl.view().confirm.is_some());
     h.ctl.take_effects();
@@ -1122,6 +1154,7 @@ fn an_answer_to_no_waiting_request_is_ignored() {
         cmd_id: None,
         summary: "Send".into(),
         seconds: 8.0,
+        wake: false,
     }));
     std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
     h.act(UiAction::ConfirmReply { id: "c0".into(), ok: true, injected: false });
@@ -1472,4 +1505,137 @@ fn live_and_a_lost_brain_close_the_wake_stream() {
     let stops = h.rec.borrow().mic_stops;
     h.ctl.tick();
     assert_eq!(h.rec.borrow().mic_stops, stops, "closed once");
+}
+
+// ------------------------------------------------------------------ S17: a heard request is not a key
+
+impl Harness {
+    /// The name, then a request that ended (`heard`): what went to the brain.
+    fn hear_request(&mut self) -> Vec<Inbound> {
+        self.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+        self.sent();
+        self.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+        self.sent()
+    }
+}
+
+/// S17: with the request, the app tells the brain whether this computer was
+/// playing sound while the name and the request were heard. A meter that
+/// has not read the whole time, or cannot read, is "unknown", never "silent".
+#[test]
+fn a_heard_request_says_whether_this_computer_played_sound() {
+    use freefall_client_core::protocol::Sound;
+    let mut h = Harness::listening_for_name(wake_on());
+    assert_eq!(h.rec.borrow().sound_starts, 1, "the meter runs with the wake stream");
+
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    assert!(h.hear_request().contains(&Inbound::WakeSound(Sound::Silent)));
+    h.rec.borrow_mut().sound_peak = Some(0.3);
+    assert!(h.hear_request().contains(&Inbound::WakeSound(Sound::Playing)));
+    h.rec.borrow_mut().sound_peak = None;
+    assert!(h.hear_request().contains(&Inbound::WakeSound(Sound::Unknown)));
+    // Nothing said after the name: nothing to report.
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.sent();
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: false }));
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeSound(_))));
+
+    // The stream closes: so does the meter.
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.rec.borrow().sound_stops, 1);
+}
+
+/// S17: Heffy's own voice is not other sound. While the stream is muted for
+/// a reply, the output meter does not count; the rest of the time it does.
+#[test]
+fn heffys_own_voice_while_muted_is_not_counted_as_playing() {
+    use freefall_client_core::protocol::Sound;
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.5);
+    h.rec.borrow_mut().speaking = true;
+    h.event(SessionEvent::Say("Opening the browser".into()));
+    // Still speaking: the name cannot be heard now, and all the meter saw
+    // so far is Heffy. (The detector hears nothing while muted.)
+    h.ctl.tick();
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    let sent = h.sent();
+    // Unmuted by the name: from then on the playing output counts.
+    assert!(sent.contains(&Inbound::WakeSound(Sound::Playing)), "{sent:?}");
+}
+
+/// S17: the brain asks "Heard: ..." (confirm.request with wake). The pill and
+/// the panel say what the app measured; only a real, settled yes answers,
+/// and that yes clears a stop first (the person's own request).
+#[test]
+fn a_heard_request_is_asked_and_a_real_yes_resumes_first() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.rec.borrow_mut().sound_peak = Some(0.3);
+    h.hear_request();
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "w1".into(),
+        cmd_id: None,
+        summary: "Heard: open my mail".into(),
+        seconds: 30.0,
+        wake: true,
+    }));
+    let want = "Heard: open my mail (this computer was playing sound)";
+    assert!(h.overlay().iter().any(|c| matches!(c, OverlayCmd::Confirm { summary, .. } if summary == want)));
+    assert_eq!(h.ctl.view().confirm.clone().unwrap().summary, want);
+    h.act(UiAction::ConfirmReply { id: "w1".into(), ok: true, injected: true });
+    h.act(UiAction::ConfirmReply { id: "w1".into(), ok: true, injected: false });
+    assert!(h.sent().is_empty(), "a posted click, or one too soon, starts nothing");
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
+    h.act(UiAction::ConfirmReply { id: "w1".into(), ok: true, injected: false });
+    let sent: Vec<Inbound> = h.sent().into_iter().filter(|m| !matches!(m, Inbound::ClientState { .. })).collect();
+    assert_eq!(sent, vec![Inbound::Resume, Inbound::Confirm { id: "w1".into(), ok: true }]);
+
+    // A no is just a no.
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "w2".into(),
+        cmd_id: None,
+        summary: "Heard: open my mail".into(),
+        seconds: 30.0,
+        wake: true,
+    }));
+    h.act(UiAction::ConfirmReply { id: "w2".into(), ok: false, injected: false });
+    assert_eq!(h.confirms(), vec![Inbound::Confirm { id: "w2".into(), ok: false }]);
+}
+
+/// S17: a spoken stop always stops; the panel says so, and counts repeats.
+#[test]
+fn spoken_stops_are_shown_and_counted() {
+    let mut h = Harness::listening_for_name(wake_on());
+    let said = "Stopped: \u{201C}stop\u{201D} was heard after the name. This computer was playing sound at the time, so it may have come from a video or a call.";
+    for _ in 0..3 {
+        h.event(SessionEvent::Error { code: "wake_stop".into(), message: said.into() });
+    }
+    let notices = h.ctl.view().notices.clone();
+    assert!(notices.iter().any(|n| n.starts_with(said)), "{notices:?}");
+    assert!(notices.iter().any(|n| n.ends_with("That is 3 spoken stops in the last 10 minutes.")), "{notices:?}");
+}
+
+/// S17: History marks a task heard after the wake word, and Memory skips it.
+#[test]
+fn a_wake_task_is_marked_in_history_and_not_remembered() {
+    let mut s = wake_on();
+    s.memory_enabled = true;
+    let mut h = Harness::listening_for_name(s);
+    h.event(SessionEvent::Task(TaskUpdated {
+        task_id: json!(7),
+        state: "active".into(),
+        title: "open the bank site".into(),
+        notes: None,
+        routine: None,
+        origin: Some("wake".into()),
+    }));
+    h.ctl.flush_history();
+    let hist = crate::history::History::load_from(&h.local);
+    let item = hist.items().iter().find(|i| i.title == "open the bank site").expect("in History").clone();
+    assert_eq!(item.origin.as_deref(), Some("wake"));
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Memory(t) if t.contains("bank"))));
 }

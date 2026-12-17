@@ -188,6 +188,7 @@ fn an_asked_confirmation_waits_for_the_user_and_sends_the_answer() {
             cmd_id: Some("c1".into()),
             summary: "press return (send)".into(),
             seconds: 8.0,
+            wake: false,
         })]
     );
     assert_eq!(c.pending_confirms(), ["k1"]);
@@ -280,6 +281,39 @@ fn esc_twice_denies_a_pending_confirmation_and_resume_lets_the_next_command_run(
     assert!(matches!(&seen[1], SessionEvent::CommandDone { cmd_id, ok: true, .. } if cmd_id == "c2"));
     // The Esc counter started afresh too: one more Esc is not a second one.
     assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::Ignore);
+}
+
+/// S17: a request heard after the wake word while the computer played
+/// sound is a question with `wake: true`. It reaches the person even after
+/// their own stop (only their yes may clear it); a command's question is
+/// still denied at once while stopped. The sound report goes out as asked.
+#[test]
+fn a_heard_request_is_asked_even_after_a_stop_and_the_sound_is_reported() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    c.user_stop().unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    take(&events);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w1", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}),
+    );
+    c.pump(T).unwrap();
+    let seen = take(&events);
+    assert!(
+        matches!(&seen[..], [SessionEvent::ConfirmAsk(a)] if a.wake && a.confirm_id == "w1" && a.summary == "Heard: open my mail"),
+        "{seen:?}"
+    );
+    assert!(brain.idle(), "not answered by itself");
+    confirm(&mut brain, &mut c, "k9", 60.0);
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k9", "approved": false}));
+    // A yes while still stopped is no yes; the app resumes first (S19).
+    assert!(c.answer_confirm("w1", true).unwrap());
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "w1", "approved": false}));
+
+    c.send_wake_sound(Sound::Playing).unwrap();
+    assert_eq!(brain.expect("wake.sound"), json!({"sound": "playing"}));
+    c.send_wake_sound(Sound::Silent).unwrap();
+    assert_eq!(brain.expect("wake.sound"), json!({"sound": "silent"}));
 }
 
 #[test]

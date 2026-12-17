@@ -109,10 +109,38 @@ detector does not run on this computer or its model is not downloaded
 
 When it hears the name the brain sends `wake.detected {word, at}`. What
 follows is recorded like push to talk until the speaker pauses (at most
-15 s), then `wake.ended {heard}`; with `heard: true` it is transcribed and
-handled exactly as after `input.audio.end` (a task, or a stop for "Heffy,
-stop"). The name alone, then a pause, then the request works the same way;
-nothing said within 6 s ends with `heard: false`.
+15 s), then `wake.ended {heard}`; with `heard: true` it is transcribed. The
+name alone, then a pause, then the request works the same way; nothing said
+within 6 s ends with `heard: false`.
+
+A request heard after the name is not one the person made with a key: any
+voice the microphone picks up can say the name, a video or a call included.
+After `wake.ended {heard: true}` the client sends `wake.sound {sound}`:
+whether this computer itself was playing sound while the name and the
+request were heard (`silent`, `playing`, or `unknown` when it cannot tell;
+the Windows app reads the output devices' peak meters while the wake stream
+is open, and not while the stream is muted for its own voice). Then:
+
+- "Heffy, stop" (the whole utterance a stop word) stops like Esc twice,
+  always, and the brain sends `error {code: "wake_stop"}` saying a spoken
+  stop was heard and, when the sound was not `silent`, that the computer was
+  playing sound (or that it could not tell).
+- `silent`: the request starts hands-free as a task with origin `wake`.
+- `playing`, `unknown`, or no `wake.sound` within 3 s (an older client): the
+  brain does not start it. It sends `confirm.request {wake: true, summary:
+  "Heard: <request>"}` (no `cmd_id`); `confirm.reply` approved starts it as
+  a task with origin `wake`; no, or no answer within 30 s, drops it. A
+  request the person makes meanwhile (typed, push to talk, a re-activated
+  task) or a stop withdraws the question first (`computer.label.updated`
+  Listening, which a client takes as a denial). A client shows this
+  question even after its own stop; its yes clears the stop.
+
+A task with origin `wake` (`task.updated {origin: "wake"}`) never takes an
+instant command or a routine, always runs with confirmations on whatever
+`session.create {confirmations}` says, is not the user's for Memory or the
+planner's history ("heard after the wake word"), and the gate knows its
+origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
+the origin.
 
 The client stops the stream, or sends `wake.stop`, while push to talk is
 held (push-to-talk audio must never reach the detector) and while its own

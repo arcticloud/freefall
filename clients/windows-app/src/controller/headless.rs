@@ -27,7 +27,9 @@
 //! ```
 //!
 //! `feed` also takes `{"wav": "path"}` or `{"silence": seconds}`. A key value
-//! read by `save_key_from_env` is never printed.
+//! read by `save_key_from_env` is never printed. `{"sound": "playing"}` (or
+//! "silent", "unknown") sets what the output meter reports from then on
+//! (S17): the scripted microphone hears no speakers, so it starts "silent".
 
 use std::fs::File;
 use std::io::Write;
@@ -46,6 +48,35 @@ use crate::contracts::{CHUNK_BYTES, MicSource, Settings, UiAction};
 
 type ChunkFn = Box<dyn FnMut(Vec<u8>) + Send>;
 type LevelFn = Box<dyn FnMut(f32) + Send>;
+
+/// The output meter as the script sets it: a steady peak, or no readings.
+#[derive(Clone)]
+pub struct ScriptSound(Arc<Mutex<Option<f32>>>);
+
+impl Default for ScriptSound {
+    fn default() -> Self {
+        ScriptSound(Arc::new(Mutex::new(Some(0.0))))
+    }
+}
+
+impl super::wakesound::SoundMeter for ScriptSound {
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&mut self) {}
+    fn readings(&self, since: Instant) -> Option<Vec<(Instant, f32)>> {
+        let peak = (*lock(&self.0))?;
+        let now = Instant::now();
+        let mut t = since;
+        let mut out = Vec::new();
+        while t <= now {
+            out.push((t, peak));
+            t += Duration::from_millis(25);
+        }
+        out.push((now, peak));
+        Some(out)
+    }
+}
 
 /// A microphone whose audio the script provides.
 #[derive(Clone, Default)]
@@ -123,6 +154,7 @@ struct Runner {
     out: Out,
     seen: Vec<String>,
     mic: ScriptMic,
+    sound: ScriptSound,
     actions: std::sync::mpsc::Sender<UiAction>,
 }
 
@@ -202,6 +234,13 @@ impl Runner {
                 self.pump(Duration::from_millis(40)); // real time, as a mic would
             }
             self.out.line(json!({"kind": "fed", "chunks": n, "bytes": pcm.len()}));
+        } else if let Some(s) = obj.get("sound").and_then(Value::as_str) {
+            *lock(&self.sound.0) = match s {
+                "silent" => Some(0.0),
+                "playing" => Some(0.5),
+                "unknown" => None,
+                _ => return Err("sound is silent, playing or unknown".into()),
+            };
         } else if let Some(s) = obj.get("sleep").and_then(Value::as_f64) {
             self.pump(Duration::from_secs_f64(s));
         } else if let Some(w) = obj.get("wait") {
@@ -292,6 +331,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let (itx, irx) = channel();
     let mic = ScriptMic::default();
+    let sound = ScriptSound::default();
     let voice: session::SharedVoice = Arc::new(Mutex::new(None));
     let ports = real_ports(
         &opts,
@@ -300,6 +340,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Box::new(mic.clone()),
         Box::new(Silent),
         voice,
+        Box::new(sound.clone()),
     )?;
     let ctl = Controller::new(opts.clone(), ports, arx, wake, (itx, irx));
     let mut r = Runner {
@@ -311,6 +352,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
         seen: Vec::new(),
         mic,
+        sound,
         actions: atx,
     };
     r.out.line(json!({"kind": "start", "script": script_path, "fake": opts.fake, "no_brain": opts.no_brain, "brain": opts.brain_url, "data_dir": crate::settings::data_dir(), "local_dir": crate::settings::local_dir()}));

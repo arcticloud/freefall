@@ -27,6 +27,7 @@ pub mod ports;
 pub mod session;
 pub mod speech;
 pub mod state;
+pub mod wakesound;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +139,7 @@ pub fn real_ports(
     mic: Box<dyn MicSource>,
     speech: Box<dyn Speech>,
     voice: session::SharedVoice,
+    sound: Box<dyn wakesound::SoundMeter>,
 ) -> Result<Ports, String> {
     let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal.clone(), wake.clone())?;
     let speech_models = speech::SpeechWorker::spawn(internal, wake.clone())?;
@@ -147,6 +149,7 @@ pub fn real_ports(
         sessions: session::factory(fake, wake, voice),
         mic,
         speech,
+        sound,
         keys: Box::new(crate::keys::KeyStore::new()),
         cursor: Box::new(platform::cursor),
         clipboard: Box::new(platform::copy_text),
@@ -248,7 +251,18 @@ fn run_app(mut opts: Options, instance_notice: Option<String>) -> Result<(), Str
         rate: 1.0,
         voice: voice.clone(),
     });
-    let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice)?;
+    // S17: the output peak meter, read only while the wake stream is open.
+    let sound: Box<dyn wakesound::SoundMeter> = {
+        #[cfg(windows)]
+        {
+            Box::new(wakesound::OutputMeterPort::default())
+        }
+        #[cfg(not(windows))]
+        {
+            Box::new(wakesound::NoMeter)
+        }
+    };
+    let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice, sound)?;
     let mut ctl = Controller::new(opts, ports, arx, wake, (itx, irx));
     ctl.start();
     if let Some(n) = first_notice {

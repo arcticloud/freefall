@@ -185,6 +185,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<DrawEvent>(&s, "DrawEvent");
     check::<WakeStart>(&s, "WakeStart");
     check::<Empty>(&s, "WakeStop");
+    check::<WakeSound>(&s, "WakeSound");
 }
 
 #[test]

@@ -28,6 +28,8 @@ public enum EventType {
     /// Listen for the assistant's name / stop listening (capability wake; not used by the Mac app yet).
     public static let wakeStart = "wake.start"
     public static let wakeStop = "wake.stop"
+    /// After wake.ended {heard: true}: was this computer playing sound (silent, playing, unknown).
+    public static let wakeSound = "wake.sound"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -589,11 +591,14 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
+    /// A request heard after the wake word, not a command: yes starts it.
+    public var wake: Bool? = nil
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, wake: Bool? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
+        self.wake = wake
     }
 }
 

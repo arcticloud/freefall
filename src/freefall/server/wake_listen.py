@@ -4,13 +4,22 @@ Before the name is heard, microphone audio (media kind 2) goes to the local
 detector (audio/wake.py) and nowhere else. The detector's `local` must be
 True or `wake.start` is refused. Once it hears the name, what follows is
 recorded like push to talk until the speaker pauses (EnergyVAD, at most
-MAX_REQUEST_S), then transcribed and started exactly as after
-`input.audio.end`. "Heffy, stop" stops the running task like the Stop button.
+MAX_REQUEST_S), then transcribed. "Heffy, stop" stops the running task like
+the Stop button, and the client is told a spoken stop was heard.
+
+Any other request is not one the person made with a key (S17): any voice the
+microphone picks up, a video or a call included, can say the name. It becomes
+a task with origin "wake" (no instant command, confirmations always on, never
+in Memory), and only hands-free when the client says this computer was not
+playing sound meanwhile (`wake.sound` "silent"). Playing, unknown, or no
+report at all (an older client): the brain asks first ("Heard: ...",
+`confirm.request` with `wake: true`) and only a yes starts it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass, field
 
 from ..audio import wake
@@ -21,6 +30,10 @@ MAX_REQUEST_S = 15.0  # a request after the name is cut here
 WAIT_S = 6.0  # the name alone, then nothing this long: no request
 HANGOVER_MS = 700  # the pause that ends a request (push to talk ends on release instead)
 JOINED_S = 0.3  # speech this soon after the name runs on from it: keep the words said with it
+WAKE_SOUND_WAIT_S = 3.0  # the client's wake.sound after the transcript; none by then: "unknown"
+WAKE_ASK_S = 30.0  # "Heard: ..." waits this long for a yes, then it is dropped
+SOUNDS = ("silent", "playing", "unknown")
+MAX_HEARD_CHARS = 500  # the most of a heard request the question shows
 
 
 def default_detector(word: str, sensitivity: str):
@@ -52,6 +65,11 @@ class WakeListening:
         self.wake_request: WakeRequest | None = None  # recording the request after it
         self._wake_gen = 0  # a newer wake.start or wake.stop wins over a slow one
         self._wake_out: list = []  # what the last audio chunk has to tell, sent in order by wake_flush
+        self.wake_sound: str | None = None  # the client's wake.sound for the last request heard
+        self._wake_sound_seen = asyncio.Event()
+        self.wake_question: asyncio.Task | None = None  # "Heard: ..." waiting for the person
+        self._wake_question_key: str | None = None
+        self.wake_tasks: set = set()  # task ids heard after the wake word (origin "wake")
 
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
@@ -127,6 +145,9 @@ class WakeListening:
     def wake_heard(self, hit) -> None:
         self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
         self.audio.clear()
+        # A new request: the client reports the sound for it after wake.ended.
+        self.wake_sound = None
+        self._wake_sound_seen.clear()
         self._wake_spawn(self.emit("wake.detected", word=hit.word, at=self.clock.now()))
 
     def wake_finish(self, pcm: bytes) -> None:
@@ -147,6 +168,93 @@ class WakeListening:
         self.request_pointer = None
         self.transcription = asyncio.create_task(self.listen(pcm, None, wake_word=word))
 
+    def wake_sound_reported(self, d: dict) -> None:
+        """`wake.sound` from the client: was this computer playing sound
+        while the name and the request were heard."""
+        if set(d) != {"sound"} or d["sound"] not in SOUNDS:
+            raise ValueError("invalid wake sound")
+        self.wake_sound = d["sound"]
+        self._wake_sound_seen.set()
+
+    async def wake_sound_report(self) -> str:
+        """The client's report for the request just heard; "unknown" when it
+        sends none in time (an older client, or one that cannot tell)."""
+        if self.wake_sound is None:
+            try:
+                async with asyncio.timeout(WAKE_SOUND_WAIT_S):
+                    await self._wake_sound_seen.wait()
+            except TimeoutError:
+                return "unknown"
+        return self.wake_sound or "unknown"
+
+    async def wake_heard_request(self, text: str) -> None:
+        """A request transcribed after the name (not a stop): hands-free only
+        when nothing played, else asked first. Busy: refused like any other
+        request (ValueError, the caller reports it)."""
+        sound = await self.wake_sound_report()
+        if self.guard_tripped():
+            return
+        self.idle()
+        await self.withdraw_wake_question()
+        if sound == "silent":
+            log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
+            await self.start(text, origin="wake")
+            return
+        log_wake(f"request heard while sound was {sound}: asked first ({len(text)} characters)")
+        self.wake_question = asyncio.create_task(self.wake_ask(text, sound))
+
+    async def wake_ask(self, text: str, sound: str) -> None:
+        """Show "Heard: <request>" with Yes / No; only a yes starts it."""
+        key = uuid.uuid4().hex
+        self._wake_question_key = key
+        started = cancelled = False
+        try:
+            await self.label("Waiting for you")
+            heard = text if len(text) <= MAX_HEARD_CHARS else text[: MAX_HEARD_CHARS - 1] + "\u2026"
+            approved = await self.request(
+                key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
+                countdown_s=WAKE_ASK_S, wake=True,
+            )
+            self._wake_question_key = None
+            if approved is True and not self.turn_busy() and not self.guard_tripped():
+                log_wake(f"heard request approved by the person (sound was {sound})")
+                started = True
+                await self.start(text, origin="wake")
+            else:
+                log_wake("heard request not started: " + ("no" if approved is False else "no answer"))
+        except asyncio.CancelledError:
+            cancelled = True  # withdrawn: whoever withdrew it tells the client
+            raise
+        except Exception as exc:  # the start failed: said like a push-to-talk failure
+            await self.wake_failed(exc)
+        finally:
+            self._wake_question_key = None
+            if self.wake_question is asyncio.current_task():
+                self.wake_question = None
+            if not started and not cancelled and not self.turn_busy():
+                await self.label("Listening")
+
+    async def wake_failed(self, exc: Exception) -> None:
+        from .dispatch import MissingKey
+
+        if isinstance(exc, MissingKey):
+            self.last_error = str(exc)
+            await self.emit("error", code="missing_key", message=str(exc))
+            return
+        await self.audio_error("Speech recognized. Task did not start.", f"{type(exc).__name__}: {exc}"[:300])
+
+    async def withdraw_wake_question(self) -> bool:
+        """The person made a request of their own, or stopped: a waiting
+        "Heard: ..." goes (the client denies it on the Listening label)."""
+        job = self.wake_question
+        if job is None or job.done() or job is asyncio.current_task():
+            return False
+        self.wake_question = None
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        await self.label("Listening")
+        return True
+
     def _wake_spawn(self, work) -> None:
         self._wake_out.append(work)
 
@@ -154,3 +262,9 @@ class WakeListening:
         """Send what the audio just fed made happen (wake.detected, wake.ended), in order."""
         while self._wake_out:
             await self._wake_out.pop(0)
+
+
+def log_wake(line: str) -> None:
+    from .session import log
+
+    log("wake: " + line)

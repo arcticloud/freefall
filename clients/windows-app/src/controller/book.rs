@@ -22,6 +22,8 @@ pub struct TaskRec {
     pub seconds: Option<f64>,
     pub steps: Vec<StepRec>,
     pub answer: Option<String>,
+    /// The brain's task origin ("user", "wake", "model").
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +64,7 @@ impl TaskRec {
             seconds: self.seconds.unwrap_or_else(|| self.started.elapsed().as_secs_f64()),
             steps: self.steps.iter().map(StepRec::text).collect(),
             answer: self.answer.clone(),
+            origin: self.origin.clone().filter(|o| o == "wake"),
         }
     }
 

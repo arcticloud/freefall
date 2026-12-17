@@ -1,0 +1,248 @@
+"""S17: a request heard after the wake word is not a request the person made
+with a key. It carries origin "wake" to the planner, the gate and History;
+when the computer itself was playing sound (or the client cannot tell, or
+it is an older client that never says) the request is shown as "Heard: ..."
+and only a real "yes" starts it; it never takes the instant path and always
+runs with confirmations on. "Heffy, stop" always stops, and says so.
+
+No microphone, no model, no OS input: a scripted detector, scripted
+speech-to-text and a recording socket (test_wake.py), or the real server
+over a local socket with a fake planner.
+"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from freefall.safety.gate import SafetyGate, Verdict
+from freefall.commands import parse_line
+from freefall.server import session as session_mod
+from freefall.server import wake_listen
+from freefall.server.session import history_hint
+from test_wake import QUIET, SPEECH, ScriptedDetector, mic, new_session, settle
+from test_server import ack, client, send, until
+from test_background_recovery import planner
+from brain_host import as_brain_host
+
+
+def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None):
+    """The name, a request, then the client's wake.sound (None: an older
+    client that sends none). `answer`: the confirm.reply to a question.
+    Returns (events, started [(text, kwargs)], stops)."""
+    started, stops = [], []
+    monkeypatch.setattr(wake_listen, "WAKE_SOUND_WAIT_S", 0.2)
+    monkeypatch.setattr(wake_listen, "WAKE_ASK_S", 0.3)
+
+    async def transcribe(pcm, rate):
+        return said
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+
+        async def start(text, **kw):
+            started.append((text, kw))
+
+        async def stop(notify=True):
+            stops.append(notify)
+
+        monkeypatch.setattr(s, "start", start)
+        monkeypatch.setattr(s, "stop", stop)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(ScriptedDetector.NAME))
+        for c in [SPEECH] * 20 + [QUIET] * 40:
+            await s.receive(mic(c))
+        await settle()
+        if sound is not None:
+            await s.receive(json.dumps({"type": "wake.sound", "data": {"sound": sound}}))
+        if s.transcription:
+            await s.transcription
+        await settle()
+        if answer is not None:
+            asks = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
+            assert asks, "no question was asked"
+            await s.receive(
+                json.dumps(
+                    {"type": "confirm.reply", "data": {"confirm_id": asks[-1]["confirm_id"], "approved": answer}}
+                )
+            )
+        if s.wake_question is not None:
+            await asyncio.wait_for(s.wake_question, 2)
+        await settle()
+        if recorded is not None:
+            recorded.append(s)
+        return ws.events
+
+    events = asyncio.run(run())
+    return events, started, stops
+
+
+def asked(events):
+    return [e["data"] for e in events if e["type"] == "confirm.request"]
+
+
+def test_silent_starts_hands_free_with_origin_wake(monkeypatch):
+    events, started, stops = say_after_name(monkeypatch, "Heffy, open the browser.", "silent")
+    assert started == [("open the browser.", {"origin": "wake"})]
+    assert not asked(events) and not stops
+
+
+@pytest.mark.parametrize("sound", ["playing", "unknown", None])
+def test_playing_unknown_or_an_older_client_asks_first(monkeypatch, sound):
+    events, started, _ = say_after_name(monkeypatch, "Heffy, open the browser.", sound)
+    assert started == [], "nothing starts before the person says yes"
+    (q,) = asked(events)
+    assert q["wake"] is True and q["summary"] == "Heard: open the browser."
+    assert "cmd_id" not in q
+    labels = [e["data"]["label"] for e in events if e["type"] == "computer.label.updated"]
+    assert labels[-1] == "Listening", "no answer: the question is withdrawn"
+
+
+def test_yes_starts_the_heard_request_as_wake_and_no_drops_it(monkeypatch):
+    _, started, _ = say_after_name(monkeypatch, "open the browser", "playing", answer=True)
+    assert started == [("open the browser", {"origin": "wake"})]
+    events, started, _ = say_after_name(monkeypatch, "open the browser", "playing", answer=False)
+    assert started == []
+    assert [e["data"]["label"] for e in events if e["type"] == "computer.label.updated"][-1] == "Listening"
+
+
+@pytest.mark.parametrize("sound", ["silent", "playing", None])
+def test_heffy_stop_always_stops_and_the_panel_is_told(monkeypatch, sound):
+    events, started, stops = say_after_name(monkeypatch, "Heffy, stop.", sound)
+    assert stops == [True] and not started and not asked(events)
+    (err,) = [e["data"] for e in events if e["type"] == "error" and e["data"]["code"] == "wake_stop"]
+    assert "stop" in err["message"].lower() and "heard" in err["message"].lower()
+    if sound == "silent":
+        assert "playing" not in err["message"]
+    else:
+        assert "playing sound" in err["message"] or "could not tell" in err["message"]
+
+
+def test_a_bad_sound_report_is_refused(monkeypatch):
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        for bad in ({"sound": "loud"}, {"sound": True}, {}, {"sound": "silent", "x": 1}):
+            with pytest.raises(ValueError):
+                await s.receive(json.dumps({"type": "wake.sound", "data": bad}))
+
+    asyncio.run(run())
+
+
+def test_a_request_of_the_person_withdraws_the_question(monkeypatch):
+    """Typed or push to talk while "Heard: ..." waits: the question goes
+    (label Listening, which the app takes as a denial) before the person's
+    own request starts."""
+    monkeypatch.setattr(wake_listen, "WAKE_SOUND_WAIT_S", 0.05)
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        s.wake_question = asyncio.create_task(s.wake_ask("open the browser", "playing"))
+        await settle()
+        assert asked(ws.events)
+        await s.receive(json.dumps({"type": "input.text.append", "data": {"text": "summarize the page"}}))
+        await asyncio.sleep(0.2)
+        assert s.wake_question is None or s.wake_question.done()
+        types = [(e["type"], e["data"].get("label")) for e in ws.events]
+        withdrawn = types.index(("computer.label.updated", "Listening"))
+        task = next(i for i, (t, _) in enumerate(types) if t == "task.updated")
+        assert withdrawn < task
+        await s.close()
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------------ the task itself
+def test_a_wake_task_never_takes_the_instant_path_and_keeps_confirmations(monkeypatch):
+    seen = {}
+
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        s.confirmations = False  # "Ask before risky actions" off in the app
+
+        def no_instant(*_a, **_k):
+            raise AssertionError("a wake task took the instant path")
+
+        async def plan(b, t, routine=None):
+            seen.update(origin=b.gate.origin, request=b.gate.request, confirmations=b.gate.confirmations)
+            seen["hints"] = list(b.hints)
+            seen["brain_origin"] = getattr(b, "origin", None)
+
+        monkeypatch.setattr(s, "start_instant", no_instant)
+        monkeypatch.setattr(s, "plan", plan)
+        d = await s.start("open example.com", origin="wake")
+        await s.job
+        assert d["origin"] == "wake"
+        assert d["task_id"] not in s.user_tasks
+
+    asyncio.run(run())
+    assert seen["origin"] == "wake" and seen["brain_origin"] == "wake"
+    assert seen["request"] == "open example.com"
+    assert seen["confirmations"] is True, "confirmations off does not apply to a wake task"
+    assert any("wake word" in h for h in seen["hints"])
+
+
+def test_a_typed_task_has_origin_user_at_the_gate(monkeypatch):
+    seen = {}
+
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        s.confirmations = False
+
+        async def plan(b, t, routine=None):
+            seen.update(origin=b.gate.origin, request=b.gate.request, confirmations=b.gate.confirmations)
+
+        monkeypatch.setattr(s, "plan", plan)
+        await s.start("find the weather in Oslo", user=True)
+        await s.job
+
+    asyncio.run(run())
+    assert seen == {"origin": "user", "request": "find the weather in Oslo", "confirmations": False}
+
+
+def test_the_gate_keeps_asking_for_a_wake_task_with_confirmations_off():
+    gate = SafetyGate(confirmations=False, origin="wake", request="open mail")
+    assert gate.origin == "wake" and gate.request == "open mail" and gate.confirmations is True
+    cmd = parse_line("click 10 10")
+    assert gate.ordered_verdict(cmd, Verdict("confirm", "risk 0.9")).action == "confirm"
+    plain = SafetyGate(confirmations=False)
+    assert plain.origin == "user" and plain.request == ""
+    assert plain.ordered_verdict(cmd, Verdict("confirm", "risk 0.9")).action == "allow"
+
+
+def test_the_origin_reaches_assess_over_the_wire(monkeypatch):
+    """A wake task through the real server: the gate's assess sees origin
+    "wake" and the heard request; task.updated says origin wake."""
+    as_brain_host(monkeypatch, "windows")
+    seen, origins = [], []
+    planner(monkeypatch, [["click 10 10"], ['done "ok"']], seen)
+    real = SafetyGate.assess
+
+    async def assess(self, cmd, *a, **k):
+        origins.append((self.origin, self.request, cmd.raw))
+        return await real(self, cmd, *a, **k)
+
+    monkeypatch.setattr(SafetyGate, "assess", assess)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await s.start("click the blue button", origin="wake")
+            task = await until(ws, "task.updated", state="active")
+            assert task["origin"] == "wake"
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert origins and all((o, r) == ("wake", "click the blue button") for o, r, _ in origins)
+
+
+def test_history_says_a_wake_task_was_heard_not_asked():
+    hint = history_hint([("open mail", "opened", True), ("open the bank", "opened", "wake"), ("x", "y", False)])
+    assert "- User asked: 'open mail'" in hint
+    assert "User asked: 'open the bank'" not in hint
+    assert "Heard after the wake word" in hint

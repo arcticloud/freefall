@@ -27,6 +27,8 @@ mod capture;
 #[cfg(windows)]
 mod com;
 #[cfg(windows)]
+mod meter;
+#[cfg(windows)]
 mod render;
 #[cfg(windows)]
 mod tts;
@@ -34,6 +36,8 @@ mod tts;
 #[cfg(windows)]
 #[allow(unused_imports)] // API for the controller (WP owner of controller.rs)
 pub use capture::{EventFn, MicEvent, WasapiMic};
+#[cfg(windows)]
+pub use meter::OutputMeter;
 #[cfg(windows)]
 pub use render::VoicePlayer;
 #[cfg(windows)]

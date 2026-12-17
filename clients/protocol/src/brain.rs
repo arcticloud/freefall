@@ -395,6 +395,7 @@ pub enum ClientEvent {
     DrawEvent(DrawEvent),
     WakeStart(WakeStart),
     WakeStop,
+    WakeSound(WakeSound),
 }
 
 /// One received text frame: the envelope's fields and the decoded event.
@@ -435,6 +436,7 @@ impl ClientEvent {
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             ev::WAKE_START => ClientEvent::WakeStart(d(kind, data)?),
             ev::WAKE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::WakeStop)?,
+            ev::WAKE_SOUND => ClientEvent::WakeSound(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
         })
@@ -464,6 +466,7 @@ impl ClientEvent {
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
             ClientEvent::WakeStart(_) => ev::WAKE_START,
             ClientEvent::WakeStop => ev::WAKE_STOP,
+            ClientEvent::WakeSound(_) => ev::WAKE_SOUND,
         }
     }
 }
@@ -491,7 +494,7 @@ impl Incoming {
 // decode them; they are re-exported here for the brain.
 pub use crate::{
     ClockReport, InkDraw, InkShape, LiveActivity, LiveState, LiveTranscript, SafetyEvent, SafetyOutcome, SafetyTarget,
-    Speaker, WakeDetected, WakeEnded, WakeSensitivity, WakeStart, WakeState,
+    Sound, Speaker, WakeDetected, WakeEnded, WakeSensitivity, WakeSound, WakeStart, WakeState,
 };
 
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.

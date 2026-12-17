@@ -248,7 +248,9 @@ fn item(v: Value) -> Option<HistoryItem> {
     let mut base = serde_json::to_value(HistoryItem::default()).ok()?;
     let obj = base.as_object_mut()?;
     for (k, v) in fields {
-        if obj.contains_key(&k) && !v.is_null() {
+        // `origin` is left out of the defaults when absent; only "wake" means anything (S17).
+        let known = obj.contains_key(&k) || (k == "origin" && v == Value::from("wake"));
+        if known && !v.is_null() {
             obj.insert(k, v);
         }
     }

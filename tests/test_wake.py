@@ -261,6 +261,9 @@ def run_request(monkeypatch, said, after):
         for c in after:
             await s.receive(mic(c))
         await settle()
+        # The app's report after wake.ended: nothing was playing (S17), so
+        # the request starts hands-free (test_wake_origin.py has the rest).
+        await s.receive(json.dumps({"type": "wake.sound", "data": {"sound": "silent"}}))
         if s.transcription:
             await s.transcription
         # Listening for the name again, with a fresh detector state.

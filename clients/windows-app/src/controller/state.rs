@@ -12,7 +12,8 @@ use freefall_client_core::driver::Inbound;
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{
-    CAP_LIVE, CAP_VOICE_OUT, CAP_WAKE, InkDraw, Mode, NackScope, Speaker as Who, TaskUpdated, WakeSensitivity,
+    CAP_LIVE, CAP_VOICE_OUT, CAP_WAKE, InkDraw, Mode, NackScope, Sound, Speaker as Who, TaskUpdated,
+    WakeSensitivity,
 };
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{ClientConfig, SessionEvent};
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use super::applog::{self, log};
 use super::book::{self, Memory, StepRec, TaskRec};
 use super::ports::*;
+use super::wakesound;
 use crate::contracts::*;
 use crate::history::History;
 
@@ -124,6 +126,8 @@ struct Pending {
     summary: String,
     shown: Instant,
     deadline: Instant,
+    /// A request heard after the wake word, not a command (S17).
+    wake: bool,
 }
 
 /// The speech-model worker's state, as the UI thread knows it.
@@ -215,7 +219,19 @@ struct WakeWord {
     mute_until: Option<Instant>,
     /// The model was fetched once by itself this run (wake turned on without it).
     auto_installed: bool,
+    /// When the name was heard (wake.detected): the sound report looks back from here (S17).
+    heard_at: Option<Instant>,
+    /// Spans the stream was muted for Heffy's own voice: the detector heard
+    /// nothing then, so the output meter does not count there (S17).
+    muted: Vec<(Instant, Option<Instant>)>,
+    /// The sound reported with the last request heard (S17).
+    last_sound: Option<Sound>,
+    /// Spoken stops heard lately (S17: the panel counts them).
+    stops: Vec<Instant>,
 }
+
+/// Spoken stops are counted over this long (S17).
+const WAKE_STOPS_SPAN: Duration = Duration::from_secs(600);
 
 fn now_unix() -> f64 {
     SystemTime::now()
@@ -1094,6 +1110,12 @@ impl Controller {
             self.trace("confirm_settle".into());
             return;
         }
+        if ok && self.confirm.as_ref().is_some_and(|c| c.wake) {
+            // The person's own yes to a heard request: like a new request of
+            // theirs, it clears a stop they made (S17, S19).
+            log("wake: the person said yes to a heard request");
+            self.send(Inbound::Resume);
+        }
         self.send(Inbound::Confirm { id, ok });
     }
 
@@ -1660,10 +1682,7 @@ impl Controller {
             }
             let mute = !self.wake_word.heard
                 && (self.ports.speech.speaking() || self.wake_word.mute_until.is_some_and(|t| Instant::now() < t));
-            let mut r = lock(&self.route);
-            if r.muted != mute {
-                r.muted = mute;
-            }
+            self.set_wake_mute(mute);
             return;
         }
         // wake.start goes ahead of the first chunk: the brain must know the
@@ -1673,6 +1692,11 @@ impl Controller {
             Ok(()) => {
                 self.wake_word.mic = true;
                 log("wake: listening for the name");
+                // S17: whether this computer plays sound, read only while
+                // the wake stream is open. Without it, every request asks.
+                if let Err(e) = self.ports.sound.start() {
+                    log(&format!("wake: output meter: {e}"));
+                }
             }
             Err(e) => {
                 self.send(Inbound::WakeStop);
@@ -1682,6 +1706,43 @@ impl Controller {
                 self.notice(e);
             }
         }
+    }
+
+    /// Mutes or unmutes the wake stream for Heffy's own voice, keeping the
+    /// spans so their output does not count as other sound (S17).
+    fn set_wake_mute(&mut self, mute: bool) {
+        let mut r = lock(&self.route);
+        if r.muted == mute {
+            return;
+        }
+        r.muted = mute;
+        drop(r);
+        let now = Instant::now();
+        if mute {
+            self.wake_word.muted.push((now, None));
+        } else if let Some(last) = self.wake_word.muted.last_mut()
+            && last.1.is_none()
+        {
+            last.1 = Some(now);
+        }
+        // Spans that ended long ago no longer matter.
+        self.wake_word
+            .muted
+            .retain(|(_, end)| end.is_none_or(|e| now.saturating_duration_since(e) < Duration::from_secs(60)));
+    }
+
+    /// The name and a request were heard: tell the brain whether this
+    /// computer was playing sound meanwhile (S17).
+    fn report_wake_sound(&mut self) {
+        let now = Instant::now();
+        let heard = self.wake_word.heard_at.take().unwrap_or(now);
+        let from = heard.checked_sub(wakesound::LOOKBACK).unwrap_or(heard);
+        let readings = self.ports.sound.readings(from);
+        let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
+        log(&format!("wake: request heard; {}", wakesound::said(sound)));
+        self.trace(format!("wake_sound:{sound:?}"));
+        self.wake_word.last_sound = Some(sound);
+        self.send(Inbound::WakeSound(sound));
     }
 
     fn send_wake_start(&mut self, key: &(String, String)) {
@@ -1700,9 +1761,12 @@ impl Controller {
             return;
         }
         self.stop_mic();
+        self.ports.sound.stop();
         self.wake_word.mic = false;
         self.wake_word.sent = None;
         self.wake_word.mute_until = None;
+        self.wake_word.heard_at = None;
+        self.wake_word.muted.clear();
         {
             // A tail chunk held for a reconnect would reach the brain outside
             // the wake stream: it goes nowhere.
@@ -1865,7 +1929,7 @@ impl Controller {
                     self.ports.speech.speak(&t);
                     if self.wake_word.mic && !self.wake_word.heard {
                         self.wake_word.mute_until = Some(Instant::now() + SAY_MUTE);
-                        lock(&self.route).muted = true;
+                        self.set_wake_mute(true);
                     }
                 }
             }
@@ -1920,12 +1984,18 @@ impl Controller {
                 self.buddy(BuddyState::Waiting, None);
                 let now = Instant::now();
                 let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 10.0 };
-                let summary = confirm_summary(&a.summary);
+                let mut summary = confirm_summary(&a.summary);
+                if a.wake {
+                    // "Heard: open my mail (this computer was playing sound)" (S17).
+                    let sound = self.wake_word.last_sound.unwrap_or(Sound::Unknown);
+                    summary = format!("{summary} ({})", wakesound::said(sound));
+                }
                 self.confirm = Some(Pending {
                     id: a.confirm_id.clone(),
                     summary: summary.clone(),
                     shown: now,
                     deadline: now + Duration::from_secs_f64(secs),
+                    wake: a.wake,
                 });
                 self.overlay(OverlayCmd::Confirm {
                     id: a.confirm_id,
@@ -1987,6 +2057,18 @@ impl Controller {
                 if code == "insert" || code == "bad_event" {
                     self.insert_pending = None;
                 }
+                let mut message = message;
+                if code == "wake_stop" {
+                    // A spoken stop always stops, but never quietly: a video
+                    // saying it over and over shows here (S17).
+                    let now = Instant::now();
+                    self.wake_word.stops.retain(|t| now.saturating_duration_since(*t) < WAKE_STOPS_SPAN);
+                    self.wake_word.stops.push(now);
+                    let n = self.wake_word.stops.len();
+                    if n > 1 {
+                        message = format!("{message} That is {n} spoken stops in the last 10 minutes.");
+                    }
+                }
                 self.show_error(&message);
                 self.show_notice(message);
             }
@@ -2030,8 +2112,9 @@ impl Controller {
                 // As the talk key: silence Heffy, clear a stop, listen.
                 self.wake_word.heard = true;
                 self.view.wake.heard = true;
+                self.wake_word.heard_at = Some(Instant::now());
                 self.wake_word.mute_until = None;
-                lock(&self.route).muted = false;
+                self.set_wake_mute(false);
                 self.ports.speech.stop();
                 self.send(Inbound::Resume);
                 if self.settings.wake_chime {
@@ -2046,6 +2129,9 @@ impl Controller {
                 }
                 self.wake_word.heard = false;
                 self.view.wake.heard = false;
+                if e.heard {
+                    self.report_wake_sound();
+                }
                 self.view.mic_level = 0.0;
                 self.overlay(OverlayCmd::MicLevel { level: 0.0 });
                 self.buddy(if e.heard { BuddyState::Thinking } else { BuddyState::Idle }, None);
@@ -2073,8 +2159,12 @@ impl Controller {
             seconds: None,
             steps: Vec::new(),
             answer: None,
+            origin: None,
         });
         rec.title = t.title.clone();
+        if t.origin.is_some() {
+            rec.origin = t.origin.clone();
+        }
         rec.status = t.state.clone();
         if rec.finished() && rec.seconds.is_none() {
             rec.seconds = Some(rec.started.elapsed().as_secs_f64());
