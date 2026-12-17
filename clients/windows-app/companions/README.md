@@ -130,7 +130,9 @@ heffy --companion-sheet C:\some\folder
 ```
 
 It writes one PNG per state, size and background, motion frames, the
-picker-size drawing and the app mark at 16 to 256 px. No window opens.
+picker-size drawing, the app mark at 16 to 256 px, and whole overlay scenes
+(`scene_*.png`: flight with its trail and label, listening, thinking, a
+bubble, a confirmation, landing). No window opens.
 
 The built-in characters are drawn by `src/make.py` (small 3D paper models
 flat-shaded into SVG), which writes `art/*/full|small/*.svg` and
