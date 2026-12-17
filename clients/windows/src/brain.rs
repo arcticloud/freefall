@@ -104,14 +104,46 @@ pub fn listening(addr: SocketAddr) -> bool {
 /// the any-address), from the system's TCP table. Err when the table
 /// cannot be read (and always off Windows).
 pub fn listener_pids(addr: SocketAddr) -> std::io::Result<Vec<u32>> {
+    let mut pids: Vec<u32> = listeners(addr)?.into_iter().map(|l| l.pid).collect();
+    pids.dedup();
+    Ok(pids)
+}
+
+/// One listening socket on the brain's port (S7e).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Listener {
+    pub pid: u32,
+    /// Bound to the any-address (`0.0.0.0`, `[::]`), not to `addr` itself.
+    pub wildcard: bool,
+}
+
+/// Every socket listening on `addr`'s port at `addr` or at an any-address
+/// (for an IPv4 address `[::]` counts too: a dual-stack socket takes IPv4
+/// connections, and the table cannot tell which ones are), sorted. Err when
+/// the table cannot be read (and always off Windows).
+pub fn listeners(addr: SocketAddr) -> std::io::Result<Vec<Listener>> {
     #[cfg(windows)]
     {
-        job_win::listener_pids(addr)
+        job_win::listeners(addr)
     }
     #[cfg(not(windows))]
     {
         let _ = addr;
         Err(std::io::Error::other("no TCP owner table on this platform"))
+    }
+}
+
+/// A process's program file name ("python.exe"), for messages.
+pub fn process_name(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = crate::win::probe::image_path(pid)?;
+        Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -378,9 +410,23 @@ mod job_win {
         Err(std::io::Error::other("the TCP table kept growing"))
     }
 
-    pub(super) fn listener_pids(addr: std::net::SocketAddr) -> std::io::Result<Vec<u32>> {
+    /// MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes), scope,
+    /// port, remote address (16), scope, port, state, pid.
+    fn v6_rows(t: &[u32]) -> impl Iterator<Item = (std::net::Ipv6Addr, u16, u32)> + '_ {
+        let n = t.first().copied().unwrap_or(0) as usize;
+        t[1..].chunks_exact(14).take(n).map(|row| {
+            let mut b = [0u8; 16];
+            for (i, w) in row[0..4].iter().enumerate() {
+                b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+            }
+            (std::net::Ipv6Addr::from(b), u16::from_be(row[5] as u16), row[13])
+        })
+    }
+
+    pub(super) fn listeners(addr: std::net::SocketAddr) -> std::io::Result<Vec<super::Listener>> {
+        use super::Listener;
         let port = addr.port();
-        let mut pids = Vec::new();
+        let mut found = Vec::new();
         match addr {
             std::net::SocketAddr::V4(a) => {
                 // MIB_TCPTABLE_OWNER_PID: count, then rows of state, local
@@ -391,31 +437,57 @@ mod job_win {
                     let local = std::net::Ipv4Addr::from(u32::from_be(row[1]));
                     let lport = u16::from_be(row[2] as u16);
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        pids.push(row[5]);
+                        found.push(Listener { pid: row[5], wildcard: local.is_unspecified() });
+                    }
+                }
+                // A dual-stack [::] socket answers IPv4 too. Without an IPv6
+                // stack there is no such socket either.
+                if let Ok(t) = table(AF_INET6) {
+                    for (local, lport, pid) in v6_rows(&t) {
+                        if lport == port && local.is_unspecified() {
+                            found.push(Listener { pid, wildcard: true });
+                        }
                     }
                 }
             }
             std::net::SocketAddr::V6(a) => {
-                // MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes),
-                // scope, port, remote address (16), scope, port, state, pid.
                 let t = table(AF_INET6)?;
-                let n = t.first().copied().unwrap_or(0) as usize;
-                for row in t[1..].chunks_exact(14).take(n) {
-                    let mut b = [0u8; 16];
-                    for (i, w) in row[0..4].iter().enumerate() {
-                        b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
-                    }
-                    let local = std::net::Ipv6Addr::from(b);
-                    let lport = u16::from_be(row[5] as u16);
+                for (local, lport, pid) in v6_rows(&t) {
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        pids.push(row[13]);
+                        found.push(Listener { pid, wildcard: local.is_unspecified() });
                     }
                 }
             }
         }
-        pids.sort_unstable();
-        pids.dedup();
-        Ok(pids)
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// S7e: a listener on the any-address is told apart from one on the
+    /// brain's own address.
+    #[cfg(test)]
+    #[test]
+    fn the_tcp_table_tells_the_any_address_apart() {
+        let l = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let me = std::process::id();
+        let at = |ip: &str| super::listeners(format!("{ip}:{port}").parse().unwrap()).unwrap();
+        assert_eq!(at("127.0.0.1"), vec![super::Listener { pid: me, wildcard: true }]);
+        if let Ok(exact) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            assert_eq!(
+                at("127.0.0.1"),
+                vec![super::Listener { pid: me, wildcard: false }, super::Listener { pid: me, wildcard: true }]
+            );
+            drop(exact);
+        }
+        // A dual-stack socket on [::] takes IPv4 connections too.
+        drop(l);
+        if let Ok(l6) = std::net::TcpListener::bind("[::]:0") {
+            let port = l6.local_addr().unwrap().port();
+            let v4 = super::listeners(format!("127.0.0.1:{port}").parse().unwrap()).unwrap();
+            assert_eq!(v4, vec![super::Listener { pid: me, wildcard: true }]);
+        }
     }
 
     #[cfg(test)]
@@ -423,12 +495,12 @@ mod job_win {
     fn the_tcp_table_names_the_listener() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
-        assert_eq!(listener_pids(addr).unwrap(), vec![std::process::id()]);
+        assert_eq!(super::listener_pids(addr).unwrap(), vec![std::process::id()]);
         drop(l);
-        assert!(listener_pids(addr).unwrap().is_empty());
+        assert!(super::listener_pids(addr).unwrap().is_empty());
         let l6 = std::net::TcpListener::bind("[::1]:0");
         if let Ok(l6) = l6 {
-            assert_eq!(listener_pids(l6.local_addr().unwrap()).unwrap(), vec![std::process::id()]);
+            assert_eq!(super::listener_pids(l6.local_addr().unwrap()).unwrap(), vec![std::process::id()]);
         }
         // A job holds its process and nothing else.
         let job = super::Job::new().unwrap();

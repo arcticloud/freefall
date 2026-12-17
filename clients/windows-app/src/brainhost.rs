@@ -27,7 +27,7 @@
 use crate::contracts::{BrainState, BrainView, KEY_ENVS, Settings};
 use crate::keys::KeyStore;
 use crate::owner::{OwnerAuth, new_token};
-use freefall_windows::brain::{Job, listener_pids, listening, spawn_contained};
+use freefall_windows::brain::{Job, Listener, listeners, listening, process_name, spawn_contained};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -206,6 +206,8 @@ pub struct BrainHost {
     start_wait: Duration,
     launcher: Option<Launcher>,
     base_env: Option<Vec<(OsString, OsString)>>,
+    /// Who listens on a port ([`listeners`]; a test swaps it).
+    listeners: fn(SocketAddr) -> std::io::Result<Vec<Listener>>,
     /// Seeds the config fingerprint; per process, never persisted.
     seed: RandomState,
     running: Option<Running>,
@@ -237,6 +239,7 @@ impl BrainHost {
             start_wait: START_WAIT,
             launcher: None,
             base_env: None,
+            listeners,
             seed: RandomState::new(),
             running: None,
         }
@@ -255,6 +258,12 @@ impl BrainHost {
 
     pub fn with_start_wait(mut self, wait: Duration) -> Self {
         self.start_wait = wait;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_listeners(mut self, f: fn(SocketAddr) -> std::io::Result<Vec<Listener>>) -> Self {
+        self.listeners = f;
         self
     }
 
@@ -330,7 +339,7 @@ impl BrainHost {
         let fingerprint = self.fingerprint(&launcher, &args, &keys);
 
         // Ours, still alive, same config: keep it.
-        let ours_listens = self.ours_listening(addr) == Some(true);
+        let ours_listens = self.ours_listening(addr) == Listen::Ours;
         if let Some(r) = &mut self.running {
             let alive = matches!(r.child.try_wait(), Ok(None));
             if alive && r.fingerprint == fingerprint && r.addr == addr && ours_listens {
@@ -346,7 +355,7 @@ impl BrainHost {
         if listening(addr) {
             return BrainView {
                 state: BrainState::Foreign,
-                detail: Some(foreign_line(addr.port())),
+                detail: Some(self.foreign_detail(addr)),
             };
         }
         if let Some(line) = missing_key_line(&s.provider, &keys) {
@@ -355,24 +364,23 @@ impl BrainHost {
         self.start(launcher, args, keys, addr, fingerprint, progress)
     }
 
-    /// Who listens at `addr`: `Some(true)` when every listener there is our
-    /// brain or a process in its job, `Some(false)` when another process
-    /// does, `None` when nobody listens yet. A local program that takes the
-    /// port while our brain loads never gets `session.create`.
-    fn ours_listening(&self, addr: SocketAddr) -> Option<bool> {
-        let r = self.running.as_ref()?;
-        let pids = match listener_pids(addr) {
-            Ok(p) => p,
-            Err(e) => {
-                lock(&r.log).line(&format!("--- could not read the TCP table ({e}); trusting the port"));
-                return listening(addr).then_some(true);
-            }
+    /// Who listens at `addr` ([`judge`]), our brain being the child this host
+    /// started or a process in its job. A local program that takes the port
+    /// while our brain loads never gets `session.create`.
+    fn ours_listening(&self, addr: SocketAddr) -> Listen {
+        let Some(r) = self.running.as_ref() else {
+            return Listen::Nobody;
         };
-        if pids.is_empty() {
-            return None;
-        }
         let child = r.child.id();
-        Some(pids.iter().all(|&p| p == child || r._job.as_ref().is_some_and(|j| j.contains(p))))
+        judge((self.listeners)(addr), &|p| p == child || r._job.as_ref().is_some_and(|j| j.contains(p)))
+    }
+
+    /// The Foreign line for whoever holds `addr` now (no brain of ours runs).
+    fn foreign_detail(&self, addr: SocketAddr) -> String {
+        match judge((self.listeners)(addr), &|_| false) {
+            Listen::OtherOnAllAddresses(pid) => wildcard_line(addr.port(), pid, process_name(pid).as_deref()),
+            _ => foreign_line(addr.port()),
+        }
     }
 
     fn fingerprint(&self, launcher: &Launcher, args: &[String], keys: &[(String, String)]) -> u64 {
@@ -463,6 +471,7 @@ impl BrainHost {
 
         let started = Instant::now();
         let mut last_report = 0;
+        let mut unchecked: Option<String> = None;
         progress(&starting(0));
         loop {
             let r = self.running.as_mut().expect("just started");
@@ -471,8 +480,8 @@ impl BrainHost {
                 self.stop();
                 return failed(why);
             }
-            match self.ours_listening(addr) {
-                Some(true) => {
+            let foreign = match self.ours_listening(addr) {
+                Listen::Ours => {
                     let r = self.running.as_mut().expect("just started");
                     lock(&r.log).line("--- the brain listens");
                     return BrainView {
@@ -480,25 +489,44 @@ impl BrainHost {
                         detail: None,
                     };
                 }
-                Some(false) => {
-                    let r = self.running.as_mut().expect("just started");
-                    lock(&r.log).line("--- another program took the port; stopped");
-                    self.stop();
-                    return BrainView {
-                        state: BrainState::Foreign,
-                        detail: Some(foreign_line(addr.port())),
-                    };
+                Listen::Other => Some(foreign_line(addr.port())),
+                Listen::OtherOnAllAddresses(pid) => Some(wildcard_line(addr.port(), pid, process_name(pid).as_deref())),
+                // S7e: an unreadable table is not proof the port is ours;
+                // keep looking until the start deadline.
+                Listen::Unknown(e) => {
+                    if unchecked.is_none() {
+                        let r = self.running.as_mut().expect("just started");
+                        lock(&r.log).line(&format!("--- could not read the TCP table ({e}); waiting"));
+                    }
+                    unchecked = Some(e);
+                    None
                 }
-                None => {}
+                Listen::Nobody => None,
+            };
+            if let Some(line) = foreign {
+                let r = self.running.as_mut().expect("just started");
+                lock(&r.log).line("--- another program took the port; stopped");
+                self.stop();
+                return BrainView {
+                    state: BrainState::Foreign,
+                    detail: Some(line),
+                };
             }
             let r = self.running.as_mut().expect("just started");
             let secs = started.elapsed().as_secs();
             if secs >= self.start_wait.as_secs().max(1) {
-                let line = format!(
-                    "The brain did not start within {} s, so Heffy stopped it. Details: {}",
-                    self.start_wait.as_secs(),
-                    self.log_path.display()
-                );
+                let line = match &unchecked {
+                    Some(e) => format!(
+                        "Heffy could not check which program listens on port {} ({e}), so it stopped the brain rather than send it your screen. Details: {}",
+                        addr.port(),
+                        self.log_path.display()
+                    ),
+                    None => format!(
+                        "The brain did not start within {} s, so Heffy stopped it. Details: {}",
+                        self.start_wait.as_secs(),
+                        self.log_path.display()
+                    ),
+                };
                 lock(&r.log).line("--- did not listen in time; stopped");
                 self.stop();
                 return failed(line);
@@ -532,7 +560,7 @@ impl BrainHost {
     /// took the port while the brain was away never gets a proof.
     pub fn owner(&self) -> Option<OwnerAuth> {
         let r = self.running.as_ref()?;
-        if self.ours_listening(r.addr) != Some(true) {
+        if self.ours_listening(r.addr) != Listen::Ours {
             lock(&r.log).line("--- the brain's port is not held by our brain alone: no owner proof sent");
             return None;
         }
@@ -614,6 +642,50 @@ fn starting(secs: u64) -> BrainView {
 
 /// What the app says when another program holds the brain's port. That
 /// program gets no session and no keys.
+/// Who listens on the brain's port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Listen {
+    Nobody,
+    /// Every listener there is our brain (or a process in its job).
+    Ours,
+    /// Another process listens on the brain's own address.
+    Other,
+    /// Another process listens on every address (`0.0.0.0` or `[::]`), and
+    /// nobody else but ours does: the message names it (S7e).
+    OtherOnAllAddresses(u32),
+    /// The TCP table could not be read: never taken as ours (S7e).
+    Unknown(String),
+}
+
+/// [`Listen`] from the TCP table's answer, closed: an error is Unknown, any
+/// listener that is not ours makes it not Ours.
+fn judge(table: std::io::Result<Vec<Listener>>, ours: &dyn Fn(u32) -> bool) -> Listen {
+    let listeners = match table {
+        Ok(l) => l,
+        Err(e) => return Listen::Unknown(e.to_string()),
+    };
+    if listeners.is_empty() {
+        return Listen::Nobody;
+    }
+    let others: Vec<&Listener> = listeners.iter().filter(|l| !ours(l.pid)).collect();
+    match others.as_slice() {
+        [] => Listen::Ours,
+        all if all.iter().all(|l| l.wildcard) => Listen::OtherOnAllAddresses(all[0].pid),
+        _ => Listen::Other,
+    }
+}
+
+/// The Foreign line for a program on every address of the brain's port.
+pub fn wildcard_line(port: u16, pid: u32, name: Option<&str>) -> String {
+    let who = match name {
+        Some(n) => format!("{n} (process {pid})"),
+        None => format!("Process {pid}"),
+    };
+    format!(
+        "{who} listens on port {port} on every network address, so Heffy will not send your screen to that port. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    )
+}
+
 pub fn foreign_line(port: u16) -> String {
     format!(
         "Another program is using port {port}, so Heffy did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
@@ -814,12 +886,29 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------ environment
 
+/// Inherited variables that would send the brain's traffic (keys, frames)
+/// through another proxy or trust another root, or log its TLS keys (S7a).
+/// The app has no proxy setting of its own, so none reaches the brain.
+const NETWORK_ENVS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SSLKEYLOGFILE",
+];
+
 /// Whether an inherited variable must not reach the app's brain: any model
-/// key (the app passes only the keys saved in it, public #1220) and any
-/// `FREEFALL_*` setting (base URLs, an old owner token, a test service).
+/// key (the app passes only the keys saved in it, public #1220), any
+/// `FREEFALL_*` setting (base URLs, an old owner token, a test service), and
+/// any proxy or certificate override, in any case.
 fn stripped(name: &OsStr) -> bool {
     let upper = name.to_string_lossy().to_uppercase();
-    upper.ends_with("_API_KEY") || upper.starts_with("FREEFALL_") || KEY_ENVS.contains(&upper.as_str())
+    upper.ends_with("_API_KEY")
+        || upper.starts_with("FREEFALL_")
+        || KEY_ENVS.contains(&upper.as_str())
+        || NETWORK_ENVS.contains(&upper.as_str())
 }
 
 /// The brain's environment from `base` (the app's own).
@@ -1195,6 +1284,57 @@ mod tests {
         assert_eq!(get("PYTHONUTF8").as_deref(), Some("1"));
     }
 
+    /// S7a: a proxy or a certificate store from the user's environment never
+    /// reaches the brain (the app has no proxy setting of its own), in any case.
+    #[test]
+    fn the_child_env_drops_proxies_and_certificate_overrides() {
+        let names = [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "Http_Proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "ssl_cert_dir",
+            "SSLKEYLOGFILE",
+            "sslkeylogfile",
+        ];
+        let base: Vec<(OsString, OsString)> = names
+            .iter()
+            .map(|k| (OsString::from(*k), OsString::from("x")))
+            .chain([(OsString::from("Path"), OsString::from("C:\\Windows"))])
+            .collect();
+        let env = child_env(base, &[], "tok");
+        for n in names {
+            assert!(!env.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)), "{n} reached the brain");
+        }
+        assert!(env.iter().any(|(k, _)| k == "Path"));
+    }
+
+    /// S7e: who listens on the brain's port, decided closed: an unreadable
+    /// table is not "ours", and a listener on every address is named.
+    #[test]
+    fn who_listens_is_judged_closed() {
+        use freefall_windows::brain::Listener;
+        let l = |pid, wildcard| Listener { pid, wildcard };
+        let ours = |p: u32| p == 7 || p == 8;
+        assert_eq!(judge(Ok(vec![]), &ours), Listen::Nobody);
+        assert_eq!(judge(Ok(vec![l(7, false)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, false), l(8, false)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, true)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, false), l(9, false)]), &ours), Listen::Other);
+        assert_eq!(judge(Ok(vec![l(7, false), l(9, true)]), &ours), Listen::OtherOnAllAddresses(9));
+        assert_eq!(judge(Ok(vec![l(9, true)]), &ours), Listen::OtherOnAllAddresses(9));
+        assert_eq!(judge(Ok(vec![l(9, false), l(10, true)]), &ours), Listen::Other);
+        assert!(matches!(judge(Err(std::io::Error::other("denied")), &ours), Listen::Unknown(_)));
+        let line = wildcard_line(8765, 4242, Some("squatter.exe"));
+        assert!(line.contains("8765") && line.contains("squatter.exe") && line.contains("4242"), "{line}");
+        assert!(line.contains("every network address"), "{line}");
+        assert_ne!(line, foreign_line(8765));
+    }
+
     #[test]
     fn launchers() {
         let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\python.exe"));
@@ -1331,6 +1471,16 @@ mod tests {
         assert_eq!(v.state, BrainState::Foreign);
         assert_eq!(v.detail.as_deref(), Some(foreign_line(port).as_str()));
         assert!(host.owner().is_none(), "no owner proof for a brain we did not start");
+        // S7e: a program on every address is named, not a bare "another program".
+        let wide = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let wport = wide.local_addr().unwrap().port();
+        let mut w = settings();
+        w.brain_url = format!("ws://127.0.0.1:{wport}/v1/session");
+        let v = host.ensure(&w, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
+        assert_eq!(v.state, BrainState::Foreign);
+        let detail = v.detail.unwrap_or_default();
+        assert!(detail.contains("every network address") && detail.contains(&std::process::id().to_string()), "{detail}");
+        drop(wide);
 
         s.auto_start_brain = false;
         assert_eq!(
@@ -1475,6 +1625,34 @@ sys.stdin.buffer.read()
         }
         host.stop();
         assert!(host.owner().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S7e: when the TCP table cannot be read the host does not trust the
+    /// port: it waits until the start deadline, then stops the brain.
+    #[test]
+    fn an_unreadable_tcp_table_never_makes_the_brain_ready() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("notable");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, STAND_IN).unwrap();
+        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(4))
+            .with_listeners(|_| Err(std::io::Error::other("access denied")));
+        let port = free_port();
+        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), ..Default::default() };
+        let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
+        let view = host.ensure(&s, &keys);
+        assert_eq!(view.state, BrainState::Failed, "{view:?}");
+        assert!(view.detail.as_deref().unwrap_or("").contains("could not check"), "{view:?}");
+        assert!(host.owner().is_none());
+        assert!(!listening(SocketAddr::from(([127, 0, 0, 1], port))), "the brain was stopped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
