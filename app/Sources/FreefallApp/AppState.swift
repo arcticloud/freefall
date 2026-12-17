@@ -139,6 +139,13 @@ final class AppState: ObservableObject {
 
     @Published var mode: InputMode {
         didSet {
+            // H1d, M2: while the agent acts or Live is on, the mode only goes
+            // to one that acts less (the popover, the menu, anything else).
+            if mode != oldValue, settingsLocked, !Self.lockedModeChangeAllowed(from: oldValue, to: mode) {
+                NSLog("Heffy: mode change to %@ refused: settings are locked", mode.rawValue)
+                mode = oldValue
+                return
+            }
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
                 active.close()
@@ -555,6 +562,20 @@ final class AppState: ObservableObject {
         return live || label == .thinking || label == .working || label == .waiting || (session?.inputUnfinished ?? false)
     }
     static let settingsLockedNote = "Settings are locked while Heffy works or Live is on. Stop it, or wait until it is done."
+
+    /// While settings are locked the mode may only go to one that acts less:
+    /// Dry-run and Guide always (nothing acts), Drive down to Background.
+    /// Never up to Background or Drive (Windows locks Drive the same way).
+    static func lockedModeChangeAllowed(from: InputMode, to: InputMode) -> Bool {
+        func rank(_ m: InputMode) -> Int {
+            switch m {
+            case .dryRun, .guide: return 0
+            case .background: return 1
+            case .drive: return 2
+            }
+        }
+        return rank(to) == 0 || rank(to) < rank(from)
+    }
 
     var menuBarActivity: MenuBarActivity {
         MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)

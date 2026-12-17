@@ -39,10 +39,14 @@ struct Keycap: View {
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
+    /// Settings are locked (the agent acts or Live is on): only a mode that
+    /// acts less can be picked (AppState.lockedModeChangeAllowed).
+    var locked = false
     var body: some View {
         HStack(spacing: 2) {
             ForEach(InputMode.allCases, id: \.self) { m in
-                let disabled = m == .drive && !driveAllowed
+                let lockedOut = locked && m != mode && !AppState.lockedModeChangeAllowed(from: mode, to: m)
+                let disabled = (m == .drive && !driveAllowed) || lockedOut
                 Button { if !disabled { mode = m } } label: {
                     Text(m.title)
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
@@ -58,7 +62,7 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .help(lockedOut ? AppState.settingsLockedNote : disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }

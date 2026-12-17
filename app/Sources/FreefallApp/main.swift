@@ -410,6 +410,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let ear = NSMenuItem(title: "Listen for \u{201C}\(state.wakeName)\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
         ear.target = self
         ear.state = state.wakeOn ? .on : .off
+        // S18: turning it on waits while the agent acts or Live is on; off always works.
+        ear.isEnabled = state.wakeOn || !state.settingsLocked
+        if !ear.isEnabled { ear.toolTip = AppState.settingsLockedNote }
         m.addItem(ear)
         m.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
@@ -421,7 +424,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func openSettingsWindow() { show("settings") }
 
-    @objc func toggleWake() { state.wakeOn.toggle() }
+    /// Off always counts; on waits while settings are locked (AppState+Wake refuses it too).
+    @objc func toggleWake() {
+        if !state.wakeOn, state.settingsLocked { return }
+        state.wakeOn.toggle()
+    }
 
     /// Heffy does not update itself (Brand.selfUpdates): its releases page.
     @objc func openReleases() {
