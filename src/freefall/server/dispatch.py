@@ -2,8 +2,10 @@
 
 import base64
 import math
+import unicodedata
 import uuid
 from contextlib import suppress
+from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
@@ -12,11 +14,22 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..decide.local import _INVISIBLE, LocalDecider
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    element_text,
+    format_command,
+    parse_line,
+    wire_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line, visible
 from ..tasks.routines import Recording
 
 
@@ -79,6 +92,53 @@ def crop_png(frame, a):
 # screen that changed since cannot make them act on the wrong thing.
 READS_ITS_FRAME = frozenset({"inspect"})
 
+# S8: a hard limit on how old the newest screenshot may be when a line that
+# acts on what is on screen goes out, whatever the client reports. While a
+# task runs the Windows client sends a frame every second (driver.rs
+# FRAME_EVERY) and the macOS app at least every second (Capture.swift
+# heartbeat, an unchanged frame too); 3 s is three of those, so a slow grab
+# or upload does not hold a line back. Older means the client stopped
+# sending the screen (a failed grab, a hung app, a hidden password field it
+# cannot place) and the line would act on an old picture. The line waits up
+# to FRAME_WAIT_S for a fresh frame, then the usual stale check compares it
+# with the frame the line was planned on; with none, the line is not sent
+# and the run stops and names the cause. A client that reports frames_held
+# gets the hold handling instead (frame_hold, frames_held_max_s). Dry-run
+# posts no input, so it is not held back.
+FRAME_MAX_AGE_S = 3.0
+FRAME_WAIT_S = 10.0
+# Lines whose effect depends on what is on screen: pointer actions (where
+# they land), keys and typing (where focus is). Element lines are re-read by
+# the client before it acts; `release` always goes out.
+SCREEN_DEPENDENT = frozenset({"click", "double", "drag", "scroll", "move", "press", "type", "hold"})
+FRAME_TOO_OLD = "frame_too_old"
+
+
+# B2 review, N12: how old the picture is, not only the frame. A frame that
+# re-sends an earlier capture (session._note_capture) is as old as the frame
+# that first carried it, and a frame the client sent long after it captured
+# the pixels is older by that delay (client clock, so a client can only make
+# a frame look older, never fresher than its arrival). At most
+# CAPTURE_DELAY_MAX_S is added.
+CAPTURE_DELAY_MAX_S = 60.0
+
+
+def frame_age(f, now: float) -> float:
+    age = now - f.meta.get("picture_t", f.t)
+    ts, cap = f.meta.get("client_ts"), f.meta.get("captured")
+    if isinstance(ts, (int, float)) and isinstance(cap, (int, float)):
+        age += min(max(ts - cap, 0.0), CAPTURE_DELAY_MAX_S)
+    return age
+
+
+def frame_too_old_reason(age: float | None) -> str:
+    if age is None:
+        return "stopped: the app has sent no screenshot, so Freefall could not see where the next step would act"
+    return (
+        f"stopped: the app has sent no new screenshot for {age:.0f} s, so Freefall could not see "
+        "where the next step would act (the app in front may be busy, or the screen could not be captured)"
+    )
+
 
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
@@ -105,6 +165,244 @@ def stale(cmd, frame, latest, now):
             return im.crop(box).tobytes()
 
     return pixels(frame) != pixels(latest)
+
+
+# S14b: the confirmation's question. The person reads it on a one-line pill
+# or a three-line card, so it says what matters first: the action, where it
+# lands, the keys held with it, and only then the text, which for `type` is
+# its length with its head and tail (a long text cannot hide what matters
+# behind a harmless start). Format characters (bidi overrides, zero-width
+# marks) are stripped, so none can reorder or hide what is shown; another
+# control character is written as its escape (\x1b, \x19), since it acts
+# (Escape and Shift+Tab move the focus); a line break or tab is shown as a
+# symbol (a line break is Return).
+TEXT_VERBS = {"type", "el_type", "open"}
+SUMMARY_ACTION_CHARS = 120
+
+
+# Combining marks kept on one base letter in the question: two cover Thai
+# (vowel and tone mark) and decomposed Vietnamese; thirty strike-through
+# marks on "Send" do not get through (B2 review, N9).
+MAX_MARKS_SHOWN = 2
+
+
+def plain(text: str) -> str:
+    """`text` with format characters and invisible fillers stripped (the
+    Hangul fillers of the risk word matcher: ten of them push the rest of a
+    name out of view), combining marks past MAX_MARKS_SHOWN per letter
+    dropped, other control characters and line or paragraph separators
+    written as escapes, and line breaks and tabs shown as ⏎ and ⇥."""
+    out = []
+    marks = 0
+    for ch in _INVISIBLE.sub("", str(text).replace("\r\n", "\n")):
+        cat = unicodedata.category(ch)
+        if cat in ("Cf", "Co", "Cs"):
+            continue  # also never splits a run of marks
+        if cat in ("Mn", "Me"):
+            marks += 1
+            if marks > MAX_MARKS_SHOWN:
+                continue
+        else:
+            marks = 0
+        if ch in "\r\n":
+            out.append(" \u23ce ")
+        elif ch == "\t":
+            out.append(" \u21e5 ")
+        elif cat in ("Cc", "Zl", "Zp"):
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def pointer_line(cmd) -> str:
+    """A pointer line rebuilt from its arguments, or "" for other lines."""
+    a = cmd.args
+    try:
+        if cmd.verb in ("move", "double", "drag", "scroll"):
+            return format_command(cmd)
+        if cmd.verb == "click":
+            button = "" if a.get("button", "left") == "left" else f" {a['button']}"
+            count = f" x{a['count']}" if a.get("count", 1) > 1 else ""
+            return f"click {a['x']} {a['y']}{button}{count}"
+        if cmd.verb in ("hold", "release") and a.get("key") == "mouse":
+            button = "" if a.get("button", "left") == "left" else f" {a['button']}"
+            return f"{cmd.verb} mouse{button}"
+    except (KeyError, TypeError):
+        return ""
+    return ""
+
+
+def summary_action(cmd) -> str:
+    """The line without its text: `type`, `type #4`, `open`, or the line."""
+    if cmd.verb == "type":
+        return "type"
+    if cmd.verb == "el_type":
+        return f"type #{cmd.args.get('el')}"
+    if cmd.verb == "open":
+        return "open"
+    # A key line as the client will press it (S13): canonical key names. A
+    # pointer line from its parsed numbers, never the model's raw text (B2
+    # review, N9: "double 4 6 on the harmless Cancel button").
+    line = plain(pointer_line(cmd) or wire_line(cmd)).strip()
+    return line if len(line) <= SUMMARY_ACTION_CHARS else line[: SUMMARY_ACTION_CHARS - 1] + "\u2026"
+
+
+# The client's cap on the question (MAX_SUMMARY_CHARS in the Rust client),
+# which cuts the end. A question that leads with the line it runs is cut here
+# first, so the cut falls on the explanation, never on the line.
+MAX_SUMMARY_CHARS = 600
+
+
+def confirm_summary(cmd, target: str, held, lead: bool = False) -> str:
+    """Action, target, held keys, then the text (S14b). With `lead`, the
+    gate's reason comes first (it starts with the line that runs, S1 review,
+    F3), then the line Freefall sends, without its text."""
+    if lead:
+        out = plain(target) + "; Freefall's line: " + summary_action(cmd)
+        if cmd.verb in TEXT_VERBS:
+            n = len(str(cmd.args.get("text") or ""))
+            out += f", {n} character{'' if n == 1 else 's'}"
+        if held:
+            out += " (held: " + ", ".join(sorted(plain(k) for k in held)) + ")"
+        return out if len(out) <= MAX_SUMMARY_CHARS else out[: MAX_SUMMARY_CHARS - 1] + "\u2026"
+    out = summary_action(cmd)
+    if target:
+        out += f" ({plain(target)})"
+    if held:
+        out += " (held: " + ", ".join(sorted(plain(k) for k in held)) + ")"
+    if cmd.verb in TEXT_VERBS:
+        text = str(cmd.args.get("text") or "")
+        shown = plain(shown_line(plain(text)))
+        if cmd.verb == "open":
+            out += f': "{shown}"'
+        else:
+            out += f': {len(text)} character{"" if len(text) == 1 else "s"}, "{shown}"'
+    return out
+
+
+# B2 review, N4: when the question shows a text clipped (head and tail, runs
+# of blanks collapsed), `confirm.request.detail` carries all of it so the
+# panel can show it, every control and format character written as its
+# escape (a line break and a tab stay). At most MAX_DETAIL_CHARS.
+MAX_DETAIL_CHARS = 20_000
+
+
+def confirm_detail(text: str | None) -> str | None:
+    """The whole text for `confirm.request.detail`, or None when the
+    question shows it whole."""
+    if not text:
+        return None
+    flat = plain(text)
+    if shown_line(flat) == visible(flat):
+        return None
+    out = "".join(ch if ch in "\n\t" else visible(ch) for ch in str(text).replace("\r\n", "\n"))
+    if len(out) > MAX_DETAIL_CHARS:
+        out = out[:MAX_DETAIL_CHARS] + f"\u2026 [{len(out) - MAX_DETAIL_CHARS} more characters]"
+    return out
+
+
+# S14e: a keyboard line the person approved acts on whatever has focus when
+# it goes out. If the client reported another focused control while the
+# question was open, the approval was for something else: the line is not
+# sent. A report Freefall cannot read (its own panel, which the person may
+# have clicked to answer, or none) does not count as a change.
+RECHECKED_AFTER_ANSWER = frozenset({"press", "type", "hold"})
+
+
+def focus_report(state) -> tuple | None:
+    f = state.get("ax_focus") if isinstance(state, dict) else None
+    if not isinstance(f, dict):
+        return None
+    key = tuple(_clean_text(f.get(k)) for k in ("role", "title", "context", "program"))
+    return key if key[0] else None
+
+
+def describe_focus(key: tuple, other: tuple | None = None) -> str:
+    """A focus report key for the person; next to `other`, what differs:
+    the dialog or the program when role and name are the same."""
+    role, title = key[0], key[1]
+    out = f'{role} "{title[:60]}"' if title else role
+    if other is not None and key[:2] == other[:2]:
+        if key[3] != other[3]:
+            out += f" in {key[3][:40] or 'another program'}"
+        elif key[2] != other[2]:
+            out += " in another dialog"
+    return out
+
+
+def _report_key(report) -> tuple | None:
+    """A client's `ax.result.at` report as a focus key, None when it names nothing."""
+    return focus_report({"ax_focus": report}) if isinstance(report, dict) else None
+
+
+# S12: a pixel click, double click (right click included) or drag lands on
+# whatever is under the point, and so does a mouse press or release (`hold
+# mouse`, `release mouse`, `release all` with the button down) at the
+# pointer. With an element table the gate reads the
+# element there (Brain._plan); a whole-screen session has none, so before
+# such a line goes out the brain asks the client to name the control under
+# the point (`ax.query` with `at`, capability `ax.at`) and the gate floors
+# on that report as on a table entry; so does a point on no entry of a
+# table, complete or cut short. A report can only add a confirmation.
+# When nothing names the control (an older client, the macOS app, a
+# timeout, nothing there, a pane or page: `names_control`) and the checker
+# does not see the screenshot, the line asks.
+POINTER_VERBS = frozenset({"click", "double", "drag"})
+UNKNOWN_UNDER_POINTER = "the target under the pointer is unknown"
+CUT_TABLE = "; the list of controls Freefall read was cut short"
+
+
+def pointer_point(cmd) -> tuple[int, int] | None:
+    """Where a pixel click, double click or drag lands (a drag: its drop)."""
+    if cmd.verb not in POINTER_VERBS:
+        return None
+    a = cmd.args
+    if cmd.verb == "drag":
+        return a["x2"], a["y2"]
+    return (a["x"], a["y"]) if "x" in a else None
+
+
+def reported_element(report) -> dict | None:
+    """A client's report of one control ({role, title, context?, program?})
+    as an element dict the gate reads; None when it names nothing."""
+    if not isinstance(report, dict):
+        return None
+    role, title, context = (_clean_text(report.get(k)) for k in ("role", "title", "context"))
+    if not (role or title):
+        return None
+    el = {"role": (role or "element")[:64]}
+    if title:
+        el["title"] = title
+    if context:
+        el["dialog"] = context
+    program = _clean_text(report.get("program"))
+    if program:
+        el["program"] = program[:64]
+    return el
+
+
+# B2 review, N2: the roles a client report names a control with, when the
+# name is the control's own. Anything else (a pane, list or toolbar the
+# Windows client folds into "group", a whole window or page, a bare image or
+# text, a role the brain does not know, an empty name, a name the client took
+# from an ancestor or the window) cannot say what a click there presses: the
+# target is unknown, and the line asks under a checker that does not see the
+# screenshot. A risky name on such a surface still floors.
+NAMED_ROLES = frozenset(
+    {"button", "link", "tab", "menuitem", "checkbox", "radio", "combobox", "field", "securefield", "slider"}
+    | {"row", "cell"}
+)
+
+
+def names_control(report) -> bool:
+    """Does a client's `ax.result.at` report name the control itself: a role
+    in NAMED_ROLES, a name with a letter in it, and the name its own
+    (`named_by` absent or "self")?"""
+    el = reported_element(report)
+    if el is None or el["role"] not in NAMED_ROLES or not any(ch.isalpha() for ch in el.get("title", "")):
+        return False  # no name, or one with no letters: an icon (N8)
+    return (_clean_text(report.get("named_by")) or "") in ("", "self")
 
 
 def _reported_name(name: str) -> str:
@@ -139,7 +437,8 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
-        self.line = session.typed_line
+        self.lines = session.typed_lines
+        self._refocused = ""  # set by ask: the focus changed while the question was open
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -164,7 +463,7 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
-    async def ask(self, cmd, verdict):
+    async def ask(self, cmd, verdict, again: bool = False):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
@@ -175,22 +474,147 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        if verdict.reason.startswith((UNKNOWN_UNDER_POINTER, *URL_REASONS)) or verdict.terminal:
+            # S16: a URL question leads with the host and what it carries.
+            target = verdict.reason
+        if not target and (el := element_text(cmd)):
+            target = el
+        before = focus_report(s.state)
+        lead = target.startswith(("runs ", *URL_REASONS))
+        if verdict.terminal or target.startswith("runs "):
+            full = self.running_line(cmd)  # the whole line a Return runs
+        else:
+            full = str(cmd.args.get("text") or "") if cmd.verb in TEXT_VERBS else None
+        detail = confirm_detail(full)
+        # Every focus report that arrives while the question is open (B2
+        # review, N7), not only the last one.
+        s.focus_log = []
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=confirm_summary(cmd, target, self.held, lead=lead),
+                countdown_s=60,
+                **({"detail": detail} if detail else {}),
+            )
+        finally:
+            log, s.focus_log = s.focus_log or [], None
         await s.label("Working")
-        return approved is True
+        if approved is not True:
+            return False
+        if cmd.verb in RECHECKED_AFTER_ANSWER and not (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
+            # A report Freefall cannot read (none, an empty role) is what
+            # its own panel gives when the person clicks it to answer: it
+            # changes nothing. A readable one of another control, or of the
+            # same one in another dialog or program, refuses the line, even
+            # when an unreadable one came after it.
+            seen = [k for k in (focus_report({"ax_focus": f}) for f in log) if k]
+            changed = next((k for k in seen if k != before), None) if before else None
+            if changed is not None:
+                self._refocused = (
+                    f"the focused control changed while you answered (from {describe_focus(before)} "
+                    f"to {describe_focus(changed, before)}), so the approved line was not sent"
+                )
+                return False
+            if before is None and seen and not again:
+                # Asked because the focus was unknown; now a report names it:
+                # ask again with the control named.
+                return await self.ask(
+                    cmd, replace(verdict, reason=f"the focused element is now {describe_focus(seen[-1])}"), again=True
+                )
+        return await self.same_under_pointer(cmd)
+
+    async def same_under_pointer(self, cmd) -> bool:
+        """After a Yes on a pixel click, double click, drag, mouse press or
+        release whose target the client named before the question (or could
+        not), ask the client again on the newest frame (N7). Anything else
+        there now refuses the line."""
+        s = self.s
+        seen = getattr(s, "pointer_seen", None)
+        pointing = getattr(s, "pointing", None)
+        if not seen or seen[0] != s.cmd_id or not pointing or pointing[0] != s.cmd_id or pointing[1] is None:
+            return True
+        newest = s.ring.newest()
+        frame_seq = newest.seq if newest is not None else pointing[2]
+        now = _report_key(await s.ax_at(pointing[1][0], pointing[1][1], frame_seq))
+        if now == seen[1]:
+            return True
+        was = describe_focus(seen[1]) if seen[1] else "nothing Freefall could name"
+        is_now = describe_focus(now) if now else "nothing Freefall can name"
+        self._refocused = (
+            f"what is under the pointer changed while you answered (from {was} to {is_now}), "
+            "so the approved line was not sent"
+        )
+        return False
+
+    def sees_screen(self, v) -> bool:
+        """Did a checker that sees the screenshot score this line? Not the
+        keyword heuristic (`local`), a text-only decider, or a decider that
+        failed and left the line to the heuristic."""
+        d = self.decider
+        if d is None or isinstance(d, LocalDecider) or getattr(d, "text_only", False):
+            return False
+        return not (v.backend or "").startswith("local")
+
+    async def check_pointer(self, cmd, v):
+        """S12: an allowed pixel click, double click, drag, mouse press or
+        release whose target no table entry named. The client names the control under the point and
+        the gate floors on it; nothing named asks unless a checker that sees
+        the screenshot scored the line. Only ever adds a confirmation."""
+        s = self.s
+        pointing = getattr(s, "pointing", None)
+        if v.action != "allow" or self.mode == "off" or not pointing or pointing[0] != s.cmd_id:
+            return v
+        _, point, frame_seq, seen = pointing
+        if seen == "hit" or (point is None and seen != "unknown"):
+            # A table entry is under it: assess floored on it. A point on no
+            # control of a complete table is read like no table (B2 review,
+            # N3): an empty table is what a canvas, Qt or WebView app gives.
+            return v
+        report = None if point is None else await s.ax_at(point[0], point[1], frame_seq)
+        if point is not None:
+            s.pointer_seen = (s.cmd_id, _report_key(report))  # read again after a Yes (N7)
+        el = reported_element(report)
+        if el is not None:
+            runs = self.runs_rule(cmd, [el])
+            if runs is not None:
+                # It runs a program or pastes into a terminal (S1 review): asks
+                # whatever the switch, like the same press on a table entry.
+                return replace(v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1])
+            if v.seen is None:
+                # Where the click lands, for the gate's place (gate.Lines): a
+                # right click on a terminal pastes into it.
+                v = self.ordered_verdict(cmd, replace(v, seen=self.spot_of(el), sure=True))
+                if v.action != "allow":
+                    return v
+            floor = self.floor(cmd, "", [el])
+            if floor:
+                return replace(v, action="confirm", reason=floor)
+            if names_control(report):
+                return v
+        if seen == "pointed" or self.sees_screen(v):
+            return v
+        return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
+        # S14a: computer.safety.started goes out once the gate decided, and
+        # names where the line will act only when the gate lets it through
+        # unasked. A line that asks shows no point before the person answered
+        # (the model must not choose where the question appears); after a
+        # Yes the command itself carries its target.
+        preview = getattr(s, "preview", None)
+        if preview and preview[0] == s.cmd_id:
+            s.preview = None
+            if v.action == "allow" and preview[1]:
+                await s.emit("computer.safety.started", cmd_id=s.cmd_id, target=preview[1], frame_seq=preview[2])
+                s.preview_shown = s.cmd_id
+            else:
+                await s.emit("computer.safety.started", cmd_id=s.cmd_id)
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
@@ -198,7 +622,13 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        self._refocused = ""
+        v = await super().finalize(cmd, v)
+        if self._refocused:
+            v.action, v.reason = "deny", self._refocused
+            self._refocused = ""
+            await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="block", risk=v.risk, reason=v.reason)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -257,6 +687,20 @@ class WireSink(Executor):
         self.stopping = lambda: False
         self.releasing = lambda: False
 
+    async def _fresh_screen(self) -> bool:
+        """True when the newest frame is at most FRAME_MAX_AGE_S old, waiting
+        up to FRAME_WAIT_S for one (a stop ends the wait; the caller checks)."""
+        s = self.s
+
+        def fresh(f):
+            return frame_age(f, s.clock.now()) <= FRAME_MAX_AGE_S
+
+        newest = s.ring.newest()
+        if newest is not None and fresh(newest):
+            return True
+        found = await s.ring.wait_for(lambda f: self.stopping() or fresh(f), FRAME_WAIT_S, poll=0.1)
+        return found is not None and (self.stopping() or fresh(found))
+
     async def execute(self, cmd, frame):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
@@ -275,13 +719,24 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        if (
+            cmd.verb in SCREEN_DEPENDENT
+            and s.mode in ("background", "drive")  # real input; dry-run posts nothing
+            and s.frame_hold(frame) is None
+            and not await self._fresh_screen()
+        ):
+            newest = s.ring.newest()
+            age = frame_age(newest, s.clock.now()) if newest is not None else None
+            return ExecResult(cmd, error=f"{FRAME_TOO_OLD}: {frame_too_old_reason(age)}")
+        if self.stopping():
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=wire_line(cmd),  # canonical key names (S13)
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,
@@ -398,6 +853,11 @@ class SessionBrain(Brain):
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
+    # An instant command ("click", "scroll down"): no model wrote its lines,
+    # and its click lands where the person pointed. A control the client
+    # names there still floors; an unnamed one does not ask (S12).
+    user_pointed = False
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if isinstance(self.executor, WireSink):
@@ -452,8 +912,9 @@ class SessionBrain(Brain):
     def client_focus(self):
         """The focused element of the target app (the frontmost app without
         one) from the client's last client.state `ax_focus`: {role, title,
-        context?}, where context is the title and text of the dialog around
-        it. Untrusted app text, read only by the safety gate.
+        context?, program?}, where context is the title and text of the
+        dialog around it and program the file name of the app it belongs to.
+        Untrusted app text, read only by the safety gate.
 
         None when the report may predate the last line that moved focus.
         `after_cmd` names the last command the client had run when it started
@@ -481,6 +942,13 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
+        # The file name of the program the element belongs to (Windows:
+        # `WindowsTerminal.exe`). The gate reads it only to ask before a
+        # Return into a terminal: a lying client can add a confirmation with
+        # it, never remove one. Absent from older clients and other OSes.
+        program = _clean_text(f.get("program"))
+        if program:
+            el["program"] = program[:64]
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
@@ -510,14 +978,17 @@ class SessionBrain(Brain):
         # and a denied or stopped line never reaches the client).
         preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
         cmd_id = s.cmd_id
-        if preview:
-            await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
-        else:
-            await s.emit("computer.safety.started", cmd_id=cmd_id)
+        # computer.safety.started goes out when the gate decided, with the
+        # point only for a line it allowed unasked (WireGate.finalize, S14a).
+        s.preview = (cmd_id, preview, frame.seq)
+        s.preview_shown = None
+        # S12: where a pixel click lands and what this turn's table saw there
+        # (WireGate.check_pointer).
+        s.pointing = (cmd_id, *self._pointing(cmd, frame))
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
-            if preview and s.sent_cmd_id != cmd_id:
+            if s.preview_shown == cmd_id and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
                 # takes the overlay back instead of leaving it on that target.
@@ -545,6 +1016,10 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error and error.startswith(FRAME_TOO_OLD):
+                # Waited FRAME_WAIT_S already: the run stops and says why.
+                self.print(f"  NOT SENT {cmd.raw}: the newest screenshot is too old")
+                self.killswitch.trigger(error.split(": ", 1)[1])
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
@@ -562,6 +1037,30 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def _pointing(self, cmd, frame):
+        """(point, frame seq, what this turn's table saw there) for a pixel
+        click, double click, drag, mouse press or release: "hit" (an entry is
+        under it), "miss" (a complete table has none), "cut" (a truncated
+        table has none) or "none" (no table); "pointed" instead of the last
+        two for an instant command, whose click lands where the person
+        pointed; (None, seq, "unknown") for a mouse press or release where
+        the pointer is unknown. (None, seq, "") for any other line."""
+        point = pointer_point(cmd)
+        if point is None:
+            mouse, point = self.mouse_point(cmd)
+            if not mouse:
+                return None, frame.seq, ""
+            if point is None:
+                return None, frame.seq, "pointed" if self.user_pointed else "unknown"
+        table = self.table
+        if table is not None and self._hit(*point) is not None:
+            return point, frame.seq, "hit"
+        if table is not None and not table.truncated:
+            return point, frame.seq, "miss"
+        if self.user_pointed:
+            return point, frame.seq, "pointed"
+        return point, frame.seq, "none" if table is None else "cut"
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused

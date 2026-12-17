@@ -3,7 +3,10 @@
 Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
 ./freefall.toml, environment (FREEFALL_*), CLI flags. The
 working-directory file may not set keys, endpoints or safety settings
-(CWD_CONFIG_UNTRUSTED).
+(CWD_CONFIG_UNTRUSTED). A brain started by the app (`app_owned`: an owner
+token in its environment) takes from any config file, and from FREEFALL_*
+variables, only what APP_CONFIG_ALLOWED lists; the app passes what it chose
+on the command line.
 
 API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
@@ -115,8 +118,139 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # The proxy every provider connection goes through (net.py): a cloned
+        # repo or a file planted in the profile must not pick one.
+        "proxy",
     }
 )
+
+
+# A brain started by the app (it holds the app's owner token) takes the
+# user's choices from the app, on its command line. The app strips FREEFALL_*
+# from the brain's environment so nothing reroutes API traffic, and blocks
+# weakening settings while a task runs; a file in the profile must not walk
+# past both (one planted config.toml: the provider key sent to another host,
+# the risk check off, a program to run, and it survives restarts). So there
+# every config file, and every FREEFALL_<FIELD> variable, may set only the
+# keys below (B2 review, N11): an allow list, so a new Config field is
+# untrusted in an app-started brain until it is added here on purpose. A
+# brain started by hand trusts the user config and the environment as before.
+APP_CONFIG_ALLOWED = frozenset(
+    {
+        # How frames are captured and compressed: quality and cost, never
+        # where they go or which display.
+        "max_edge",
+        "fps",
+        "jpeg_quality",
+        "change_threshold",
+        "heartbeat_s",
+        "ring_size",
+        # More apps hidden from capture (only ever added to, see
+        # _only_adds_exclusions).
+        "exclude_bundle_ids",
+        # Voice: the spoken language and timing, not the service.
+        "stt_language",
+        "partial_every_s",
+        "live_silence_ms",
+        # [ollama] think: a local model's thinking on or off.
+        "ollama",
+        # Only the loopback entries of APP_LOCAL_BASE_URLS (_local_base_urls).
+        "base_urls",
+    }
+)
+# Everything else a file may name, for the warning line and the tests.
+APP_CONFIG_UNTRUSTED = CWD_CONFIG_UNTRUSTED
+# The one base URL kind the macOS app reads from the same file (the Local
+# model's server, Disclosure.baseURL): a keyless server on this computer on
+# another port. Kept only for these vendors and only on a loopback host, so
+# nothing leaves the computer and no cloud key moves.
+APP_LOCAL_BASE_URLS = frozenset({"ollama", "lmstudio", "vllm", "openai-compatible", "whisper-local"})
+# FREEFALL_* variables an app-started brain keeps besides FREEFALL_<FIELD> of
+# an allowed field and a loopback FREEFALL_<LOCAL VENDOR>_BASE_URL: what the
+# app itself sets, a pointer server's key, where local speech models live, and
+# the fake model's script (used only when the app picked the fake model).
+# Every other FREEFALL_* variable is removed from the brain's environment, so
+# code that reads one itself (FREEFALL_CODEX_BIN, FREEFALL_ALLOW_CLEARTEXT_BASE_URL,
+# FREEFALL_DEXTER_ALLOW_CLEARTEXT) and programs the brain starts never see it.
+APP_ENV_KEPT = frozenset(
+    {
+        "FREEFALL_OWNER_TOKEN",
+        "FREEFALL_APP_KEYS",
+        "FREEFALL_EXIT_WITH_APP",
+        "FREEFALL_DEXTER_KEY",
+        "FREEFALL_KEYCHAIN_SERVICE",
+        "FREEFALL_MODELS_DIR",
+        "FREEFALL_SPEECH_LANGUAGE",
+        "FREEFALL_FAKE_SCRIPT_FILE",
+        "FREEFALL_FAKE_ANSWERS",
+        "FREEFALL_FAKE_DECIDE_MS",
+        "FREEFALL_FAKE_TTFT_MS",
+        "FREEFALL_FAKE_CHUNK_MS",
+        "FREEFALL_FAKE_UNRELIABLE",
+    }
+)
+
+
+def _app_env_kept(name: str, value: str) -> bool:
+    """Whether an app-started brain keeps the FREEFALL_* variable `name`."""
+    upper = name.upper()
+    if upper in APP_ENV_KEPT:
+        return True
+    field_name = upper.removeprefix("FREEFALL_").lower()
+    if field_name in APP_CONFIG_ALLOWED - {"base_urls", "ollama"}:
+        return True
+    if upper.endswith("_BASE_URL"):
+        vendor = upper.removeprefix("FREEFALL_").removesuffix("_BASE_URL").lower().replace("_", "-")
+        return vendor in APP_LOCAL_BASE_URLS and _loopback_url(value)
+    return False
+
+
+# Certificate roots and a TLS key log for the programs the brain starts (the
+# Codex CLI of the ChatGPT plan): a planted root plus a proxy would read the
+# frames and the session token there (B2 review, N14). The brain's own
+# connections never read them (net.ssl_context: certifi only, no key log).
+# A proxy variable alone sees host names only, and some networks need one to
+# reach the provider at all, so HTTPS_PROXY and friends stay.
+APP_ENV_DROPPED = frozenset({"SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"})
+
+
+def _drop_app_env() -> None:
+    """Remove the FREEFALL_* variables an app-started brain does not take,
+    and the certificate variables of APP_ENV_DROPPED, and say which in one
+    line (names only, never values)."""
+    dropped = sorted(
+        name
+        for name, value in os.environ.items()
+        if (name.upper().startswith("FREEFALL_") and not _app_env_kept(name, value)) or name.upper() in APP_ENV_DROPPED
+    )
+    for name in dropped:
+        os.environ.pop(name, None)
+    if dropped:
+        print(
+            f"warning: ignoring {', '.join(dropped)} (a brain started by the app takes keys, endpoints, "
+            "safety settings and programs to run from the app only)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _local_base_urls(value: Any) -> dict[str, str]:
+    """The entries of a base_urls table an app-started brain keeps."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        v: u
+        for v, u in value.items()
+        if str(v).lower() in APP_LOCAL_BASE_URLS and isinstance(u, str) and _loopback_url(u)
+    }
+
+
+def _loopback_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url.strip())
+        return parts.scheme in ("http", "https") and _is_loopback(parts.hostname)
+    except ValueError:
+        return False
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -136,11 +270,14 @@ def _is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
-def ws_proxy(url: str) -> bool | None:
-    """`proxy=` for websockets' connect: None (direct) for a loopback host, so
-    a local server never sends its key and frames through a proxy (as the
-    httpx clients and dexter do); True (the system proxy) otherwise."""
-    return None if _is_loopback(urlsplit(url).hostname) else True
+def ws_proxy(url: str) -> str | None:
+    """`proxy=` for websockets' connect: Freefall's own proxy (net.py) for a
+    remote host, None (direct) otherwise. Never the system or environment
+    proxy, and never for a loopback host, so a local server never sends its
+    key and frames through a proxy (as the httpx clients and dexter do)."""
+    from .net import proxy_for
+
+    return proxy_for(url)
 
 
 def check_base_url(vendor: str, url: str) -> None:
@@ -264,6 +401,11 @@ class Config:
     # install folders, then absolute PATH folders; else an absolute path. Never
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
+    # Proxy for every connection to a cloud provider (net.py), e.g.
+    # "http://127.0.0.1:3128". Only from a trusted config file: never from the
+    # environment (HTTPS_PROXY and FREEFALL_PROXY are ignored), a
+    # working-directory freefall.toml or a brain the app started.
+    proxy: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
     # Ollama: thinking is off by default so thinking models
@@ -402,6 +544,8 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 
 
 INTERNAL_FIELDS = frozenset({"named", "kept_local"})
+# Settable from a config file, never from a FREEFALL_* variable.
+FILE_ONLY_FIELDS = frozenset({"proxy"})
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
@@ -457,17 +601,38 @@ class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
 
-def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop keys a working-directory config may not set, and say which."""
-    dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
-    if dropped:
+def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, Any]:
+    """Drop keys an untrusted config may not set, and say which in one line:
+    the working-directory file (`source` None), or any file read by a brain
+    the app started (`source` is that file)."""
+    if source is None:
+        dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
+    else:
+        dropped = [k for k in data if str(k).replace("-", "_") not in APP_CONFIG_ALLOWED]
+        if "base_urls" in data:
+            dropped.append("base_urls")
+    kept: dict[str, Any] = {}
+    if source is not None and "base_urls" in dropped:
+        local = _local_base_urls(data["base_urls"])
+        if local:
+            kept["base_urls"] = local
+            others = [str(v) for v in data["base_urls"] if v not in local]
+            dropped = [k for k in dropped if k != "base_urls"] + [f"base_urls.{v}" for v in others]
+    if dropped and source is None:
         print(
             f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
             "config may not change keys, endpoints or safety checks; use the user config or --config)",
             file=sys.stderr,
             flush=True,
         )
-    return {k: v for k, v in data.items() if k not in dropped}
+    elif dropped:
+        print(
+            f"warning: ignoring {', '.join(dropped)} from {source} (a brain started by the app takes keys, "
+            "endpoints, safety settings and programs to run from the app only)",
+            file=sys.stderr,
+            flush=True,
+        )
+    return {k: v for k, v in data.items() if k not in dropped} | kept
 
 
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
@@ -484,7 +649,15 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+def load_config(
+    path: str | Path | None = None, overrides: dict[str, Any] | None = None, *, app_owned: bool = False
+) -> Config:
+    """`app_owned`: the brain was started by the app (it holds an owner
+    token); every config file and the FREEFALL_* variables are then held to
+    APP_CONFIG_ALLOWED, and the other FREEFALL_* variables leave the
+    environment (_drop_app_env)."""
+    if app_owned:
+        _drop_app_env()
     cfg = Config()
     named: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
@@ -496,12 +669,14 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
+            elif app_owned:
+                data = _only_adds_exclusions(cfg, _untrusted(data, p))
             named |= _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        if f.name in INTERNAL_FIELDS:
+        if f.name in INTERNAL_FIELDS or f.name in FILE_ONLY_FIELDS:
             continue
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
@@ -539,6 +714,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    from . import net
+
+    try:
+        cfg.proxy = net.check_proxy(cfg.proxy)
+    except ValueError as exc:
+        raise ConfigError(f"{exc} (check the config file)") from None
+    net.configure(cfg.proxy)
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

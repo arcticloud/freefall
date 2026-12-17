@@ -34,7 +34,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
-def _config_from_args(args) -> Config:
+def _config_from_args(args, *, app_owned: bool = False) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
         "decider": getattr(args, "decider", None),
@@ -46,7 +46,9 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
-    cfg = load_config(getattr(args, "config", None), overrides)
+    # app_owned only when set, so a load_config stand-in with the old
+    # signature keeps working for every other command.
+    cfg = load_config(getattr(args, "config", None), overrides, **({"app_owned": True} if app_owned else {}))
     from .audio.stt import normalize_language
 
     try:
@@ -232,13 +234,15 @@ def _local_server_status(r, url: str) -> str:
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
-    import httpx
 
     out = []
-    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+    from . import net
+
+    # Loopback servers are reached directly; a remote one through Freefall's
+    # own proxy only (net.py), never one from the environment.
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        net.async_client("http://127.0.0.1", timeout=0.5, transport=transport) as local_c,
+        net.async_client("", timeout=0.5, transport=transport) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:
@@ -1645,9 +1649,23 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import OWNER_TOKEN_ENV, OWNER_TOKEN_MIN, serve
 
-    cfg = _config_from_args(args)
+    # Started by the app (it put its owner token in our environment, which
+    # serve() takes later): the config files and FREEFALL_* variables set only
+    # what config.APP_CONFIG_ALLOWED lists; the app chose the rest already.
+    token = os.environ.get(OWNER_TOKEN_ENV)
+    if token and len(token) < OWNER_TOKEN_MIN:
+        # The app's token is random and long. A short one is a mistake or a
+        # guessable value: say so instead of starting a brain with no owner.
+        print(
+            f"error: {OWNER_TOKEN_ENV} is set but shorter than {OWNER_TOKEN_MIN} characters; "
+            "the app passes a long random token (unset it to start a brain by hand)",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
+    cfg = _config_from_args(args, app_owned=bool(token))
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)

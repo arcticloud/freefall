@@ -221,7 +221,12 @@ class DexterPointer:
             return await self._connect(self.url)
         from websockets.asyncio.client import connect
 
+        from ..net import ssl_context
+
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else None
+        # wss:// trusts certifi's roots only, like every provider connection
+        # (net.ssl_context): not SSL_CERT_FILE, no SSLKEYLOGFILE (B2 review, N14).
+        tls = {"ssl": ssl_context()} if self.url.lower().startswith("wss:") else {}
         return await connect(
             self.url,
             additional_headers=headers,
@@ -229,6 +234,7 @@ class DexterPointer:
             max_size=1 << 20,
             open_timeout=OPEN_TIMEOUT_S,
             proxy=None,
+            **tls,
         )
 
     @staticmethod

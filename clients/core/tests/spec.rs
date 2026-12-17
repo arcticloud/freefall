@@ -183,6 +183,8 @@ fn client_payloads_fit_the_spec() {
                 title: "Name".into(),
                 context: Some("Sign in".into()),
                 after_cmd: Some("c_000000000001".into()),
+                program: Some("WindowsTerminal.exe".into()),
+                named_by: None,
             }),
             frames_held: Some("a password field without bounds".into()),
             frames_held_since: Some(12.5),
@@ -219,6 +221,14 @@ fn client_payloads_fit_the_spec() {
             app: None,
             elements: els,
             frame: Some([10, 10]),
+            at: Some(brain::AxFocus {
+                role: "button".into(),
+                title: "Send".into(),
+                context: Some("Reply".into()),
+                after_cmd: None,
+                program: Some("olk.exe".into()),
+                named_by: Some("ancestor".into()),
+            }),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

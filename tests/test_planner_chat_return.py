@@ -323,7 +323,7 @@ def test_return_in_a_code_editors_own_text_area_runs_without_asking(monkeypatch,
 )
 def test_anything_but_the_code_editor_itself_asks_in_a_code_editor(monkeypatch, app, field):
     v = verdict(monkeypatch, "press return", field, app=app)
-    assert v.action == "confirm" and "where Return may send" in v.reason
+    assert v.action == "confirm" and ("where Return may send" in v.reason or asks_as_terminal(v))
 
 
 @pytest.mark.parametrize("app", DOCUMENT_EDITORS)
@@ -345,7 +345,14 @@ def test_a_chat_or_terminal_box_asks_in_a_document_app_too(monkeypatch, app, fie
 def test_return_in_a_browser_mail_chat_or_terminal_text_area_still_asks(monkeypatch, app, field):
     assert app.lower() not in EDITOR_APPS
     v = verdict(monkeypatch, "press return", field, app=app)
-    assert v.action == "confirm" and "where Return may send" in v.reason
+    assert v.action == "confirm" and ("where Return may send" in v.reason or asks_as_terminal(v))
+    if app.lower() in ("com.apple.terminal", "com.googlecode.iterm2"):
+        assert asks_as_terminal(v)
+
+
+def asks_as_terminal(v) -> bool:
+    """A terminal asks as one since S1: its confirmation shows the line."""
+    return bool(v.terminal) and v.reason.startswith("runs ") and "a terminal (" in v.reason
 
 
 def test_return_with_no_known_app_still_asks(monkeypatch):

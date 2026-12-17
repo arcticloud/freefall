@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Union
 
 from . import draw
-from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .act.keys import MODIFIERS, normalize_key, parse_combo, wire_name
 from .open_links import link_error
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
@@ -114,6 +114,15 @@ MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
+# A task the model adds goes to the task store and the panel's list, like a
+# card (draw.MAX_CARD): a million characters used to go through (B2 review, N13).
+MAX_TASK_CHARS = 600
+# say, done and note: the panel clamps the answer it shows to 4000 characters
+# (history.rs MAX_ANSWER_CHARS, overlay MAX_ANSWER). Longer model text is cut
+# here, marked, so megabytes of it never reach the panel.
+MAX_REPLY_CHARS = 4_000
+CUT_MARK = " \u2026 [cut]"
+REPLY_VERBS = {"say", "done", "note"}
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
@@ -183,6 +192,18 @@ def element_text(cmd: "Command") -> str:
     target app, so callers treat this as untrusted app text."""
     el = command_element(cmd)
     return element_describe(el) if el else ""
+
+
+def wire_line(cmd: "Command") -> str:
+    """The line as it goes to the client (S13): a key line names each key by
+    its canonical wire name (`press shift+forwarddelete` for the model's
+    `press shift+del`), so the client presses the key the gate judged.
+    Every other line goes as written."""
+    if cmd.verb == "press":
+        return "press " + "+".join(wire_name(k) for k in cmd.args["keys"])
+    if cmd.verb in ("hold", "release") and cmd.args.get("key") not in ("mouse", "all"):
+        return f"{cmd.verb} {wire_name(cmd.args['key'])}"
+    return cmd.raw
 
 
 def describe_command(cmd: "Command") -> str:
@@ -434,6 +455,8 @@ def parse_line(
                 return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")
             if error := link_error(text):
                 return bad(error)
+        if verb in REPLY_VERBS and len(text) > MAX_REPLY_CHARS:
+            text = text[: MAX_REPLY_CHARS - len(CUT_MARK)] + CUT_MARK
         return Command(verb, {"text": text}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
@@ -442,6 +465,10 @@ def parse_line(
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+        if len(tokens) > 2:
+            # Words after the coordinates ("double 4 6 on the Cancel
+            # button") used to ride along into the question (B2 review, N9).
+            return bad(f"{verb} takes X Y only")
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
@@ -470,6 +497,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("drag needs X1 Y1 X2 Y2")
+        if len(tokens) > 4:
+            return bad("drag takes X1 Y1 X2 Y2 only")
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
@@ -478,6 +507,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("scroll needs X Y DX DY")
+        if len(tokens) > 4:
+            return bad("scroll takes X Y DX DY only")
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
@@ -506,6 +537,10 @@ def parse_line(
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if "+" not in rest and len(tokens) > 1:
+            # `press shift delete` and `press enter, del` used to press only
+            # the first key and drop the rest (B2 review, N15).
+            return bad("press takes one key or keys joined with +: press shift+delete")
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:
@@ -517,12 +552,16 @@ def parse_line(
             button = tokens[1].lower() if len(tokens) > 1 else "left"
             if button not in {"left", "right", "middle"}:
                 return bad(f"unknown mouse button {tokens[1]!r}")
+            if len(tokens) > 2:
+                return bad(f"{verb} mouse takes one button: {verb} mouse left")
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
         key = normalize_key(tokens[0])
-        if key is None:
-            if verb == "release" and tokens[0].lower() == "all":
-                return Command("release", {"key": "all"}, raw, index)
+        if key is None and not (verb == "release" and tokens[0].lower() == "all"):
             return bad(f"unknown key {tokens[0]!r}")
+        if len(tokens) > 1:
+            return bad(f"{verb} takes one key: {verb} shift")
+        if key is None:
+            return Command("release", {"key": "all"}, raw, index)
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":
@@ -542,6 +581,8 @@ def parse_line(
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
+            if len(text) > MAX_TASK_CHARS:
+                return bad(f"task text longer than {MAX_TASK_CHARS} chars")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')

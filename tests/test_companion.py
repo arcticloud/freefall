@@ -114,7 +114,7 @@ def test_insert_dangerous_text_is_blocked_by_the_gate():
 def test_insert_waits_for_the_user_when_the_gate_asks(monkeypatch):
     from freefall.safety.gate import SafetyGate, Verdict
 
-    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
@@ -124,7 +124,8 @@ def test_insert_waits_for_the_user_when_the_gate_asks(monkeypatch):
             await send(ws, "answer.insert", text="Pay the invoice now")
             assert (await until(ws, "computer.safety.finished"))["outcome"] == "confirm"
             q = await until(ws, "confirm.request")
-            assert q["summary"] == 'type "Pay the invoice now"'
+            # Action first, then the text with its length (S14b).
+            assert q["summary"] == 'type: 19 characters, "Pay the invoice now"'
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             assert "denied" in (await asyncio.wait_for(s.job, 3))[-1]
             await until(ws, "error", code="insert")

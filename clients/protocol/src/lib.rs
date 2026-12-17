@@ -126,6 +126,10 @@ pub const CAP_VOICE_OUT: &str = "voice.out";
 /// Wake word listening (`wake.start`): the desktop app streams the microphone
 /// and the brain's local detector listens for the assistant's name.
 pub const CAP_WAKE: &str = "wake";
+/// `ax.query` with `at`: the client names the control under a point before
+/// a pixel click (S12). Sent by a client whose accessibility backend can
+/// (`Accessibility::names_points`).
+pub const CAP_AX_AT: &str = "ax.at";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -378,6 +382,10 @@ pub struct AxResult {
     pub elements: Vec<AxElement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
+    /// The answer to a query with `at`: the control under that point (never
+    /// a value; `after_cmd` unused). None when nothing can be named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<brain::AxFocus>,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -461,6 +469,9 @@ pub struct ConfirmRequest {
     /// computer played sound (or could not tell). Yes starts it (S17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<bool>,
+    /// The whole text when `summary` shows it clipped (B2 review, N4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -479,6 +490,17 @@ pub struct AxQuery {
     pub query_id: String,
     #[serde(default)]
     pub app: Option<String>,
+    /// Name the control under this point instead of listing elements (S12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<AxPoint>,
+}
+
+/// A point in pixels of frame `frame_seq` (`ax.query` `at`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct AxPoint {
+    pub x: f64,
+    pub y: f64,
+    pub frame_seq: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

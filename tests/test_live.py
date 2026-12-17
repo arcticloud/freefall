@@ -129,25 +129,59 @@ def test_gemini_events_parsing():
 
 
 @pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
-def test_live_uses_system_socks_proxy(backend, monkeypatch):
+def test_live_ignores_the_system_proxy(backend, monkeypatch):
+    """S7a: a proxy from the system or the environment would see the key and
+    the frames (with a root it brought along); Live connects directly unless
+    Freefall's own config names a proxy."""
     from python_socks.async_.asyncio import Proxy
 
+    from freefall import net
+
+    monkeypatch.setattr(net, "_proxy", "")
     # macOS reports a system SOCKS proxy with an http:// prefix.
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
-    dial = AsyncMock(side_effect=OSError("mock SOCKS dial"))
-    monkeypatch.setattr(Proxy, "connect", dial)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1081")
+    monkeypatch.setattr(Proxy, "connect", AsyncMock(side_effect=AssertionError("dialed the system proxy")))
+    dial = AsyncMock(side_effect=OSError("direct dial"))
 
     async def run():
-        # Stay offline even if a backend stops using the system proxy.
         loop = asyncio.get_running_loop()
-        monkeypatch.setattr(loop, "create_connection", AsyncMock(side_effect=AssertionError("unexpected network")))
-        with pytest.raises(OSError, match="mock SOCKS dial"):
+        monkeypatch.setattr(loop, "create_connection", dial)
+        with pytest.raises(OSError, match="direct dial"):
             await backend(api_key="k", base_url="https://live.invalid").connect("sys", [])
 
     asyncio.run(run())
     dial.assert_awaited_once()
-    assert dial.await_args.args == ("live.invalid", 443)
+    assert _dialed(dial) == ("live.invalid", 443)
+
+
+@pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
+def test_live_uses_freefalls_own_proxy(backend, monkeypatch):
+    from freefall import net
+
+    monkeypatch.setattr(net, "_proxy", "http://127.0.0.1:3128")
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    dial = AsyncMock(side_effect=OSError("proxy dial"))
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "create_connection", dial)
+        with pytest.raises(OSError, match="proxy dial"):
+            await backend(api_key="k", base_url="https://live.invalid").connect("sys", [])
+
+    asyncio.run(run())
+    dial.assert_awaited_once()
+    assert _dialed(dial) == ("127.0.0.1", 3128)
+
+
+def _dialed(dial) -> tuple:
+    """(host, port) of a loop.create_connection call, positional or keyword."""
+    a = dial.await_args
+    return (
+        a.kwargs.get("host", a.args[1] if len(a.args) > 1 else None),
+        a.kwargs.get("port", a.args[2] if len(a.args) > 2 else None),
+    )
 
 
 @pytest.mark.parametrize("site", ["gemini-live", "openai-live", "openai-realtime-planner"])
@@ -978,7 +1012,7 @@ def live_confirm_session(monkeypatch):
     from freefall.safety.gate import SafetyGate, Verdict
     from freefall.server import dispatch
 
-    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
     monkeypatch.setattr(SafetyGate, "assess", risky)

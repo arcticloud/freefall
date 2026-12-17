@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -317,7 +317,7 @@
         "drive_consent": {"type": "boolean"},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value. role is the element table's (macOS AX roles; field, button, document... from Windows UIA), a password field AXSecureTextField on macOS and securefield on Windows (its name only). With a target app, another app's focused element is never sent: no ax_focus.",
-                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}}},
+                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}, "program": {"type": "string", "maxLength": 64, "description": "Windows: the file name of the program the focused element belongs to (WindowsTerminal.exe, never a path). The safety gate reads it only to ask before Return, Control+M or Control+J into a terminal: it can add a confirmation, never remove one. Optional: the macOS and Linux clients and older Windows clients leave it out."}}},
         "frames_held": {"type": "string", "maxLength": 200, "description": "Present while the client has held every frame for about 2 s because it cannot hide a password field or has no Accessibility access: the reason. The brain starts no turn and Live acts on nothing until it is gone and a newer frame arrives."},
         "frames_held_since": {"type": "number", "description": "Session clock time the hold began."}
       },
@@ -426,9 +426,13 @@
         "app": {"type": ["string", "null"]},
         "elements": {"type": "array", "items": {"$ref": "#/$defs/AXElement"}},
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
-        "frame": {"$ref": "#/$defs/Size"}
+        "frame": {"$ref": "#/$defs/Size"},
+        "at": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
+               "description": "Only in the answer to an ax.query with `at` (capability ax.at): the control under that point, as ax_focus names a focused one (role, name else its nearest named ancestor, the dialog around it, the program's file name). Never a value, never one of Freefall's own windows, never another app than the bound target. Absent when nothing can be named. The safety gate reads it only to ask before a pixel click: it can add a confirmation, never remove one. Only a control role (button, link, tab, menuitem, checkbox, radio, combobox, field, securefield, slider, row, cell) with its own non-empty name names the target; a pane (group), window, document, text, image, another role, an empty name or one taken from an ancestor leaves it unknown.",
+               "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "program": {"type": "string", "maxLength": 64}, "named_by": {"type": "string", "enum": ["self", "ancestor", "window"], "description": "Where title comes from when it is not the control's own name: ancestor (its nearest named ancestor) or window. Absent or self: its own."}}}
       },
-      "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
+      "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]},
+                   {"query_id": "at_1", "app": null, "elements": [], "at": {"role": "button", "title": "Send", "program": "olk.exe"}}]
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
@@ -528,9 +532,12 @@
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
-        "wake": {"type": "boolean"}
+        "wake": {"type": "boolean"},
+        "detail": {"type": "string", "description": "Optional: the whole text when `summary` shows it clipped (a long `type` or `open`, the line a Return runs in a terminal), every control and format character written as its escape, line breaks and tabs kept; at most 20000 characters. A client with room shows it in a scrolling box under the question. Older clients ignore it."}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}, {"confirm_id": "9f1c", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+                   {"confirm_id": "0005", "cmd_id": "0005", "summary": "type: 400 characters, \"Dear Anna \u2026 [240 characters] \u2026 Best, Bob\"", "countdown_s": 60, "detail": "Dear Anna, ..."},
+                   {"confirm_id": "9f1c", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
@@ -606,10 +613,13 @@
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
-      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
+      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target. With `at` (only to clients with the ax.at capability) the answer names the one control under that point instead (AXResult.at) and holds no elements.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
-      "examples": [{"query_id": "ax_1"}]
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]},
+                     "at": {"type": "object", "required": ["x", "y", "frame_seq"], "additionalProperties": false,
+                            "description": "A point in pixels of frame frame_seq, where a pixel click, double click or drag (its drop) will land.",
+                            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}}}},
+      "examples": [{"query_id": "ax_1"}, {"query_id": "at_1", "at": {"x": 640, "y": 400, "frame_seq": 12}}]
     }
   }
 }

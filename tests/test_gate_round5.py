@@ -42,7 +42,9 @@ def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
 def test_backtab_or_escape_then_a_space_in_the_same_text_asks(monkeypatch, ch):
     line = f'type #3 "Jev{ch} Bob"'
     ran, asked = run(monkeypatch, [SEARCH, DELETE], [f'{line}\ndone "x"\n'])
-    assert asked == [f"{line} {UNKNOWN}"], asked
+    # The question shows the key the text holds (S14b), as an escape.
+    shown = ch.encode("unicode_escape").decode("ascii")
+    assert asked == [f'type #3 {UNKNOWN}: 8 characters, "Jev{shown} Bob"'], asked
 
 
 def test_a_line_break_still_keeps_the_typed_field(monkeypatch):
@@ -94,7 +96,13 @@ def test_a_refused_shortcut_in_the_last_turn_does_not_block_the_let_go(monkeypat
 def test_a_click_on_a_document_or_terminal_leaves_the_focus_unknown(monkeypatch, role):
     page = el(3, role, "Page", 2, 50, w=60)
     ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'])
-    assert asked == [f"press return {UNKNOWN}"], asked
+    if role == "document":
+        assert asked == [f"press return {UNKNOWN}"], asked
+    else:
+        # The click landed on a terminal, so the Return runs its line (S1
+        # review, F4): the question says so instead of "unknown".
+        assert len(asked) == 1 and 'a terminal (terminal "Page") keys last went to' in asked[0], asked
+        assert asked[0].startswith("runs ") and "press return" in asked[0], asked
 
 
 # ------------------------------------------------ Pagó

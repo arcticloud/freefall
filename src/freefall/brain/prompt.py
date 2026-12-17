@@ -34,12 +34,12 @@ _MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+
 _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
-- Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
+- Use ctrl+c and ctrl+v for the clipboard. press delete removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
-- Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
+- Use ctrl+c and ctrl+v for the clipboard. press delete removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
@@ -140,7 +140,7 @@ OPEN_COMMAND_LINE = (
 _OPEN_LINES = {
     "windows": (
         "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.",
-        "- To open an app or a folder, or to switch to an app, write open \"Name\" (open \"Notepad\", open \"Calculator\", "
+        '- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Calculator", '
         'open "Downloads"). Never use the Start menu (win) or alt+tab for that: system-wide shortcuts do not reach the '
         "app you are working in.\n"
         "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a "
@@ -149,7 +149,7 @@ _OPEN_LINES = {
     "linux": (
         "- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and "
         "alt+tab to switch apps.",
-        "- To open an app or a folder, or to switch to an app, write open \"Name\" (open \"Firefox\", open \"Downloads\"). "
+        '- To open an app or a folder, or to switch to an app, write open "Name" (open "Firefox", open "Downloads"). '
         "Never use the app search (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
         "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a "
         "new window or document.",

@@ -49,6 +49,7 @@ def socket_path(port):
 # #958). Read once and removed from the environment, so programs the brain
 # starts never inherit it; never logged, never written anywhere.
 OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
+OWNER_TOKEN_MIN = 32  # `serve` refuses to start with a shorter one
 
 # The token itself never crosses the socket. The app sends a fresh nonce and
 # HMAC(token, APP_ROLE + nonce); the brain answers HMAC(token, BRAIN_ROLE +
@@ -60,11 +61,32 @@ OWNER_BRAIN_ROLE = b"freefall owner brain\n"
 
 def take_owner_token() -> str | None:
     token = os.environ.pop(OWNER_TOKEN_ENV, None)
-    return token if token and len(token) >= 32 else None
+    return token if token and len(token) >= OWNER_TOKEN_MIN else None
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
     return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
+
+
+# Connections that have not sent their first message yet. Any local user can
+# open them, so they get little: at most this many at once (the app needs
+# one; a reconnect overlaps the old one briefly), a small first message, and
+# no Session object until the owner proof passed. Past the limit a new one
+# pushes out the oldest silent one (B2 review, N5): silent sockets cannot
+# keep out a client that speaks at once. A connection leaves the count when
+# its first message is in or it is refused, before any closing handshake.
+MAX_UNPROVEN = 4
+FIRST_MESSAGE_MAX = 64 << 10  # session.create is a few hundred bytes
+FIRST_MESSAGE_S = 10
+# After the proof the session gets the server's normal limit.
+MESSAGE_MAX = 8 << 20
+
+
+def _drop(ws) -> None:
+    """Cut a connection that has not spoken, with no closing handshake."""
+    transport = getattr(ws, "transport", None)
+    if transport is not None:
+        transport.abort()
 
 
 def _valid_nonce(nonce) -> bool:
@@ -86,6 +108,12 @@ class Hub:
         # before it gets "unknown task", not a newer task (public #1039).
         self.task_ids = functools.partial(next, itertools.count(1))
         self._nonces = set()  # owner nonces already used: a proof is good once
+        self._waiting: dict = {}  # connections that have not spoken yet, oldest first
+
+    @property
+    def unproven(self) -> int:
+        """Connections waiting for their first message."""
+        return len(self._waiting)
 
     @property
     def owner_only(self) -> bool:
@@ -112,10 +140,19 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        while len(self._waiting) >= MAX_UNPROVEN:
+            oldest = next(iter(self._waiting))
+            del self._waiting[oldest]
+            _drop(oldest)
+        self._waiting[ws] = None
+        s = None
         try:
-            async with asyncio.timeout(10):
-                raw = await ws.recv()
+            _limit_message_size(ws, FIRST_MESSAGE_MAX)
+            try:
+                async with asyncio.timeout(FIRST_MESSAGE_S):
+                    raw = await ws.recv()
+            finally:
+                self._waiting.pop(ws, None)
             if not isinstance(raw, str):
                 raise ValueError
             first = json.loads(raw)
@@ -129,9 +166,13 @@ class Hub:
                 # session, so no planning on the user's keys and no notes.
                 await ws.close(1008, "this brain serves only the app that started it")
                 return
+            # Built only now: nothing of a session exists for a connection
+            # that has not passed the owner proof.
+            s = Session(self.cfg, ws, task_ids=self.task_ids)
             s.owner = proof is not None
             s.owner_proof = proof
             await s.create(first["data"])
+            _limit_message_size(ws, MESSAGE_MAX)
             self.sessions.add(s)
             async for msg in ws:
                 try:
@@ -161,8 +202,10 @@ class Hub:
         except ConnectionClosed:
             pass
         finally:
-            self.sessions.discard(s)
-            await s.close()
+            self._waiting.pop(ws, None)
+            if s is not None:
+                self.sessions.discard(s)
+                await s.close()
 
     async def control(self, reader, writer, *, token=None):
         try:
@@ -274,10 +317,18 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+def _limit_message_size(ws, limit: int) -> None:
+    """The largest message `ws` accepts from now on (websockets reads the
+    limit for every frame it parses)."""
+    protocol = getattr(ws, "protocol", None)
+    if protocol is not None and hasattr(protocol, "max_size"):
+        protocol.max_size = limit
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(hub.websocket, host, port, max_size=MESSAGE_MAX, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

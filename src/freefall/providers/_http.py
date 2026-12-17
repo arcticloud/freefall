@@ -8,7 +8,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from ..config import _is_loopback
+from .. import net
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
 
@@ -33,12 +33,9 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
-        # Match doctor: a local model should not require NO_PROXY to be reachable.
-        c = httpx.AsyncClient(
-            timeout=DEFAULT_TIMEOUT,
-            headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
-        )
+        # net.py: no proxy or roots from the environment, certifi's bundle,
+        # Freefall's own proxy for a remote host only.
+        c = net.async_client(base_url, timeout=DEFAULT_TIMEOUT, headers={"user-agent": USER_AGENT})
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]

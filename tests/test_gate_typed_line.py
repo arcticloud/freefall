@@ -217,7 +217,7 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
                 g.confirm = yes
                 out += [await g.check(parse_line(line)) for line in batch]
                 await s.label("Listening")  # between acts: held keys clear, the line stays
-            return out, s.typed_line
+            return out, s.typed_lines.line
         finally:
             s.tasks.close()
 

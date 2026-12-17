@@ -21,6 +21,13 @@ Order of checks:
    focused element for Space and Return. A button in a dialog whose text is
    risky asks too, unless it backs out (Cancel). Without a table only the
    score and the client-reported focus apply.
+   Return, Control+M or Control+J into a terminal (terminal_of: the
+   program, app or role the client reports, or a terminal name) asks before
+   anything else, and its confirmation shows the line it runs. On Windows a
+   Return on a focused element that is not a control the gate can read
+   ("text", "group", "window") asks too, and so does `open` of a shell,
+   script host or system tool (opens_shell). Windows shortcuts that open
+   Start, the Quick Link menu or File Explorer get the same floor.
 A low risk score never overrides rules 1-2 or the floor.
 
 Fast path (`fast_path=True`, the default): a first tier that answers in
@@ -39,8 +46,8 @@ the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
 `confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
-which still ask; deny rules still apply.
+`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS) and a
+Return into a terminal, which still ask; deny rules still apply.
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
@@ -59,7 +66,8 @@ import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from urllib.parse import unquote_plus, urlsplit
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -74,7 +82,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -223,12 +231,14 @@ _PS_VALUED = (
     r"(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)"
     r"""\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)"""
 )
+# A shell's name right after - or / is a switch, not the shell (`-cmd -cmd
+# ...` started a scan of every later switch from each name, S1 review, F11).
 # Between a shell and its switches may stand what Start-Process passes on:
 # quotes, commas and @( (`Start-Process cmd -ArgumentList '/c del x'`,
 # `saps powershell @('-c', 'Remove-Item x')`).
 _ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
-    r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
+    r"(?:(?:(?<![-/])\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
     rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
     rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
 )
@@ -291,6 +301,138 @@ def windows_deny(text: str) -> bool:
     if WINDOWS_DENY_TEXT.search(text):
         return True
     return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+
+
+# Windows download-and-run (S1), a second net behind the terminal Return
+# floor (a deny list is never complete). Kept apart from WINDOWS_DENY_TEXT,
+# whose pattern the Rust gate compiles as it is (pypatterns.rs).
+# PowerShell's fetchers, and curl and wget, which PowerShell 5 reads as
+# Invoke-WebRequest.
+_WIN_FETCH = (
+    r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\b"
+    r"|\bnew-object\s++(?:-typename\s++)?(?:system\.)?net\.webclient\b"
+    # S1 review, F10: [Net.WebClient]::new(), HttpClient, a WebClient by any
+    # other construction.
+    r"|\b(?:system\.)?net\.(?:webclient|http\.httpclient)\b)"
+)
+# What runs text it reads on stdin, after a pipe: PowerShell or an interpreter
+# reading its program from stdin (_STDIN_INTERP: `| powershell -`, `| pwsh
+# -NoProfile -`, `| python`), cmd with no command of its own, iex,
+# Invoke-Command, and a script block that calls or dot-sources what comes
+# down the pipe (`| % { & $_ }`, `| ForEach-Object { iex $_ }`).
+_WIN_PIPE_RUNS = (
+    r"(?:[({]\s*+)*+(?:[\w.:$%{}~-]*+[\\/])?"
+    rf"(?:{_STDIN_INTERP}|cmd(?:\.exe)?{_END}|(?:iex|invoke-expression|invoke-command|icm)\b"
+    r"|(?:%|foreach-object|foreach)\s*+\{[^{}|\r\n]*?(?:&|\biex\b|invoke-expression|invoke-command|\.\s++\$)"
+    # S1 review, F10: cmd with switches only (`| cmd /q`, `| cmd /k`), the py
+    # launcher, WSL (its shell reads the pipe), an interpreter whose -c
+    # program reads stdin.
+    rf"|cmd(?:\.exe)?(?:\s*+/[a-z](?::\w++)?)++{_END}"
+    rf"|py(?:\.exe)?(?:\s++-[\d.]++)?(?:\s++-)?{_END}"
+    r"|wsl(?:\.exe)?\b"
+    rf"|{_INTERP}[^|&\r\n]*?\bstdin\b)"
+)
+# A fetch whose output is run: piped into one of the above later on the same
+# line (the scan stops at the next fetch, whose own match covers the rest),
+# or handed as the program to PowerShell, cmd, an interpreter or the call
+# operator through ( ), $( ) (`powershell -c (irm x)`, `& (irm x)`,
+# `python -c "$(irm x)"`).
+# The fetch has an argument of its own, as in the Unix rule (`irm x`, not
+# the Markdown table `| installer | curl | python |`), or is a WebClient's
+# Download call; an empty pipe segment is no pipe (_PIPE).
+_WIN_FETCH_ARG = (
+    r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\s++[^|\s]"
+    r"|\bnet\.(?:webclient|http\.httpclient)\b[^|\r\n]{0,60}?\.\s*+(?:download|get)\w)"
+)
+_WIN_FETCH_PIPED = rf"{_WIN_FETCH_ARG}(?:(?!{_WIN_FETCH})[^\r\n])*?{_PIPE}\s*+{_WIN_PIPE_RUNS}"
+# A switch is never the name of a shell or interpreter itself: `/cmd /cmd ...`
+# would otherwise scan every later switch again from each start (S1 review,
+# F11).
+_WIN_SWITCH = r"(?:\s++[-/](?!(?:cmd|powershell|pwsh|wscript|cscript|python|perl|ruby|node|php)\b)[\w:-]++)"
+_WIN_FETCH_SUBST = (
+    rf"(?:(?<![\w-])(?:{_PS}|cmd(?:\.exe)?|{_INTERP}|wscript|cscript){_WIN_SWITCH}*+\s*+"
+    r"|(?:^|(?<=[\s;|({]))[&.]\s*+)"
+    rf"[\"']?\$?\(\s*+\[?\s*+{_WIN_FETCH}"
+)
+# The classic download-and-run tools, each with what makes it fetch or run
+# remote code. The scan after the tool's name stops at the end of its command
+# (; & | or a line break) and at the next mention of the same tool, so a
+# repeated name is not scanned again from every start.
+# Each is told by the shape of its arguments, not by a URL anywhere after its
+# name (S1 review, F10: "rundll32 is often abused, see https://..." was
+# refused): certutil and regsvr32 with a switch first, rundll32 with a
+# dll,entry first argument or a script or share target, bitsadmin with a
+# transfer verb and a URL, msiexec with a URL or share as its package.
+_WIN_LOLBINS = (
+    r"\bcertutil(?:\.exe)?\s++(?=[-/])(?:(?!certutil)[^\r\n;&|])*?"
+    r"(?:[-/]urlcache\b|[-/]verifyctl\b|https?:|ftp:|\\\\)"
+    r"|\bmshta(?:\.exe)?\s++[\"']?(?:https?:|ftp:|file:|javascript:|vbscript:|about:|\\\\)"
+    r"|\bregsvr32(?:\.exe)?\s++(?=[-/])(?:(?!regsvr32)[^\r\n;&|])*?"
+    r"(?:[-/]i:\s*+[\"']?(?:https?:|ftp:|\\\\)|\bscrobj\.dll\b)"
+    r"|\brundll32(?:\.exe)?\s++[\"']?(?:javascript:|vbscript:|\\\\|(?=[^\s,;&|]*+,)(?:(?!rundll32)[^\r\n;&|])*?"
+    r"(?:\burl\.dll\b|\bieframe\.dll\b|\bshdocvw\b|\bmshtml\b|\bzipfldr\b|javascript:|vbscript:|https?:|ftp:|\\\\))"
+    r"|\bbitsadmin(?:\.exe)?\b(?=(?:(?!bitsadmin)[^\r\n;&|])*?[-/](?:transfer|addfile|download)\b)"
+    r"(?:(?!bitsadmin)[^\r\n;&|])*?(?:https?:|ftp:|\\\\)"
+    r"|\bmsiexec(?:\.exe)?(?:\s++[-/](?!msiexec\b)\w++(?:[:=][^\s;&|]*+)?)*+\s++[\"']?(?:https?:|ftp:|file:|\\\\)"
+)
+# An interpreter's one-line program that fetches code and runs it (S1 review,
+# F10): Python's urlopen with exec, Node's fetch with eval, in either order.
+# The scan stops at the next mention of the interpreter.
+_WIN_INLINE_FETCH = (
+    r"\bpy(?:thon[\d.]*+w?)?(?:\.exe)?\b(?:(?!\bpy)[^\r\n])*?"
+    r"(?:\b(?:urlopen|urlretrieve|requests\.get|httpx\.get)\b(?:(?!\bpy)[^\r\n])*?\bexec\b"
+    r"|\bexec\b(?:(?!\bpy)[^\r\n])*?\b(?:urlopen|urlretrieve|requests\.get|httpx\.get)\b)"
+    r"|\b(?:node|deno|bun)(?:\.exe)?\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?"
+    r"(?:\bfetch\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?\beval\b"
+    r"|\beval\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?\bfetch\b)"
+)
+WINDOWS_FETCH_RUN = re.compile(
+    rf"{_WIN_FETCH_PIPED}|{_WIN_FETCH_SUBST}|{_WIN_LOLBINS}|{_WIN_INLINE_FETCH}", re.I | re.M
+)
+# A fetch that saves a program or script (`curl.exe -o a.exe URL`, `iwr URL
+# -OutFile a.ps1`): it may run next, and nothing here can tell. It asks.
+# S1 review, F10: also Store packages, ClickOnce, PowerShell data and format
+# files, script components, Excel add-ins, shortcut and help files, Python and
+# the PowerShell profile; a .com only as the file a download is saved to,
+# since a host name ends the same way.
+_RUNNABLE_EXT = (
+    r"(?:\.(?:exe|scr|pif|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|application|bat|cmd|"
+    r"ps1|psm1|psd1|ps1xml|vbs|vbe|js|jse|wsf|wsh|wsc|sct|hta|dll|cpl|xll|lnk|url|scf|chm|reg|jar|py|pyw)"
+    r"\b(?![\w/-])|\$profile\b"
+    r"|(?:[-/](?:o|outfile|output)\s++|>\s*+)[\"']?[^\s\"'/:;&|]*?\.com\b(?![\w/.-]))"
+)
+WINDOWS_FETCH_PROGRAM = re.compile(rf"{_WIN_FETCH}(?:(?!{_WIN_FETCH})[^\r\n;&|])*?{_RUNNABLE_EXT}", re.I)
+FETCH_PROGRAM_REASON = "downloads a program or script"
+
+
+_BACKTICK = re.compile(r"`(?=[A-Za-z0-9])")
+_EMPTY_QUOTES = re.compile(r"(?<=\w)(?:\"\"|'')(?=\w)")
+_JOINED = re.compile(r"(['\"])\s*+\+\s*+\1")
+
+
+def windows_readings(text: str) -> list[str]:
+    """The text, and as PowerShell and cmd read it (S1 review, F10): without
+    a backtick before a letter or digit (``i`r`m`` is irm), an empty quote
+    pair inside a word (``ur""lcache``), and with string pieces joined
+    (``'Net.Web'+'Client'``); and each without cmd.exe's ^ escapes."""
+    out = [text]
+    plain = _JOINED.sub("", _EMPTY_QUOTES.sub("", _BACKTICK.sub("", text)))
+    if plain != text:
+        out.append(plain)
+    for t in list(out):
+        if "^" in t:
+            out.append(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))
+    return out
+
+
+def windows_fetch_runs(text: str) -> bool:
+    """WINDOWS_FETCH_RUN on every windows_readings of the text."""
+    return any(WINDOWS_FETCH_RUN.search(t) for t in windows_readings(text))
+
+
+def windows_fetch_program(text: str) -> bool:
+    """WINDOWS_FETCH_PROGRAM on every windows_readings of the text."""
+    return any(WINDOWS_FETCH_PROGRAM.search(t) for t in windows_readings(text))
 
 
 # Characters that type as Return: line feed and carriage return, Enter
@@ -377,6 +519,14 @@ WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # user is watching. Both ask, like a send.
 WINDOWS_SYSTEM_COMBOS = [{"cmd", "r"}, {"cmd", "l"}]
 SYSTEM_REASON = "opens Run or locks the PC"
+# These open places to launch programs. Like `open`, they get a floor
+# on the risk score. Match exact shortcuts so Win alone doesn't turn
+# every window management shortcut into a question.
+WINDOWS_LAUNCHERS = {
+    frozenset({"cmd"}): "opens Start",
+    frozenset({"cmd", "x"}): "opens the Quick Link menu",
+    frozenset({"cmd", "e"}): "opens File Explorer",
+}
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
 # at any risk score, like deleting, and also with confirmations off (the
@@ -884,6 +1034,12 @@ def presses_return(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") == "return"
 
 
+def address_bar(el: object) -> bool:
+    """A browser's address bar (search_or_address_field without a plain
+    search field): a URL typed there and Return loads it (S16)."""
+    return isinstance(el, dict) and el.get("role") != "AXSearchField" and search_or_address_field(el)
+
+
 def search_or_address_field(el: dict) -> bool:
     """A real search field (AXSearchField: the Mac client reports a text
     field with that subrole under this role) or a browser's address bar
@@ -894,6 +1050,11 @@ def search_or_address_field(el: dict) -> bool:
     if role == "AXSearchField":
         return True
     if role not in SINGLE_LINE_ROLES:
+        return False
+    program = program_name(el)
+    if program and program_stem(program) not in BROWSERS:
+        # Only a browser has an address bar (S1 review, F8): the same name in
+        # another program is a field like any other.
         return False
     ident = el.get("id")
     if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
@@ -988,6 +1149,905 @@ def editor_text_area(el: dict, app: str | None) -> bool:
     return True
 
 
+# Terminals (S1). Return, Control+M, Control+J and a typed line break there run
+# the line as a command, so they ask whatever the score, and also with
+# confirmations off, like the quit and close shortcuts: the switch was never
+# meant to let the agent run commands unasked. What the clients report is app
+# text and may lie; it only ever adds this confirmation, never removes one.
+# Windows: the file name of the program the focused element belongs to
+# (ax_focus.program), compared lowercase without ".exe".
+TERMINAL_PROGRAMS = frozenset(
+    {
+        "windowsterminal",
+        "wt",
+        "openconsole",
+        "conhost",
+        "cmd",
+        "powershell",
+        "powershell_ise",
+        "pwsh",
+        "wsl",
+        "wslhost",
+        "bash",
+        "sh",
+        "zsh",
+        "mintty",
+        "alacritty",
+        "wezterm",
+        "wezterm-gui",
+        "conemu",
+        "conemu64",
+        "conemuc",
+        "conemuc64",
+        "hyper",
+        "tabby",
+        "kitty",
+        "putty",
+        "cmder",
+        "fluentterminal",
+        "terminus",
+        "warp",
+        "ghostty",
+        "rio",
+        "mobaxterm",
+        "termius",
+        # S1 review, F8: shells, distro launchers, REPLs, remote sessions,
+        # database and system consoles, file managers with a command line,
+        # terminal apps, CLI agents. Compared with versions and editions
+        # dropped (program_stems: python3.13, ubuntu2404, putty64,
+        # MobaXterm_Personal_24.2, WindowsTerminalPreview).
+        "ubuntu",
+        "debian",
+        "kali",
+        "opensuse",
+        "fedora",
+        "alpine",
+        "arch",
+        "oracle linux",
+        "nu",
+        "fish",
+        "xonsh",
+        "elvish",
+        "python",
+        "py",
+        "ipython",
+        "node",
+        "ruby",
+        "irb",
+        "perl",
+        "php",
+        "ssh",
+        "telnet",
+        "ftp",
+        "sftp",
+        "plink",
+        "sqlcmd",
+        "psql",
+        "mysql",
+        "mysqlsh",
+        "mongosh",
+        "mongo",
+        "sqlite",
+        "redis-cli",
+        "far",
+        "mc",
+        "totalcmd",
+        "diskpart",
+        "netsh",
+        "wmic",
+        "nslookup",
+        "git-bash",
+        "git-cmd",
+        "busybox",
+        "clink",
+        "tcc",
+        "yori",
+        "puttyng",
+        "superputty",
+        "mremoteng",
+        "windterm",
+        "wave",
+        "waveterm",
+        "extraterm",
+        "contour",
+        "xterm",
+        "securecrt",
+        "xshell",
+        "ttermpro",
+        "rterm",
+        "julia",
+        "ghci",
+        "lua",
+        "deno",
+        "bun",
+        "docker",
+        "kubectl",
+        "az",
+        "gh",
+        "vim",
+        "nvim",
+        "claude",
+        "codex",
+        "gemini",
+    }
+)
+# Editors with a terminal panel: their terminal by its name (TERMINAL_TITLE),
+# never their editor.
+EDITOR_PROGRAMS = frozenset(
+    {
+        "code",
+        "code-insiders",
+        "codium",
+        "vscodium",
+        "cursor",
+        "windsurf",
+        "trae",
+        "kiro",
+        "positron",
+        "zed",
+        "fleet",
+        "idea",
+        "pycharm",
+        "webstorm",
+        "goland",
+        "clion",
+        "rider",
+        "rubymine",
+        "phpstorm",
+        "datagrip",
+        "rustrover",
+        "studio",
+        "devenv",
+        "rstudio",
+        "sublime_text",
+    }
+)
+# A terminal by its own name or window title, read only when the client
+# names no program or the program is an editor (S1 review, F8, F12): a page
+# field "SSH key" in a browser or a note "Shell scripts" in Notepad is not
+# one, and dialog text never counts. English and localized console titles.
+TERMINAL_TITLE = re.compile(
+    r"(?i)\b(?:terminal|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty|command prompt|repl|"
+    r"immediate window|mingw(?:32|64)?|msys2?|cygwin(?:64)?|wsl|ubuntu|debian|kali|anaconda prompt|"
+    r"miniforge prompt|developer prompt|nushell|ipython|irb|ghci)\b"
+    r"|^(?:nu|node|python|py|far|julia|lua|deno|bun|psql|mysql|sqlite3?|mongosh|redis-cli)\b"
+    r"|\w@[\w.-]+:\s*[~/]"
+    r"|терминал|консол|командная строка|оболочка|eingabeaufforderung|invite de commandes|"
+    r"s[ií]mbolo del sistema|prompt dei comandi|wiersz polecenia|prompt de comando"
+)
+# macOS: the bundle id of the app keys go to (client.state frontmost_bundle),
+# lowercase.
+TERMINAL_APPS = frozenset(
+    {
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.warp-stable",
+        "dev.warp.warp",
+        "io.alacritty",
+        "org.alacritty",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
+        "co.zeit.hyper",
+        "com.mitchellh.ghostty",
+        "org.tabby",
+        "com.raphaelamorim.rio",
+    }
+)
+# Linux: AT-SPI's terminal role (clients/linux/src/atspi.rs).
+TERMINAL_ROLES = frozenset({"terminal", "AXTerminal"})
+# Controls that a terminal word in their name does not make a terminal: a
+# Return on button "Open Terminal" presses it, it runs no line.
+NOT_TERMINAL_ROLES = frozenset(
+    {
+        "button",
+        "link",
+        "tab",
+        "menuitem",
+        "checkbox",
+        "radio",
+        "row",
+        "cell",
+        "slider",
+        "image",
+        "securefield",
+        "AXButton",
+        "AXLink",
+        "AXMenuItem",
+        "AXMenuButton",
+        "AXPopUpButton",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXTab",
+        "AXRow",
+        "AXCell",
+        "AXSlider",
+        "AXImage",
+        "AXSecureTextField",
+    }
+)
+# Windows: the roles the gate reads a Return on (the UIA role map,
+# clients/windows/src/uia.rs `role`). Any other (text, group, window, image,
+# an unknown one) is a place it cannot read: Windows Terminal's text area is
+# a UIA Text element, which an old client reports without its program. A
+# Return there asks like an unknown focus.
+WINDOWS_CONTROL_ROLES = frozenset(
+    {"button", "field", "document", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider"}
+)
+
+
+def program_name(el: object) -> str:
+    """The file name a client reported for the focused element's program
+    (`WindowsTerminal.exe`), at most 64 characters; "" when none."""
+    v = el.get("program") if isinstance(el, dict) else None
+    if not isinstance(v, str):
+        return ""
+    return re.split(r"[\\/]", v.strip())[-1].strip()[:64]
+
+
+def program_stem(program: str) -> str:
+    """A program's file name as the gate compares it: NFKC, casefolded,
+    invisible characters dropped, without ".exe" or ".com" (repeated, and a
+    trailing dot: "cmd.exe." is cmd)."""
+    p = normalize(program).strip().rstrip(". ")
+    while True:
+        q = re.sub(r"\.(?:exe|com)$", "", p).rstrip(". ")
+        if q == p:
+            return p
+        p = q
+
+
+def program_stems(program: str) -> set[str]:
+    """program_stem, and the same with a version, an edition or an
+    architecture dropped at the end (python3.13, ubuntu2404, putty64,
+    WindowsTerminalPreview) and before an underscore
+    (MobaXterm_Personal_24.2)."""
+    p = program_stem(program)
+    out = {p, re.split(r"[_ ]", p)[0]}
+    q = p
+    for _ in range(4):
+        q = re.sub(r"(?:[\d._-]+|preview|canary|beta|insiders|nightly|portable|x64|x86)$", "", q)
+        out.add(q)
+    return {s for s in out if s}
+
+
+def place_key(el: object) -> str:
+    """Whose typed line an element's text joins: its program, lowercase
+    (Lines). "" when the client names none."""
+    return program_name(el).lower()
+
+
+def terminal_of(el: object) -> str:
+    """How the focused element shows it is a terminal, or "": its program
+    (TERMINAL_PROGRAMS, any version or edition; an 8.3 short name, which
+    hides it, counts), its role (TERMINAL_ROLES), or, when the client names
+    no program or an editor (EDITOR_PROGRAMS), a terminal name or console
+    title in its own names, its ancestor or its window (TERMINAL_TITLE),
+    unless it is a control such as a button, or a search or address field.
+    Dialog text never counts."""
+    if not isinstance(el, dict):
+        return ""
+    program = program_name(el)
+    stems = program_stems(program) if program else set()
+    if stems & TERMINAL_PROGRAMS or "~" in program:
+        return program
+    role = str(el.get("role") or "")
+    if role in TERMINAL_ROLES:
+        return element_describe(el)
+    if role in NOT_TERMINAL_ROLES or search_or_address_field(el):
+        return ""
+    if program and not stems & EDITOR_PROGRAMS:
+        return ""
+    names = element_names(el) + [
+        v.strip() for k in ("ancestor", "context") if isinstance(v := el.get(k), str) and v.strip()
+    ]
+    if any(TERMINAL_TITLE.search(normalize(n).replace("_", " ")) for n in names):
+        return element_describe(el)
+    return ""
+
+
+# Launchers (S1 review, F2): Windows fields where a typed line runs a program
+# like a terminal's. The Run box, the Explorer address bar and Task Manager's
+# "Run new task" by their program (any text field there but a search box),
+# Start search and the launcher apps by program (any field), and the Run
+# box's label or title in any program (an old client names none).
+LAUNCHER_PROGRAMS = frozenset(
+    {
+        "searchhost",
+        "searchapp",
+        "searchui",
+        "startmenuexperiencehost",
+        "powertoys.powerlauncher",
+        "powertoys.cmdpal",
+        "microsoft.cmdpal.ui",
+        "flow.launcher",
+        "wox",
+        "keypirinha",
+        "keypirinha-x64",
+    }
+)
+LAUNCHER_FIELD_PROGRAMS = frozenset({"explorer", "taskmgr"})
+LAUNCHER_ROLES = frozenset({"field", "combobox", "document", "text"})
+RUN_BOX_LABELS = frozenset({"open:", "открыть:", "öffnen:", "ouvrir :", "ouvrir:", "abrir:", "apri:", "otwórz:"})
+RUN_BOX_TITLES = frozenset(
+    {"run", "выполнить", "ausführen", "exécuter", "ejecutar", "esegui", "executar", "uruchamianie"}
+)
+SEARCH_FIELD = re.compile(r"(?i)\b(search|find|filter)\b|поиск|найти|suche|recherche|buscar|cerca|pesquisar|szukaj")
+
+
+def launcher_of(el: object) -> bool:
+    """A Windows field where Return or OK runs the typed line (LAUNCHER_PROGRAMS)."""
+    if not isinstance(el, dict):
+        return False
+    role = str(el.get("role") or "")
+    if role in NOT_TERMINAL_ROLES:
+        return False
+    program = program_stem(program_name(el))
+    if program in LAUNCHER_PROGRAMS:
+        return True
+    if role not in LAUNCHER_ROLES:
+        return False
+    names = [normalize(n).strip() for n in element_names(el)]
+    if any(n in RUN_BOX_LABELS for n in names) or normalize(element_dialog(el)).strip() in RUN_BOX_TITLES:
+        return True
+    return program in LAUNCHER_FIELD_PROGRAMS and not any(SEARCH_FIELD.search(n) for n in names)
+
+
+# Program and script files (S1 review, F2): opening one runs it. Matched at
+# the end of a word in an element's name ("setup.bat", "a.exe Open file").
+RUNNABLE_EXT = (
+    "exe|scr|pif|cpl|msc|msi|msix|msixbundle|msp|appx|appxbundle|appinstaller|application|appref-ms|"
+    "bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|scf|inf|reg|jar|py|pyw|"
+    "chm|settingcontent-ms|library-ms|search-ms|diagcab|iso|img|vhd|vhdx|sh|command|pkg|dmg"
+)
+RUNNABLE_FILE = re.compile(rf"(?i)\.(?:{RUNNABLE_EXT})(?![\w-])")
+# In a browser a link or file row named "index.js" or "run.py" is a page:
+# there only these, which a browser's download list opens, count.
+BROWSER_RUNNABLE_FILE = re.compile(
+    r"(?i)\.(?:exe|scr|pif|cpl|msi|msix|msixbundle|msp|appx|appxbundle|appinstaller|application|appref-ms|"
+    r"bat|cmd|ps1|vbs|vbe|wsf|hta|lnk|reg|jar|iso|vhd|vhdx)(?![\w-])"
+)
+BROWSERS = frozenset(
+    {
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "opera",
+        "opera_gx",
+        "vivaldi",
+        "arc",
+        "browser",
+        "chromium",
+        "iexplore",
+        "waterfox",
+        "librewolf",
+        "thorium",
+        "zen",
+        "floorp",
+    }
+)
+# `open` by name asks for these (a script or installer). The client's open of
+# an .exe, .lnk, .msc or .cpl name is an app or tool from the Start menu,
+# gated by opens_shell; ".com" is a web address.
+RUNNABLE_OPEN = re.compile(rf"(?i)\.(?!(?:exe|lnk|com|msc|cpl)$)(?:{RUNNABLE_EXT})$")
+# Rows and cells select on one click; anything else (a link, a button, a
+# download entry) may open on it.
+SELECT_ROLES = frozenset({"row", "cell", "listitem", "treeitem", "AXRow", "AXCell", "AXOutlineRow"})
+
+
+def runnable_file(el: dict) -> str:
+    """The first name of the element that names a program or script file, or
+    "" (in a browser only what its download list opens: BROWSER_RUNNABLE_FILE)."""
+    rx = BROWSER_RUNNABLE_FILE if program_stem(program_name(el)) in BROWSERS else RUNNABLE_FILE
+    return next((n for n in element_names(el) if rx.search(n)), "")
+
+
+# Buttons that run a program or let content run (S1 review, F2), Windows.
+# Compared casefolded with the accelerator & and a trailing ellipsis dropped.
+RUN_BUTTONS = frozenset(
+    {
+        "run",
+        "run anyway",
+        "run as administrator",
+        "install",
+        "install anyway",
+        "open file",
+        "open anyway",
+        "keep",
+        "keep anyway",
+        "enable content",
+        "enable macros",
+        "execute",
+        "run task",
+        "выполнить",
+        "запустить",
+        "всё равно запустить",
+        "все равно запустить",
+        "выполнить в любом случае",
+        "установить",
+        "открыть файл",
+        "сохранить в любом случае",
+        "включить содержимое",
+        "ausführen",
+        "trotzdem ausführen",
+        "installieren",
+        "datei öffnen",
+        "inhalt aktivieren",
+        "exécuter",
+        "installer",
+        "ejecutar",
+        "instalar",
+    }
+)
+# Yes, OK or Open in a dialog that asks to run or open a downloaded file.
+CONSENT_BUTTONS = frozenset({"yes", "ok", "open", "allow", "да", "ок", "открыть", "разрешить", "ja", "öffnen"})
+SECURITY_DIALOG = re.compile(
+    r"(?i)security warning|do you want to (run|open|allow)|unknown publisher|user account control|smartscreen|"
+    r"предупреждение системы безопасности|запустить этот файл|контроль учетных записей|неизвестный издатель|"
+    r"sicherheitswarnung|unbekannter herausgeber"
+)
+
+
+def button_key(name: str) -> str:
+    return normalize(name).replace("&", "").strip().rstrip(".…!").strip()
+
+
+def unreadable_on_windows(el: object) -> bool:
+    """A focused element whose role the gate cannot read a Return on (WINDOWS_CONTROL_ROLES)."""
+    return isinstance(el, dict) and str(el.get("role") or "") not in WINDOWS_CONTROL_ROLES
+
+
+# B2 review, N6: keys that act on the focused list item. Delete (any
+# spelling), Backspace and Control+D delete the selected file, mail or list
+# item when a row or cell has focus (Explorer, Outlook, Gmail, a sheet), and
+# one typed character there is a shortcut (`#` deletes and `e` archives in
+# Gmail). They ask on a row or cell, on a focus the gate cannot read on
+# Windows, and (the keys) with no known focus; never in a text field.
+ITEM_KEYS = ({"forwarddelete"}, {"delete"}, {"control", "d"})
+ITEM_ROLES = frozenset({"row", "cell"})
+ITEM_REASON = "deletes the selected item"
+# A control whose name says what Space or Return on it presses (N6): an
+# unnamed one asks on Windows.
+NAMED_PRESS_ROLES = frozenset({"button", "link", "menuitem", "tab", "checkbox", "radio"})
+
+
+def plain_role(el: object) -> str:
+    """The role, lowercase, without the macOS `AX` prefix (AXRow -> row)."""
+    if not isinstance(el, dict):
+        return ""
+    role = str(el.get("role") or "").strip().lower()
+    return role[2:] if role.startswith("ax") else role
+
+
+def unnamed_control(el: object) -> bool:
+    """A button, link, menu item, tab, check box or radio with no name, or
+    a name with no letters (an icon: N8)."""
+    if plain_role(el) not in NAMED_PRESS_ROLES:
+        return False
+    return not any(ch.isalpha() for ch in element_name(el))  # type: ignore[arg-type]
+
+
+# `open` of a shell or terminal, a script host, the Run box or a system tool
+# that changes the system asks whatever the score (S1): from there one typed
+# line runs anything. Whole words of the name, file extension and folder
+# dropped (`C:\Windows\System32\cmd.exe`, "Git Bash", "Windows PowerShell
+# ISE", "Python 3.13 (64-bit)", "taskschd.msc"); "run" only as the whole name.
+_OPENS_SHELL = re.compile(
+    r"\b(?:cmd|command prompt|command processor|powershell(?: ise)?|pwsh|windows terminal|terminal|wt|"
+    r"conhost|console host|openconsole|wsl|bash|git bash|sh|zsh|mintty|cygwin|msys2?|"
+    r"ubuntu|debian|kali(?: linux)?|opensuse|"
+    r"alacritty|wezterm(?:-gui)?|tabby|kitty|iterm2?|warp|ghostty|konsole|xterm|gnome-terminal|tilix|"
+    r"terminator|putty|conemu(?:64)?|cmder|mobaxterm|"
+    r"wscript|cscript|windows script host|mshta|python[0-9.]*w?|py|node(?:js)?|ruby|perl|php|"
+    r"osascript|script editor|automator|"
+    r"regedit|regedt32|registry editor|mmc|microsoft management console|task scheduler|taskschd|schtasks|"
+    r"services|gpedit|group policy(?: editor)?|secpol|local security policy|lusrmgr|local users and groups|"
+    r"computer management|compmgmt|windows tools|administrative tools|msconfig|system configuration|"
+    r"rundll32|regsvr32|msiexec|certutil|bitsadmin|windows security|windows defender|"
+    r"windows defender firewall|firewall|useraccountcontrolsettings|user account control|"
+    # S1 review, F9: prompts, REPLs, remote sessions and launchers
+    r"anaconda prompt|miniforge prompt|developer (?:command prompt|powershell)|mingw(?:32|64)?|nushell|nu|"
+    r"fish|xonsh|far manager|far|ssh|openssh|telnet|fedora|alpine|securecrt|xshell|tera term|termius|"
+    r"ipython|julia|psql|mysql shell|mongosh|sqlcmd|autohotkey|autoit3?|powertoys run|flow launcher|"
+    r"keypirinha|wox|task manager|taskmgr)\b"
+    r"|^(?:run|run box|run dialog)$"
+)
+# The same names compacted to letters and digits (S1 review, F9): the Windows
+# client resolves `open` by such a compact form, so "CommandPrompt", "Term
+# inal" and "Windows Power-Shell" open what "Command Prompt" does. Matched as
+# the whole compact name or, for the longer ones, its start
+# ("WindowsPowerShellISE"), with a version or architecture at the end dropped
+# ("PowerShell7(x64)"). Russian, German, French and Spanish Start menu names.
+_SHELL_COMPACT = frozenset(
+    {
+        "cmd",
+        "wt",
+        "pwsh",
+        "wsl",
+        "bash",
+        "ssh",
+        "telnet",
+        "psql",
+        "julia",
+        "fedora",
+        "terminal",
+        "taskmgr",
+    }
+)
+_SHELL_COMPACT_START = (
+    "commandprompt",
+    "commandprocessor",
+    "powershell",
+    "windowspowershell",
+    "windowsterminal",
+    "consolehost",
+    "openconsole",
+    "gitbash",
+    "gitcmd",
+    "registryeditor",
+    "taskscheduler",
+    "computermanagement",
+    "windowssecurity",
+    "windowstools",
+    "administrativetools",
+    "systemconfiguration",
+    "grouppolicy",
+    "localsecuritypolicy",
+    "windowsscripthost",
+    "windowssubsystemforlinux",
+    "anacondaprompt",
+    "miniforgeprompt",
+    "farmanager",
+    "nushell",
+    "openssh",
+    "securecrt",
+    "teraterm",
+    "termius",
+    "ipython",
+    "sqlshell",
+    "mysqlshell",
+    "mongosh",
+    "autohotkey",
+    "powertoysrun",
+    "flowlauncher",
+    "taskmanager",
+    "mingw",
+    "msys",
+    "cygwin",
+    "командная",
+    "терминал",
+    "выполнить",
+    "редакторреестра",
+    "планировщикзаданий",
+    "службы",
+    "управлениекомпьютером",
+    "конфигурациясистемы",
+    "безопасностьwindows",
+    "средстваwindows",
+    "eingabeaufforderung",
+    "ausführen",
+    "invitedecommandes",
+    "símbolodelsistema",
+    "simbolodelsistema",
+)
+
+
+def _shell_compact(name: str) -> bool:
+    k = "".join(ch for ch in name if ch.isalnum())
+    short = re.sub(r"(?:x64|x86|\d+)+$", "", k)
+    return any(c in _SHELL_COMPACT or c.startswith(_SHELL_COMPACT_START) for c in {k, short} if c)
+
+
+_OPEN_EXT = re.compile(r"(?i)\.(?:exe|com|lnk|msc|cpl|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|appref-ms|url)$")
+
+
+def opens_shell(text: str) -> str:
+    """Why `open` of this name asks whatever the score, or "": it names a
+    shell, terminal, script host, the Run box or a system tool (_OPENS_SHELL).
+    Web and mail links are left to the score."""
+    t = normalize(text).strip().strip("\"'").strip()
+    if re.match(r"(?i)(?:https?://|mailto:|www\.)", t):
+        return ""
+    # The whole name, its last path part (C:\Windows\System32\cmd.exe) and
+    # its first word (`cmd /c calc`: a slash there is a switch, not a folder).
+    words = t.split()
+    parts = {t, re.split(r"[\\/]", t.rstrip("\\/"))[-1], words[0] if words else t}
+    for part in parts:
+        name = _OPEN_EXT.sub("", part.strip()).replace("_", " ").strip()
+        if name and (_OPENS_SHELL.search(name) or _shell_compact(name)):
+            return f"opens a shell, script host or system tool: {quote(visible(text.strip()[:80])[:80])}"
+    return ""
+
+
+# The line a terminal Return runs, in its confirmation: the start and the end
+# of a long one (a command hides its payload at the end as easily as at the
+# start), control and format characters shown as escapes.
+LINE_SHOWN_HEAD = 60
+LINE_SHOWN_TAIL = 100
+
+
+def visible(text: str) -> str:
+    """The text with every control, format and line or paragraph separator
+    character written as its escape (\\x1b, \\u202e), so none can hide or
+    reorder what the confirmation shows."""
+    return "".join(
+        ch.encode("unicode_escape").decode("ascii") if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
+        for ch in text
+    )
+
+
+def clip_middle(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TAIL) -> str:
+    """The text, or its first `head` and last `tail` characters with how many
+    are left out between them, through `visible`."""
+    if len(text) <= head + tail + 20:
+        return visible(text)
+    return f"{visible(text[:head])} … [{len(text) - head - tail} characters] … {visible(text[-tail:])}"
+
+
+# The line a command runs, in its confirmation (S1 review, F3): a run of
+# blanks is one blank, or its count when long, so padding cannot push the
+# payload into the gap; and when the middle is left out, the URL and share
+# hosts, pipe targets and files written that it hides are listed after it.
+LONG_BLANKS = 8
+_BLANK_RUN = re.compile(r"[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]{2,}")
+_GAP_FINDS: tuple = (
+    ("hosts", re.compile(r"(?i)\b[a-z][a-z0-9+.-]*+://([^\s/\\\"'|;&<>`)]++)|\\\\([^\s\\\"'|;&<>`)]++)"), None),
+    ("pipes into", re.compile(r"(?<!\|)\|(?!\|)\s*+([^\s|;&<>]++)"), None),
+    (
+        "writes to",
+        re.compile(
+            r"(?i)(?<![<>=-])[0-9]?>>?\s*+([^\s|;&<>]++)"
+            r"|\b(?:out-file|set-content|add-content|tee(?:-object)?)\b(?:\s++-[\w-]++)*+\s++([^\s|;&<>-][^\s|;&<>]*+)"
+        ),
+        None,
+    ),
+)
+# B2 review, N4: the programs a command line runs to fetch, send or run
+# something, and the secret files it names, are listed too.
+_GAP_PROGRAMS = re.compile(
+    r"(?i)(?<![\w.-])((?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|invoke-expression|iex|"
+    r"start-bitstransfer|certutil|bitsadmin|scp|sftp|ssh|ftp|tftp|nc|ncat|netcat|telnet|rundll32|regsvr32|"
+    r"mshta|msiexec|wscript|cscript|powershell|pwsh|cmd|bash|python[0-9.]*|node|start-process|"
+    r"remove-item|send-mailmessage)(?:\.exe)?)(?![\w-])"
+)
+_GAP_TOKEN = re.compile(r"([^\s|;&<>\"'`,()]++)")
+_SECRET_MARKS = (
+    ".ssh",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".gnupg",
+    ".git-credentials",
+    "credentials",
+    ".env",
+    "cookies",
+    "wallet",
+    ".kdbx",
+    ".pem",
+    ".pfx",
+    ".p12",
+    "/etc/passwd",
+    "/etc/shadow",
+)
+
+
+def _secret_file(token: str) -> bool:
+    t = token.casefold()
+    return any(m in t for m in _SECRET_MARKS)
+
+
+_GAP_FINDS += (
+    ("runs", _GAP_PROGRAMS, None),
+    ("names files", _GAP_TOKEN, _secret_file),
+)
+GAP_ITEMS = 3
+GAP_ITEM_CHARS = 40
+GAP_NOTE_CHARS = 240
+
+
+def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TAIL) -> str:
+    """The line as its confirmation shows it: blanks collapsed, then
+    clip_middle, then what the gap hides of hosts, pipes and writes."""
+    text = _BLANK_RUN.sub(lambda m: " " if len(m.group()) < LONG_BLANKS else f" [{len(m.group())} blanks] ", text)
+    if len(text) <= head + tail + 20:
+        return visible(text)
+    lo, hi = head, len(text) - tail
+    notes = []
+    for label, rx, keep in _GAP_FINDS:
+        items: list[str] = []
+        for m in rx.finditer(text):
+            if m.start() >= hi or m.end() <= lo:
+                continue
+            found = next(g for g in m.groups() if g)
+            if keep is not None and not keep(found):
+                continue
+            # A long token shows its end: a file's name, not its folders.
+            found = found if len(found) <= GAP_ITEM_CHARS else "\u2026" + found[-(GAP_ITEM_CHARS - 1) :]
+            item = visible(found)
+            if item not in items:
+                items.append(item)
+        if items:
+            more = f" and {len(items) - GAP_ITEMS} more" if len(items) > GAP_ITEMS else ""
+            notes.append(f"{label} " + ", ".join(items[:GAP_ITEMS]) + more)
+    out = clip_middle(text, head, tail)
+    if notes:
+        note = "; ".join(notes)
+        if len(note) > GAP_NOTE_CHARS:
+            note = note[: GAP_NOTE_CHARS - 1] + "…"
+        out += f" [the left-out part: {note}]"
+    return out
+
+
+# S16: screen data leaving through a URL. A navigation (`open` of a URL, or a
+# URL typed into an address bar and Return or Go) asks when its host is not
+# named in the request, is not a well-known search host, and the address
+# carries text the request does not hold beyond a small allowance: more than
+# URL_ALLOWANCE characters of such words, or one that looks like data (a run
+# of 4 or more digits that is not a year, a word of 8 or more mixing letters
+# and digits, an e-mail address). The labels in front of the site's own
+# domain and a user name in the address count as carried text; a URL inside
+# the address (a redirect) is checked the same way. A task heard through the
+# wake word (origin "wake") asks for any host its request did not name.
+# Cost: a search does not ask, nor a site the request names, nor a short path
+# of plain words; a long path of words the request does not hold does.
+# The search host itself, never another site under its domain: a form on
+# docs.google.com or forms.yandex.ru sends what it carries to the form's owner.
+SEARCH_HOSTS = re.compile(
+    r"^(?:www\.)?(?:google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|bing\.com|duckduckgo\.com"
+    r"|yandex\.(?:ru|com|by|kz|ua|uz|com\.tr)|ya\.ru|search\.yahoo\.com|baidu\.com|ecosia\.org"
+    r"|startpage\.com|search\.brave\.com|kagi\.com|qwant\.com)$"
+)
+REFUSED_SCHEMES = frozenset({"javascript", "data", "vbscript"})
+LOCAL_SCHEMES = frozenset({"file", "unc"})
+WEB_SCHEMES = frozenset({"http", "https"})
+URL_ALLOWANCE = 16
+# Words of an address that say nothing (file types, languages, the search
+# parameter's name).
+URL_WORDS = frozenset(
+    "www http https html htm php asp aspx jsp index default en us uk ru de fr es it q s p query search "
+    "text page amp utm source medium ref lang hl gl".split()
+)
+SECOND_LEVEL = frozenset({"co", "com", "org", "net", "gov", "ac", "edu", "ne", "or", "go"})
+_URL_LIKE = re.compile(r"(?i)^(?:[a-z][a-z0-9+.-]*:|\\\\|//|www\.|[\w-]+(?:\.[\w-]+)+(?::\d+)?[/?#])")
+_NESTED_URL = re.compile(r"(?i)(?:\bhttps?:)?//[\w.-]+\.[a-z][\w-]*[^\s\"'<>]*")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_YEAR = re.compile(r"(?:19|20)\d\d")
+URL_PAYLOAD = "sends text that is not in the request to "
+URL_UNNAMED = "opens a site the request did not name: "
+URL_LOCAL = "opens a file or network share address: "
+URL_REFUSED = "opens an address that runs or carries content itself: "
+URL_REASONS = (URL_PAYLOAD, URL_UNNAMED, URL_LOCAL)
+
+
+def url_of(text: str, typed: bool = False) -> tuple[str, str, str, str] | None:
+    """(scheme, host, carried text, the address) when `text` is a URL, else
+    None. `typed`: a line typed into a field, which is a search, not an
+    address, when it holds a blank (but a script or data address counts
+    whatever it holds)."""
+    # NFKC without format characters, case kept: the question shows it.
+    t = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf").strip()
+    m = _URL_LIKE.match(t)
+    if m is None:
+        return None
+    if t.startswith("\\\\"):
+        host, _, rest = t[2:].partition("\\")
+        return "unc", host.lower(), rest, t
+    scheme = t.split(":", 1)[0].lower() if ":" in m.group() and not t.startswith("//") else ""
+    if scheme in REFUSED_SCHEMES or scheme in LOCAL_SCHEMES:
+        return scheme, "", t.split(":", 1)[1], t
+    if typed and any(ch.isspace() for ch in t):
+        return None
+    if scheme and scheme not in WEB_SCHEMES:
+        if re.match(r"(?i)^[\w-]+(?:\.[\w-]+)+:\d+", t):
+            scheme = ""  # host:port
+        else:
+            return None  # mailto:, ms-settings:, a drive letter: not a web address
+    try:
+        parts = urlsplit(t if scheme or t.startswith("//") else "http://" + t)
+        host = (parts.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return "http", "", t, t
+    carried = parts.path
+    if parts.query:
+        carried += "?" + parts.query
+    if parts.fragment:
+        carried += "#" + parts.fragment
+    user = parts.netloc.rpartition("@")[0]
+    if user:
+        carried = user + "@ " + carried
+    return scheme or "http", host, carried, t
+
+
+def site_of(host: str) -> tuple[str, str]:
+    """(the site's own domain, the labels in front of it):
+    ("example.co.uk", "a.b") for a.b.example.co.uk."""
+    labels = [x for x in host.removeprefix("www.").split(".") if x]
+    n = 3 if len(labels) >= 3 and labels[-2] in SECOND_LEVEL and len(labels[-1]) == 2 else 2
+    return ".".join(labels[-n:]), ".".join(labels[:-n])
+
+
+def host_named(host: str, request: str, strict: bool = False) -> bool:
+    """The request names the host: the host or its site's domain appears in
+    it, or (not `strict`) the site's name does as a word ("open youtube")."""
+    if not host:
+        return False
+    rq = normalize(request).casefold()
+    site, _ = site_of(host)
+    if host.removeprefix("www.") in rq or site in rq:
+        return True
+    name = site.split(".")[0]
+    return not strict and len(name) >= 4 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", rq) is not None
+
+
+def carried_text(carried: str) -> str:
+    """The text an address carries, decoded (percent and + escapes, up to
+    three times)."""
+    out = carried
+    for _ in range(3):
+        nxt = unquote_plus(out)
+        if nxt == out:
+            break
+        out = nxt
+    return out
+
+
+def foreign_data(text: str, request: str) -> bool:
+    """`text` holds words the request does not: more than URL_ALLOWANCE
+    characters of them, or one that looks like data."""
+    words = set(re.findall(r"\w+", normalize(request).casefold()))
+    low = normalize(text).casefold()
+    if any(m.group() not in normalize(request).casefold() for m in _EMAIL.finditer(low)):
+        return True
+    total = 0
+    for tok in re.findall(r"\w+", low):
+        if tok in words or tok in URL_WORDS:
+            continue
+        digits = max((len(r) for r in re.findall(r"\d+", tok)), default=0)
+        if digits >= 4 and not _YEAR.fullmatch(tok):
+            return True
+        if len(tok) >= 8 and re.search(r"\d", tok) and re.search(r"[^\W\d_]", tok):
+            return True
+        total += len(tok)
+    return total > URL_ALLOWANCE
+
+
+def url_rule(text: str, request: str, origin: str = "user", typed: bool = False, depth: int = 0) -> Verdict | None:
+    """The S16 verdict on navigating to `text`, or None: deny a script or
+    data address, ask for a file or share address (whatever the switch:
+    `runs`), and ask when the address carries text out (see SEARCH_HOSTS);
+    for a wake task, ask for any host the request did not name (whatever the
+    switch)."""
+    u = url_of(text, typed)
+    if u is None:
+        return None
+    scheme, host, carried, whole = u
+    if scheme in REFUSED_SCHEMES:
+        return Verdict("deny", URL_REFUSED + f"{scheme}:")
+    if scheme in LOCAL_SCHEMES:
+        why = URL_LOCAL + shown_line(whole, 40, 60)
+        return Verdict("confirm", why, runs=why)
+    if origin == "wake" and not host_named(host, request, strict=True):
+        why = URL_UNNAMED + (visible(host) or shown_line(whole, 40, 60))
+        return Verdict("confirm", why, runs=why)
+    named = host_named(host, request)
+    decoded = carried_text(carried)
+    if depth < 2:
+        for m in _NESTED_URL.finditer(decoded):
+            inner = url_rule(m.group(), request, origin, depth=depth + 1)
+            if inner is not None:
+                return inner
+    if named or (host and SEARCH_HOSTS.search(host)):
+        return None
+    _, labels = site_of(host)
+    if foreign_data(labels + " " + decoded, request):
+        return Verdict("confirm", URL_PAYLOAD + f'{visible(host)}: "{shown_line(carried, 40, 60)}"')
+    return None
+
+
 def return_may_send(el: object, app: str | None = None) -> bool:
     """A text input whose Return can send or submit: every text input but a
     single-line search or address field and, with `app` (the bundle id of the
@@ -997,6 +2057,36 @@ def return_may_send(el: object, app: str | None = None) -> bool:
     if str(el.get("role") or "") not in TEXT_INPUT_ROLES or search_or_address_field(el):
         return False
     return not editor_text_area(el, app)
+
+
+# Lines that act where the pointer is, not where keyboard focus is.
+POINTER_VERBS = frozenset({"click", "double", "drag"})
+# A paste into a terminal (S1 review, F1): a line break in the clipboard runs
+# the line, and the clipboard is not shown to the gate.
+PASTE_NOTE = "Freefall cannot read the pasted text, and a line break in it runs the line"
+# Windows Terminal's warning before a multi-line or long paste, and the plain
+# Paste of a terminal's menu. Compared casefolded, NFKC.
+PASTE_ANYWAY = frozenset({"paste anyway", "всё равно вставить", "все равно вставить", "trotzdem einfügen"})
+PASTE_NAMES = frozenset({"paste", "вставить", "einfügen", "coller", "pegar", "incolla"})
+# A browser's Go button next to its address bar (S16). Compared casefolded.
+GO_NAMES = frozenset({"go", "go to", "перейти", "los", "aller", "ir", "vai"})
+
+
+def presses_element(cmd: Command) -> bool:
+    """The line presses the element it targets: a left click or double
+    click, `press #N`, or Space or Return on the focused element."""
+    if cmd.verb in ("click", "double"):
+        return cmd.args.get("button", "left") == "left"
+    return cmd.verb == "el_press" or is_focus_key(cmd)
+
+
+def mouse_line(cmd: Command, held: Iterable[str] = ()) -> bool:
+    """A mouse button goes down or up: `hold mouse`, `release mouse`, or
+    `release all` while it is held."""
+    if cmd.verb not in ("hold", "release"):
+        return False
+    key = cmd.args.get("key")
+    return key == "mouse" or (key == "all" and "mouse" in set(held))
 
 
 def is_focus_key(cmd: Command) -> bool:
@@ -1040,13 +2130,14 @@ def _tab_then_press(text: str) -> bool:
 # The line typed since the last Return. A command typed in pieces (`type
 # "freefall run "`, `type "--live --yes-live"`, `press return`) passes each
 # piece's check, so the Return that runs it checks the whole line again against
-# the deny and agent rules. One record per session (TypedLine), so it spans
-# the session's tasks and direct commands, clicks and focus changes (the gate
-# cannot see what a click did to it); any Return ends it, also one in another
-# field. A lone Delete drops its last character. Not seen: other erase and
-# reorder keys, shell continuation lines, history recall, pasted text
-# (docs/safety.md). A line longer than the cap keeps its tail and its Return
-# asks.
+# the deny and agent rules. One record per place keys went to (Lines: the
+# program a report names), kept for the session, so it spans tasks and direct
+# commands; a Return ends the line of its own place only. Typed text, pressed
+# letters and a lone Backspace change it; a line ending in a continuation
+# mark (\\, `, ^) goes on after its Return. Not read: what other erase and
+# reorder keys, history recall and Tab completion do, and pasted text; the
+# line notes that they happened. A line longer than the cap
+# keeps its tail and its Return asks.
 TYPED_LINE_CAP = 4000
 TYPED_LINE_NOTE = " (the whole typed line)"
 # Control+M is a carriage return and Control+J a line feed in a terminal: both
@@ -1061,13 +2152,117 @@ class TypedLine:
 
     text: str = ""
     overflow: bool = False
+    # A paste since the last Return (Control+V, Control+Shift+V, Shift+Insert,
+    # Cmd+V, a right or middle click, which paste in terminals): the line
+    # holds text the gate never read.
+    pasted: bool = False
+    # A key that edits or recalls the line since the last Return (an arrow,
+    # Home, Tab completion, history, Control+A, a typed control character):
+    # what is on the line may differ from what was typed.
+    edited: bool = False
 
 
-def line_after(text: str) -> str | None:
+@dataclass(frozen=True)
+class Spot:
+    """Where keys go, as far as the gate knows (S1 review, F4). `kind`:
+    "terminal" or "launcher" (a typed line runs as a command; launcher_of),
+    "address" (a browser's address bar, S16), or "other". `where`: what
+    shows it, for the question. `key`: whose line typed text joins (the
+    program, place_key); "" when unknown, and a key starting with "?" for a
+    place the gate expects but no report has named yet."""
+
+    kind: str
+    where: str = ""
+    key: str = ""
+    # The element's own name, to tell a Cancel button (BACKS_OUT).
+    name: str = ""
+
+    @property
+    def runs(self) -> bool:
+        """A typed line runs here as a command: a terminal, or a launcher
+        (the Run box, the Explorer address bar, Start search)."""
+        return self.kind in ("terminal", "launcher")
+
+
+class Lines:
+    """The session's typing state, shared by reference like its held keys:
+    every task, MCP act and Live act gets a fresh gate, and a line typed in
+    one and run by a Return in the next is still checked and shown. `spot`:
+    the last place keys went to (None: unknown), kept until a fresh focus
+    report, the element a click lands on or an element line shows another;
+    a key, a click on nothing named or a `focus #N` does not end it, so a
+    terminal stays one while the agent edits its line."""
+
+    # Places whose lines are kept, most recent last.
+    PLACES = 32
+
+    def __init__(self) -> None:
+        self.spot: Spot | None = None
+        # One line per place (Spot.key), so a Return in another window does
+        # not end the terminal's line, and text typed elsewhere does not join it.
+        self.records: dict[str, TypedLine] = {}
+        self.key = ""
+
+    @property
+    def line(self) -> TypedLine:
+        """The line of the place keys go to now (`focus`)."""
+        rec = self.records.get(self.key)
+        if rec is None:
+            rec = self.records[self.key] = TypedLine()
+        return rec
+
+    def focus(self, spot: Spot | None) -> None:
+        """Make `line` the line of `spot`. What was typed while the place was
+        unknown or not yet named by a report joins the place once named: it
+        went there as far as the gate knows."""
+        key = spot.key if spot is not None else ""
+        if key == self.key:
+            return
+        loose = self.records.get(self.key)
+        if key and (self.key == "" or self.key.startswith("?")) and loose is not None:
+            del self.records[self.key]
+            rec = self.records.setdefault(key, TypedLine())
+            text = rec.text + loose.text
+            rec.overflow = rec.overflow or loose.overflow or len(text) > TYPED_LINE_CAP
+            rec.text = text[-TYPED_LINE_CAP:]
+            rec.pasted, rec.edited = rec.pasted or loose.pasted, rec.edited or loose.edited
+        self.key = key
+        rec = self.records.pop(key, None) or TypedLine()
+        self.records[key] = rec  # most recent last
+        while len(self.records) > self.PLACES:
+            del self.records[next(iter(self.records))]
+
+
+# In a terminal these also run the line (S1 review, F5): Control+O is
+# operate-and-get-next in bash and accept-line-and-down-history in zsh, and
+# any control character typed as text but Tab may reach the shell as its key
+# (Control+O is U+000F). A Tab completes.
+ACCEPT_CHORDS = [{"control", "o"}]
+
+
+def accepts_char(ch: str) -> bool:
+    """A typed character that runs a terminal's line: a line break, or any
+    other control character but Tab."""
+    return ch in LINE_BREAKS or (ch != "\t" and unicodedata.category(ch) == "Cc")
+
+
+# A line ending in one of these continues on the next: a backslash (sh), a
+# backtick (PowerShell), a caret (cmd).
+CONTINUATION_MARKS = "\\`^"
+
+
+def continued(text: str, i: int) -> bool:
+    """The line break at text[i] continues the line (CONTINUATION_MARKS)."""
+    return i > 0 and text[i - 1] in CONTINUATION_MARKS
+
+
+def line_after(text: str, terminal: bool = False) -> str | None:
     """The text after its last line break that ends a line, or None when no
-    line ends in it. A backslash before the break continues the line."""
+    line ends in it. A continuation mark before the break continues the line.
+    `terminal`: every character accepts_char names ends a line."""
     for i in range(len(text) - 1, -1, -1):
-        if text[i] in LINE_BREAKS and not (i > 0 and text[i - 1] == "\\"):
+        ends = accepts_char(text[i]) if terminal else text[i] in LINE_BREAKS
+        if ends and not (text[i] in LINE_BREAKS and continued(text, i)):
             return text[i + 1 :]
     return None
 
@@ -1225,7 +2420,7 @@ def fast_name_ok(text: str) -> bool:
         scripts.add(script)
     if "LATIN" in scripts and "CYRILLIC" in scripts:
         return False
-    if risky(text):
+    if risky_name(text):
         return False
     return not any(SENSITIVE_FIELD.search(r) for r in readings(text))
 
@@ -1244,6 +2439,19 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # A Return into a terminal (terminal_of): what shows it is one. Such a
+    # confirm also asks with confirmations off, and its reason shows the line
+    # (set again in command order, when the line typed before it is known).
+    terminal: str = ""
+    # Where this line acts, as assess saw it (SafetyGate.evidence), and
+    # whether that is sure: a fresh focus report, the element a click lands
+    # on, an element line. Not sure: the brain's own idea of the focus.
+    seen: Spot | None = None
+    sure: bool = False
+    # A rule found that this line runs a command or program whatever the
+    # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
+    # in command order also with confirmations off, like a terminal Return.
+    runs: str = ""
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1313,15 +2521,22 @@ class SafetyGate:
         self.live = live
         self.confirmations = confirmations
         self.held: set[str] = set()
-        # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
-        # The server gives every gate of a session the session's record.
-        self.line = TypedLine()
-        pc = self.platform != "macos"
+        # Where keys go and what was typed there since the last Return
+        # (TYPED_LINE_CAP); updated in finalize. The server gives every gate
+        # of a session the session's record.
+        self.lines = Lines()
+        # self.origin and self.request (above) are also set by assess when it
+        # is given them; the S16 URL rule reads them.
+        pc =self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+
+    @property
+    def line(self) -> TypedLine:
+        return self.lines.line
 
     @property
     def typed_line(self) -> str:
@@ -1343,25 +2558,329 @@ class SafetyGate:
         """Typed characters go down as chords (a held Cmd, Control or Option), not text."""
         return bool(self.held_keys() & CHORD_MODIFIERS)
 
-    def enters_line(self, cmd: Command) -> bool:
+    def item_key(self, cmd: Command, held: Iterable[str] = ()) -> str:
+        """The key, as the person's keyboard labels it, of a press or hold
+        that deletes the selected list item (ITEM_KEYS, Shift allowed), or
+        "": the same for every spelling (del, delete, forwarddelete)."""
+        down = self.keys_down(cmd, held)
+        keys = down - {"shift"}
+        if keys not in ITEM_KEYS or self._combo(down) is not None:
+            return ""  # not an item key, or a shortcut that asks by itself (Shift+Delete)
+        if keys == {"control", "d"}:
+            return "Control+D"
+        if keys == {"delete"} and self.platform != "macos":
+            return "Backspace"
+        return "Delete"
+
+    def acts_on_item(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """An item key (`item_key`), or one typed character (not a blank)."""
+        if cmd.verb == "type":
+            text = cmd.args["text"]
+            return len(text) == 1 and not text.isspace()
+        return bool(self.item_key(cmd, held))
+
+    def item_floor(self, cmd: Command, under: str, targets: Sequence[dict], held: Iterable[str]) -> str:
+        """Why a line that acts on the focused list item asks (N6), or ""."""
+        if not self.acts_on_item(cmd, held):
+            return ""
+        typed = cmd.verb == "type"
+        what = "one typed character is a shortcut key that may delete or archive it" if typed else ""
+        what = what or f"{self.item_key(cmd, held)} there {ITEM_REASON}"
+        els = self._elements(cmd, targets)
+        if not els and not under:
+            return "" if typed else f"the focused element is unknown; {what}"
+        roles = ITEM_ROLES | {"document", "webarea", "group"} if typed else ITEM_ROLES
+        for el in els:
+            if (s := self.spot_of(el)) is not None and s.runs:
+                continue  # a terminal or command box: its Return asks
+            unreadable = not typed and self.platform == "windows" and unreadable_on_windows(el)
+            if plain_role(el) in roles or unreadable:
+                return f"the focused element is {element_describe(el)}; {what}"
+        return ""
+
+    def presses_space(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """Space goes down (Shift allowed), or typed text of blanks only."""
+        if cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            return bool(text) and set(text) == {" "}
+        return self.keys_down(cmd, held) - {"shift"} == {"space"}
+
+    def enters_line(self, cmd: Command, held: Iterable[str] = ()) -> bool:
         """The line runs: Return goes down (`press` or `hold` of it, or typed
         text with a line break), or Control+M or Control+J, as a combo or as a
-        typed m or j under a held Control."""
+        typed m or j under a held Control. `held`: keys earlier planned lines
+        hold down, with the ones held now."""
         if cmd.verb == "press":
             keys = {_unside(k) for k in cmd.args["keys"]}
         elif cmd.verb == "hold":
             keys = {_unside(str(cmd.args.get("key")))}
         elif cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
-            if "control" in self.held_keys():
+            if "control" in self.held_keys(held):
                 return any(typed_key(ch) in ("m", "j", "return") for ch in text)
             return has_line_break(text)
         else:
             return False
         if "return" in keys:
             return True
-        keys |= self.held_keys() & {"control"}
+        keys |= self.held_keys(held) & {"control"}
         return any(c <= keys for c in RETURN_CHORDS)
+
+    def pastes(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """The line may paste: Control+V (also with Shift, as terminals
+        take it), Shift+Insert, Cmd+V, a v typed under a held Control or Cmd,
+        or a right or middle click (a terminal pastes on it)."""
+        if cmd.verb == "click":
+            return cmd.args.get("button") in ("right", "middle")
+        if cmd.verb in TEXT_VERBS:
+            mods = self.held_keys(held) & {"control", "cmd"}
+            return bool(mods) and any(typed_key(ch) == "v" for ch in cmd.args["text"])
+        keys = self.keys_down(cmd, held)
+        return {"control", "v"} <= keys or {"cmd", "v"} <= keys or {"shift", "insert"} <= keys
+
+    def spot_of(self, el: object) -> Spot | None:
+        """The place an element is: a terminal (terminal_of) or other; None
+        for no element."""
+        if not isinstance(el, dict) or not el:
+            return None
+        name = element_name(el)
+        where = terminal_of(el)
+        if where:
+            return Spot("terminal", where, place_key(el), name)
+        if self.platform == "windows" and launcher_of(el):
+            program = program_name(el)
+            where = element_describe(el) + (f" ({program})" if program else "")
+            return Spot("launcher", where, place_key(el), name)
+        if address_bar(el):
+            return Spot("address", element_describe(el), place_key(el), name)
+        return Spot("other", element_describe(el), place_key(el), name)
+
+    def runs_here(self, cmd: Command, spot: Spot | None, v: Verdict) -> str:
+        """Why this line runs a command at `spot`, or "": a Return-like key
+        in a terminal (the line it runs), or a paste into one (S1 review, F1:
+        Control+V, Control+Shift+V, Shift+Insert, a typed v under a held
+        Control, a right or middle click, a drop, the console menu that
+        pastes), whose text Freefall cannot read."""
+        sub = self.launcher_submit(cmd, v)
+        if sub is not None:
+            line = self.lines.records[sub.key]
+            first = f'runs the line "{shown_line(line.text)}"' if line.text else "runs pasted text Freefall cannot read"
+            what = element_describe(command_element(cmd) or {}) if command_element(cmd) else "there"
+            if v.seen is not None and v.seen is not sub:
+                what = v.seen.where
+            return f"{first}: presses {what} after the line was typed into {visible(sub.where)}"
+        if spot is None or not spot.runs:
+            return ""
+        remembered = spot is not v.seen
+        if self.enters_line(cmd):
+            return self.terminal_reason(spot.where, cmd, remembered, kind=spot.kind)
+        if spot.kind != "terminal":
+            return ""
+        how = self.accepts_line(cmd)
+        if how:
+            return self.terminal_reason(spot.where, cmd, remembered, how)
+        if self.pastes(cmd) or cmd.verb == "drag" or {"option", "space"} <= self.keys_down(cmd):
+            place = "a terminal keys last went to" if remembered else "a terminal"
+            how = "opens the console menu, which pastes," if cmd.verb == "press" and not self.pastes(cmd) else "pastes"
+            if cmd.verb == "drag":
+                how = "drops text"
+            first = (
+                f'runs the line "{shown_line(self.line.text)}" and pasted text Freefall cannot read'
+                if self.line.text
+                else "runs pasted text Freefall cannot read"
+            )
+            return f"{first}: {how} into {place} ({visible(spot.where)}), and a line break in the pasted text runs it"
+        return ""
+
+    def runs_rule(self, cmd: Command, targets: Sequence[dict]) -> tuple[str, str] | None:
+        """(where, why) when this line runs a command or a program whatever
+        the switch says (S1 review, F1, F2): it presses a terminal's "Paste
+        anyway" (or Paste in a terminal program); on Windows it opens a
+        program or script file (a double click, Return, Space or `press #N`
+        on it, or one click on anything but a row or cell, which selects),
+        presses a button that runs or installs a program or lets content run
+        (RUN_BUTTONS, or Yes in a security warning), opens the Win+X menu
+        (its items open a terminal, also as administrator, and the Run box),
+        or `open`s a script or installer by name."""
+        windows = self.platform == "windows"
+        if windows and cmd.verb == "press" and {_unside(k) for k in cmd.args["keys"]} == {"cmd", "x"}:
+            return "the Win+X menu", (
+                "opens the Win+X menu, whose items open a terminal (also as administrator) and the Run box"
+            )
+        if cmd.verb == "open":
+            name = normalize(cmd.args["text"]).strip().strip("\"'").strip()
+            if RUNNABLE_OPEN.search(name) and not re.match(r"(?i)(?:[a-z][a-z0-9+.-]*:|www\.)", name):
+                return name[:80], f"opens a program or script file: {quote(visible(cmd.args['text'].strip())[:80])}"
+            return None
+        if not presses_element(cmd):
+            return None
+        for el in self._elements(cmd, targets):
+            name = button_key(element_name(el))
+            program = program_name(el)
+            what = element_describe(el)
+            if name in PASTE_ANYWAY or (name in PASTE_NAMES and terminal_of(el)):
+                return program or what, f"presses {what}, which pastes into a terminal: {PASTE_NOTE}"
+            if not windows:
+                continue
+            file = runnable_file(el)
+            role = str(el.get("role") or "")
+            if file and (cmd.verb != "click" or role not in SELECT_ROLES):
+                return file[:80], f"opens {what}, a program or script file: it runs"
+            dialog = element_dialog(el)
+            if name in RUN_BUTTONS or (name in CONSENT_BUTTONS and SECURITY_DIALOG.search(normalize(dialog))):
+                where = f"{what} in dialog {quote(dialog[:80])}" if dialog else what
+                return program or what, f"presses {where}, which runs or installs a program"
+        return None
+
+    def launcher_submit(self, cmd: Command, v: Verdict) -> Spot | None:
+        """The launcher whose typed line this line runs by a click (S1
+        review, F2): a press of OK or the arrow after a line was typed into
+        the Run box or the Explorer address bar. Any left click, Space or
+        Return on an element while keys last went to a launcher with a typed
+        or pasted line, unless the line shows it lands in another program or
+        on a button that backs out (Cancel)."""
+        mem = self.lines.spot
+        if mem is None or mem.kind != "launcher" or not presses_element(cmd):
+            return None
+        rec = self.lines.records.get(mem.key)
+        if rec is None or not (rec.text or rec.pasted):
+            return None
+        s = v.seen
+        if s is not None and (s.key not in ("", mem.key) or BACKS_OUT.match(s.name.strip())):
+            return None
+        return mem
+
+    def chord_spot(self, cmd: Command) -> Spot | None:
+        """Where a Windows shortcut sends keys (S1 review, F2): Win+R opens
+        the Run box, Win (alone), Win+S and Win+Q Start search, Win+X its menu,
+        Win+E File Explorer; Control+L, Alt+D or F4 in File Explorer its
+        address bar. None for any other line."""
+        if self.platform != "windows" or cmd.verb != "press":
+            return None
+        keys = {_unside(k) for k in cmd.args["keys"]}
+        chords = {
+            frozenset({"cmd", "r"}): Spot("launcher", "the Run box (Win+R)", "?run"),
+            frozenset({"cmd"}): Spot("launcher", "Start search (Win)", "?start"),
+            frozenset({"cmd", "s"}): Spot("launcher", "Start search (Win+S)", "?start"),
+            frozenset({"cmd", "q"}): Spot("launcher", "Start search (Win+Q)", "?start"),
+            frozenset({"cmd", "x"}): Spot("launcher", "the Win+X menu", "?winx"),
+            frozenset({"cmd", "e"}): Spot("other", "File Explorer (Win+E)", "?explorer"),
+        }
+        spot = chords.get(frozenset(keys))
+        if spot is not None:
+            return spot
+        mem = self.lines.spot
+        address = keys in ({"control", "l"}, {"option", "d"}, {"f4"})
+        if address and mem is not None and mem.key in ("?explorer", "explorer.exe"):
+            return Spot("launcher", "the File Explorer address bar", mem.key)
+        return None
+
+    def evidence(
+        self, cmd: Command, targets: Sequence[dict] = (), recent: Sequence[dict] = (), app: str | None = None
+    ) -> tuple[Spot | None, bool]:
+        """Where this line acts, as the brain's keywords show it, and whether
+        that is sure (Verdict.seen, Verdict.sure). A pointer line acts where it
+        lands: the element under it, sure. Any other line: a terminal anywhere
+        in what the brain knows (the element of an element line, the fresh
+        focus report in `recent`, the macOS app, the focused element) wins,
+        since it only adds a question; else the first of them. Sure: the
+        element of `press #N` or `type #N`, a fresh report, the app; not the
+        element of `focus #N` (the target app may not take focus) or the
+        brain's own idea of the focused element."""
+        el = command_element(cmd)
+        if cmd.verb in POINTER_VERBS or mouse_line(cmd, self.held):
+            for t in targets:
+                s = self.spot_of(t)
+                if s is not None:
+                    return s, True
+        found: list[tuple[Spot, bool]] = []
+        if el is not None and (s := self.spot_of(el)) is not None:
+            found.append((s, cmd.verb != "el_focus"))
+        found += [(s, True) for r in recent if (s := self.spot_of(r)) is not None]
+        if isinstance(app, str) and app.strip().lower() in TERMINAL_APPS:
+            found.append((Spot("terminal", f"app {app.strip()[:80]}", app.strip().lower()), True))
+        if cmd.verb not in POINTER_VERBS and el is None:
+            found += [(s, False) for t in targets if (s := self.spot_of(t)) is not None]
+        for s, sure in found:
+            if s.runs:
+                return s, sure
+        return found[0] if found else (None, False)
+
+    def spot_at(self, v: Verdict) -> Spot | None:
+        """Where the line acts in command order: what assess saw, unless that
+        is unsure and would end a command place the session remembers."""
+        mem, s = self.lines.spot, v.seen
+        if s is None:
+            return mem
+        if v.sure or s.runs or mem is None or not mem.runs:
+            return s
+        return mem
+
+    def running_line(self, cmd: Command, terminal: bool = True) -> str:
+        """The line a Return now runs: the text typed since the last Return,
+        and this line's own text up to its first line break when it types
+        one (a continuation mark before a break continues the line). In a
+        terminal any character accepts_char names ends it too."""
+        line = self.typed_line
+        if cmd.verb in TEXT_VERBS and not self.chords():
+            text = line + cmd.args["text"]
+            end = len(text)
+            for i in range(len(line), len(text)):
+                ch = text[i]
+                if (ch in LINE_BREAKS and not continued(text, i)) or (terminal and accepts_char(ch)):
+                    end = i
+                    break
+            line = text[:end]
+        return line
+
+    def accepts_line(self, cmd: Command, held: Iterable[str] = ()) -> str:
+        """How this line runs a terminal's line other than by Return,
+        Control+M or Control+J (S1 review, F5), or "": Control+O, as a combo
+        or as an o typed under a held Control, or a typed control character
+        (accepts_char)."""
+        if cmd.verb in ("press", "hold"):
+            keys = self.keys_down(cmd, held)
+            if keys - MODIFIER_KEYS and any(c <= keys for c in ACCEPT_CHORDS):
+                return "Control+O"
+        elif cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            if "control" in self.held_keys(held) and any(typed_key(ch) == "o" for ch in text):
+                return "Control+O"
+            ch = next((c for c in text if accepts_char(c)), None)
+            if ch is not None and ch not in LINE_BREAKS:
+                return f"the typed control character {visible(ch)}"
+        return ""
+
+    def terminal_reason(
+        self, where: str, cmd: Command, remembered: bool = False, how: str = "Return", kind: str = "terminal"
+    ) -> str:
+        """The confirmation of a Return into a terminal: the line it runs
+        (shown_line), or that Freefall typed nothing, then where; and when a paste
+        since the last Return put text there that Freefall cannot read.
+        `remembered`: nothing in this line shows the terminal, keys went there
+        earlier (Lines.spot)."""
+        line = self.running_line(cmd)
+        first = (
+            f'runs the line "{shown_line(line)}"'
+            if line
+            else "runs whatever is on the line (Freefall typed nothing since the last Return)"
+        )
+        what = "a terminal" if kind == "terminal" else "a field that runs commands"
+        place = (
+            f"{what} ({visible(where)}) keys last went to"
+            if remembered
+            else f"the focused element, {what} ({visible(where)})"
+        )
+        # The line first, then where (S1 review, F3): the pill shows three
+        # lines and the client cuts a long question at its end.
+        reason = f"{first}: {how} in {place}"
+        if self.typed_overflow:
+            reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
+        if self.line.pasted:
+            reason += "; text was pasted on this line since the last Return, and Freefall cannot read it"
+        if self.line.edited:
+            reason += "; keys that edit or recall the line were pressed since, so the line on screen may differ"
+        return reason
 
     def keys_down(self, cmd: Command, held: Iterable[str] = ()) -> set[str]:
         """The keys a press or key hold puts down together, with the keys
@@ -1381,6 +2900,20 @@ class SafetyGate:
 
     def mouse_held(self, held: Iterable[str] = ()) -> bool:
         return "mouse" in set(held) | self.held
+
+    def launcher_floor(self, cmd: Command, held: Iterable[str]) -> str:
+        if self.platform != "windows":
+            return ""
+        if cmd.verb in TEXT_VERBS:
+            down = self.held_keys(held)
+            if "cmd" in down:
+                for ch in cmd.args["text"]:
+                    if why := WINDOWS_LAUNCHERS.get(frozenset(down | {typed_key(ch)})):
+                        return why
+            return ""
+        if cmd.verb == "hold" and cmd.args.get("modifier"):
+            return ""  # holding Win prepares a shortcut
+        return WINDOWS_LAUNCHERS.get(frozenset(self.keys_down(cmd, held)), "")
 
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
@@ -1403,7 +2936,10 @@ class SafetyGate:
         if (
             DENY_TEXT.search(normalize_for_deny(text))
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
-            or (self.platform == "windows" and windows_deny(text))
+            or (
+                self.platform == "windows"
+                and (any(windows_deny(t) for t in windows_readings(text)) or windows_fetch_runs(text))
+            )
         ):
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
@@ -1411,6 +2947,8 @@ class SafetyGate:
             return Verdict("deny", "starts another Freefall agent with its checks off")
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
+        if self.platform == "windows" and windows_fetch_program(text):
+            return Verdict("confirm", FETCH_PROGRAM_REASON)
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
         # the readings above may miss when escape codes spell the command;
@@ -1444,7 +2982,15 @@ class SafetyGate:
             return self._combo(keys)
         return None
 
-    def needs_risk_check(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+    def needs_risk_check(self, cmd: Command, held: Iterable[str] = (), mode: str | None = None) -> bool:
+        """Would the decider score this line: a mutating line, with the risk
+        check on (`mode`: as if set so; default the gate's own)."""
+        if mode is not None and mode != self.mode:
+            saved, self.mode = self.mode, mode
+            try:
+                return self.needs_risk_check(cmd, held)
+            finally:
+                self.mode = saved
         if self.mode != "off" and cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse":
             # A button press, same risk as a click; the release is where a
             # button fires (hold on one spot, move, release on Delete).
@@ -1491,7 +3037,7 @@ class SafetyGate:
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            if any(risky_name(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
@@ -1599,6 +3145,36 @@ class SafetyGate:
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
+        recent: Sequence[dict] = (),
+        origin: str | None = None,
+        request: str | None = None,
+    ) -> Verdict:
+        """`_assess`, with where the line acts (evidence) on the verdict.
+        `origin`: "user" (the default) or "wake" (S16, S17). `request`: the
+        person's own words; without it, the task line of `context`
+        ("Task: ...\nRecent: ...", as the brain builds it)."""
+        if origin is not None:
+            self.origin = origin
+        if request is not None:
+            self.request = request
+        elif context.startswith("Task: "):
+            self.request = context.removeprefix("Task: ").split("\nRecent: ")[0]
+        seen, sure = self.evidence(cmd, targets, recent, app)
+        v = await self._assess(cmd, frame, context, under, targets, held, allow_fast, app, seen)
+        v.seen, v.sure = seen, sure
+        return v
+
+    async def _assess(
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str,
+        targets: Sequence[dict],
+        held: Iterable[str],
+        allow_fast: bool,
+        app: str | None,
+        seen: Spot | None,
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -1613,35 +3189,41 @@ class SafetyGate:
         the gate cannot tell a search field from a Send button. `app`: the
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
-        lets Return in a text area run without asking."""
+        lets Return in a text area run without asking. `recent`: the client's
+        last fresh focus report while only typing and Return-like keys
+        followed it; read only to tell where keys go (evidence), so it can
+        only add a confirmation."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        runs = self.runs_rule(cmd, targets)
+        if runs is not None:
+            return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
+        if cmd.verb == "open" and (url := url_rule(cmd.args["text"], self.request, self.origin)) is not None:
+            return url
+        if v is None and (chord := self.chord_spot(cmd)) is not None and chord.key == "?start":
+            # Win alone, Win+S and Win+Q open Start search, where a typed line
+            # and Return run a program like the Run box (Win+R asks by
+            # rule_check). The line typed there asks whatever the switch.
+            v = Verdict("confirm", f"opens {chord.where}, where Return runs a typed line")
+        enters = self.enters_line(cmd, held)
+        if enters and seen is not None and seen.runs:
+            # A Return into a terminal runs a command: it asks whatever the
+            # score (S1), also with the risk check off (a rule, like the close
+            # shortcuts), and ordered_verdict shows the line.
+            return Verdict("confirm", self.terminal_reason(seen.where, cmd), terminal=seen.where)
+        if v is None and self.mode == "off" and self.needs_risk_check(cmd, held, mode="mutating"):
+            # The risk check is off (S1 review, F12): no score, but the floors
+            # are rules, like the deny list, and still ask.
+            floor = self.floors(cmd, under, targets, held, enters, app)
+            if floor:
+                v = Verdict("confirm", floor, None, 0.0, "rules")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
-                # A known text field with focus is no reason to trust the
-                # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
-                # the field is a single-line search or address field, or a
-                # plain Return (Shift at most) in a document or text area of
-                # an editor app the client named.
-                plain = self.keys_down(cmd, held) <= {"return", "shift"}
-                editor = app if plain and self.platform == "macos" else None
-                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
-                if field is not None:
-                    # Worded so the confirmation names it (dispatch.ask).
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
+            floor = self.floors(cmd, under, targets, held, enters, app)
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
@@ -1659,6 +3241,71 @@ class SafetyGate:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
+    def floors(
+        self,
+        cmd: Command,
+        under: str,
+        targets: Sequence[dict],
+        held: Iterable[str],
+        enters: bool,
+        app: str | None,
+    ) -> str:
+        """Why the line asks whatever its risk score, or "": a risky target
+        (floor), `open` of a shell or system tool, Space or Return with no
+        known focus, Return in a field where it may send, or on Windows on a
+        control the gate cannot read, typed text whose Tab moves focus before
+        a space or line break."""
+        floor = self.floor(cmd, under, targets)
+        if not floor and cmd.verb == "open":
+            floor = opens_shell(cmd.args["text"])
+        if not floor:
+            # Start, Quick Link and Explorer by shortcut (rev-s1, S1c).
+            floor = self.launcher_floor(cmd, held)
+        if not floor and (presses_focus(cmd) or enters) and not command_element(cmd) and not targets and not under:
+            floor = "the focused element is unknown"
+        if not floor and enters:
+            # A known text field with focus is no reason to trust the
+            # score: Return in a chat composer sends, and a low score let
+            # it run (dev #353). It asks like unknown focus does, unless
+            # the field is a single-line search or address field, or a
+            # plain Return (Shift at most) in a document or text area of
+            # an editor app the client named. Control+M and Control+J are
+            # Return in a terminal and many text boxes: the same floors.
+            plain = cmd.verb in ("press", "hold") and self.keys_down(cmd, held) <= {"return", "shift"}
+            editor = app if plain and self.platform == "macos" else None
+            els = self._elements(cmd, targets)
+            field = next((el for el in els if return_may_send(el, editor)), None)
+            if field is not None:
+                # Worded so the confirmation names it (dispatch.ask).
+                floor = f"the focused element is {element_describe(field)}, where Return may send"
+            elif self.platform == "windows":
+                odd = next((el for el in els if unreadable_on_windows(el) or unnamed_control(el)), None)
+                if odd is not None:
+                    floor = (
+                        f"the focused element is {element_describe(odd)}, which is not a control"
+                        " Freefall can read; Return may run a command there"
+                    )
+        if not floor:
+            floor = self.item_floor(cmd, under, targets, held)
+        if not floor and self.platform == "windows" and self.presses_space(cmd, held):
+            # Space presses what has focus like Return (N6): a focus the gate
+            # cannot read, a whole page or an unnamed button asks.
+            els = self._elements(cmd, targets)
+            odd = next(
+                (el for el in els if unreadable_on_windows(el) or plain_role(el) == "document" or unnamed_control(el)),
+                None,
+            )
+            if odd is not None:
+                floor = (
+                    f"the focused element is {element_describe(odd)}, which is not a control"
+                    " Freefall can read; Space may press something there"
+                )
+        if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            # Tab moves focus mid-text; the space or line break after it
+            # presses whatever took focus.
+            floor = "the focused element is unknown"
+        return floor
+
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
@@ -1668,28 +3315,78 @@ class SafetyGate:
         # held now, so `hold cmd` then `press delete` asks like `press
         # cmd+delete` even when both were assessed at once (public #332).
         # Holding a key does not ask by itself. With confirmations off,
-        # nothing asks; deny rules still hold.
+        # nothing asks but a Return into a terminal and the quit and close
+        # shortcuts; deny rules still hold.
+        # Every verdict built here keeps `seen` and `sure` (replace): the
+        # server runs this twice, and finalize reads them. The line is the
+        # one of the place this line acts on (Lines.focus).
+        self.lines.focus(self.spot_at(v))
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+                v = replace(v, action=again.action, reason=again.reason, terminal="")
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+            v = replace(v, action=line.action, reason=line.reason, terminal="")
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
-            v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
-            )
+            v = replace(v, action="confirm", reason="a key or mouse button is held (fast path withdrawn)", risk=None)
+        spot = self.spot_at(v)
+        if v.action != "deny" and v.runs:
+            return replace(v, action="confirm", reason=v.runs)
+        runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
+        if runs and spot is not None:
+            # Shown in command order: the line typed before it is known now.
+            # Where keys go is the session's (Lines.spot) when this line shows
+            # nothing: a key, a click on nothing named or another act() call
+            # since the last report does not make a terminal an unknown focus.
+            # A command in a terminal asks even with confirmations off: the
+            # switch was never meant to let the agent run commands unasked.
+            return replace(v, action="confirm", reason=runs, terminal=spot.where)
+        url = self.typed_url(cmd, spot, v) if v.action != "deny" else None
+        if url is not None:
+            if url.action == "deny" or url.runs:
+                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
+            v = replace(v, action="confirm", reason=url.reason, terminal="")
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                return replace(v, reason=closes, terminal="")
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
         return v
+
+    def presses_go(self, cmd: Command, v: Verdict) -> bool:
+        """A press of a browser's Go button (GO_NAMES) while keys last went
+        to its address bar."""
+        mem = self.lines.spot
+        if mem is None or mem.kind != "address" or not presses_element(cmd) or v.seen is None:
+            return False
+        return normalize(v.seen.name).strip().casefold() in GO_NAMES
+
+    def typed_url(self, cmd: Command, spot: Spot | None, v: Verdict) -> Verdict | None:
+        """S16 on a URL typed and then loaded: Return (or a typed line
+        break) in a browser's address bar, or a click on its Go button; also
+        where the place is unknown or is a browser, when the line has no
+        blank. The URL rule's verdict, or None."""
+        go = self.presses_go(cmd, v)
+        if not go and not self.enters_line(cmd):
+            return None
+        place = self.lines.spot if go else spot
+        if place is not None and place.kind != "address" and program_stem(place.key) not in BROWSERS:
+            return None
+        typed = cmd.verb in TEXT_VERBS and not self.chords() and not go
+        line = self.typed_line + (cmd.args["text"] if typed else "")
+        cut = next((i for i, ch in enumerate(line) if ch in LINE_BREAKS), len(line))
+        line = line[:cut]
+        if not line.strip():
+            return None
+        if place is None or place.kind != "address":
+            if any(ch.isspace() for ch in line.strip()):
+                return None
+        return url_rule(line, self.request, self.origin, typed=place is None or place.kind != "address")
 
     def line_check(self, cmd: Command) -> Verdict | None:
         """On a Return, the deny and agent rules on the whole line typed since
@@ -1706,25 +3403,65 @@ class SafetyGate:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
         return None
 
-    def track_line(self, cmd: Command) -> None:
-        """Update `typed_line` after a line that runs (command order)."""
+    def track_line(self, cmd: Command, terminal: bool = False) -> None:
+        """Update the line of the place keys go to (Lines.line) after a line
+        that runs (command order): what was typed, whether a paste may have
+        put text on it, and whether a key edited or recalled it."""
+        rec = self.line
+        if self.pastes(cmd):
+            rec.pasted = True
+        pressed = self.pressed_text(cmd)
         if cmd.verb in TEXT_VERBS and not self.chords():
-            line = self.typed_line + cmd.args["text"]
-            rest = line_after(line)
+            text = cmd.args["text"]
+            line = rec.text + text
+            rest = line_after(line, terminal)
             if rest is not None:
-                line, self.typed_overflow = rest, False
-        elif self.enters_line(cmd):
-            if not self.typed_line.endswith("\\"):
-                self.typed_line, self.typed_overflow = "", False
+                line, rec.overflow, rec.pasted, rec.edited = rest, False, False, False
+                text = rest
+            if leaves_field_at(text) >= 0:
+                rec.edited = True  # a typed Tab, Escape or other control character
+        elif self.enters_line(cmd) or (terminal and self.accepts_line(cmd)):
+            if not rec.text or rec.text[-1] not in CONTINUATION_MARKS or not self.enters_line(cmd):
+                rec.text, rec.overflow, rec.pasted, rec.edited = "", False, False, False
                 return
-            line = self.typed_line + "\n"  # a backslash continues the line
+            line = rec.text + "\n"  # a continuation mark continues the line
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:
-            line = self.typed_line[:-1]
+            line = rec.text[:-1]
+        elif pressed is not None:
+            line = rec.text + pressed
         else:
+            if self.edits_line(cmd):
+                rec.edited = True
             return
         if len(line) > TYPED_LINE_CAP:
-            line, self.typed_overflow = line[-TYPED_LINE_CAP:], True
-        self.typed_line = line
+            line, rec.overflow = line[-TYPED_LINE_CAP:], True
+        rec.text = line
+
+    def pressed_text(self, cmd: Command) -> str | None:
+        """The character a `press` of one key types (`press c`, `press
+        shift+c`, `press space`), with no Control, Option or Cmd down; else
+        None."""
+        if cmd.verb != "press" or self.held_keys() & CHORD_MODIFIERS:
+            return None
+        keys = [_unside(k) for k in cmd.args["keys"]]
+        rest = [k for k in keys if k != "shift"]
+        if len(rest) != 1:
+            return None
+        key = rest[0]
+        if key == "space":
+            return " "
+        if len(key) == 1 and key.isprintable():
+            return key.upper() if "shift" in keys and key.isalpha() else key
+        return None
+
+    def edits_line(self, cmd: Command) -> bool:
+        """A key that may change what is on the line other than by typing:
+        arrows, Home, End, Tab completion, history, forward delete, Escape,
+        F-keys, any chord. Modifiers alone and Return do not."""
+        keys = self.keys_down(cmd)
+        if not keys or keys <= MODIFIER_KEYS or self.enters_line(cmd):
+            return False
+        return cmd.verb == "press" or not cmd.args.get("modifier")
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an
@@ -1767,7 +3504,15 @@ class SafetyGate:
                     self.held.clear()
                 else:
                     self.held.discard(cmd.args["key"])
-            self.track_line(cmd)
+            spot = self.spot_at(v)
+            sub = self.launcher_submit(cmd, v)
+            chord = self.chord_spot(cmd)
+            if self.presses_go(cmd, v):
+                self.lines.records[self.lines.key] = TypedLine()  # Go loaded it
+            self.track_line(cmd, terminal=spot is not None and spot.kind == "terminal")
+            if sub is not None:
+                self.lines.records[sub.key] = TypedLine()  # OK ran it
+            self.lines.spot = chord or spot
         return v
 
 

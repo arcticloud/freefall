@@ -131,18 +131,23 @@ def configured_secrets() -> list[str]:
 
 
 def proxy_passwords() -> list[str]:
-    """Passwords in the proxies this process would use (the *_PROXY env vars,
-    else the macOS system setting), raw and percent-decoded, so an error that
-    quotes one outside a URL is still scrubbed."""
+    """Passwords in Freefall's own proxy (net.py) and in the proxies of the
+    environment and the system (no provider connection uses those, but other
+    code may quote them), raw and percent-decoded, so an error that quotes
+    one outside a URL is still scrubbed."""
     import urllib.request
     from urllib.parse import unquote, urlsplit
 
+    from .net import configured_proxy
+
     try:
-        proxies = urllib.request.getproxies()
+        proxies = list(urllib.request.getproxies().values())
     except Exception:
-        return []
+        proxies = []
+    if configured_proxy():
+        proxies.append(configured_proxy())
     out: set[str] = set()
-    for url in proxies.values():
+    for url in proxies:
         try:
             password = urlsplit(url if "://" in url else f"//{url}").password
         except ValueError:

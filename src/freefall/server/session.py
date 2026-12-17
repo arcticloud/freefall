@@ -34,7 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import TypedLine
+from ..safety.gate import Lines
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -230,6 +230,10 @@ def failure_note(result, message: str) -> str:
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+# S12: how long the gate waits for a client to name the control under a
+# pixel click (`ax.query` with `at`). The Windows client reads it with UI
+# Automation timeouts of 0.3 s; no answer in time counts as unknown.
+AX_AT_S = 1.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -271,17 +275,27 @@ class Session(WakeListening):
         self.stopping = False
         self.stopped = set()
         self.state = {}
+        # The current line's computer.safety.started, still to go out
+        # (cmd_id, target or None, frame_seq), and the cmd_id whose target was
+        # shown: only once the gate allowed that line unasked
+        # (dispatch.WireGate.finalize, S14a).
+        self.preview = None
+        self.preview_shown = None
+        self.pointing = None
+        self.pointer_seen = None  # (cmd_id, what ax.at named under it), WireGate.check_pointer
+        self.focus_log = None  # ax_focus of each client.state while a question is open (WireGate.ask)
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
-        # Text typed since the last Return, for the whole session: every task,
-        # MCP act and Live act gets a fresh gate, and a command typed in one
-        # and run by a Return in the next is still checked (gate.TypedLine).
-        # Unlike held, Paused and Listening keep it: the terminal keeps the line.
-        self.typed_line = TypedLine()
+        # Where keys went and the text typed there since the last Return, for
+        # the whole session: every task, MCP act and Live act gets a fresh
+        # gate, and a command typed in one and run by a Return in the next is
+        # still checked and shown (gate.Lines). Unlike held, Paused and
+        # Listening keep it: the terminal keeps the line.
+        self.typed_lines = Lines()
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
@@ -732,6 +746,7 @@ class Session(WakeListening):
                             and cap <= ts
                         ):
                             f.meta["captured"] = float(cap)
+                            self._note_capture(f)
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True
@@ -792,6 +807,8 @@ class Session(WakeListening):
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
+                if self.focus_log is not None:
+                    self.focus_log.append(d.get("ax_focus"))
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
@@ -1077,6 +1094,11 @@ class Session(WakeListening):
         wake = origin == "wake"
         if wake and user:
             raise ValueError("a wake request is not a user request")
+        # The pointer of the person's request belongs to that one request, and
+        # only to a request the person made (B2 review, N10): an MCP run_task,
+        # a Live delegation or a request heard after the wake word never acts
+        # "where the person pointed".
+        pointer, self.request_pointer = (self.request_pointer if user else None), None
         self.idle()
         if user or wake:
             # A request of the person's own replaces a waiting "Heard: ...".
@@ -1103,7 +1125,7 @@ class Session(WakeListening):
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+                return self.start_instant(text, intent, mode, decider, user=user, pointer=pointer)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1137,6 +1159,23 @@ class Session(WakeListening):
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    def _note_capture(self, f):
+        """B2 review, N12: a frame whose `captured` time is not after the
+        previous frame's is that picture sent again, not captured again (a
+        frozen capture re-sending its last picture). It keeps the arrival
+        time of the frame first carrying that capture (`picture_t`, read by
+        the frame-age limit) and, after a hold, its hold generation: it is
+        not the recovery. A static screen captured again has a later
+        `captured` time and is fresh as before."""
+        prev = next(
+            (o for o in self.ring.latest(self.cfg.ring_size) if o.seq < f.seq and "captured" in o.meta),
+            None,
+        )
+        if prev is None or f.meta["captured"] > prev.meta["captured"]:
+            return
+        f.meta["picture_t"] = prev.meta.get("picture_t", prev.t)
+        f.meta["hold_generation"] = prev.meta.get("hold_generation", 0)
 
     def note_frames_held(self, reason):
         """client.state's frames_held: a short reason while the client holds
@@ -1302,12 +1341,14 @@ class Session(WakeListening):
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "frame_too_old": "the app has not sent the screen for a while; try again",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
-        """Run an instant command as a task of its own (src/freefall/instant.py)."""
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None):
+        """Run an instant command as a task of its own (src/freefall/instant.py).
+        `pointer`: where the person pointed with this request (theirs only)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
@@ -1316,17 +1357,16 @@ class Session(WakeListening):
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer if user else None))
         return self.describe(t)
 
-    def pointer_px(self, frame):
+    def pointer_px(self, frame, p):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
         frame centre and a typed "click" asks the user to point and say it."""
-        p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, pointer=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1335,13 +1375,16 @@ class Session(WakeListening):
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                # Its clicks land where the person pointed (S12), when the
+                # person made this request with a pointer (N10).
+                b.user_pointed = pointer is not None
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -1497,6 +1540,20 @@ class Session(WakeListening):
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def ax_at(self, x, y, frame_seq):
+        """The control under point (x, y) of frame `frame_seq` (frame px) as
+        the client names it: {role, title, context?, program?}, never a value.
+        None from a client without the `ax.at` capability (older clients, the
+        macOS app), on a timeout, or when it could not name one (nothing
+        there, one of Freefall's own windows, another app than the target).
+        Untrusted app text, read only by the safety gate (S12)."""
+        if "ax.at" not in self.capabilities or self.local:
+            return None
+        key = "at_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", AX_AT_S, query_id=key, at={"x": x, "y": y, "frame_seq": frame_seq})
+        at = reply.get("at") if isinstance(reply, dict) else None
+        return at if isinstance(at, dict) else None
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

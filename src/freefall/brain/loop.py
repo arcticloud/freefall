@@ -48,6 +48,7 @@ from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
+    LINE_BREAKS,
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
@@ -434,11 +435,19 @@ class Brain:
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
+        # The client's last fresh focus report, kept while only typing,
+        # pasting and Return-like keys follow (`_plan`): typing marks the report stale,
+        # yet the keys stay in the same terminal. The gate reads it only to
+        # ask before a Return into a terminal, never to allow anything.
+        self._focus_hint: dict | None = None
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
         # line may bring another forward (`_plan`); None = unknown.
         self._plan_app: str | None = None
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
+        # id(line that presses or lets go of the mouse button) -> (the line,
+        # where the pointer is planned to be then): it acts there (S12).
+        self._mouse_points: dict[int, tuple[Command, tuple[int, int] | None]] = {}
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
@@ -855,6 +864,21 @@ class Brain:
             out.append(f)
         return out
 
+    def mouse_point(self, cmd: Command) -> tuple[bool, tuple[int, int] | None]:
+        """(True, where) for a line that presses or lets go of the mouse
+        button: `hold mouse`, and `release mouse` or `release all` while the
+        button is down. It acts where the pointer is then, as `_plan`
+        planned it (None: unknown). (False, None) for any other line."""
+        if cmd.verb not in ("hold", "release"):
+            return False, None
+        key = cmd.args.get("key")
+        if key != "mouse" and not (cmd.verb == "release" and key == "all"):
+            return False, None
+        if cmd.verb == "release" and not self.gate.mouse_held():
+            return False, None  # no button is down: it presses nothing
+        entry = self._mouse_points.get(id(cmd))
+        return True, entry[1] if entry is not None and entry[0] is cmd else self._pointer_at
+
     def _plan(self, cmd: Command) -> dict:
         """What the safety gate needs about where a line lands, as
         `gate.assess` keywords. Call once per command in command order: it
@@ -867,17 +891,24 @@ class Brain:
         - hold mouse / release mouse: the element under the pointer (the last
           point a line moved it to), since a button fires where it is
           released.
-        - press or hold of Space or Return, and typing a space or line break:
-          the focused element (`_focused`).
+        - press or hold of Space or Return, typing a space or line break,
+          and Control+M or Control+J (Return in a terminal): the focused
+          element (`_focused`).
         held: keys a `hold` line before this one keeps down, so `hold cmd`
         then `press return` is checked as Cmd+Return.
         app: the bundle id of the app keys went to when the turn began
         (`_plan_app`, read by `front_bundle()`), until a line planned before
         this one may have sent keys elsewhere (`keeps_app`); then None for the
-        rest of the turn."""
+        rest of the turn.
+        recent: the client's last fresh focus report while only typing, pasting and
+        Return-like keys followed it (`_focus_hint`), for the gate's terminal
+        check only: a terminal stays one while the agent types into it."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
+        if not self._client_stale and (f := self.client_focus()):
+            self._focus_hint = f
+        hint = [self._focus_hint] if self._focus_hint else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("click", "double") and "x" in a:
@@ -890,9 +921,19 @@ class Brain:
             and self._pointer_at is not None
         ):
             out.append(self._hit(*self._pointer_at))
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+        elif focus_key or (v == "type" and any(c == " " or c in LINE_BREAKS for c in a["text"])):
+            out += self._focused()
+        elif v in ("press", "hold", "type") and (self.gate.enters_line(cmd, held) or self.gate.acts_on_item(cmd, held)):
+            # Control+M and Control+J run the line like Return (S1): the gate
+            # needs the focused element to tell a terminal or a text box. So
+            # do Delete, Backspace, Control+D and one typed character, which
+            # act on a focused row (N6).
             out += self._focused()
         targets = [e for e in out if e]
+        if v in ("hold", "release") and (
+            a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in self._planned_held)
+        ):
+            self._mouse_points[id(cmd)] = (cmd, self._pointer_at)
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -907,6 +948,14 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
+        if moves_focus(cmd) and not (
+            (v == "type" and leaves_field_at(a["text"]) < 0)
+            or self.gate.enters_line(cmd, held)
+            or self.gate.pastes(cmd, held)
+        ):
+            # A possible paste keeps only the terminal warning. The actual
+            # focus report still goes stale below, even for a paste.
+            self._focus_hint = None
         if moves_focus(cmd):
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
@@ -933,7 +982,7 @@ class Brain:
             hit = None
         if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
-        return {"targets": targets, "held": held, "app": app}
+        return {"targets": targets, "held": held, "app": app, "recent": hint}
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
@@ -1361,6 +1410,7 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
+        self._mouse_points.pop(id(cmd), None)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1690,6 +1740,7 @@ class Brain:
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
+        self._mouse_points.clear()
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()

@@ -426,6 +426,9 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var context: String?
         /// cmd_id of the last command the client had run when it read this focus.
         public var after_cmd: String?
+        /// Windows only: the file name of the focused element's program. The
+        /// Mac client names the app by `frontmost_bundle` and leaves it out.
+        public var program: String? = nil
     }
     public var held: [String]
     public var frontmost_app: String?
@@ -596,12 +599,18 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var countdown_s: Double
     /// A request heard after the wake word, not a command: yes starts it.
     public var wake: Bool? = nil
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, wake: Bool? = nil) {
+    /// The whole text when `summary` shows it clipped (B2 review, N4).
+    public var detail: String?
+    public init(
+        confirmID: String, cmdID: String?, summary: String, countdown: Double,
+        wake: Bool? = nil, detail: String? = nil
+    ) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
         self.wake = wake
+        self.detail = detail
     }
 }
 

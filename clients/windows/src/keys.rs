@@ -89,6 +89,63 @@ const EXTENDED: &[&str] = &[
     "volumeup",
 ];
 
+/// The brain's other names for a key (`act/keys.py` ALIASES, S13): a new
+/// brain sends canonical names only, but a line from an older brain or one
+/// written by hand may use these, and each must mean the key the brain's
+/// gate judged. `delete` stays Backspace, as in the brain's table (the brain
+/// sends `backspace` and `forwarddelete`, never `delete`); `+` is the `=`
+/// key, as on the Mac (key code 24). `protocol/keys.v1.json` is the shared
+/// table; the test below walks every name in it.
+const ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("\u{2318}", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("rightalt", "rightoption"),
+    ("rightctrl", "rightcontrol"),
+    ("opt", "option"),
+    ("\u{2325}", "option"),
+    ("ctl", "control"),
+    ("\u{2303}", "control"),
+    ("\u{21e7}", "shift"),
+    ("ret", "return"),
+    ("\u{21a9}", "return"),
+    ("bksp", "backspace"),
+    ("del", "forwarddelete"),
+    ("pgup", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_up", "pageup"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "="),
+    ("+", "="),
+];
+
+/// The key a name stands for, lowercased, aliases resolved.
+pub fn canonical(key: &str) -> String {
+    let k = key.to_lowercase();
+    ALIASES
+        .iter()
+        .find(|(a, _)| *a == k)
+        .map_or(k, |(_, c)| (*c).to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vk {
     Code(u16),
@@ -99,7 +156,7 @@ pub enum Vk {
 }
 
 pub fn virtual_key(key: &str) -> Result<Vk, String> {
-    let k = key.to_ascii_lowercase();
+    let k = canonical(key);
     if let Some((_, vk)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(Vk::Code(*vk));
     }
@@ -125,7 +182,7 @@ pub const EXTENDED_VKS: [u16; 16] = [
 ];
 
 pub fn is_extended(key: &str) -> bool {
-    EXTENDED.contains(&key.to_ascii_lowercase().as_str())
+    EXTENDED.contains(&canonical(key).as_str())
 }
 
 /// A global pixel to SendInput's 0..65535 absolute space over the virtual
@@ -722,6 +779,55 @@ mod tests {
                 panic!("{k}")
             };
             assert!(EXTENDED_VKS.contains(&vk), "{k} {vk:#x}");
+        }
+    }
+
+    /// S13: every name in the shared table (`protocol/keys.v1.json`, made
+    /// from the brain's `act/keys.py`) is the key the brain means: an alias
+    /// presses what its canonical key presses, and a canonical key what its
+    /// wire name presses. `delete` and `backspace` are Backspace, `del` and
+    /// `forwarddelete` the Delete key, on both sides.
+    #[test]
+    fn every_key_name_of_the_brain_is_the_same_key_here() {
+        let t: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/keys.v1.json")).expect("keys.v1.json");
+        let keys = t["keys"].as_object().expect("keys");
+        let aliases = t["aliases"].as_object().expect("aliases");
+        let skip: Vec<&str> = t["not_on_windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let same = |a: &str, b: &str| {
+            let (va, vb) = (virtual_key(a), virtual_key(b));
+            assert!(va.is_ok(), "{a:?} is not a key here: {va:?}");
+            assert_eq!(va, vb, "{a:?} and {b:?} press different keys");
+            assert_eq!(
+                is_extended(a),
+                is_extended(b),
+                "{a:?} and {b:?} differ in the extended flag"
+            );
+        };
+        for (canonical, wire) in keys {
+            if !skip.contains(&canonical.as_str()) {
+                same(canonical, wire.as_str().unwrap());
+            }
+        }
+        for (alias, canonical) in aliases {
+            let canonical = canonical.as_str().unwrap();
+            if !skip.contains(&canonical) {
+                same(alias, keys[canonical].as_str().unwrap());
+            }
+        }
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("bksp").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("del").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("forwarddelete").unwrap(), Vk::Code(0x2E));
+        assert!(is_extended("del") && is_extended("arrowleft") && !is_extended("bksp"));
+        for k in ["ret", "opt", "super", "command", "meta", "Ctl", "PgDn"] {
+            assert!(virtual_key(k).is_ok(), "{k}");
         }
     }
 

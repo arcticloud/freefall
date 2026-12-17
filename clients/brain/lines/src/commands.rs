@@ -47,6 +47,8 @@ pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_POINT_CHARS: usize = 200;
 pub const MAX_OPEN_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 120;
+/// A task the model adds (B2 review, N13), like a card.
+pub const MAX_TASK_CHARS: usize = 600;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 pub const GRID: i64 = 1000;
 pub const NAME_KEYS: &[&str] = &["title", "label", "placeholder", "help", "id"];
@@ -576,6 +578,10 @@ pub fn parse_line(
                     None
                 };
             };
+            if tokens.len() > 2 {
+                // No words after the coordinates (B2 review, N9).
+                return bad(format!("{verb} takes X Y only"));
+            }
             if !bounds.contains(xy[0], xy[1]) {
                 return bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
             }
@@ -620,6 +626,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("drag needs X1 Y1 X2 Y2".into());
             };
+            if tokens.len() > 4 {
+                return bad("drag takes X1 Y1 X2 Y2 only".into());
+            }
             if !(bounds.contains(v[0], v[1]) && bounds.contains(v[2], v[3])) {
                 return bad("drag point outside screenshot".into());
             }
@@ -629,6 +638,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("scroll needs X Y DX DY".into());
             };
+            if tokens.len() > 4 {
+                return bad("scroll takes X Y DX DY only".into());
+            }
             if !bounds.contains(v[0], v[1]) {
                 return bad("scroll point outside screenshot".into());
             }
@@ -665,8 +677,12 @@ pub fn parse_line(
                 parse_combo(tokens[0], windows_keys)
             };
             match combo {
-                Some(keys) => cmd("press", args! {"keys" => keys}),
                 None => bad(format!("unknown key in {}", repr(&rest))),
+                // `press shift delete`: one key, or keys joined with + (B2 review, N15).
+                Some(_) if !rest.contains('+') && tokens.len() > 1 => {
+                    bad("press takes one key or keys joined with +: press shift+delete".into())
+                }
+                Some(keys) => cmd("press", args! {"keys" => keys}),
             }
         }
         "hold" | "release" => {
@@ -678,15 +694,24 @@ pub fn parse_line(
                 if !["left", "right", "middle"].contains(&button.as_str()) {
                     return bad(format!("unknown mouse button {}", repr(tokens[1])));
                 }
+                if tokens.len() > 2 {
+                    return bad(format!("{verb} mouse takes one button: {verb} mouse left"));
+                }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
-            match normalize_key(tokens[0], windows_keys) {
+            let key = normalize_key(tokens[0], windows_keys);
+            if key.is_none() && !(verb == "release" && lower(tokens[0]) == "all") {
+                return bad(format!("unknown key {}", repr(tokens[0])));
+            }
+            if tokens.len() > 1 {
+                return bad(format!("{verb} takes one key: {verb} shift"));
+            }
+            match key {
                 Some(key) => {
                     let m = is_modifier(&key);
                     cmd(&verb, args! {"key" => key, "modifier" => m})
                 }
-                None if verb == "release" && lower(tokens[0]) == "all" => cmd("release", args! {"key" => "all"}),
-                None => bad(format!("unknown key {}", repr(tokens[0]))),
+                None => cmd("release", args! {"key" => "all"}),
             }
         }
         "wait" => {
@@ -708,6 +733,9 @@ pub fn parse_line(
                 let t = unquote(tail);
                 if t.is_empty() {
                     return bad("task add needs text".into());
+                }
+                if len(&t) > MAX_TASK_CHARS {
+                    return bad(format!("task text longer than {MAX_TASK_CHARS} chars"));
                 }
                 return cmd("task", args! {"op" => "add", "text" => t});
             }

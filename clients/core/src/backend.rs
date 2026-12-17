@@ -76,6 +76,14 @@ pub struct Focused {
     pub title: String,
     /// The title and text of the dialog around it.
     pub context: Option<String>,
+    /// The file name of the program it belongs to (`WindowsTerminal.exe`),
+    /// at most [`FOCUS_PROGRAM_CHARS`] characters, never a path; None when
+    /// the backend cannot tell.
+    pub program: Option<String>,
+    /// `Some("ancestor")` when `title` is a named ancestor's, not the
+    /// element's own name: the brain then does not know what a click there
+    /// presses (S12). None when the name is its own or empty.
+    pub named_by: Option<&'static str>,
 }
 
 /// The role a focused password field is reported with: its name is sent,
@@ -85,6 +93,8 @@ pub const SECURE_ROLE: &str = "securefield";
 pub const FOCUS_NAME_CHARS: usize = 120;
 /// The longest dialog context sent.
 pub const FOCUS_CONTEXT_CHARS: usize = 300;
+/// The longest program file name sent.
+pub const FOCUS_PROGRAM_CHARS: usize = 64;
 
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
@@ -101,6 +111,22 @@ pub trait Accessibility {
     fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
         let _ = target;
         None
+    }
+    /// The control under global point `at`, reported like [`focused`]
+    /// (role, name else its nearest named ancestor, the dialog around it,
+    /// the program), never a value (S12). None on one of Freefall's own
+    /// windows, on another app than `target` when one is bound, on nothing,
+    /// or when the backend cannot tell (the default).
+    ///
+    /// [`focused`]: Accessibility::focused
+    fn at(&mut self, at: [f64; 2], target: Option<TargetBinding>) -> Option<Focused> {
+        let _ = (at, target);
+        None
+    }
+    /// Whether [`at`](Accessibility::at) can answer: the client then sends
+    /// the `ax.at` capability.
+    fn names_points(&self) -> bool {
+        false
     }
 }
 

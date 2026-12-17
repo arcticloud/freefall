@@ -6,6 +6,12 @@ Each text frame is one JSON envelope `{type, id, session, ts, data}` and
 validates against the schema; binary frames carry media with a 13-byte header
 (`x-media`).
 
+`keys.v1.json` is the key-name table (generated from `src/freefall/act/keys.py`). The brain resolves
+every alias the model may write once and sends each key in `press`, `hold` and `release` lines by its
+wire name: the canonical name, except `backspace` for the Backspace key (canonical `delete`) and `=`
+for `+`, so no line from the brain says `delete`. Clients accept the same aliases;
+`tests/test_key_names.py` and `clients/windows/src/keys.rs` both walk the table.
+
 ## What the file holds
 
 - `$defs/Envelope`: the envelope, the list of event types, and which `data`
@@ -59,6 +65,25 @@ on one side and not here fails the tests.
 - `client.state.ax_focus` (the focused element: role, name, dialog text, never a
   value; a password field by its name only) comes from the bound target only, or
   from the app in front without one. `after_cmd` names the last command run.
+  The Windows client adds `program`, the file name of the focused element's
+  program (`WindowsTerminal.exe`, never a path): the brain asks before Return,
+  Control+M or Control+J into a terminal. It only ever adds a confirmation, and
+  it is optional, so older clients and the macOS and Linux ones need not send it.
+- `ax.query` with `at` (capability `ax.at`, the Windows client): before a pixel
+  click, double click, drag, mouse press or release goes out in a session
+  without an element table (or on no entry of its table), the brain asks the client to name the control
+  under the point (`ax.result.at`: role, name, dialog text, program; never a
+  value, never Freefall's own windows, never another app than the target). The
+  safety gate asks before a click on Send, Pay, Delete or OK in such a dialog;
+  when nothing names the control and the checker does not see the screenshot,
+  it asks too ("the target under the pointer is unknown"). Only a control role
+  (button, link, tab, menuitem, checkbox, radio, combobox, field, securefield,
+  slider, row, cell) with its own non-empty name names it: a pane (`group`), a
+  window, a page (`document`), bare text or an image, another role, an empty
+  name, or a name the client took from an ancestor (`named_by: "ancestor"`)
+  leaves the target unknown. The Windows client reports the text or icon
+  inside a button, link or menu item as that control. It only ever adds a
+  confirmation; a client without the capability is never sent such a query.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
