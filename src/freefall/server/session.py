@@ -1001,7 +1001,9 @@ class Session(WakeListening):
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or shown_at(f) > self.fresh_after),
+            frame_ready=lambda f: (
+                self.frame_hold(f) is None and (self.fresh_after is None or shown_at(f) > self.fresh_after)
+            ),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
