@@ -50,8 +50,9 @@ use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, w};
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
+/// The keyboard hook saw a person press the open-panel shortcut.
+const WM_APP_OPEN: u32 = WM_APP + 3;
 const TIMER_TICK: usize = 1;
-const HOTKEY_OPEN: i32 = 1;
 const TRAY_UID: u32 = 1;
 /// NIN_SELECT | NINF_KEY: the icon chosen with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -75,12 +76,14 @@ enum Ev {
     TrayClick,
     TrayMenu,
     TrayRecreate,
-    Hotkey(i32),
+    OpenKey,
     Deactivated,
     Close(isize),
     Env(Result<ICoreWebView2Environment, String>),
     Controller(isize, Result<ICoreWebView2Controller, String>),
     Message(isize, String),
+    /// A message from a document that is not the page the shell loaded.
+    Foreign(isize, String),
     Crashed(isize),
 }
 
@@ -90,12 +93,13 @@ impl Ev {
             Ev::TrayClick => "tray click",
             Ev::TrayMenu => "tray menu",
             Ev::TrayRecreate => "tray recreate",
-            Ev::Hotkey(_) => "hotkey",
+            Ev::OpenKey => "open key",
             Ev::Deactivated => "deactivated",
             Ev::Close(_) => "close",
             Ev::Env(_) => "environment",
             Ev::Controller(_, _) => "controller",
             Ev::Message(_, _) => "message",
+            Ev::Foreign(_, _) => "foreign message",
             Ev::Crashed(_) => "crashed",
         }
     }
@@ -150,8 +154,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
-        WM_HOTKEY => {
-            push(Ev::Hotkey(wp.0 as i32));
+        WM_APP_OPEN if role == ROLE_MSG => {
+            push(Ev::OpenKey);
             return LRESULT(0);
         }
         WM_ACTIVATE if role == ROLE_PANEL => {
@@ -268,8 +272,10 @@ pub struct Shell {
     talk: Shortcut,
     open: Shortcut,
     hook: Option<hotkeys::TalkHook>,
-    open_registered: bool,
     recording: bool,
+    /// The model may see Freefall's windows (`see_freefall`): their
+    /// display affinity, as the overlay's.
+    see_freefall: bool,
     panel_visible: bool,
     panel_hidden_at: Option<Instant>,
     panel_anchor: Option<Rect>,
@@ -363,6 +369,19 @@ fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
             let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
         }
         ok
+    }
+}
+
+/// Freefall's own windows stay out of screen capture (the brain's frames,
+/// and so the model) unless the user lets the model see Freefall, as the
+/// overlay and macOS (`Capture.swift`, `includeOwnWindows = false`). A
+/// page on screen then cannot show the agent the Settings window to click.
+fn set_capture_affinity(hwnd: HWND, visible: bool) {
+    let aff = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+    unsafe {
+        if let Err(e) = SetWindowDisplayAffinity(hwnd, aff) {
+            eprintln!("freefall-app: SetWindowDisplayAffinity: {e}");
+        }
     }
 }
 
@@ -534,6 +553,7 @@ impl Shell {
         set_role(tray_hwnd, ROLE_TRAY);
         let panel = make(w!("FreefallPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
         set_role(panel, ROLE_PANEL);
+        set_capture_affinity(panel, false);
 
         let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
         let backdrop = style_window(panel, true, !solid);
@@ -563,8 +583,8 @@ impl Shell {
             talk,
             open: Shortcut::ALT_SHIFT_SPACE,
             hook: None,
-            open_registered: false,
             recording: false,
+            see_freefall: false,
             panel_visible: false,
             panel_hidden_at: None,
             panel_anchor: None,
@@ -623,6 +643,12 @@ impl Shell {
             return;
         }
         self.view = view.clone();
+        if view.settings.see_freefall != self.see_freefall {
+            self.see_freefall = view.settings.see_freefall;
+            for h in &self.hosts {
+                set_capture_affinity(h.hwnd, self.see_freefall);
+            }
+        }
         // Only while a confirmation waits: is a click on its buttons real?
         super::clicks::watch(view.confirm.is_some());
         self.update_tip();
@@ -672,36 +698,40 @@ impl Shell {
         }
     }
 
-    /// Registers the talk (press and release) and open-panel shortcuts.
-    /// Err names the shortcut another program holds. A talk key that clashes
-    /// still works (the hook sees it first); the error says what it hides.
+    /// Watches the talk (press and release) and open-panel shortcuts with
+    /// the keyboard hook, which ignores injected keys. Err names the
+    /// shortcut another program holds: ours still works (the hook sees it
+    /// first), and the error says what it hides.
     pub fn set_shortcuts(&mut self, talk: Shortcut, open: Shortcut) -> Result<(), String> {
         hotkeys::check_pair(&talk, &open)?;
         let mut problems: Vec<String> = Vec::new();
         if let Some(e) = hotkeys::held_elsewhere(self.msg_hwnd, &talk) {
             problems.push(format!("{} While Freefall runs, holding it talks to Freefall instead.", e));
         }
+        if let Some(e) = hotkeys::held_elsewhere(self.msg_hwnd, &open) {
+            problems.push(format!("{} While Freefall runs, it opens Freefall instead.", e));
+        }
         if talk == Shortcut::CTRL_SPACE && hotkeys::installed_langids().iter().any(|&l| hotkeys::is_cjk_langid(l)) {
             problems.push("Ctrl+Space also switches the input method on this PC. Ctrl+Shift+Space avoids that.".into());
         }
         self.talk = talk;
-        match &self.hook {
-            Some(h) => h.set_combo(Some(talk)),
-            None => match hotkeys::TalkHook::start(self.actions.clone(), self.msg_hwnd, WM_APP_WAKE, Some(talk)) {
-                Ok(h) => self.hook = Some(h),
-                Err(e) => problems.push(e),
-            },
-        }
-        if self.open_registered {
-            hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
-            self.open_registered = false;
-        }
         self.open = open;
-        if !self.recording {
-            match hotkeys::register(self.msg_hwnd, HOTKEY_OPEN, &open) {
-                Ok(()) => self.open_registered = true,
-                Err(e) => problems.push(e),
+        match &self.hook {
+            Some(h) => {
+                h.set_combo(Some(talk));
+                h.set_open(Some(open));
             }
+            None => match hotkeys::TalkHook::start(
+                self.actions.clone(),
+                self.msg_hwnd,
+                WM_APP_WAKE,
+                WM_APP_OPEN,
+                Some(talk),
+                Some(open),
+            ) {
+                Ok(h) => self.hook = Some(h),
+                Err(e) => problems.push(format!("{e} The panel opens from the tray icon.")),
+            },
         }
         self.extras.talk = hotkeys::format(&talk);
         self.extras.open = hotkeys::format(&open);
@@ -914,29 +944,48 @@ impl Shell {
             if let Ok(s6) = s.cast::<ICoreWebView2Settings6>() {
                 let _ = s6.SetIsSwipeNavigationEnabled(false);
             }
+            // Nothing dropped on the window navigates it (a link dragged in
+            // would otherwise load in place of the page).
+            if let Ok(c4) = c.cast::<ICoreWebView2Controller4>() {
+                let _ = c4.SetAllowExternalDrop(false);
+            }
+            // The page we load is the only document: its URI, once known.
+            let ours: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
             let mut token = 0i64;
+            let ours_msg = ours.clone();
             wv.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
+                        let mut s = PWSTR::null();
+                        let source = if args.Source(&mut s).is_ok() { take_pwstr(s) } else { String::new() };
                         let mut p = PWSTR::null();
                         if args.WebMessageAsJson(&mut p).is_ok() {
-                            push(Ev::Message(key, take_pwstr(p)));
+                            let json = take_pwstr(p);
+                            let ok = ours_msg.lock().ok().and_then(|o| o.clone()).is_some_and(|o| page::same_source(&o, &source));
+                            push(if ok { Ev::Message(key, json) } else { Ev::Foreign(key, source) });
                         }
                     }
                     Ok(())
                 })),
                 &mut token,
             )?;
-            // Only the page we load: no links, no form posts, no drops.
+            // Only the page we load: the first navigation (NavigateToString
+            // below) and nothing after it. No links, form posts, drops,
+            // reloads or data: URIs.
             wv.add_NavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut p = PWSTR::null();
-                        if args.Uri(&mut p).is_ok() {
-                            let uri = take_pwstr(p);
-                            if !(uri.starts_with("about:") || uri.starts_with("data:")) {
-                                let _ = args.SetCancel(true);
-                            }
+                        let uri = if args.Uri(&mut p).is_ok() { take_pwstr(p) } else { String::new() };
+                        let allow = match ours.lock() {
+                            Ok(mut o) => page::first_navigation(&mut o, &uri),
+                            Err(_) => false,
+                        };
+                        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+                            eprintln!("freefall-app: navigation {} {}", if allow { "allowed" } else { "refused" }, uri.chars().take(40).collect::<String>());
+                        }
+                        if !allow {
+                            let _ = args.SetCancel(true);
                         }
                     }
                     Ok(())
@@ -993,13 +1042,12 @@ impl Shell {
             Ev::TrayClick => self.toggle_panel(true),
             Ev::TrayMenu => self.tray_menu(),
             Ev::TrayRecreate => self.add_tray(),
-            Ev::Hotkey(HOTKEY_OPEN) => {
+            Ev::OpenKey => {
                 if !self.panel_visible {
                     let _ = self.actions.send(UiAction::OpenPanel);
                 }
                 self.toggle_panel(false);
             }
-            Ev::Hotkey(_) => {}
             Ev::Deactivated => {
                 if self.panel_visible {
                     self.hide_panel();
@@ -1038,6 +1086,9 @@ impl Shell {
                 if let Some(i) = self.host_index(key) {
                     self.on_page(i, &json);
                 }
+            }
+            Ev::Foreign(_, source) => {
+                eprintln!("freefall-app: ignored a message from {}", source.chars().take(60).collect::<String>());
             }
             Ev::Crashed(key) => {
                 // The page's renderer died: start it over in the same window.
@@ -1106,10 +1157,12 @@ impl Shell {
                 self.push_view();
             }
             PageMsg::Action(mut a) => {
-                if let UiAction::ConfirmReply { injected, .. } = &mut a {
-                    // Only the panel shows the request, and only a click
-                    // from the mouse (not SendInput) answers it there.
-                    if kind != PageKind::Panel || !super::clicks::last_click_real() {
+                if let UiAction::ConfirmReply { id, injected, .. } = &mut a {
+                    // Only the panel shows the request, only for the request
+                    // it shows, and only a click from the mouse (not
+                    // SendInput) answers it there.
+                    let shown = self.view.confirm.as_ref().is_some_and(|c| c.id == *id);
+                    if kind != PageKind::Panel || !shown || !super::clicks::last_click_real() {
                         *injected = true;
                     }
                 }
@@ -1161,18 +1214,11 @@ impl Shell {
         }
     }
 
+    /// While a shortcut is recorded, the hook lets every key through.
     fn set_recording(&mut self, on: bool) {
         self.recording = on;
         if let Some(h) = &self.hook {
             h.set_paused(on);
-        }
-        if on {
-            if self.open_registered {
-                hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
-                self.open_registered = false;
-            }
-        } else if !self.open_registered {
-            self.open_registered = hotkeys::register(self.msg_hwnd, HOTKEY_OPEN, &self.open).is_ok();
         }
     }
 
@@ -1330,6 +1376,7 @@ impl Shell {
         };
         let Ok(hwnd) = hwnd else { return };
         set_role(hwnd, ROLE_WINDOW);
+        set_capture_affinity(hwnd, self.see_freefall);
         MIN_SIZE.with(|m| m.borrow_mut().push((hwnd.0 as isize, (minw, minh))));
         let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
         style_window(hwnd, false, !solid && self.backdrop);
@@ -1446,10 +1493,6 @@ impl Shell {
         super::clicks::watch(false);
         if let Some(mut h) = self.hook.take() {
             h.stop();
-        }
-        if self.open_registered {
-            hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
-            self.open_registered = false;
         }
         unsafe {
             if self.tray_added {

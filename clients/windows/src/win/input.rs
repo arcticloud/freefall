@@ -226,24 +226,24 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            (cursor, GetForegroundWindow())
+        };
+        let cursor = (cursor.x as f64, cursor.y as f64);
+        // The window under each point, through Freefall's click-through
+        // overlay (a real click passes through it; its confirm pill does not).
+        let at = |x: f64, y: f64| probe::window_at(x.floor() as i32, y.floor() as i32, false);
+        // Every mode: never Freefall's own windows or its brain's (H1).
+        let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y));
+        keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            // The window under each point, through Freefall's own overlay.
-            let on_target =
-                |x: f64, y: f64| owned_by(probe::window_at(x.floor() as i32, y.floor() as i32, false), target);
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
+            let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
+            keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
         let (screen, layout) = screen_and_layout();
         // Checked again before each typed character after the first (#939
@@ -255,7 +255,11 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        // Typing stops the moment Freefall itself comes to the front.
+        let on_target = |w: isize| {
+            let h = HWND(w as *mut _);
+            !probe::is_own_window(h) && target.is_none_or(|t| owned_by(h, t))
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         keys::drive(
             events,

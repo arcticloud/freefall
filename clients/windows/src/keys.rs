@@ -349,6 +349,40 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Drive mode in every capture mode: no point the pointer moves to, presses
+/// or scrolls at is on Freefall's own window (`own_at`: the top-level window
+/// under the point is Freefall's, or its bundled brain's), and no key goes
+/// out while Freefall is in front (`own_front`). A page can tell the agent
+/// to open Freefall's panel and change its settings; this is what stops it.
+/// Checked for the whole batch before anything is sent. Releasing is always
+/// allowed.
+pub fn require_not_own(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    own_at: &dyn Fn(f64, f64) -> bool,
+    own_front: bool,
+) -> Result<(), String> {
+    let mut at = cursor;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                at = (*x, *y);
+                if own_at(*x, *y) {
+                    return Err(crate::winlist::OWN_WINDOW.into());
+                }
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if own_at(at.0, at.1) => {
+                return Err(crate::winlist::OWN_WINDOW.into());
+            }
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if own_front => {
+                return Err(crate::winlist::OWN_WINDOW.into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -1202,6 +1236,57 @@ mod tests {
                 (900.0, 0.0),
                 &on,
                 false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn drive_never_touches_freefall_itself() {
+        let own = |x: f64, _y: f64| x >= 1500.0; // Freefall's panel covers x >= 1500
+        let own_err = Err(crate::winlist::OWN_WINDOW.to_string());
+        let click = |x| {
+            [
+                PlannedEvent::MouseMove { x, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        };
+        assert!(require_not_own(&click(100.0), (1600.0, 0.0), &own, false).is_ok());
+        assert_eq!(require_not_own(&click(1600.0), (100.0, 0.0), &own, false), own_err);
+        // A press or scroll where the pointer already is, over the panel.
+        for e in [
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::Scroll { dx: 0, dy: 3 },
+        ] {
+            assert_eq!(require_not_own(&[e], (1600.0, 0.0), &own, false), own_err);
+        }
+        // A drag onto the panel is refused as a whole.
+        let drag = [
+            PlannedEvent::MouseMove { x: 100.0, y: 10.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 1700.0, y: 10.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        assert_eq!(require_not_own(&drag, (0.0, 0.0), &own, false), own_err);
+        // No key while Freefall is in front (its shortcut, a pasted key, a
+        // Tab to the next setting); letting go always works.
+        for e in [
+            PlannedEvent::Unicode { text: "sk-or-".into() },
+            PlannedEvent::KeyDown { key: "tab".into() },
+        ] {
+            assert_eq!(require_not_own(std::slice::from_ref(&e), (0.0, 0.0), &own, true), own_err);
+            assert!(require_not_own(&[e], (0.0, 0.0), &own, false).is_ok());
+        }
+        assert!(
+            require_not_own(
+                &[
+                    PlannedEvent::KeyUp { key: "control".into() },
+                    PlannedEvent::MouseUp { button: Button::Left }
+                ],
+                (1600.0, 0.0),
+                &own,
+                true
             )
             .is_ok()
         );

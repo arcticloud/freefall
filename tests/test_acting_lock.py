@@ -146,7 +146,7 @@ def test_a_routine_replay_takes_it_before_it_dispatches():
     async def dispatch(*a):
         dispatched.append(a)
 
-    brain = SimpleNamespace(acting=acting.acting, _dispatch=dispatch)
+    brain = SimpleNamespace(acting=acting.acting_async, _dispatch=dispatch)
     with acting.acting():
         with pytest.raises(AgentActing):
             asyncio.run(routines.replay(brain, SimpleNamespace(request="x", steps=[])))
@@ -161,3 +161,36 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
     assert "Another Freefall agent is acting" in capsys.readouterr().err
+
+
+def test_a_held_lock_never_blocks_the_brains_event_loop(monkeypatch):
+    # L8: on Windows a held lock is retried for WINDOWS_RELEASE_S. Inside the
+    # brain that wait must yield: other sessions keep running meanwhile.
+    monkeypatch.setattr(acting, "WINDOWS_RELEASE_S", 0.4)
+
+    async def run():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        t = asyncio.create_task(ticker())
+        with acting.acting():
+            with pytest.raises(AgentActing):
+                async with acting.acting_async():
+                    pass
+        t.cancel()
+        return ticks
+
+    ticks = asyncio.run(run())
+    if acting.msvcrt is not None and acting.fcntl is None:
+        assert ticks >= 10, f"the loop ran only {ticks} times while the lock was retried"
+    # Free again: the async form takes it.
+    async def take():
+        async with acting.acting_async():
+            return True
+
+    assert asyncio.run(take())

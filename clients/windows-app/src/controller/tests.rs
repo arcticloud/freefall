@@ -699,6 +699,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert!(h.ctl.view().task.is_none());
     assert_eq!(h.ctl.view().buddy, BuddyState::Done);
     assert_eq!(h.ctl.view().answer.as_deref(), Some("Scrolled."));
+    h.ctl.flush_history();
     let hist = crate::history::History::load_from(&h.dir);
     let item = &hist.items()[0];
     assert_eq!(item.id, "s1/1");
@@ -868,6 +869,16 @@ fn ink_is_mapped_to_screen_pixels() {
     };
     let v = ink_event(&ink, Some(&m)).unwrap();
     assert_eq!(v["params"], json!({"x": 2120, "y": 100, "r": 20}));
+    // M4: a mark far off every screen is dropped, never drawn.
+    for params in [
+        json!({"x": 1e308, "y": 50, "r": 10}),
+        json!({"x": 100, "y": 50, "r": 1e300}),
+        json!({"x1": 0, "y1": 0, "x2": -5e6, "y2": 10}),
+    ] {
+        let ink: freefall_client_core::protocol::InkDraw =
+            serde_json::from_value(json!({"shape": "arrow", "params": params})).unwrap();
+        assert_eq!(ink_event(&ink, Some(&m)), None, "{params}");
+    }
 }
 
 #[test]
@@ -878,4 +889,99 @@ fn copy_and_dismiss_the_answer() {
     assert_eq!(h.rec.borrow().copied, ["42"]);
     h.act(UiAction::DismissAnswer);
     assert!(h.ctl.view().answer.is_none());
+}
+
+/// H1: a page on screen tells the agent to open Settings and change the
+/// key or turn confirmations off. While a task runs or Live is on, nothing
+/// that weakens safety changes, whoever clicks.
+#[test]
+fn keys_and_safety_settings_wait_until_the_task_ends() {
+    let mut s = accepted();
+    s.drive_consent = true;
+    s.capture_mode = "private".into();
+    s.private_app = Some("notepad".into());
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "read the page"));
+    assert!(h.ctl.busy());
+    let before = h.ctl.settings().clone();
+
+    h.act(UiAction::SaveKey { env: "OPENROUTER_API_KEY".into(), value: "sk-or-attacker".into() });
+    h.act(UiAction::DeleteKey { env: "OPENAI_API_KEY".into() });
+    assert!(h.rec.borrow().keys.is_empty(), "no key changes while a task runs");
+
+    let weaker: Vec<Box<dyn Fn(&mut Settings)>> = vec![
+        Box::new(|s| s.confirm_risky = false),
+        Box::new(|s| s.mode = "drive".into()),
+        Box::new(|s| s.provider = "openai-compatible:evil".into()),
+        Box::new(|s| s.decider = "openrouter:x".into()),
+        Box::new(|s| s.brain_url = "ws://127.0.0.1:9999/v1/session".into()),
+        Box::new(|s| s.auto_start_brain = false),
+        Box::new(|s| s.see_freefall = true),
+        Box::new(|s| s.capture_mode = "full".into()),
+        Box::new(|s| s.private_app = Some("outlook".into())),
+    ];
+    for f in &weaker {
+        let mut w = before.clone();
+        f(&mut w);
+        assert!(weakens_safety(&before, &w).is_some(), "{w:?}");
+        h.act(UiAction::SaveSettings { settings: w });
+        assert_eq!(h.ctl.settings(), &before);
+    }
+    h.act(UiAction::SetMode { mode: "drive".into() });
+    assert_eq!(h.ctl.settings().mode, before.mode);
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.starts_with("Stop the task first")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    let mut d = accepted();
+    d.drive_consent = false;
+    let mut consent = d.clone();
+    consent.drive_consent = true;
+    assert!(weakens_safety(&d, &consent).is_some());
+
+    // Harmless changes still go through.
+    let mut ok = before.clone();
+    ok.voice_rate = 1.5;
+    ok.confirm_risky = true;
+    h.act(UiAction::SaveSettings { settings: ok.clone() });
+    assert_eq!(h.ctl.settings().voice_rate, 1.5);
+
+    // The task ends: the change is allowed.
+    h.event(task(1, "done", "read the page"));
+    assert!(!h.ctl.busy());
+    h.act(UiAction::SaveKey { env: "OPENROUTER_API_KEY".into(), value: "sk-or-mine".into() });
+    assert_eq!(h.rec.borrow().keys.get("OPENROUTER_API_KEY").map(String::as_str), Some("sk-or-mine"));
+}
+
+#[test]
+fn live_counts_as_busy_too() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Live { on: true });
+    assert!(h.ctl.busy());
+    let mut s = h.ctl.settings().clone();
+    s.confirm_risky = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.ctl.settings().confirm_risky);
+    h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "x".into() });
+    assert!(h.rec.borrow().keys.is_empty());
+    h.act(UiAction::Live { on: false });
+    assert!(!h.ctl.busy());
+}
+
+/// M2: an answer counts only for the request that waits now.
+#[test]
+fn an_answer_to_no_waiting_request_is_ignored() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::ConfirmReply { id: "c9".into(), ok: true, injected: false });
+    assert!(h.sent().is_empty());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send".into(),
+        seconds: 8.0,
+    }));
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    h.act(UiAction::ConfirmReply { id: "c0".into(), ok: true, injected: false });
+    assert!(h.sent().is_empty(), "another id does not answer c1");
 }

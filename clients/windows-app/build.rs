@@ -32,6 +32,11 @@ fn main() {
     if target_os != "windows" || target_env != "msvc" {
         return;
     }
+    // The DLLs the exe imports load from System32 only, never from the
+    // folder it runs in (a portable copy in Downloads next to a planted
+    // version.dll or dwmapi.dll): LOAD_LIBRARY_SEARCH_SYSTEM32. main() sets
+    // the same for what loads later (SetDefaultDllDirectories).
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let required = std::env::var("FREEFALL_REQUIRE_ICON").as_deref() == Ok("1");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
 

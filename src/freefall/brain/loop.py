@@ -53,7 +53,7 @@ from ..safety.gate import (
     Verdict,
     leaves_field_at,
 )
-from ..safety.acting import acting
+from ..safety.acting import acting_async
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -2228,7 +2228,7 @@ class Brain:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
-        with self.acting():
+        async with self.acting():
             try:
                 return await self._run(task)
             except BaseException:
@@ -2243,8 +2243,8 @@ class Brain:
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
-        Guide); AgentActing when another run holds it."""
-        return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
+        Guide); AgentActing when another run holds it. An async context:`r`n        a held lock is retried without blocking the event loop."""
+        return acting_async() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
         self.task = task

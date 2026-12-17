@@ -151,6 +151,30 @@ pub fn parse_message(json: &str) -> PageMsg {
     }
 }
 
+/// The WebView2 navigation filter. The first navigation is the page the
+/// shell loads (`NavigateToString`, an `about:blank` or `data:text/html`
+/// document): it is allowed and its URI kept in `ours`. Every later one is
+/// refused: a link, a form, a reload, a dropped link, a `data:` URI a
+/// script or the agent made.
+pub fn first_navigation(ours: &mut Option<String>, uri: &str) -> bool {
+    if ours.is_some() {
+        return false;
+    }
+    if !(uri == "about:blank" || uri.starts_with("data:text/html")) {
+        return false;
+    }
+    *ours = Some(uri.to_string());
+    true
+}
+
+/// A message counts only from the document the shell loaded. WebView2
+/// starts a `NavigateToString` page as a `data:text/html` navigation and
+/// then reports its source as `about:blank`; no other navigation is ever
+/// allowed after it ([`first_navigation`]), so that is still ours.
+pub fn same_source(ours: &str, source: &str) -> bool {
+    !source.is_empty() && (source == ours || ours.starts_with("data:text/html") && source == "about:blank")
+}
+
 /// Links a page may open in the browser: where to get each provider's key,
 /// the project, local model servers, and the microphone privacy page.
 pub fn allowed_url(url: &str) -> bool {
@@ -225,6 +249,27 @@ mod tests {
         assert_eq!(v["answer"], "42");
         assert_eq!(v["ui"]["talk"], "Ctrl+Space");
         assert_eq!(v["settings"]["talk_shortcut"]["vk"], 32);
+    }
+
+    /// M2: a link dropped on the window or a `data:` page a script opens
+    /// never loads, and its messages never count.
+    #[test]
+    fn only_the_first_page_loads_and_talks() {
+        let mut ours = None;
+        assert!(!first_navigation(&mut ours, "https://evil.example/"), "not even first");
+        assert!(first_navigation(&mut ours, "data:text/html;charset=utf-8;base64,PCFk"));
+        for later in ["data:text/html,<script>chrome.webview.postMessage(1)</script>", "about:blank", "https://openrouter.ai/", "file:///C:/x.html"] {
+            assert!(!first_navigation(&mut ours, later), "{later}");
+        }
+        let ours = ours.unwrap();
+        assert!(same_source(&ours, "about:blank"));
+        assert!(same_source(&ours, &ours));
+        assert!(!same_source(&ours, ""));
+        assert!(!same_source(&ours, "data:text/html,evil"));
+        assert!(!same_source(&ours, "https://evil.example/"));
+        let mut blank = None;
+        assert!(first_navigation(&mut blank, "about:blank"));
+        assert!(!same_source(blank.as_deref().unwrap(), "data:text/html,x"));
     }
 
     #[test]

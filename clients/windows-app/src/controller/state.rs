@@ -221,6 +221,31 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
         || a.see_freefall != b.see_freefall
 }
 
+/// What a settings change would weaken, when it does: confirmations off,
+/// Drive allowed or picked, another model, decider or brain, a brain the app
+/// does not start, the model seeing Freefall, or more of the screen shared.
+/// Refused while a task runs or Live is on ([`Controller::busy`]).
+pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
+    let private = |s: &Settings| s.capture_mode.trim() == "private";
+    if old.confirm_risky && !new.confirm_risky {
+        Some("\u{201C}Ask before risky actions\u{201D}")
+    } else if !old.drive_consent && new.drive_consent || old.mode.trim() != "drive" && new.mode.trim() == "drive" {
+        Some("Drive mode")
+    } else if old.provider != new.provider || old.decider != new.decider || old.live_provider != new.live_provider {
+        Some("the model")
+    } else if old.brain_url != new.brain_url || old.auto_start_brain != new.auto_start_brain {
+        Some("the brain")
+    } else if !old.see_freefall && new.see_freefall {
+        Some("what the model sees")
+    } else if private(old) && (!private(new) || old.private_app != new.private_app) {
+        Some("what Freefall shares")
+    } else if !old.disclosure_accepted && new.disclosure_accepted {
+        Some("screen sharing")
+    } else {
+        None
+    }
+}
+
 /// The app's capabilities beyond core's: Live, the brain's voice, and
 /// drawing when it is on (its drawings in the frames only when the user lets
 /// the model see Freefall and the whole screen is shared, as macOS).
@@ -396,6 +421,7 @@ impl Controller {
             self.on_session(e);
         }
         self.run_timers();
+        self.history.save_due();
         if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
             self.last_state = Instant::now();
             if let Some(pointer) = (self.ports.cursor)() {
@@ -419,6 +445,14 @@ impl Controller {
         self.close_session();
         self.ports.brain.send(BrainReq::Stop);
         self.conn = Conn::Off;
+        self.flush_history();
+    }
+
+    /// History on disk now (exit; tests).
+    pub fn flush_history(&mut self) {
+        if let Err(e) = self.history.flush() {
+            log(&format!("history: {e}"));
+        }
     }
 
     // ------------------------------------------------------------ helpers
@@ -555,6 +589,8 @@ impl Controller {
         if let Some(s) = self.session.take() {
             s.close();
         }
+        // Its tasks ended with it.
+        self.active_task = None;
         self.session_serial += 1;
         lock(&self.route).tx = None;
         self.drop_confirm();
@@ -770,15 +806,32 @@ impl Controller {
                 self.send(Inbound::Stop);
             }
             UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
-            UiAction::SetMode { mode } => self.set_mode(&mode),
-            UiAction::SaveSettings { settings } => self.save_settings(settings),
+            UiAction::SetMode { mode } => {
+                if mode.trim() == "drive" && self.settings.mode != "drive" && self.busy() {
+                    self.refuse("Drive mode");
+                } else {
+                    self.set_mode(&mode)
+                }
+            }
+            UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
+                Some(what) if self.busy() => self.refuse(what),
+                _ => self.save_settings(settings),
+            },
             UiAction::SaveKey { env, value } => {
-                let r = self.ports.keys.set(&env, &value);
-                self.key_changed(&env, r);
+                if self.busy() {
+                    self.refuse("API keys");
+                } else {
+                    let r = self.ports.keys.set(&env, &value);
+                    self.key_changed(&env, r);
+                }
             }
             UiAction::DeleteKey { env } => {
-                let r = self.ports.keys.delete(&env);
-                self.key_changed(&env, r);
+                if self.busy() {
+                    self.refuse("API keys");
+                } else {
+                    let r = self.ports.keys.delete(&env);
+                    self.key_changed(&env, r);
+                }
             }
             UiAction::CopyAnswer => {
                 // The real shell copies by itself and only tells us.
@@ -860,12 +913,34 @@ impl Controller {
 
     // ------------------------------------------------------------ confirmations
 
-    /// A "no" always counts; a "yes" only from a real click (not posted by
-    /// a program) and not in the first moments of the request.
+    /// A task runs or Live listens: the agent may be acting on the screen,
+    /// and what it sees (a page, a document) could tell it to open
+    /// Freefall's own windows. Keys and safety settings stay as they are.
+    pub fn busy(&self) -> bool {
+        self.active_task.is_some() || self.live_on
+    }
+
+    /// Says in the panel why a change did not happen.
+    fn refuse(&mut self, what: &str) {
+        log(&format!("refused while busy: {what}"));
+        self.trace(format!("refused:{what}"));
+        self.notice(format!(
+            "Stop the task first: Freefall does not change {what} while a task runs or Live is on."
+        ));
+    }
+
+    /// Answers only the request that waits now. A "no" always counts; a
+    /// "yes" only from a real click (not posted by a program) and not in
+    /// the first moments of the request.
     fn confirm_reply(&mut self, id: String, ok: bool, injected: bool) {
         if injected {
             log("confirm: a synthetic click was ignored");
             self.trace("confirm_ignored".into());
+            return;
+        }
+        if !self.confirm.as_ref().is_some_and(|c| c.id == id) {
+            log("confirm: an answer to a request that is not waiting was ignored");
+            self.trace("confirm_stale".into());
             return;
         }
         if ok
@@ -1401,8 +1476,10 @@ impl Controller {
                 if self.live_on {
                     self.end_live(false);
                 }
-                // The brain's side of an asked confirmation ended with the socket.
+                // The brain's side of an asked confirmation, and its task,
+                // ended with the socket.
                 self.drop_confirm();
+                self.active_task = None;
                 if self.brain_owned {
                     self.ports.brain.send(BrainReq::Check);
                 }
@@ -1616,9 +1693,7 @@ impl Controller {
             self.send(Inbound::Memory(m));
         }
         self.history.upsert(item);
-        if let Err(e) = self.history.save() {
-            log(&format!("history: {e}"));
-        }
+        self.history.mark();
         if t.state == "done" && self.view.buddy != BuddyState::Error {
             self.buddy(BuddyState::Done, None);
         }
@@ -1630,17 +1705,22 @@ impl Controller {
     fn record_step(&mut self, step: StepRec) {
         let Some(id) = self.active_task.clone() else { return };
         let Some(task) = self.tasks.get_mut(&id) else { return };
-        match task.steps.iter_mut().find(|s| s.cmd_id == step.cmd_id) {
+        match task.steps.iter_mut().rev().find(|s| s.cmd_id == step.cmd_id) {
             Some(s) => {
                 let timing = s.timing.take();
                 *s = step;
                 s.timing = timing;
             }
-            None => task.steps.push(step),
+            None => {
+                task.steps.push(step);
+                // The history keeps the newest; so does the task.
+                let extra = task.steps.len().saturating_sub(crate::history::MAX_STEPS);
+                task.steps.drain(..extra);
+            }
         }
         let item = task.item();
         self.history.upsert(item);
-        let _ = self.history.save();
+        self.history.mark();
     }
 
     fn set_timing(&mut self, cmd_id: &str, timing: String) {
@@ -1656,7 +1736,7 @@ impl Controller {
             });
         if let Some(item) = found {
             self.history.upsert(item);
-            let _ = self.history.save();
+            self.history.mark();
         }
     }
 }
@@ -1681,14 +1761,23 @@ pub fn ink_event(ink: &InkDraw, mapping: Option<&Mapping>) -> Option<Value> {
     let sy = m.region[3] / f64::from(m.frame[1].max(1));
     let params = v.get_mut("params")?.as_object_mut()?;
     let num = |p: &serde_json::Map<String, Value>, k: &str| p.get(k).and_then(Value::as_f64);
+    // A mark far off every screen (a hostile brain) is dropped whole.
+    let sane = |v: f64| v.is_finite() && v.abs() <= freefall_client_core::session::MAX_GLOBAL;
     for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
         if let (Some(x), Some(y)) = (num(params, kx), num(params, ky)) {
-            params.insert(kx.into(), json!((m.region[0] + x * sx).round() as i64));
-            params.insert(ky.into(), json!((m.region[1] + y * sy).round() as i64));
+            let (gx, gy) = (m.region[0] + x * sx, m.region[1] + y * sy);
+            if !sane(gx) || !sane(gy) {
+                return None;
+            }
+            params.insert(kx.into(), json!(gx.round() as i64));
+            params.insert(ky.into(), json!(gy.round() as i64));
         }
     }
     for (k, s) in [("w", sx), ("h", sy), ("r", sx)] {
         if let Some(val) = num(params, k) {
+            if !sane(val * s) {
+                return None;
+            }
             params.insert(k.into(), json!((val * s).round() as i64));
         }
     }

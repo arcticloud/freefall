@@ -8,6 +8,7 @@ pub mod jpeg;
 pub mod monitor;
 pub mod open;
 pub mod probe;
+pub mod secure;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
@@ -34,7 +35,11 @@ pub fn init() -> Result<(), String> {
 /// The app instance for `--private NAME`: the process of the topmost visible
 /// window whose executable is NAME.exe.
 pub fn find_target(name: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::windows(), name, &probe::image_path)
+    let target = winlist::find_target(&probe::windows(), name, &probe::image_path)?;
+    if probe::is_own_pid(target.pid) {
+        return Err("Private mode cannot share Freefall itself: pick the app you want help with".into());
+    }
+    Ok(target)
 }
 
 /// Capture, UI Automation, input and the process probe. `target` is the

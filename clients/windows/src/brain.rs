@@ -54,6 +54,21 @@ pub fn listening(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+/// The processes listening on TCP `addr` (its port on its address or on
+/// the any-address), from the system's TCP table. Err when the table
+/// cannot be read (and always off Windows).
+pub fn listener_pids(addr: SocketAddr) -> std::io::Result<Vec<u32>> {
+    #[cfg(windows)]
+    {
+        job_win::listener_pids(addr)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = addr;
+        Err(std::io::Error::other("no TCP owner table on this platform"))
+    }
+}
+
 /// A brain this client started. Dropping it stops the brain.
 pub struct StartedBrain {
     child: Child,
@@ -269,6 +284,114 @@ mod job_win {
         fn assign(&self, child: &Child) -> bool {
             unsafe { AssignProcessToJobObject(self.handle as *mut c_void, child.as_raw_handle()) != 0 }
         }
+
+        /// Whether process `pid` runs in this job (the brain, or what it
+        /// started: a console-script launcher's Python).
+        pub fn contains(&self, pid: u32) -> bool {
+            unsafe {
+                let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if p.is_null() {
+                    return false;
+                }
+                let mut inside = 0i32;
+                let ok = IsProcessInJob(p, self.handle as *mut c_void, &mut inside) != 0;
+                CloseHandle(p);
+                ok && inside != 0
+            }
+        }
+    }
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+    const NO_ERROR: u32 = 0;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn IsProcessInJob(process: *mut c_void, job: *mut c_void, result: *mut i32) -> i32;
+    }
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetExtendedTcpTable(table: *mut c_void, size: *mut u32, order: i32, af: u32, class: i32, reserved: u32) -> u32;
+    }
+
+    fn table(af: u32) -> std::io::Result<Vec<u32>> {
+        let mut size = 0u32;
+        let mut buf: Vec<u32> = Vec::new();
+        for _ in 0..4 {
+            let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            match r {
+                NO_ERROR => return Ok(buf),
+                ERROR_INSUFFICIENT_BUFFER => buf = vec![0u32; (size as usize).div_ceil(4) + 64],
+                e => return Err(std::io::Error::from_raw_os_error(e as i32)),
+            }
+        }
+        Err(std::io::Error::other("the TCP table kept growing"))
+    }
+
+    pub(super) fn listener_pids(addr: std::net::SocketAddr) -> std::io::Result<Vec<u32>> {
+        let port = addr.port();
+        let mut pids = Vec::new();
+        match addr {
+            std::net::SocketAddr::V4(a) => {
+                // MIB_TCPTABLE_OWNER_PID: count, then rows of state, local
+                // address, local port, remote address, remote port, pid.
+                let t = table(AF_INET)?;
+                let n = t.first().copied().unwrap_or(0) as usize;
+                for row in t[1..].chunks_exact(6).take(n) {
+                    let local = std::net::Ipv4Addr::from(u32::from_be(row[1]));
+                    let lport = u16::from_be(row[2] as u16);
+                    if lport == port && (local == *a.ip() || local.is_unspecified()) {
+                        pids.push(row[5]);
+                    }
+                }
+            }
+            std::net::SocketAddr::V6(a) => {
+                // MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes),
+                // scope, port, remote address (16), scope, port, state, pid.
+                let t = table(AF_INET6)?;
+                let n = t.first().copied().unwrap_or(0) as usize;
+                for row in t[1..].chunks_exact(14).take(n) {
+                    let mut b = [0u8; 16];
+                    for (i, w) in row[0..4].iter().enumerate() {
+                        b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+                    }
+                    let local = std::net::Ipv6Addr::from(b);
+                    let lport = u16::from_be(row[5] as u16);
+                    if lport == port && (local == *a.ip() || local.is_unspecified()) {
+                        pids.push(row[13]);
+                    }
+                }
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_tcp_table_names_the_listener() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        assert_eq!(listener_pids(addr).unwrap(), vec![std::process::id()]);
+        drop(l);
+        assert!(listener_pids(addr).unwrap().is_empty());
+        let l6 = std::net::TcpListener::bind("[::1]:0");
+        if let Ok(l6) = l6 {
+            assert_eq!(listener_pids(l6.local_addr().unwrap()).unwrap(), vec![std::process::id()]);
+        }
+        // A job holds its process and nothing else.
+        let job = super::Job::new().unwrap();
+        assert!(!job.contains(std::process::id()));
+        let mut child = std::process::Command::new("cmd.exe").args(["/c", "ping -n 3 127.0.0.1 >NUL"]).spawn().unwrap();
+        assert!(job.assign(&child));
+        assert!(job.contains(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     impl Drop for Job {

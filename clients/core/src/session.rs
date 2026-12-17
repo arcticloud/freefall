@@ -225,6 +225,8 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Global points beyond this are on no screen (the overlay's limit too).
+pub const MAX_GLOBAL: f64 = 1.0e6;
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -768,16 +770,19 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Frame pixels to global points.
-    fn to_global(m: &Mapping, x: f64, y: f64) -> Option<[f64; 2]> {
+    /// Frame pixels to global points. A point from the brain is only a
+    /// hint for the overlay: one that is not finite, or far outside any
+    /// screen (|v| > [`MAX_GLOBAL`]), is dropped rather than drawn.
+    pub(crate) fn to_global(m: &Mapping, x: f64, y: f64) -> Option<[f64; 2]> {
         let [w, h] = m.frame;
         if w == 0 || h == 0 || !x.is_finite() || !y.is_finite() {
             return None;
         }
-        Some([
+        let at = [
             m.region[0] + x * m.region[2] / w as f64,
             m.region[1] + y * m.region[3] / h as f64,
-        ])
+        ];
+        at.iter().all(|v| v.is_finite() && v.abs() <= MAX_GLOBAL).then_some(at)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

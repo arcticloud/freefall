@@ -241,6 +241,55 @@ pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
 }
 
+/// Processes that are Freefall although their program file says nothing
+/// (a brain started from a development Python): pid and start time.
+static PROTECTED: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Count `pid` (a brain this app started) as Freefall's own from now on:
+/// the agent never clicks, types into, opens or brings forward its windows.
+pub fn protect(pid: u32) {
+    if let Some(t) = start_time(pid) {
+        let mut list = PROTECTED.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(p, t)| start_time(*p) == Some(*t));
+        list.push((pid, t));
+    }
+}
+
+/// Freefall itself: this process, a protected brain, or a process whose
+/// program file is Freefall's ([`winlist::is_own_image`]).
+pub fn is_own_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let protected = PROTECTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(p, t)| *p == pid && start_time(pid) == Some(*t));
+    if protected {
+        return true;
+    }
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    image_path(pid).is_some_and(|image| winlist::is_own_image(&image, &exe))
+}
+
+/// A window of Freefall: its top-level window (GA_ROOT) or the window
+/// itself belongs to [`is_own_pid`]. A WebView2 page's child window runs in
+/// msedgewebview2.exe, but its top-level window is Freefall's.
+pub fn is_own_window(h: HWND) -> bool {
+    if h.0.is_null() {
+        return false;
+    }
+    // SAFETY: a plain query; a stale handle yields null.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let pid = pid_of(h);
+    let root_pid = if root.0.is_null() { pid } else { pid_of(root) };
+    is_own_pid(root_pid) || (pid != root_pid && is_own_pid(pid))
+}
+
 /// The real process probe for the frame guard.
 pub struct WinProbe;
 
@@ -271,6 +320,24 @@ mod tests {
         // the exited process must answer None anyway. (From public #75.)
         assert_eq!(start_time(pid), None);
         assert_eq!(start_time(0), None);
+    }
+
+    #[test]
+    fn this_process_and_a_protected_child_are_own_and_others_are_not() {
+        assert!(is_own_pid(std::process::id()));
+        assert!(!is_own_pid(0));
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(!is_own_pid(pid), "an unrelated cmd.exe");
+        protect(pid);
+        assert!(is_own_pid(pid), "a protected brain");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!is_own_pid(pid), "gone: a reused pid is not ours");
+        assert!(!is_own_window(HWND::default()));
     }
 
     #[test]

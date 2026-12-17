@@ -4,28 +4,72 @@
 //! atomically like the settings; an item with fields missing gets their
 //! defaults, an item that cannot be read is skipped, and a file that is not
 //! a JSON array is kept as `history.json.bad`.
+//!
+//! The controller marks it changed ([`History::mark`]) on every task and
+//! step; a writer thread saves it at most every [`SAVE_EVERY`]
+//! ([`History::save_due`]) and once more at exit ([`History::flush`]), so a
+//! task of thousands of commands never writes on the UI thread per command.
 #![allow(dead_code)]
 
 use crate::contracts::HistoryItem;
 use crate::settings::{data_dir, read_json, set_aside, write_json};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub const FILE: &str = "history.json";
 /// Items kept.
 pub const CAP: usize = 200;
+/// Steps kept per item (the newest), and the longest title and answer.
+pub const MAX_STEPS: usize = 300;
+pub const MAX_TITLE_CHARS: usize = 300;
+pub const MAX_ANSWER_CHARS: usize = 4000;
+pub const MAX_STEP_CHARS: usize = 300;
+/// At most one save this often while a task runs.
+pub const SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// The writer thread: saves the newest snapshot it was sent.
+struct Writer {
+    tx: Sender<Vec<HistoryItem>>,
+    join: JoinHandle<()>,
+}
 
 pub struct History {
     items: Vec<HistoryItem>,
     path: PathBuf,
+    dirty: bool,
+    last_save: Option<Instant>,
+    writer: Option<Writer>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        History {
-            items: Vec::new(),
-            path: data_dir().join(FILE),
-        }
+        History::empty(data_dir().join(FILE))
+    }
+}
+
+fn cut(s: &mut String, max: usize) {
+    if s.chars().count() > max {
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('\u{2026}');
+        *s = t;
+    }
+}
+
+/// An item within the limits: the model names tasks and writes answers.
+pub fn clamp_item(i: &mut HistoryItem) {
+    cut(&mut i.title, MAX_TITLE_CHARS);
+    if let Some(a) = i.answer.as_mut() {
+        cut(a, MAX_ANSWER_CHARS);
+    }
+    if i.steps.len() > MAX_STEPS {
+        let extra = i.steps.len() - MAX_STEPS;
+        i.steps.drain(..extra);
+    }
+    for s in &mut i.steps {
+        cut(s, MAX_STEP_CHARS);
     }
 }
 
@@ -47,11 +91,23 @@ impl History {
         };
         sort(&mut items);
         items.truncate(CAP);
-        History { items, path }
+        items.iter_mut().for_each(clamp_item);
+        History { items, ..History::empty(path) }
+    }
+
+    fn empty(path: PathBuf) -> Self {
+        History {
+            items: Vec::new(),
+            path,
+            dirty: false,
+            last_save: None,
+            writer: None,
+        }
     }
 
     /// Adds or replaces (same id) an item, newest first, keeps the last 200.
-    pub fn upsert(&mut self, item: HistoryItem) {
+    pub fn upsert(&mut self, mut item: HistoryItem) {
+        clamp_item(&mut item);
         match self.items.iter_mut().find(|i| i.id == item.id) {
             Some(old) => *old = item,
             None => self.items.push(item),
@@ -81,8 +137,64 @@ impl History {
         self.items.iter().take(n).cloned().collect()
     }
 
+    /// Writes now, on this thread.
     pub fn save(&self) -> Result<(), String> {
         write_json(&self.path, &self.items)
+    }
+
+    /// Changed: saved by the next [`History::save_due`] or [`History::flush`].
+    pub fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Sends a snapshot to the writer thread when changed and the last save
+    /// is [`SAVE_EVERY`] ago. Call often (every UI tick).
+    pub fn save_due(&mut self) {
+        if !self.dirty || self.last_save.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+            return;
+        }
+        self.dirty = false;
+        self.last_save = Some(Instant::now());
+        let snapshot = self.items.clone();
+        if self.writer.is_none() {
+            let (tx, rx) = channel::<Vec<HistoryItem>>();
+            let path = self.path.clone();
+            let join = std::thread::Builder::new().name("freefall-history".into()).spawn(move || {
+                while let Ok(mut items) = rx.recv() {
+                    // Only the newest snapshot matters.
+                    while let Ok(newer) = rx.try_recv() {
+                        items = newer;
+                    }
+                    if let Err(e) = write_json(&path, &items) {
+                        eprintln!("freefall-app: history: {e}");
+                    }
+                }
+            });
+            match join {
+                Ok(join) => self.writer = Some(Writer { tx, join }),
+                Err(_) => {
+                    let _ = self.save();
+                    return;
+                }
+            }
+        }
+        if let Some(w) = &self.writer {
+            let _ = w.tx.send(snapshot);
+        }
+    }
+
+    /// Everything on disk before this returns (exit, tests): the writer
+    /// finishes, then what is still unsaved is written here.
+    pub fn flush(&mut self) -> Result<(), String> {
+        if let Some(w) = self.writer.take() {
+            drop(w.tx);
+            let _ = w.join.join();
+        }
+        if std::mem::take(&mut self.dirty) {
+            self.last_save = Some(Instant::now());
+            return self.save();
+        }
+        Ok(())
     }
 }
 
@@ -149,6 +261,35 @@ mod tests {
         assert!(h.get("a").is_none(), "the oldest went first");
         h.save().unwrap();
         assert_eq!(History::load_from(&dir).items().len(), CAP);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// M4: 2000 commands in one task are not 2000 writes, and the model's
+    /// long titles, answers and step lists are cut.
+    #[test]
+    fn saves_are_debounced_and_items_bounded() {
+        let dir = temp_dir("history-debounce");
+        let mut h = History::load_from(&dir);
+        let t0 = Instant::now();
+        let mut item = task("s/1", 1.0);
+        item.title = "x".repeat(10_000);
+        item.answer = Some("y".repeat(100_000));
+        for i in 0..2000 {
+            item.steps.push(format!("Clicked #{i}"));
+            h.upsert(item.clone());
+            h.mark();
+            h.save_due();
+        }
+        let ui = t0.elapsed();
+        println!("2000 commands: {ui:?} on the UI thread");
+        assert!(ui < Duration::from_millis(1500), "{ui:?}");
+        h.flush().unwrap();
+        let back = History::load_from(&dir);
+        let i = &back.items()[0];
+        assert_eq!(i.steps.len(), MAX_STEPS);
+        assert_eq!(i.steps.last().map(String::as_str), Some("Clicked #1999"), "the newest steps are kept");
+        assert_eq!(i.title.chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(i.answer.as_ref().unwrap().chars().count(), MAX_ANSWER_CHARS);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

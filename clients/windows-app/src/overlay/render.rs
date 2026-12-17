@@ -90,6 +90,15 @@ struct Cached {
     h: f64,
 }
 
+/// The layout cache's budget: what its strings and DirectWrite layouts
+/// take, about (UTF-8 key + UTF-16 text + glyph data per character).
+const CACHE_BYTES: usize = 4 << 20;
+const CACHE_ENTRIES: usize = 400;
+const BYTES_PER_CHAR: usize = 24;
+/// No text is laid out longer than this: the bubble shows a few lines of
+/// it, and a model's 8 MB reply must not become an 8 MB layout.
+pub const MAX_LAYOUT_CHARS: usize = 2000;
+
 /// DirectWrite formats and a cache of laid-out strings (points).
 pub struct Text {
     dwrite: IDWriteFactory,
@@ -97,6 +106,7 @@ pub struct Text {
     mono_family: HSTRING,
     formats: RefCell<HashMap<(Font, bool), IDWriteTextFormat>>,
     cache: RefCell<HashMap<(String, Font, u32, usize), Cached>>,
+    cache_bytes: std::cell::Cell<usize>,
 }
 
 impl Text {
@@ -127,6 +137,7 @@ impl Text {
             mono_family: mono.into(),
             formats: RefCell::new(HashMap::new()),
             cache: RefCell::new(HashMap::new()),
+            cache_bytes: std::cell::Cell::new(0),
         })
     }
 
@@ -171,6 +182,14 @@ impl Text {
     /// Laid-out text: wrapped at `max_w`, at most `max_lines` lines (1 = one
     /// line cut with an ellipsis).
     fn layout(&self, text: &str, font: Font, max_w: f64, max_lines: usize) -> Result<(IDWriteTextLayout, f64, f64)> {
+        let capped;
+        let text = if text.len() > MAX_LAYOUT_CHARS {
+            capped = super::model::cap_text(text, MAX_LAYOUT_CHARS, false);
+            capped.as_str()
+        } else {
+            text
+        };
+        let max_w = if max_w.is_finite() { max_w.clamp(1.0, 100_000.0) } else { 1.0 };
         let key = (text.to_string(), font, (max_w * 4.0) as u32, max_lines);
         if let Some(c) = self.cache.borrow().get(&key) {
             return Ok((c.layout.clone(), c.w, c.h));
@@ -188,9 +207,12 @@ impl Text {
         }
         let w = (m.width as f64).min(max_w);
         let mut cache = self.cache.borrow_mut();
-        if cache.len() > 400 {
+        let cost = text.len() * BYTES_PER_CHAR + 256;
+        if cache.len() >= CACHE_ENTRIES || self.cache_bytes.get() + cost > CACHE_BYTES {
             cache.clear();
+            self.cache_bytes.set(0);
         }
+        self.cache_bytes.set(self.cache_bytes.get() + cost);
         cache.insert(
             key,
             Cached {

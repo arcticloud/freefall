@@ -220,7 +220,7 @@ impl Runner {
         Ok(())
     }
 
-    fn met(&self, w: &Value, from: usize) -> Result<bool, String> {
+    fn met(&mut self, w: &Value, from: usize) -> Result<bool, String> {
         if let Some(c) = w.get("connected").and_then(Value::as_bool) {
             return Ok((*self.ctl.conn() == Conn::Connected) == c);
         }
@@ -236,6 +236,7 @@ impl Runner {
                 .any(|e| e.starts_with(prefix) && e.to_lowercase().contains(&contains.to_lowercase())));
         }
         if let Some(status) = w.get("history").and_then(Value::as_str) {
+            self.ctl.flush_history();
             let h = crate::history::History::load_from(&crate::settings::data_dir());
             return Ok(h.items().iter().any(|i| i.status == status));
         }
