@@ -1234,3 +1234,34 @@ fn a_huge_answer_is_clamped_where_it_is_stored() {
     let hist = crate::history::History::load_from(&h.local);
     assert!(hist.items()[0].answer.as_ref().unwrap().chars().count() <= MAX_ANSWER_CHARS);
 }
+
+/// S7b: a brain the app did not start has no owner proof: the panel says
+/// so plainly for as long as it is connected.
+#[test]
+fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
+    let mut s = accepted();
+    s.auto_start_brain = false;
+    let mut h = harness_with(s);
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: None },
+            done: Some(BrainDone { owned: false, target: Ok(None) }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    h.event(SessionEvent::Connected(created()));
+    let v = h.ctl.view();
+    assert_eq!(v.brain.state, BrainState::Ready);
+    assert!(v.brain_unverified);
+    assert_eq!(v.brain.detail.as_deref(), Some(BRAIN_NOT_VERIFIED));
+
+    // The app's own brain proves itself: no warning.
+    let mut h = Harness::connected(accepted());
+    assert!(!h.ctl.view().brain_unverified);
+    assert_eq!(h.ctl.view().brain.detail, None);
+    h.act(UiAction::Ask { text: "x".into() });
+    assert!(!h.ctl.view().brain_unverified);
+}

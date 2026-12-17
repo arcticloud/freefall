@@ -36,6 +36,9 @@ const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
 const INSERT_DELAY: Duration = Duration::from_millis(350);
 /// After a command from outside a task (an MCP client's `act`), the app
 /// stays busy this long: the next one may follow (S7g).
+/// What the panel says while connected to a brain the app did not start
+/// (`auto_start_brain = false` or `--no-brain`): no owner proof (S7b).
+pub const BRAIN_NOT_VERIFIED: &str = "Not verified: Heffy did not start this brain, so it cannot check whose it is. Your screen, voice and typed text go to whatever program answers on this port.";
 pub const ACT_QUIET: Duration = Duration::from_secs(10);
 /// A command or an insert that never says it is done stops counting after
 /// this long, so a lost reply cannot lock the settings for good.
@@ -672,6 +675,7 @@ impl Controller {
         }
         // Its tasks, commands and insert ended with it.
         self.active_task = None;
+        self.view.brain_unverified = false;
         self.in_flight.clear();
         self.act_seen = None;
         self.insert_pending = None;
@@ -1521,8 +1525,12 @@ impl Controller {
                 self.remembered.clear();
                 self.view.brain = BrainView {
                     state: BrainState::Ready,
-                    detail: None,
+                    detail: (!self.brain_owned).then(|| BRAIN_NOT_VERIFIED.into()),
                 };
+                self.view.brain_unverified = !self.brain_owned;
+                if !self.brain_owned {
+                    log("connected to a brain Heffy did not start: not verified");
+                }
                 let tx = self.session.as_ref().map(|s| s.sender());
                 let m = self.memory_context();
                 self.send(Inbound::Memory(m));
@@ -1553,6 +1561,7 @@ impl Controller {
             }
             SessionEvent::Disconnected { reason, retry_in } => {
                 log(&format!("disconnected: {reason}"));
+                self.view.brain_unverified = false;
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
                 if self.conn == Conn::Connected {

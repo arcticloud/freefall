@@ -353,6 +353,10 @@ pub fn clamp_answer(text: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppView {
     pub brain: BrainView,
+    /// The connected brain was not started by Heffy, so nothing proves
+    /// whose it is; the panel says so (S7b).
+    #[serde(default)]
+    pub brain_unverified: bool,
     pub buddy: BuddyState,
     /// Brain label as sent (`Thinking`), for the status line.
     pub label: String,

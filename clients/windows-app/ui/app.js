@@ -492,7 +492,16 @@
       statusDot.style.background = color;
       statusDot.classList.toggle('pulse', pulse);
 
-      show(problem, !ready);
+      // S7b: a brain Heffy did not start cannot prove whose it is.
+      const unverified = ready && !!v.brain_unverified;
+      show(problem, !ready || unverified);
+      if (unverified) {
+        problem.classList.toggle('starting', false);
+        probIcon.className = '';
+        probIcon.replaceChildren(icon('warn'));
+        setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
+        show(retry, false);
+      }
       if (!ready) {
         const starting = b.state === 'starting';
         problem.classList.toggle('starting', starting);
@@ -789,8 +798,9 @@
     const bDetail = h('div', { class: 'r note sel' });
     on((v) => {
       const st = v.brain.state;
-      setText(bText, { ready: 'Connected', starting: 'Starting', foreign: 'Another program holds the port', failed: 'Not running', stopped: 'Stopped' }[st] || st);
-      bDot.style.background = st === 'ready' ? 'var(--landed)' : st === 'starting' ? 'var(--hold)' : 'var(--cutaway)';
+      const unverified = st === 'ready' && !!v.brain_unverified;
+      setText(bText, unverified ? 'Connected, not verified' : { ready: 'Connected', starting: 'Starting', foreign: 'Another program holds the port', failed: 'Not running', stopped: 'Stopped' }[st] || st);
+      bDot.style.background = unverified ? 'var(--hold)' : st === 'ready' ? 'var(--landed)' : st === 'starting' ? 'var(--hold)' : 'var(--cutaway)';
       show(bRetry, st === 'failed' || st === 'foreign' || st === 'stopped');
       show(bDetail, !!v.brain.detail);
       setText(bDetail, v.brain.detail || '');
