@@ -672,6 +672,7 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     }
     // A request after the name belongs to the brain it was heard by.
     kept.wake_unframed = None;
+    let mut wake_seen = c.wake_requests();
     let mut last_frame: Option<Instant> = None;
     let mut last_state = Instant::now();
     let mut last_cmd: Option<Instant> = None;
@@ -695,6 +696,14 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             return e;
         }
         let pumped = c.pump(PUMP);
+        // A request heard after the name waits for a frame taken after it,
+        // whether or not the app reports its sound (its microphone may have
+        // been muted or the person away): until one goes out, a yes to the
+        // brain's "Heard: ..." question is a no (`request`).
+        if c.wake_requests() != wake_seen {
+            wake_seen = c.wake_requests();
+            kept.wake_unframed.get_or_insert_with(|| "no frame since the request after the name".into());
+        }
         if let Err(e) = check(c, pumped.map(drop), "brain", out) {
             return e;
         }

@@ -1391,6 +1391,47 @@ fn a_request_after_the_name_never_starts_on_an_old_frame() {
     h.shutdown();
 }
 
+/// Round 2 seam (S17 x S19/S20): the app reports the sound only for a heard
+/// request it accepted (its microphone open and unmuted, the person at the
+/// desk). The brain still asks about one the app did not report, and a yes
+/// to it while no frame was taken after the name is a no.
+#[test]
+fn a_yes_to_a_heard_request_the_app_did_not_report_still_needs_a_frame() {
+    let (h, mut brain, held) = held_wake_driver(i32::MAX);
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 1.0}));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    // No wake.sound from the app: the brain's wait runs out and it asks.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w1", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::ConfirmAsk(a) if a.wake));
+    h.send(Inbound::Resume);
+    h.send(Inbound::Confirm { id: "w1".into(), ok: true });
+    let seen = sent_within(&mut brain, Duration::from_secs(10), "confirm.reply");
+    assert_eq!(kinds(&seen), ["confirm.reply"], "no frame went out: {seen:?}");
+    assert_eq!(seen[0].1, json!({"confirm_id": "w1", "approved": false}));
+
+    // Frames flow: the resume for the yes takes one, and the yes stands.
+    held.store(0, std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1100));
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 9.0}));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w2", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::ConfirmAsk(a) if a.confirm_id == "w2"));
+    h.send(Inbound::Resume);
+    h.send(Inbound::Confirm { id: "w2".into(), ok: true });
+    let seen = sent_within(&mut brain, Duration::from_secs(5), "confirm.reply");
+    assert_eq!(kinds(&seen), ["media", "media.frame.meta", "confirm.reply"], "{seen:?}");
+    assert_eq!(seen[2].1, json!({"confirm_id": "w2", "approved": true}));
+    h.shutdown();
+}
+
 /// S5 residual (AUDIT-R1 1.1.3): a listener the owner source refuses is hung
 /// up on at once, not left open until the next connection replaces it.
 #[test]

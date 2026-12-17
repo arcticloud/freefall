@@ -308,6 +308,9 @@ pub struct Client<T: Transport> {
     wake_hits: VecDeque<Instant>,
     /// wake.ended {heard: true} was taken and the driver has not seen it yet.
     wake_request: bool,
+    /// How many wake.ended {heard: true} this client took, ever: the driver
+    /// marks each new one as waiting for a frame taken after the name.
+    wake_requests: u64,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
     /// Results not sent yet.
@@ -399,6 +402,7 @@ impl<T: Transport> Client<T> {
             wake_heard: false,
             wake_hits: VecDeque::new(),
             wake_request: false,
+            wake_requests: 0,
             brain_wake: false,
             finished: Vec::new(),
             stopped: false,
@@ -764,10 +768,18 @@ impl<T: Transport> Client<T> {
     }
 
     /// True once after a request heard after the name ended on the brain's
-    /// side (a wake.ended {heard: true} this client took): the driver gives
-    /// it a fresh frame. It never clears a stop (S19).
+    /// side (a wake.ended {heard: true} this client took): the app's sound
+    /// report for it is sent, with a fresh frame first. It never clears a
+    /// stop by itself (S19).
     pub fn take_wake_request(&mut self) -> bool {
         std::mem::take(&mut self.wake_request)
+    }
+
+    /// How many requests heard after the name this client has taken
+    /// (each wake.ended {heard: true}), whether or not the app reports
+    /// their sound.
+    pub fn wake_requests(&self) -> u64 {
+        self.wake_requests
     }
 
     /// A wake.detected counts only from a proven brain, while this client
@@ -1286,6 +1298,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::WakeEnded(w) => {
                 if self.session.is_some() && self.wake_listen && std::mem::take(&mut self.wake_heard) {
                     self.wake_request = w.heard;
+                    if w.heard {
+                        self.wake_requests += 1;
+                    }
                     self.emit(SessionEvent::WakeEnded(*w));
                 } else {
                     self.note("wake: an end with no detection taken, dropped".into());
