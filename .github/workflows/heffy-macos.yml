@@ -7,6 +7,12 @@ name: Heffy macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Apple silicon runner image (macos-latest, macos-15, macos-14)"
+        default: macos-latest
+        type: choice
+        options: [macos-latest, macos-15, macos-14]
   push:
     branches: ["arcticloud/МАК"]
 
@@ -14,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: heffy-macos-${{ github.ref }}
+  group: heffy-macos-${{ github.ref }}-${{ inputs.runner || 'push' }}
   cancel-in-progress: true
 
 env:
@@ -27,7 +33,7 @@ jobs:
   # screenshots together; the last step fails the job if any of them failed.
   heffy:
     name: heffy-macos
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -36,8 +42,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Toolchain
+      - name: Toolchain (Swift 6 tools: the newest Xcode 16 or later on the image)
         run: |
+          if ! swift --version 2>&1 | grep -qE 'Swift version (6|[7-9])'; then
+            XC="$(ls -d /Applications/Xcode_1[6-9]*.app /Applications/Xcode_[2-9]*.app 2>/dev/null | sort -V | tail -1)"
+            echo "selecting $XC"
+            sudo xcode-select -s "$XC"
+          fi
           sw_vers
           uname -m
           swift --version
