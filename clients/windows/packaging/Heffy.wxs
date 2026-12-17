@@ -20,6 +20,10 @@
   heffy.exe (its brain ends with it). Both use the Util extension's
   WixQuietExec, so no console window opens.
 
+  The install folder stays under Program Files (a launch condition refuses
+  any other INSTALLFOLDER), so it keeps Program Files' permissions: only
+  administrators can change the files the app and its brain run.
+
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
 -->
@@ -33,6 +37,14 @@
       Scope="perMachine"
       Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Heffy is already installed." />
+
+    <!-- S4c: a folder outside Program Files may be writable by ordinary
+         users, and whoever can write there can replace heffy.exe or the
+         brain's Python. INSTALLFOLDER given on the command line must be
+         under Program Files, without ".." and without a quote (the end-app
+         action below quotes the path). -->
+    <Launch Condition="Installed OR NOT INSTALLFOLDER OR (INSTALLFOLDER ~&lt;&lt; ProgramFiles64Folder AND NOT INSTALLFOLDER &gt;&lt; &quot;..&quot; AND NOT INSTALLFOLDER &gt;&lt; &quot;'&quot;)"
+            Message="Heffy installs only under Program Files, so that only administrators can change its files." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Apps and features: links and the icon. No Modify button (there is

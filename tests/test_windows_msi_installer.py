@@ -47,6 +47,21 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
+def test_it_installs_only_under_program_files():
+    # S4c: a folder outside Program Files may be writable by ordinary users;
+    # whoever can write there can replace heffy.exe or the brain's Python.
+    pkg = wxs().find(f"{W}Package")
+    (launch,) = pkg.findall(f"{W}Launch")
+    cond = launch.get("Condition")
+    assert cond.startswith("Installed OR NOT INSTALLFOLDER OR (")
+    assert "INSTALLFOLDER ~<< ProgramFiles64Folder" in cond
+    assert 'NOT INSTALLFOLDER >< ".."' in cond and "NOT INSTALLFOLDER >< \"'\"" in cond
+    assert "Program Files" in launch.get("Message")
+    (folder,) = [d for d in pkg.iter(f"{W}Directory") if d.get("Id") == "INSTALLFOLDER"]
+    (parent,) = [s for s in pkg.findall(f"{W}StandardDirectory") if folder in list(s)]
+    assert parent.get("Id") == "ProgramFiles64Folder"
+
+
 def test_the_start_menu_entry_opens_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
