@@ -66,6 +66,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, replace
+from urllib.parse import unquote_plus, urlsplit
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -1024,6 +1025,12 @@ def presses_return(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") == "return"
 
 
+def address_bar(el: object) -> bool:
+    """A browser's address bar (search_or_address_field without a plain
+    search field): a URL typed there and Return loads it (S16)."""
+    return isinstance(el, dict) and el.get("role") != "AXSearchField" and search_or_address_field(el)
+
+
 def search_or_address_field(el: dict) -> bool:
     """A real search field (AXSearchField: the Mac client reports a text
     field with that subrole under this role) or a browser's address bar
@@ -1788,6 +1795,172 @@ def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TA
     return out
 
 
+# S16: screen data leaving through a URL. A navigation (`open` of a URL, or a
+# URL typed into an address bar and Return or Go) asks when its host is not
+# named in the request, is not a well-known search host, and the address
+# carries text the request does not hold beyond a small allowance: more than
+# URL_ALLOWANCE characters of such words, or one that looks like data (a run
+# of 4 or more digits that is not a year, a word of 8 or more mixing letters
+# and digits, an e-mail address). The labels in front of the site's own
+# domain and a user name in the address count as carried text; a URL inside
+# the address (a redirect) is checked the same way. A task heard through the
+# wake word (origin "wake") asks for any host its request did not name.
+# Cost: a search does not ask, nor a site the request names, nor a short path
+# of plain words; a long path of words the request does not hold does.
+# The search host itself, never another site under its domain: a form on
+# docs.google.com or forms.yandex.ru sends what it carries to the form's owner.
+SEARCH_HOSTS = re.compile(
+    r"^(?:www\.)?(?:google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|bing\.com|duckduckgo\.com"
+    r"|yandex\.(?:ru|com|by|kz|ua|uz|com\.tr)|ya\.ru|search\.yahoo\.com|baidu\.com|ecosia\.org"
+    r"|startpage\.com|search\.brave\.com|kagi\.com|qwant\.com)$"
+)
+REFUSED_SCHEMES = frozenset({"javascript", "data", "vbscript"})
+LOCAL_SCHEMES = frozenset({"file", "unc"})
+WEB_SCHEMES = frozenset({"http", "https"})
+URL_ALLOWANCE = 16
+# Words of an address that say nothing (file types, languages, the search
+# parameter's name).
+URL_WORDS = frozenset(
+    "www http https html htm php asp aspx jsp index default en us uk ru de fr es it q s p query search "
+    "text page amp utm source medium ref lang hl gl".split()
+)
+SECOND_LEVEL = frozenset({"co", "com", "org", "net", "gov", "ac", "edu", "ne", "or", "go"})
+_URL_LIKE = re.compile(r"(?i)^(?:[a-z][a-z0-9+.-]*:|\\\\|//|www\.|[\w-]+(?:\.[\w-]+)+(?::\d+)?[/?#])")
+_NESTED_URL = re.compile(r"(?i)(?:\bhttps?:)?//[\w.-]+\.[a-z][\w-]*[^\s\"'<>]*")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_YEAR = re.compile(r"(?:19|20)\d\d")
+URL_PAYLOAD = "sends text that is not in the request to "
+URL_UNNAMED = "opens a site the request did not name: "
+URL_LOCAL = "opens a file or network share address: "
+URL_REFUSED = "opens an address that runs or carries content itself: "
+URL_REASONS = (URL_PAYLOAD, URL_UNNAMED, URL_LOCAL)
+
+
+def url_of(text: str, typed: bool = False) -> tuple[str, str, str, str] | None:
+    """(scheme, host, carried text, the address) when `text` is a URL, else
+    None. `typed`: a line typed into a field, which is a search, not an
+    address, when it holds a blank (but a script or data address counts
+    whatever it holds)."""
+    # NFKC without format characters, case kept: the question shows it.
+    t = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf").strip()
+    m = _URL_LIKE.match(t)
+    if m is None:
+        return None
+    if t.startswith("\\\\"):
+        host, _, rest = t[2:].partition("\\")
+        return "unc", host.lower(), rest, t
+    scheme = t.split(":", 1)[0].lower() if ":" in m.group() and not t.startswith("//") else ""
+    if scheme in REFUSED_SCHEMES or scheme in LOCAL_SCHEMES:
+        return scheme, "", t.split(":", 1)[1], t
+    if typed and any(ch.isspace() for ch in t):
+        return None
+    if scheme and scheme not in WEB_SCHEMES:
+        if re.match(r"(?i)^[\w-]+(?:\.[\w-]+)+:\d+", t):
+            scheme = ""  # host:port
+        else:
+            return None  # mailto:, ms-settings:, a drive letter: not a web address
+    try:
+        parts = urlsplit(t if scheme or t.startswith("//") else "http://" + t)
+        host = (parts.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return "http", "", t, t
+    carried = parts.path
+    if parts.query:
+        carried += "?" + parts.query
+    if parts.fragment:
+        carried += "#" + parts.fragment
+    user = parts.netloc.rpartition("@")[0]
+    if user:
+        carried = user + "@ " + carried
+    return scheme or "http", host, carried, t
+
+
+def site_of(host: str) -> tuple[str, str]:
+    """(the site's own domain, the labels in front of it):
+    ("example.co.uk", "a.b") for a.b.example.co.uk."""
+    labels = [x for x in host.removeprefix("www.").split(".") if x]
+    n = 3 if len(labels) >= 3 and labels[-2] in SECOND_LEVEL and len(labels[-1]) == 2 else 2
+    return ".".join(labels[-n:]), ".".join(labels[:-n])
+
+
+def host_named(host: str, request: str, strict: bool = False) -> bool:
+    """The request names the host: the host or its site's domain appears in
+    it, or (not `strict`) the site's name does as a word ("open youtube")."""
+    if not host:
+        return False
+    rq = normalize(request).casefold()
+    site, _ = site_of(host)
+    if host.removeprefix("www.") in rq or site in rq:
+        return True
+    name = site.split(".")[0]
+    return not strict and len(name) >= 4 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", rq) is not None
+
+
+def carried_text(carried: str) -> str:
+    """The text an address carries, decoded (percent and + escapes, up to
+    three times)."""
+    out = carried
+    for _ in range(3):
+        nxt = unquote_plus(out)
+        if nxt == out:
+            break
+        out = nxt
+    return out
+
+
+def foreign_data(text: str, request: str) -> bool:
+    """`text` holds words the request does not: more than URL_ALLOWANCE
+    characters of them, or one that looks like data."""
+    words = set(re.findall(r"\w+", normalize(request).casefold()))
+    low = normalize(text).casefold()
+    if any(m.group() not in normalize(request).casefold() for m in _EMAIL.finditer(low)):
+        return True
+    total = 0
+    for tok in re.findall(r"\w+", low):
+        if tok in words or tok in URL_WORDS:
+            continue
+        digits = max((len(r) for r in re.findall(r"\d+", tok)), default=0)
+        if digits >= 4 and not _YEAR.fullmatch(tok):
+            return True
+        if len(tok) >= 8 and re.search(r"\d", tok) and re.search(r"[^\W\d_]", tok):
+            return True
+        total += len(tok)
+    return total > URL_ALLOWANCE
+
+
+def url_rule(text: str, request: str, origin: str = "user", typed: bool = False, depth: int = 0) -> Verdict | None:
+    """The S16 verdict on navigating to `text`, or None: deny a script or
+    data address, ask for a file or share address (whatever the switch:
+    `runs`), and ask when the address carries text out (see SEARCH_HOSTS);
+    for a wake task, ask for any host the request did not name (whatever the
+    switch)."""
+    u = url_of(text, typed)
+    if u is None:
+        return None
+    scheme, host, carried, whole = u
+    if scheme in REFUSED_SCHEMES:
+        return Verdict("deny", URL_REFUSED + f"{scheme}:")
+    if scheme in LOCAL_SCHEMES:
+        why = URL_LOCAL + shown_line(whole, 40, 60)
+        return Verdict("confirm", why, runs=why)
+    if origin == "wake" and not host_named(host, request, strict=True):
+        why = URL_UNNAMED + (visible(host) or shown_line(whole, 40, 60))
+        return Verdict("confirm", why, runs=why)
+    named = host_named(host, request)
+    decoded = carried_text(carried)
+    if depth < 2:
+        for m in _NESTED_URL.finditer(decoded):
+            inner = url_rule(m.group(), request, origin, depth=depth + 1)
+            if inner is not None:
+                return inner
+    if named or (host and SEARCH_HOSTS.search(host)):
+        return None
+    _, labels = site_of(host)
+    if foreign_data(labels + " " + decoded, request):
+        return Verdict("confirm", URL_PAYLOAD + f'{visible(host)}: "{shown_line(carried, 40, 60)}"')
+    return None
+
+
 def return_may_send(el: object, app: str | None = None) -> bool:
     """A text input whose Return can send or submit: every text input but a
     single-line search or address field and, with `app` (the bundle id of the
@@ -1808,6 +1981,8 @@ PASTE_NOTE = "Freefall cannot read the pasted text, and a line break in it runs 
 # Paste of a terminal's menu. Compared casefolded, NFKC.
 PASTE_ANYWAY = frozenset({"paste anyway", "всё равно вставить", "все равно вставить", "trotzdem einfügen"})
 PASTE_NAMES = frozenset({"paste", "вставить", "einfügen", "coller", "pegar", "incolla"})
+# A browser's Go button next to its address bar (S16). Compared casefolded.
+GO_NAMES = frozenset({"go", "go to", "перейти", "los", "aller", "ir", "vai"})
 
 
 def presses_element(cmd: Command) -> bool:
@@ -1904,7 +2079,7 @@ class TypedLine:
 class Spot:
     """Where keys go, as far as the gate knows (S1 review, F4). `kind`:
     "terminal" or "launcher" (a typed line runs as a command; launcher_of),
-    or "other". `where`: what
+    "address" (a browser's address bar, S16), or "other". `where`: what
     shows it, for the question. `key`: whose line typed text joins (the
     program, place_key); "" when unknown, and a key starting with "?" for a
     place the gate expects but no report has named yet."""
@@ -2253,6 +2428,10 @@ class SafetyGate:
         # (TYPED_LINE_CAP); updated in finalize. The server gives every gate
         # of a session the session's record.
         self.lines = Lines()
+        # The person's own request and where it came from (S16): "user", or
+        # "wake" for a request heard through the wake word. Set by assess.
+        self.request = ""
+        self.origin = "user"
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
@@ -2330,6 +2509,8 @@ class SafetyGate:
             program = program_name(el)
             where = element_describe(el) + (f" ({program})" if program else "")
             return Spot("launcher", where, place_key(el), name)
+        if address_bar(el):
+            return Spot("address", element_describe(el), place_key(el), name)
         return Spot("other", element_describe(el), place_key(el), name)
 
     def runs_here(self, cmd: Command, spot: Spot | None, v: Verdict) -> str:
@@ -2543,7 +2724,11 @@ class SafetyGate:
             else "runs whatever is on the line (Freefall typed nothing since the last Return)"
         )
         what = "a terminal" if kind == "terminal" else "a field that runs commands"
-        place = f"{what} ({visible(where)}) keys last went to" if remembered else f"the focused element, {what} ({visible(where)})"
+        place = (
+            f"{what} ({visible(where)}) keys last went to"
+            if remembered
+            else f"the focused element, {what} ({visible(where)})"
+        )
         # The line first, then where (S1 review, F3): the pill shows three
         # lines and the client cuts a long question at its end.
         reason = f"{first}: {how} in {place}"
@@ -2805,8 +2990,19 @@ class SafetyGate:
         allow_fast: bool = True,
         app: str | None = None,
         recent: Sequence[dict] = (),
+        origin: str | None = None,
+        request: str | None = None,
     ) -> Verdict:
-        """`_assess`, with where the line acts (evidence) on the verdict."""
+        """`_assess`, with where the line acts (evidence) on the verdict.
+        `origin`: "user" (the default) or "wake" (S16, S17). `request`: the
+        person's own words; without it, the task line of `context`
+        ("Task: ...\nRecent: ...", as the brain builds it)."""
+        if origin is not None:
+            self.origin = origin
+        if request is not None:
+            self.request = request
+        elif context.startswith("Task: "):
+            self.request = context.removeprefix("Task: ").split("\nRecent: ")[0]
         seen, sure = self.evidence(cmd, targets, recent, app)
         v = await self._assess(cmd, frame, context, under, targets, held, allow_fast, app, seen)
         v.seen, v.sure = seen, sure
@@ -2847,6 +3043,8 @@ class SafetyGate:
         runs = self.runs_rule(cmd, targets)
         if runs is not None:
             return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
+        if cmd.verb == "open" and (url := url_rule(cmd.args["text"], self.request, self.origin)) is not None:
+            return url
         if v is None and (chord := self.chord_spot(cmd)) is not None and chord.key == "?start":
             # Win alone, Win+S and Win+Q open Start search, where a typed line
             # and Return run a program like the Run box (Win+R asks by
@@ -2973,6 +3171,11 @@ class SafetyGate:
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
             return replace(v, action="confirm", reason=runs, terminal=spot.where)
+        url = self.typed_url(cmd, spot, v) if v.action != "deny" else None
+        if url is not None:
+            if url.action == "deny" or url.runs:
+                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
+            v = replace(v, action="confirm", reason=url.reason, terminal="")
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
@@ -2980,6 +3183,36 @@ class SafetyGate:
                 return replace(v, reason=closes, terminal="")
             return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
         return v
+
+    def presses_go(self, cmd: Command, v: Verdict) -> bool:
+        """A press of a browser's Go button (GO_NAMES) while keys last went
+        to its address bar."""
+        mem = self.lines.spot
+        if mem is None or mem.kind != "address" or not presses_element(cmd) or v.seen is None:
+            return False
+        return normalize(v.seen.name).strip().casefold() in GO_NAMES
+
+    def typed_url(self, cmd: Command, spot: Spot | None, v: Verdict) -> Verdict | None:
+        """S16 on a URL typed and then loaded: Return (or a typed line
+        break) in a browser's address bar, or a click on its Go button; also
+        where the place is unknown or is a browser, when the line has no
+        blank. The URL rule's verdict, or None."""
+        go = self.presses_go(cmd, v)
+        if not go and not self.enters_line(cmd):
+            return None
+        place = self.lines.spot if go else spot
+        if place is not None and place.kind != "address" and program_stem(place.key) not in BROWSERS:
+            return None
+        typed = cmd.verb in TEXT_VERBS and not self.chords() and not go
+        line = self.typed_line + (cmd.args["text"] if typed else "")
+        cut = next((i for i, ch in enumerate(line) if ch in LINE_BREAKS), len(line))
+        line = line[:cut]
+        if not line.strip():
+            return None
+        if place is None or place.kind != "address":
+            if any(ch.isspace() for ch in line.strip()):
+                return None
+        return url_rule(line, self.request, self.origin, typed=place is None or place.kind != "address")
 
     def line_check(self, cmd: Command) -> Verdict | None:
         """On a Return, the deny and agent rules on the whole line typed since
@@ -3100,6 +3333,8 @@ class SafetyGate:
             spot = self.spot_at(v)
             sub = self.launcher_submit(cmd, v)
             chord = self.chord_spot(cmd)
+            if self.presses_go(cmd, v):
+                self.lines.records[self.lines.key] = TypedLine()  # Go loaded it
             self.track_line(cmd, terminal=spot is not None and spot.kind == "terminal")
             if sub is not None:
                 self.lines.records[sub.key] = TypedLine()  # OK ran it

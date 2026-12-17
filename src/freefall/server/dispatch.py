@@ -28,7 +28,7 @@ from ..commands import (
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, shown_line
+from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line
 from ..tasks.routines import Recording
 
 
@@ -361,7 +361,8 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        if verdict.reason.startswith(UNKNOWN_UNDER_POINTER) or verdict.terminal:
+        if verdict.reason.startswith((UNKNOWN_UNDER_POINTER, *URL_REASONS)) or verdict.terminal:
+            # S16: a URL question leads with the host and what it carries.
             target = verdict.reason
         if not target and (el := element_text(cmd)):
             target = el
@@ -372,7 +373,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=confirm_summary(cmd, target, self.held, lead=target.startswith("runs ")),
+            summary=confirm_summary(cmd, target, self.held, lead=target.startswith(("runs ", *URL_REASONS))),
             countdown_s=60,
         )
         await s.label("Working")
