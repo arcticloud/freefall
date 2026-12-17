@@ -142,6 +142,19 @@ const PAINT_ID: &str = "Microsoft.Paint_8wekyb3d8bbwe!App";
 const SNIPPING_ID: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
 const TERMINAL_ID: &str = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
 
+/// An App Paths value that may be started: a program (`.exe`) on a local
+/// drive letter. A relative value would be found from the current folder
+/// (S2); a network (UNC) one would reach out to another machine just to be
+/// looked at (AUDIT-R1 1.4).
+pub fn app_path_value(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+        && path.to_ascii_lowercase().ends_with(".exe")
+}
+
 /// `dir\file` when `dir` is a real drive path, else None.
 fn under(dir: &str, file: &str) -> Option<String> {
     let b = dir.as_bytes();
@@ -488,6 +501,25 @@ mod tests {
 
     fn entry(name: &str, exe: Option<&str>) -> AppEntry {
         AppEntry::new(name, Launch::Shell(exe.unwrap_or(name).into()), exe)
+    }
+
+    /// AUDIT-R1 1.4: App Paths values are programs on a local drive only.
+    #[test]
+    fn app_paths_are_local_programs_only() {
+        assert!(app_path_value(r"C:\Program Files\App\app.exe"));
+        assert!(app_path_value(r"d:/Tools/APP.EXE"));
+        for bad in [
+            r"\\host\share\app.exe",
+            r"//host/share/app.exe",
+            r"app.exe",
+            r"Tools\app.exe",
+            r"C:app.exe",
+            r"C:\Program Files\App\app.cmd",
+            r"\\?\UNC\host\share\app.exe",
+            "",
+        ] {
+            assert!(!app_path_value(bad), "{bad}");
+        }
     }
 
     #[test]

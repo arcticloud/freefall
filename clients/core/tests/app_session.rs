@@ -886,3 +886,28 @@ fn a_request_without_any_frame_is_not_sent_and_the_user_hears_why() {
     }
     h.shutdown();
 }
+
+/// S5 residual (AUDIT-R1 1.1.3): a listener the owner source refuses is hung
+/// up on at once, not left open until the next connection replaces it.
+#[test]
+fn a_refused_listener_is_hung_up_on_at_once() {
+    let (connect, brains) = connector();
+    let opts = DriverOptions {
+        owner: Some(Box::new(|| Err("the brain's port is held by another program".into()))),
+        retry_first: Duration::from_secs(5),
+        retry_max: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        opts,
+    )
+    .unwrap();
+    let mut squatter = Brain(brains.recv_timeout(T).unwrap());
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    assert_eq!(squatter.0.recv(T).unwrap(), Some(Incoming::Closed));
+    h.shutdown();
+}

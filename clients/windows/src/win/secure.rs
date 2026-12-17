@@ -135,16 +135,21 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
             .collect());
     }
     let own = std::process::id();
-    let candidates: Vec<Candidate> = raw
-        .into_iter()
-        .filter(|w| w.on_screen() && !winlist::is_overlay(&w.class, w.pid) && w.pid != own)
-        .map(|w| Candidate {
-            hwnd: w.hwnd,
-            rect: w.rect(),
-            covers: w.covers(),
-        })
-        .collect();
+    let candidates: Vec<Candidate> = raw.iter().filter_map(|w| candidate(w, own)).collect();
     Ok(secure::screen_windows(&candidates, region))
+}
+
+/// A window of a whole-screen frame, for the scan: every visible window but
+/// this process's overlays (they hold no field). This process's other
+/// windows (the panel, Settings) are scanned, since "let the model see
+/// Heffy" puts them in frames, but never cover anything: kept out of
+/// capture, what lies under them is in the frame (AUDIT-R1 N9).
+fn candidate(w: &winlist::RawWindow, own: u32) -> Option<Candidate> {
+    (w.on_screen() && !winlist::is_overlay(&w.class, w.pid)).then(|| Candidate {
+        hwnd: w.hwnd,
+        rect: w.rect(),
+        covers: w.covers() && w.pid != own,
+    })
 }
 
 /// IsPassword with ignoreDefault: a provider that does not implement it
@@ -522,6 +527,29 @@ mod tests {
             "the same windows again: no new wait ({:?})",
             again.elapsed()
         );
+    }
+
+    /// AUDIT-R1 N9: Heffy's own panel is scanned (it is in frames when the
+    /// user lets the model see Heffy) but never hides what is under it (it
+    /// is kept out of capture otherwise); its overlays are left out.
+    #[test]
+    fn heffy_s_own_windows_are_scanned_and_cover_nothing() {
+        let me = std::process::id();
+        let w = |pid: u32, class: &str| winlist::RawWindow {
+            hwnd: 1,
+            pid,
+            visible: true,
+            exact: true,
+            bounds: [0, 0, 800, 600],
+            class: class.into(),
+            ..Default::default()
+        };
+        assert_eq!(candidate(&w(me, "HeffyPanel"), me).map(|c| c.covers), Some(false));
+        assert_eq!(candidate(&w(me + 1, "Notepad"), me).map(|c| c.covers), Some(true));
+        assert_eq!(candidate(&w(me, winlist::OVERLAY_CLASS), me), None);
+        let mut hidden = w(me + 1, "Notepad");
+        hidden.visible = false;
+        assert_eq!(candidate(&hidden, me), None);
     }
 
     /// The scan of this desktop's visible windows (read only: IsPassword and

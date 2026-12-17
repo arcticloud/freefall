@@ -463,7 +463,7 @@ mod job_win {
     /// port, remote address (16), scope, port, state, pid.
     fn v6_rows(t: &[u32]) -> impl Iterator<Item = (std::net::Ipv6Addr, u16, u32)> + '_ {
         let n = t.first().copied().unwrap_or(0) as usize;
-        t[1..].chunks_exact(14).take(n).map(|row| {
+        t.get(1..).unwrap_or(&[]).chunks_exact(14).take(n).map(|row| {
             let mut b = [0u8; 16];
             for (i, w) in row[0..4].iter().enumerate() {
                 b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
@@ -482,7 +482,7 @@ mod job_win {
                 // address, local port, remote address, remote port, pid.
                 let t = table(AF_INET)?;
                 let n = t.first().copied().unwrap_or(0) as usize;
-                for row in t[1..].chunks_exact(6).take(n) {
+                for row in t.get(1..).unwrap_or(&[]).chunks_exact(6).take(n) {
                     let local = std::net::Ipv4Addr::from(u32::from_be(row[1]));
                     let lport = u16::from_be(row[2] as u16);
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {

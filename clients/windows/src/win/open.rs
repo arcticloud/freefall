@@ -460,8 +460,9 @@ fn app_path(key: &str) -> Option<String> {
         if ok {
             let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
             let path = String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"').to_string();
-            // A relative value would be found from the current folder (S2).
-            if path.to_lowercase().ends_with(".exe") && Path::new(&path).is_absolute() && Path::new(&path).is_file() {
+            // A relative value would be found from the current folder (S2),
+            // a network one is not looked at.
+            if rules::app_path_value(&path) && Path::new(&path).is_file() {
                 return Some(path);
             }
         }

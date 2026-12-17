@@ -323,7 +323,17 @@ where
     T: Transport,
     C: FnMut() -> Result<T, String>,
 {
-    let t = connect()?;
+    let mut t = connect()?;
+    // Asked once the socket is open (S5); a listener that is refused is
+    // hung up on at once, with nothing written to it.
+    let owner = match opts.owner.as_mut().map(|o| o()) {
+        Some(Err(e)) => {
+            t.close();
+            return Err(e);
+        }
+        Some(Ok(o)) => Some(o),
+        None => None,
+    };
     let c = match client {
         Some(c) => {
             c.replace_transport(t);
@@ -346,8 +356,8 @@ where
             client.insert(c)
         }
     };
-    if let Some(owner) = opts.owner.as_mut() {
-        c.cfg.owner = Some(owner()?);
+    if owner.is_some() {
+        c.cfg.owner = owner;
     }
     c.start(opts.create_timeout)?;
     Ok(c)
