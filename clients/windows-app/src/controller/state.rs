@@ -1839,7 +1839,7 @@ impl Controller {
                 if let Some(why) = why {
                     log(&format!("frames held: {}", applog::kind(&why)));
                     let text = format!(
-                        "Heffy is not taking screenshots: {why}. The agent waits and acts on nothing until it can see safely again."
+                        "Heffy is not taking screenshots: {why}. Until it can see the screen safely it refuses every click and keystroke the agent asks for; the task goes on by itself when it can, or press Stop."
                     );
                     self.held_notice = Some(text.clone());
                     self.show_notice(text);

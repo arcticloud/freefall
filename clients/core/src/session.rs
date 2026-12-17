@@ -793,6 +793,11 @@ impl<T: Transport> Client<T> {
         at.iter().all(|v| v.is_finite() && v.abs() <= MAX_GLOBAL).then_some(at)
     }
 
+    /// The sequence number of the last frame sent (U3-7: the driver's gate).
+    pub fn frame_seq(&self) -> u32 {
+        self.seq
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
