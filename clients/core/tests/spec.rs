@@ -106,6 +106,14 @@ fn client_payloads_fit_the_spec() {
     );
     keys_fit(
         &s,
+        "WakeStart",
+        &WakeStart {
+            words: vec!["Heffy".into()],
+            sensitivity: Some(WakeSensitivity::Low),
+        },
+    );
+    keys_fit(
+        &s,
         "InputAudioEnd",
         &InputAudioEnd {
             pointer: Some(Point { x: 1.0, y: 2.0 }),

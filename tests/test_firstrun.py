@@ -219,6 +219,36 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
     assert fired.wait(2)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pipes")
+def test_the_stdin_watch_never_blocks_in_a_read_on_windows(monkeypatch):
+    """A thread blocked in ReadFile on stdin hangs native libraries that
+    touch the standard handles while loading (sherpa-onnx's wake word models)."""
+    import os
+    import signal
+    import threading
+
+    fired = threading.Event()
+    monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == signal.SIGTERM else None)
+    r, w = os.pipe()
+
+    class NoBlockingRead:
+        reads = 0
+
+        def fileno(self):
+            return r
+
+        def read(self, n):
+            NoBlockingRead.reads += 1
+            return os.read(r, n)
+
+    exit_with_app(NoBlockingRead())
+    os.write(w, b"still here")  # whatever the app writes is drained
+    assert not fired.wait(0.6)
+    os.close(w)
+    assert fired.wait(2)
+    assert NoBlockingRead.reads == 0
+
+
 def test_serve_parser_accepts_provider_flags():
     args = build_parser().parse_args(["serve", "--port", "9999", "--provider", "fake:demo", "--decider", "local"])
     assert args.port == 9999 and args.provider == "fake:demo"

@@ -734,6 +734,10 @@ impl Gfx {
             let lv = m.mic_level;
             self.stroke_circle(c, 11.0 * (1.0 + lv * 0.9), pal.canopy.alpha(0.55), 1.6);
             self.stroke_circle(c, 11.0 * (1.3 + lv * 1.3), pal.canopy.alpha(0.22), 1.2);
+        } else if st == BuddyState::Idle && m.wake_on {
+            // Wake word on: one faint still ring says "I am listening for my
+            // name". Still, so an idle companion draws no frames (animating()).
+            self.stroke_circle(c, 11.0 * 1.3, pal.canopy.alpha(0.45), 1.3);
         }
         if let Some(b) = m.burst_start {
             let k = (sc.time - b) / 0.6;

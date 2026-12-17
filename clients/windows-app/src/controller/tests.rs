@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use freefall_client_core::driver::{Inbound, OwnerSource};
 use freefall_client_core::protocol::{
-    ClockReport, LabelUpdated, NackScope, Point, SessionCreated, TaskUpdated, WireCommand,
+    ClockReport, LabelUpdated, NackScope, Point, SessionCreated, TaskUpdated, WakeDetected, WakeEnded,
+    WakeSensitivity, WakeState, WireCommand,
 };
 use freefall_client_core::session::{ConfirmAsk, SessionEvent};
 use serde_json::json;
@@ -62,6 +63,8 @@ struct Recorder {
     copied: Vec<String>,
     speech: Vec<SpeechReq>,
     plans: Vec<(Vec<String>, bool)>,
+    speaking: bool,
+    chimes: usize,
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -123,6 +126,12 @@ impl Speech for FakeSpeech {
         self.0.borrow_mut().speech_stops += 1;
     }
     fn configure(&mut self, _: &Settings) {}
+    fn speaking(&self) -> bool {
+        self.0.borrow().speaking
+    }
+    fn chime(&mut self) {
+        self.0.borrow_mut().chimes += 1;
+    }
 }
 
 struct FakeKeys(Shared);
@@ -1264,4 +1273,203 @@ fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
     assert_eq!(h.ctl.view().brain.detail, None);
     h.act(UiAction::Ask { text: "x".into() });
     assert!(!h.ctl.view().brain_unverified);
+}
+
+// ------------------------------------------------------------------ wake word
+
+fn wake_on() -> Settings {
+    Settings {
+        wake_on: true,
+        ..accepted()
+    }
+}
+
+fn wake_start(word: &str) -> Inbound {
+    Inbound::WakeStart {
+        words: vec![word.into()],
+        sensitivity: WakeSensitivity::Normal,
+    }
+}
+
+impl Harness {
+    /// Connected with the wake word on and its model here: listening for the name.
+    fn listening_for_name(settings: Settings) -> Harness {
+        let mut h = Harness::connected(settings);
+        h.internal
+            .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+            .unwrap();
+        h.ctl.tick();
+        assert_eq!(h.sent(), vec![wake_start("Heffy")], "wake.start before any audio");
+        assert_eq!(h.rec.borrow().mic_starts, 1);
+        h.event(SessionEvent::WakeState(WakeState {
+            on: true,
+            word: Some("Heffy".into()),
+            heard_as: Some(vec!["HEH-fee".into()]),
+            error: None,
+        }));
+        h
+    }
+
+    fn chunk(&self, b: u8) {
+        (lock(&self.mic.1).as_mut().unwrap())(vec![b; 4]);
+    }
+}
+
+#[test]
+fn the_wake_word_is_off_by_default_and_always_offered_to_the_brain() {
+    let mut h = Harness::connected(accepted());
+    let (caps, _) = h.rec.borrow().plans.last().cloned().unwrap();
+    assert!(caps.contains(&"wake".to_string()), "{caps:?}");
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "off: no wake.start");
+    assert_eq!(h.rec.borrow().mic_starts, 0, "off: the microphone stays closed");
+}
+
+#[test]
+fn listening_for_the_name_shows_and_the_talk_key_takes_the_microphone() {
+    let mut h = Harness::listening_for_name(wake_on());
+    assert!(h.ctl.view().wake.listening);
+    assert_eq!(h.ctl.view().wake.heard_as, ["HEH-fee"]);
+    assert!(h.overlay().contains(&OverlayCmd::Wake { on: true }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle, "the companion rests while it waits for its name");
+    h.chunk(1);
+    assert_eq!(h.sent(), vec![Inbound::Audio(vec![1; 4])]);
+
+    // Ctrl+Space: the wake stream ends first, then push to talk as before.
+    h.act(UiAction::TalkDown);
+    assert_eq!(
+        h.sent(),
+        vec![Inbound::Audio(vec![9; 10]), Inbound::WakeStop, Inbound::Resume],
+        "wake.stop before the talk key's audio"
+    );
+    assert_eq!(h.rec.borrow().mic_starts, 2);
+    assert!(!h.ctl.view().wake.listening && h.overlay().contains(&OverlayCmd::Wake { on: false }));
+    h.act(UiAction::TalkUp);
+    let sent = h.sent();
+    assert!(matches!(sent[1], Inbound::AudioEnd { .. }), "{sent:?}");
+    assert_eq!(sent[2], wake_start("Heffy"), "listening for the name again after the request");
+    assert_eq!(h.rec.borrow().mic_starts, 3);
+}
+
+#[test]
+fn the_name_heard_listens_like_the_talk_key_then_thinks() {
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    let stops = h.rec.borrow().speech_stops;
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert_eq!(h.rec.borrow().speech_stops, stops + 1, "Heffy goes quiet");
+    assert_eq!(h.rec.borrow().chimes, 1, "the soft sound is on by default");
+    assert_eq!(h.sent(), vec![Inbound::Resume], "clears a stop, as the talk key");
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
+    assert!(h.ctl.view().wake.heard);
+    h.event(SessionEvent::Label(LabelUpdated { label: "Listening".into(), detail: None }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening, "the brain's label agrees now");
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    assert!(!h.ctl.view().wake.heard && h.ctl.view().wake.listening);
+
+    // Nothing said after the name: back to rest. No chime when it is off.
+    let mut s = h.ctl.settings().clone();
+    s.wake_chime = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 2.0 }));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: false }));
+    assert_eq!(h.rec.borrow().chimes, 1);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
+}
+
+#[test]
+fn a_reply_being_spoken_pauses_listening_for_the_name() {
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.event(SessionEvent::Say("Opening the browser".into()));
+    h.chunk(1);
+    assert!(h.sent().is_empty(), "Heffy does not hear itself say its name");
+    h.rec.borrow_mut().speaking = true;
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    h.ctl.tick();
+    h.chunk(2);
+    let audio = |h: &Harness| -> Vec<Inbound> { h.sent().into_iter().filter(|m| matches!(m, Inbound::Audio(_))).collect() };
+    assert!(audio(&h).is_empty(), "still speaking");
+    h.rec.borrow_mut().speaking = false;
+    h.ctl.tick();
+    h.chunk(3);
+    assert_eq!(audio(&h), vec![Inbound::Audio(vec![3; 4])]);
+}
+
+#[test]
+fn a_new_name_applies_live_and_a_refusal_is_not_repeated() {
+    let mut h = Harness::listening_for_name(wake_on());
+    let mut s = h.ctl.settings().clone();
+    s.wake_word = "Jarvis".into();
+    h.act(UiAction::SaveSettings { settings: s.clone() });
+    assert_eq!(h.sent(), vec![wake_start("Jarvis")]);
+    assert_eq!(h.rec.borrow().mic_starts, 1, "the same stream, a new detector");
+
+    h.event(SessionEvent::WakeState(WakeState {
+        on: false,
+        word: None,
+        heard_as: None,
+        error: Some("The model cannot spell it.".into()),
+    }));
+    assert_eq!(h.sent(), vec![Inbound::Audio(vec![9; 10]), Inbound::WakeStop]);
+    assert_eq!(h.ctl.view().wake.error.as_deref(), Some("The model cannot spell it."));
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("cannot listen for its name")));
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "not asked again with the same name");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    // A name that is not valid is never sent.
+    s.wake_word = "R2".into();
+    h.act(UiAction::SaveSettings { settings: s.clone() });
+    assert!(h.sent().is_empty());
+    s.wake_word = "Heffy".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+}
+
+#[test]
+fn turning_the_wake_word_on_fetches_its_model_once() {
+    let mut h = Harness::connected(accepted());
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: false, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = true;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Install(WAKE_MODEL.into())));
+    assert!(h.sent().is_empty(), "no stream without the model");
+    h.internal.send(Internal::Speech(SpeechMsg::Installed { spec: WAKE_MODEL.into() })).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    assert!(!h.ctl.settings().voice_local, "the wake model does not switch speech-to-text");
+
+    // Removing it turns listening off.
+    h.act(UiAction::RemoveSpeechModel { spec: WAKE_MODEL.into() });
+    assert!(!h.ctl.settings().wake_on);
+    assert!(h.sent().contains(&Inbound::WakeStop));
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Remove(WAKE_MODEL.into())));
+}
+
+#[test]
+fn live_and_a_lost_brain_close_the_wake_stream() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.act(UiAction::Live { on: true });
+    let sent = h.sent();
+    let stop = sent.iter().position(|m| *m == Inbound::WakeStop).expect("wake.stop");
+    let live = sent.iter().position(|m| matches!(m, Inbound::LiveStart { .. })).expect("live.start");
+    assert!(stop < live, "{sent:?}");
+    h.act(UiAction::Live { on: false });
+    assert!(h.sent().contains(&wake_start("Heffy")));
+    h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None });
+    assert!(h.sent().contains(&Inbound::WakeStop));
+    assert!(!h.ctl.view().wake.listening);
+    let stops = h.rec.borrow().mic_stops;
+    h.ctl.tick();
+    assert_eq!(h.rec.borrow().mic_stops, stops, "closed once");
 }

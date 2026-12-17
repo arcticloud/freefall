@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::backend::Backends;
 use crate::privacy::TargetBinding;
-use crate::protocol::Point;
+use crate::protocol::{BrainEvent, Point, WakeEnded, WakeSensitivity, WakeStart};
 use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
 use crate::transport::{Transport, WsTransport, loopback_addr};
 
@@ -45,6 +45,15 @@ pub enum Inbound {
         speak: bool,
     },
     LiveStop,
+    /// Listen for the assistant's name (`wake.start`). The driver sends it
+    /// again after every reconnect until [`Inbound::WakeStop`]. While it is
+    /// on, [`Inbound::Audio`] is the wake listening stream: the UI stops it
+    /// (or sends `WakeStop`) while push to talk is held.
+    WakeStart {
+        words: Vec<String>,
+        sensitivity: WakeSensitivity,
+    },
+    WakeStop,
     /// The user's answer to a `ConfirmAsk`. The UI drops synthetic clicks
     /// before they get here.
     Confirm {
@@ -356,6 +365,7 @@ struct Kept {
     frontmost: Option<TargetBinding>,
     memory: Option<String>,
     hold: HoldWatch,
+    wake: Option<WakeStart>,
 }
 
 fn run<T, C, B, M>(
@@ -476,6 +486,11 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     {
         return Exit::Lost(e);
     }
+    if let Some(w) = kept.wake.clone()
+        && let Err(e) = c.start_wake(&w)
+    {
+        return Exit::Lost(e);
+    }
     let mut last_frame: Option<Instant> = None;
     let mut last_state = Instant::now();
     let mut last_cmd: Option<Instant> = None;
@@ -498,12 +513,24 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
         if let Err(e) = check(c, polled, "client", out) {
             return e;
         }
-        let pumped = c.pump(PUMP).map(drop);
-        if let Err(e) = check(c, pumped, "brain", out) {
+        let pumped = c.pump(PUMP);
+        // A request said after the wake word ended on the brain's side: like
+        // the end of push to talk, it gets a fresh frame (the brain is now
+        // transcribing it), so the planner never starts from a stale one.
+        let wake_request = matches!(pumped, Ok(Some(BrainEvent::WakeEnded(WakeEnded { heard: true }))));
+        if let Err(e) = check(c, pumped.map(drop), "brain", out) {
             return e;
         }
         if c.busy() {
             last_cmd = Some(Instant::now());
+        }
+        if wake_request {
+            c.resume();
+            let captured = c.capture_once().map(drop);
+            last_frame = Some(Instant::now());
+            if let Err(e) = quiet(c, captured, out) {
+                return e;
+            }
         }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             let captured = c.capture_once();
@@ -594,6 +621,18 @@ fn request<T: Transport>(
             c.start_live(provider, speak)
         }
         Inbound::LiveStop => c.stop_live(),
+        Inbound::WakeStart { words, sensitivity } => {
+            let w = WakeStart {
+                words,
+                sensitivity: Some(sensitivity),
+            };
+            kept.wake = Some(w.clone());
+            c.start_wake(&w)
+        }
+        Inbound::WakeStop => {
+            kept.wake = None;
+            c.stop_wake()
+        }
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
         Inbound::Stop => c.user_stop(),
         Inbound::Resume => {
@@ -676,6 +715,13 @@ fn offline<T: Transport>(
                 kept.frontmost = frontmost;
             }
             Inbound::Memory(text) => kept.memory = Some(text),
+            Inbound::WakeStart { words, sensitivity } => {
+                kept.wake = Some(WakeStart {
+                    words,
+                    sensitivity: Some(sensitivity),
+                })
+            }
+            Inbound::WakeStop => kept.wake = None,
             Inbound::Resume => {
                 if let Some(c) = client.as_deref_mut() {
                     c.resume();

@@ -1,0 +1,462 @@
+"""Wake word: the name, the privacy before it, the request after it.
+
+The session tests use a scripted detector (no models). The audio tests at the
+end run the real detector on speech synthesized by Windows SAPI and are
+skipped where SAPI or the wake word model is missing.
+"""
+
+import asyncio
+import builtins
+import hashlib
+import io
+import itertools
+import json
+import math
+import os
+import struct
+import sys
+import tarfile
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from freefall.audio import wake
+from freefall.config import Config
+from freefall.server import session as session_mod
+from freefall.server import wake_listen
+from freefall.server.session import HEADER, Session
+
+RATE = 24000
+
+
+# ------------------------------------------------------------------ the name
+@pytest.mark.parametrize("word", ["Heffy", "Хеффи", "Hey Nova", "Jean-Luc", "  Heffy  "])
+def test_a_name_is_2_to_20_latin_or_cyrillic_letters(word):
+    assert wake.check_word(word) == " ".join(word.split())
+
+
+@pytest.mark.parametrize("word", ["H", "Heffy2", "Heffyheffyheffyheffyx", "Хеffy", "-he", "", "hey!", 7])
+def test_other_names_are_refused_with_a_reason(word):
+    with pytest.raises(ValueError):
+        wake.check_word(word)
+
+
+def test_heffy_is_spelled_for_both_models(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))  # no dictionary: letter rules
+    s = wake.spell("Heffy")
+    assert s.en[0] == "HH EH1 F IY0"
+    assert s.shown_en == "HEH-fee"
+    assert s.ru[0] == "хеффи" and "хиффи" in s.ru and "хефи" in s.ru
+    assert wake.spell("Хеффи").en[0] == "HH EH1 F IY0"
+
+
+def test_the_dictionary_comes_first_for_a_real_word(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    folder = wake.model_dir("en")
+    folder.mkdir(parents=True)
+    (folder / "en.phone").write_text("ALEX AE1 L AH0 K S\nALEXA AH0 L EH1 K S AH0\n", encoding="utf-8")
+    assert wake.spell("Alexa").en[0] == "AH0 L EH1 K S AH0"
+
+
+def test_sentencepiece_segmentation_prefers_the_best_pieces():
+    pieces = {"▁х": -1.0, "е": -2.0, "ф": -2.0, "фи": -1.5, "и": -2.0, "▁": -5.0, "х": -4.0}
+    assert wake.segment("хеффи", pieces, 1) == ["▁х е ф фи"]
+    assert wake.segment("хq", pieces) == []
+
+
+def test_sentencepiece_model_is_read_without_the_package(tmp_path):
+    def field(num, wt, payload):
+        return bytes([num << 3 | wt]) + payload
+
+    def piece(text, score, kind=1):
+        body = field(1, 2, bytes([len(text.encode())]) + text.encode()) + field(2, 5, struct.pack("<f", score))
+        body += field(3, 0, bytes([kind]))
+        return field(1, 2, bytes([len(body)]) + body)
+
+    path = tmp_path / "bpe.model"
+    path.write_bytes(piece("▁х", -1.5) + piece("<unk>", 0.0, 2) + piece("фи", -2.0))
+    assert wake.load_pieces(path) == {"▁х": -1.5, "фи": -2.0}
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Heffy, open the browser.", "open the browser."),
+        ("Hey Heffy scroll down", "scroll down"),
+        ("Хеффи, открой браузер", "открой браузер"),
+        ("Hefi open mail", "open mail"),
+        ("open the browser", "open the browser"),
+        ("stop", "stop"),
+    ],
+)
+def test_the_name_is_taken_off_the_request(text, want):
+    assert wake.strip_name(text, "Heffy") == want
+
+
+# ------------------------------------------------------------------ session (scripted detector)
+@dataclass
+class Hit:
+    word: str
+    model: str
+    at: float
+    prefix: bytes
+
+
+class ScriptedDetector:
+    """Hears the name when a chunk is exactly NAME. Records what it was fed."""
+
+    local = True
+    NAME = b"\x01\x02" * 480
+
+    def __init__(self, word, sensitivity):
+        self.word, self.fed, self.resets = word, [], 0
+        self.spelling = SimpleNamespace(shown_en="HEH-fee", shown_ru="хеффи")
+
+    def feed(self, pcm):
+        self.fed.append(pcm)
+        return Hit(self.word, "en", 1.0, b"\x00\x00" * 240) if pcm == self.NAME else None
+
+    def reset(self):
+        self.resets += 1
+
+
+def chunk(level, ms=20):
+    n = RATE * ms // 1000
+    return b"".join(struct.pack("<h", int(level * math.sin(i / 3))) for i in range(n))
+
+
+SPEECH = chunk(8000)
+QUIET = b"\x00\x00" * (RATE // 50)
+
+
+class Recorder:
+    def __init__(self):
+        self.events = []
+
+    async def send(self, raw):
+        if isinstance(raw, str):
+            self.events.append(json.loads(raw))
+
+    def kinds(self, prefix="wake."):
+        return [(e["type"], e["data"]) for e in self.events if e["type"].startswith(prefix)]
+
+
+async def new_session(monkeypatch, detector=ScriptedDetector, capabilities=("wake",)):
+    ws = Recorder()
+    s = Session(Config(provider="fake", decider="fake", stt="fake"), ws=ws)
+    monkeypatch.setattr(s, "wake_factory", detector)
+    s.capabilities = set(capabilities)
+    return s, ws
+
+
+SEQ = itertools.count(1)
+
+
+def mic(pcm):
+    return HEADER.pack(2, 0.5, next(SEQ)) + pcm
+
+
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+def test_wake_start_needs_the_capability(monkeypatch):
+    async def run():
+        s, _ = await new_session(monkeypatch, capabilities=())
+        with pytest.raises(ValueError):
+            await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+
+    asyncio.run(run())
+
+
+def test_a_detector_that_is_not_local_is_refused(monkeypatch):
+    class Remote(ScriptedDetector):
+        local = False
+
+    async def run():
+        s, ws = await new_session(monkeypatch, Remote)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        assert s.wake is None
+        ((kind, data),) = ws.kinds()
+        assert kind == "wake.state" and data["on"] is False and "this computer" in data["error"]
+        # Until wake.stop the microphone stream is dropped, not kept for push to talk.
+        await s.receive(mic(SPEECH))
+        assert not s.audio and s.transcription is None
+        await s.receive(json.dumps({"type": "wake.stop", "data": {}}))
+        await s.receive(mic(SPEECH))
+        assert bytes(s.audio) == SPEECH
+
+    asyncio.run(run())
+
+
+def test_a_bad_name_or_missing_model_answers_off_with_the_reason(monkeypatch):
+    def missing(word, sensitivity):
+        raise wake.WakeError("The wake word model is not downloaded.")
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["H2"]}}))
+        monkeypatch.setattr(s, "wake_factory", missing)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        assert [d["on"] for _, d in ws.kinds()] == [False, False]
+        assert "letters" in ws.kinds()[0][1]["error"] and "not downloaded" in ws.kinds()[1][1]["error"]
+
+    asyncio.run(run())
+
+
+def test_before_the_name_audio_reaches_only_the_detector(monkeypatch):
+    """No speech-to-text, no file written, nothing kept in the session."""
+
+    def no_stt(*_a, **_k):
+        raise AssertionError("speech-to-text before the wake word")
+
+    real_open = builtins.open
+
+    def guarded_open(file, mode="r", *a, **k):
+        if any(c in mode for c in "wax+"):
+            raise AssertionError(f"wrote {file} before the wake word")
+        return real_open(file, mode, *a, **k)
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"], "sensitivity": "high"}}))
+        assert ws.kinds() == [("wake.state", {"on": True, "word": "Heffy", "heard_as": ["HEH-fee", "хеффи"]})]
+        monkeypatch.setattr(session_mod, "make_stt", no_stt)
+        monkeypatch.setattr(builtins, "open", guarded_open)
+        monkeypatch.setattr(os, "open", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.open")))
+        for _ in range(200):  # 4 s of someone talking, no name
+            await s.receive(mic(SPEECH))
+        await settle()
+        assert len(s.wake.fed) == 200 and not s.audio and s.transcription is None
+        assert ws.kinds() == [("wake.state", {"on": True, "word": "Heffy", "heard_as": ["HEH-fee", "хеффи"]})]
+
+    asyncio.run(run())
+
+
+def run_request(monkeypatch, said, after):
+    """Say the name, then `after` chunks; return (events, transcribed pcm, started texts, stops)."""
+    heard, started, stops = [], [], []
+
+    async def transcribe(pcm, rate):
+        heard.append(pcm)
+        return said
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+
+        async def start(text, **kw):
+            started.append(text)
+
+        async def stop(notify=True):
+            stops.append(notify)
+
+        monkeypatch.setattr(s, "start", start)
+        monkeypatch.setattr(s, "stop", stop)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(ScriptedDetector.NAME))
+        for c in after:
+            await s.receive(mic(c))
+        await settle()
+        if s.transcription:
+            await s.transcription
+        # Listening for the name again, with a fresh detector state.
+        assert s.wake is not None and s.wake_request is None and s.wake.resets == 1
+        return ws.kinds()
+
+    events = asyncio.run(run())
+    return events, heard, started, stops
+
+
+def test_the_request_after_the_name_becomes_a_task(monkeypatch):
+    events, heard, started, stops = run_request(monkeypatch, "Heffy, open the browser.", [SPEECH] * 50 + [QUIET] * 40)
+    kinds = [k for k, _ in events]
+    assert kinds == ["wake.state", "wake.detected", "wake.ended"]
+    assert events[1][1]["word"] == "Heffy" and events[2][1] == {"heard": True}
+    assert started == ["open the browser."] and not stops
+    # The words said right after the name (the detector's prefix) lead the request.
+    assert heard[0].startswith(b"\x00\x00" * 240) and len(heard[0]) >= len(SPEECH) * 50
+
+
+def test_heffy_stop_stops_the_task(monkeypatch):
+    _, _, started, stops = run_request(monkeypatch, "Heffy, stop.", [SPEECH] * 20 + [QUIET] * 40)
+    assert stops == [True] and not started
+
+
+def test_the_name_alone_then_a_pause_then_the_request(monkeypatch):
+    events, heard, started, _ = run_request(
+        monkeypatch, "Open the calculator", [QUIET] * 100 + [SPEECH] * 40 + [QUIET] * 40
+    )
+    assert started == ["Open the calculator"]
+    # Speech that did not run on from the name: the prefix is not kept.
+    assert not heard[0].startswith(b"\x00\x00" * 240 + SPEECH[:4])
+
+
+def test_the_name_and_nothing_after_it_transcribes_nothing(monkeypatch):
+    events, heard, started, _ = run_request(monkeypatch, "unused", [QUIET] * (int(wake_listen.WAIT_S * 50) + 5))
+    assert events[-1] == ("wake.ended", {"heard": False}) and not heard and not started
+
+
+def test_a_long_request_is_cut_at_15_seconds(monkeypatch):
+    events, heard, started, _ = run_request(monkeypatch, "scroll down", [SPEECH] * (16 * 50))
+    assert events[-1] == ("wake.ended", {"heard": True})
+    assert len(heard[0]) <= (wake_listen.MAX_REQUEST_S + 0.6) * RATE * 2
+
+
+def test_wake_stop_drops_an_unfinished_request(monkeypatch):
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(ScriptedDetector.NAME))
+        await s.receive(mic(SPEECH))
+        await s.receive(json.dumps({"type": "wake.stop", "data": {}}))
+        await settle()
+        assert s.wake is None and s.wake_request is None and not s.audio and s.transcription is None
+        assert [k for k, _ in ws.kinds()][-2:] == ["wake.ended", "wake.state"]
+        # Push to talk works as before.
+        await s.receive(mic(SPEECH))
+        assert bytes(s.audio) == SPEECH
+
+    asyncio.run(run())
+
+
+def test_esc_twice_drops_a_request_being_said(monkeypatch):
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(ScriptedDetector.NAME))
+        await s.receive(mic(SPEECH))
+        await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape", "cmd_ids": []}}))
+        await settle()
+        assert s.wake is not None and s.wake_request is None and not s.audio
+        assert ("wake.ended", {"heard": False}) in ws.kinds()
+        await s.close()
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------------ installer
+def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    files = {"encoder.onnx": b"enc", "decoder.onnx": b"dec", "joiner.onnx": b"join", "tokens.txt": b"a 0\n"}
+
+    def sha(b):
+        return hashlib.sha256(b).hexdigest()
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        for name, data in {**{f"m/{k}": v for k, v in files.items()}, "../evil.txt": b"x"}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    archive = buf.getvalue()
+    model = wake.WakeModel(
+        "fake-en",
+        {k: (f"m/{k}", len(v), sha(v)) for k, v in files.items()},
+        "encoder.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        archive=("https://example.test/a.tar.bz2", len(archive), sha(archive)),
+    )
+    ru = wake.WakeModel(
+        "fake-ru",
+        {k: (k, len(v), sha(v)) for k, v in files.items()},
+        "encoder.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        repo="r/x",
+        revision="abc",
+    )
+    monkeypatch.setattr(wake, "MODELS", {"en": model, "ru": ru})
+    monkeypatch.setattr(wake, "DOWNLOAD_BYTES", len(archive) + sum(map(len, files.values())))
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.path.endswith(".tar.bz2"):
+            return httpx.Response(200, content=archive)
+        return httpx.Response(200, content=files[request.url.path.rsplit("/", 1)[1]])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        wake.install(http=http)
+    assert wake.installed()
+    assert sorted(p.name for p in wake.model_dir("en").iterdir()) == sorted([*files, "keywords.txt"])
+    assert not (tmp_path / "models" / "evil.txt").exists() and not (tmp_path / "evil.txt").exists()
+    assert "https://huggingface.co/r/x/resolve/abc/tokens.txt" in seen
+    # A file that does not match its hash is never saved under its name.
+    wake.remove()
+    files["tokens.txt"] = b"changed"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http, pytest.raises(wake.WakeError):
+        wake.install(http=http)
+    assert not wake.installed()
+
+
+# ------------------------------------------------------------------ real audio (Windows SAPI, model downloaded)
+def sapi_wav(text, voice, rate=0):
+    """PCM16 24 kHz mono spoken by a SAPI voice, or skip."""
+    if sys.platform != "win32":
+        pytest.skip("SAPI voices are Windows only")
+    try:
+        import pythoncom  # noqa: F401
+        import win32com.client
+    except ImportError:
+        pytest.skip("pywin32 COM is not installed")
+    cat = win32com.client.Dispatch("SAPI.SpObjectTokenCategory")
+    cat.SetId(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices", False)
+    toks = cat.EnumerateTokens()
+    token = next((toks.Item(i) for i in range(toks.Count) if voice in toks.Item(i).GetAttribute("Name")), None)
+    if token is None:
+        pytest.skip(f"SAPI voice {voice} is not installed")
+    stream = win32com.client.Dispatch("SAPI.SpMemoryStream")
+    fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
+    fmt.Type = 22  # SAFT24kHz16BitMono
+    stream.Format = fmt
+    v = win32com.client.Dispatch("SAPI.SpVoice")
+    v.Voice, v.Rate, v.AudioOutputStream = token, rate, stream
+    v.Speak(text, 0)
+    return bytes(stream.GetData())
+
+
+def detector_or_skip(sensitivity="normal"):
+    if why := wake.problem():
+        pytest.skip(why)
+    return wake.WakeDetector("Heffy", sensitivity)
+
+
+def feed_all(det, pcm):
+    pcm = b"\x00\x00" * RATE + pcm + b"\x00\x00" * RATE
+    return [h for i in range(0, len(pcm), 960) if (h := det.feed(pcm[i : i + 960]))]
+
+
+@pytest.mark.parametrize(
+    ("text", "voice"),
+    [
+        # OneCore David's "Heffy" is missed at every setting (audio/wake.py).
+        ("Heffy, open the browser.", "Mark"),
+        ("Heffy, scroll down.", "Zira"),
+        ("Heffy, scroll down.", "Mark"),
+        ("Хеффи, открой браузер.", "Pavel"),
+    ],
+)
+def test_the_real_detector_hears_the_name(text, voice):
+    det = detector_or_skip("normal" if voice != "Pavel" else "high")
+    hits = feed_all(det, sapi_wav(text, voice))
+    assert len(hits) == 1, text
+    assert len(det.ring) <= wake.RING_S * RATE * 2
+
+
+@pytest.mark.parametrize(
+    ("text", "voice"),
+    [
+        ("Please open the browser and scroll down to the bottom of the page.", "David"),
+        ("The weather forecast calls for showers and a chance of thunder.", "Zira"),
+        ("Прокрути страницу вниз и найди адрес магазина.", "Irina"),
+        ("Спасибо за просмотр, ставьте лайки и подписывайтесь на канал.", "Pavel"),
+    ],
+)
+def test_the_real_detector_ignores_other_speech(text, voice):
+    det = detector_or_skip("normal")
+    assert feed_all(det, sapi_wav(text, voice)) == []

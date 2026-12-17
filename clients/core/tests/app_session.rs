@@ -529,6 +529,27 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
         brain.expect("memory.set")["text"],
         json!("Stated preferences: I use Edge")
     );
+    // Wake word listening, and what the brain says about it.
+    h.send(Inbound::WakeStart {
+        words: vec!["Heffy".into()],
+        sensitivity: WakeSensitivity::High,
+    });
+    assert_eq!(
+        brain.expect("wake.start"),
+        json!({"words": ["Heffy"], "sensitivity": "high"})
+    );
+    brain.say("wake.state", json!({"on": true, "word": "Heffy", "heard_as": ["HEH-fee", "хеффи"]}));
+    let SessionEvent::WakeState(w) = wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeState(_))) else {
+        unreachable!()
+    };
+    assert!(w.on && w.heard_as.unwrap()[1] == "хеффи");
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 3.5}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeDetected(d) if d.word == "Heffy"));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| *e == SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    // The request said after the name gets a fresh frame, as push to talk does.
+    assert_eq!(brain.expect("media")["kind"], json!(1));
+    brain.expect("media.frame.meta");
     h.send(Inbound::Ask {
         text: "show me a dry run".into(),
         replay: false,
@@ -608,6 +629,13 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
         brain.until("memory.set")["text"],
         json!("Stated preferences: I use Edge")
     );
+    // ...and listens for the name again, until the UI turns it off.
+    assert_eq!(
+        brain.until("wake.start"),
+        json!({"words": ["Heffy"], "sensitivity": "high"})
+    );
+    h.send(Inbound::WakeStop);
+    assert_eq!(brain.until("wake.stop"), json!({}));
 
     // Stop and Resume through the handle.
     h.send(Inbound::Stop);

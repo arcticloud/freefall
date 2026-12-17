@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use super::applog::log;
 use super::ports::{Internal, Wake, lock};
 use crate::brainhost::Launcher;
+use crate::contracts::WAKE_MODEL;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -72,6 +73,24 @@ pub fn info(spec: &str) -> Option<&'static ModelInfo> {
     CATALOG.iter().find(|m| m.spec == spec)
 }
 
+/// The wake word detector's two models (`audio/wake.py` MODELS), fetched by
+/// the brain's `wake-model` command under the spec [`WAKE_MODEL`].
+pub const WAKE_FOLDERS: [&str; 2] = ["wake-kws-zipformer-zh-en-3m", "wake-zipformer-small-ru"];
+pub const WAKE_SIZE_MB: f64 = 61.0;
+
+/// The brain command and arguments for `action` on `spec`.
+fn command(action: &'static str, spec: &str) -> Vec<String> {
+    if spec == WAKE_MODEL {
+        vec!["wake-model".into(), action.into()]
+    } else {
+        let mut v = vec!["speech-model".to_string(), action.to_string()];
+        if !spec.is_empty() {
+            v.push(spec.into());
+        }
+        v
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpeechReq {
     Status,
@@ -105,6 +124,11 @@ pub enum SpeechMsg {
     Cancelled {
         spec: String,
     },
+    /// The wake word models: on disk, or why this brain cannot listen.
+    WakeStatus {
+        ready: bool,
+        problem: Option<String>,
+    },
 }
 
 pub trait SpeechPort {
@@ -113,6 +137,8 @@ pub trait SpeechPort {
 
 /// The line for the user when the status says this brain has no local speech.
 pub const UNAVAILABLE: &str = "On-device speech needs the brain's Python 3.12 or 3.13. Reinstall Heffy to get it back.";
+pub const WAKE_UNAVAILABLE: &str =
+    "Listening for the name is not part of this brain. Reinstall Heffy to get it.";
 pub const NO_RUNTIME: &str =
     "On-device speech is not part of this brain. The Heffy installer includes it; reinstall Heffy to use it.";
 
@@ -167,11 +193,15 @@ pub fn models_root() -> PathBuf {
 
 /// Deletes what a stopped download left (`<file>.<random>.part`).
 pub fn remove_partial(spec: &str) -> usize {
-    let Some(m) = info(spec) else { return 0 };
-    let Ok(dir) = std::fs::read_dir(models_root().join(m.folder)) else {
-        return 0;
+    let folders: Vec<&str> = if spec == WAKE_MODEL {
+        WAKE_FOLDERS.to_vec()
+    } else {
+        info(spec).map(|m| vec![m.folder]).unwrap_or_default()
     };
-    dir.flatten()
+    folders
+        .into_iter()
+        .filter_map(|f| std::fs::read_dir(models_root().join(f)).ok())
+        .flat_map(|dir| dir.flatten())
         .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
@@ -200,7 +230,10 @@ impl SpeechWorker {
                 };
                 while let Ok(req) = rx.recv() {
                     match req {
-                        SpeechReq::Status => send(status(&run)),
+                        SpeechReq::Status => {
+                            send(status(&run));
+                            send(wake_status(&run));
+                        }
                         SpeechReq::Install(spec) => {
                             cancel.store(false, Ordering::SeqCst);
                             let m = install(&spec, &run, &cancel, &send);
@@ -236,14 +269,13 @@ impl SpeechPort for SpeechWorker {
 
 /// The brain's `speech-model <args>` with no console window, inside a
 /// kill-on-close job, its stdout piped. No model keys in its environment.
-fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
+fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
         "The brain is missing, so speech models cannot be checked. Reinstall Heffy.",
     )?;
     let mut cmd = Command::new(&launcher.program);
     cmd.args(&launcher.prefix)
-        .arg("speech-model")
         .args(args)
         .env_clear()
         .envs(speech_env(std::env::vars_os()))
@@ -271,7 +303,7 @@ fn speech_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsSt
 }
 
 /// Runs `args`, calling `each` per output line. Returns whether it exited 0.
-fn run(args: &[&str], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)) -> Result<bool, String> {
+fn run(args: &[String], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)) -> Result<bool, String> {
     // The job kills the process if the app goes away; it is dropped only
     // after the process has been waited for.
     let (mut child, _job) = start(args)?;
@@ -296,7 +328,7 @@ fn run(args: &[&str], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)
 fn status(running: &Mutex<Option<Child>>) -> SpeechMsg {
     let mut ready = Vec::new();
     let mut problem = None;
-    let r = run(&["status"], running, |l| match parse_line(l) {
+    let r = run(&command("status", ""), running, |l| match parse_line(l) {
         Some(Line::Unavailable) => problem = Some(UNAVAILABLE.to_string()),
         Some(Line::NeedsRuntime) => problem = Some(NO_RUNTIME.to_string()),
         Some(Line::Model { spec, ready: true }) => ready.push(spec),
@@ -309,6 +341,25 @@ fn status(running: &Mutex<Option<Child>>) -> SpeechMsg {
     SpeechMsg::Status { ready, problem }
 }
 
+/// `wake-model status`: `ready`, `missing` or `unavailable` (an older
+/// brain without the command prints nothing useful: unavailable too).
+fn wake_status(running: &Mutex<Option<Child>>) -> SpeechMsg {
+    let mut state = None;
+    let r = run(&command("status", WAKE_MODEL), running, |l| match l.trim() {
+        "ready" => state = Some(true),
+        "missing" => state = Some(false),
+        _ => {}
+    });
+    match (r, state) {
+        (Ok(_), Some(ready)) => SpeechMsg::WakeStatus { ready, problem: None },
+        (Err(e), _) => SpeechMsg::WakeStatus { ready: false, problem: Some(e) },
+        (Ok(_), None) => SpeechMsg::WakeStatus {
+            ready: false,
+            problem: Some(WAKE_UNAVAILABLE.into()),
+        },
+    }
+}
+
 fn install(
     spec: &str,
     running: &Mutex<Option<Child>>,
@@ -318,7 +369,7 @@ fn install(
     let mut result: Option<Result<(), String>> = None;
     let mut last = -1.0;
     log(&format!("speech model {spec}: install"));
-    let r = run(&["install", spec], running, |l| match parse_line(l) {
+    let r = run(&command("install", spec), running, |l| match parse_line(l) {
         Some(Line::Progress(p)) if p - last >= 0.01 || p >= 1.0 => {
             last = p;
             send(SpeechMsg::Progress {
@@ -353,7 +404,7 @@ fn install(
 fn remove(spec: &str, running: &Mutex<Option<Child>>) -> SpeechMsg {
     let mut why = None;
     log(&format!("speech model {spec}: remove"));
-    let r = run(&["remove", spec], running, |l| {
+    let r = run(&command("remove", spec), running, |l| {
         if let Some(Line::Error(e)) = parse_line(l) {
             why = Some(e);
         }

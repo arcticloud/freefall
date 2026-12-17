@@ -1,4 +1,4 @@
-//! `heffy --overlay-demo [--visible-to-capture] [--fast]`: a ~30 s
+//! `heffy --overlay-demo [--visible-to-capture] [--fast] [--idle-test [--wake]]`: a ~30 s
 //! tour of the overlay on every monitor. Prints to the console it was
 //! started from. Esc twice ends it early; it always ends by itself.
 
@@ -101,6 +101,10 @@ pub fn run() -> Result<(), String> {
     if idle {
         // An idle companion for 10 s: frames only while it settles.
         tour.at(0.0, OverlayCmd::Follow);
+        if args.iter().any(|a| a == "--wake") {
+            // Listening for its name: the faint ring while idle.
+            tour.send(OverlayCmd::Wake { on: true });
+        }
         tour.until(10.0);
         tour.h.quit();
         let _ = join.join();

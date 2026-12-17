@@ -94,7 +94,18 @@ For one part at a time, without the brain:
   `--fake` and refuses `save_key_from_env`; the real screen, input and
   Credential Manager are driven this way from a debug build only.
   `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in debug builds
-  only.
+  only. `scripts\wake-e2e.ps1` runs the wake word this way, offline: Windows
+  says "Heffy, scroll down." into a WAV, the app feeds it through the
+  microphone path, and it passes when the brain heard the name and the
+  request became a task.
+
+Wake word (Settings > Voice > Wake word, off by default): the app opens the
+microphone and sends `wake.start` once the brain is connected and the name
+detector's models (61 MB, `freefall wake-model install`) are on this PC. The
+stream goes only to the brain's local detector until it hears the name; then
+the request is said as with the talk key. The talk key, Live and the agent's
+own speech pause it. The tray tip and a faint ring around the idle companion
+show that it listens.
 
 The unit tests cover the state machine with fakes, the brain host with a
 stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state

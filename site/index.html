@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Heffy: talk to your PC, and it clicks for you</title>
-<meta name="description" content="A free, open-source voice agent for Windows. Hold Ctrl+Space, say what you need, and it does the clicking and typing in your apps. Works with any model.">
+<meta name="description" content="A free, open-source voice agent for Windows. Say “Heffy” and what you need, and it does the clicking and typing in your apps. Works with any model.">
 <meta name="theme-color" content="#fafafa">
 <meta name="robots" content="noindex">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/img/icon-180.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Heffy: talk to your PC, and it clicks for you">
-<meta property="og:description" content="Hold Ctrl+Space, say what you need, and it works in your apps. Free and open source, any model, speech on your PC.">
+<meta property="og:description" content="Say “Heffy” and what you need, and it works in your apps. Free and open source, any model, speech on your PC.">
 <meta property="og:url" content="https://heffy.dev/">
 <meta property="og:image" content="https://heffy.dev/assets/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -36,7 +36,7 @@
     <section class="hero">
       <div class="tags"><span class="tag o">Windows preview</span><span class="tag">Open source</span></div>
       <h1 class="h1">Talk to your PC, and it <span class="hl">clicks</span> for you</h1>
-      <p class="lead">Hold Ctrl+Space and say what you need. It looks at your screen and does the clicking and typing in your apps.</p>
+      <p class="lead">Say “Heffy, open the browser” or anything else you need. It looks at your screen and does the clicking and typing in your apps.</p>
       <div class="cta">
         <a class="btn pri" href="https://github.com/arcticloud/freefall/releases"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Download for Windows</a>
         <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-star"/></svg>Star on GitHub</a>
@@ -58,8 +58,7 @@
         </video>
       </div>
       <div class="panel"><img src="assets/img/panel-working-374.webp" width="374" height="645" alt="The app's panel in Background mode with a task running and a Stop button"></div>
-      <div class="keys" id="keys" aria-hidden="true"><span class="cap-k">Ctrl</span><i>+</i><span class="cap-k sp">Space</span></div>
-      <div class="cap" id="cap" aria-hidden="true"><span class="stk round">Hold Ctrl + Space</span></div>
+            <div class="cap" id="cap" aria-hidden="true"><span class="stk round">“Heffy, find the report”</span></div>
       <div class="rec" aria-hidden="true"><span>Recorded demo</span><span class="ticks" id="ticks"><b></b><b></b><b></b><b></b><b></b></span></div>
     </div>
   </div>
@@ -68,7 +67,7 @@
     <div class="head"><h2 class="h2">What happens when you ask</h2></div>
     <div class="mat"><div class="torn wh"></div><div class="torn pk"></div>
       <div class="steps">
-        <div class="step"><img src="assets/img/thumb-listen-240.webp" srcset="assets/img/thumb-listen-240.webp 240w,assets/img/thumb-listen-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="The companion listening, with the words it heard"><div><b>You hold Ctrl+Space and say it</b><span>Say it the way you'd ask a friend.</span></div></div>
+        <div class="step"><img src="assets/img/thumb-listen-240.webp" srcset="assets/img/thumb-listen-240.webp 240w,assets/img/thumb-listen-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="The companion listening, with the words it heard"><div><b>You say “Heffy” and ask</b><span>Say it the way you'd ask a friend. Ctrl+Space works too.</span></div></div>
         <div class="step"><img src="assets/img/thumb-work-240.webp" srcset="assets/img/thumb-work-240.webp 240w,assets/img/thumb-work-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="It outlines the file it found and draws an arrow to it"><div><b>It shows where it's about to click</b><span>Boxes and arrows show up right on your screen.</span></div></div>
         <div class="step"><img src="assets/img/thumb-ask-240.webp" srcset="assets/img/thumb-ask-240.webp 240w,assets/img/thumb-ask-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="A pill asks: Send the email to Anna? No or Yes, with a countdown"><div><b>It asks before anything risky</b><span>Sending, deleting and paying wait for your yes.</span></div></div>
       </div>
@@ -131,31 +130,18 @@
     <!-- impeccable: the table cells carry their own 14px/16px padding -->
     <div class="cmp-wrap" data-impeccable-ignore="cramped-padding">
       <table class="cmp">
-        <thead><tr><th></th><th class="us">Heffy</th><th>Freefall for Mac</th><th>OpenAI Skydive</th></tr></thead>
+        <thead><tr><th></th><th class="us">Heffy</th><th>OpenAI Skydive</th></tr></thead>
         <tbody>
-          <tr><th>Windows</th><td class="us" data-label="Heffy">Native app, early preview</td><td data-label="Freefall for Mac">A preview that plans but doesn't click yet</td><td class="no" data-label="OpenAI Skydive">Not yet, "coming soon"</td></tr>
-          <tr><th>Mac</th><td class="us no" data-label="Heffy">No</td><td data-label="Freefall for Mac">Yes</td><td data-label="OpenAI Skydive">Yes</td></tr>
-          <tr><th>Price</th><td class="us" data-label="Heffy">Free, you pay your model provider</td><td data-label="Freefall for Mac">Free, you pay your model provider</td><td data-label="OpenAI Skydive">Needs ChatGPT Pro or Business Premium</td></tr>
-          <tr><th>Models</th><td class="us" data-label="Heffy">Any, including local ones</td><td data-label="Freefall for Mac">Any, including local ones</td><td data-label="OpenAI Skydive">OpenAI only</td></tr>
-          <tr><th>Speech on your computer</th><td class="us" data-label="Heffy">Yes</td><td data-label="Freefall for Mac">Yes</td><td class="no" data-label="OpenAI Skydive">No, audio goes to the model</td></tr>
-          <tr><th>Open source</th><td class="us" data-label="Heffy">Yes, MIT</td><td data-label="Freefall for Mac">Yes, MIT</td><td class="no" data-label="OpenAI Skydive">No</td></tr>
+          <tr><th>Windows</th><td class="us" data-label="Heffy">Native app, early preview</td><td class="no" data-label="OpenAI Skydive">Not yet, "coming soon"</td></tr>
+          <tr><th>Mac</th><td class="us no" data-label="Heffy">No</td><td data-label="OpenAI Skydive">Yes</td></tr>
+          <tr><th>Price</th><td class="us" data-label="Heffy">Free, you pay your model provider</td><td data-label="OpenAI Skydive">Needs ChatGPT Pro or Business Premium</td></tr>
+          <tr><th>Models</th><td class="us" data-label="Heffy">Any, including local ones</td><td data-label="OpenAI Skydive">OpenAI only</td></tr>
+          <tr><th>Speech on your computer</th><td class="us" data-label="Heffy">Yes</td><td class="no" data-label="OpenAI Skydive">No, audio goes to the model</td></tr>
+          <tr><th>Open source</th><td class="us" data-label="Heffy">Yes, MIT</td><td class="no" data-label="OpenAI Skydive">No</td></tr>
         </tbody>
       </table>
     </div>
     <p class="note cmp-note">Checked in December 2026 on each project's own pages</p>
-  </section>
-
-  <section class="sec">
-    <div class="oss">
-      <div>
-        <h2 class="h3">Built on Freefall</h2>
-        <p style="margin-top:8px;color:var(--sec)">Heffy is built on Freefall, the open-source Mac agent by Walid Boulanouar. Heffy adds a native Windows app with the tray, the panel, the on-screen companion and voice. Both are under the MIT license.</p>
-      </div>
-      <div class="links">
-        <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-gh"/></svg>This fork</a>
-        <a class="btn" href="https://github.com/walidboulanouar/freefall"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Original Freefall</a>
-      </div>
-    </div>
   </section>
 
   <section class="sec faq" id="faq">
@@ -178,7 +164,7 @@
   </section>
   </main>
 
-  <footer class="ft"><span>Heffy</span><span>MIT license · built on Freefall</span><a href="https://github.com/arcticloud/freefall">GitHub</a></footer>
+  <footer class="ft"><span>Heffy</span><span>MIT license · built on <a href="https://github.com/walidboulanouar/freefall">Freefall</a></span><a href="https://github.com/arcticloud/freefall">GitHub</a></footer>
 </div>
 <script src="assets/base.js"></script>
 <script src="assets/film.js"></script>

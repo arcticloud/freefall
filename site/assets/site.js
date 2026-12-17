@@ -4,7 +4,7 @@ const v=document.getElementById('film'),keys=document.getElementById('keys'),cap
 const order=['listen','think','work','ask','done'];
 if(v){
  bindFilm(v,(p,t)=>{
-  keys.classList.toggle('down',p.k==='listen'||(p.k==='hold'&&t>1.6&&t<12));
+  if(keys)keys.classList.toggle('down',p.k==='listen'||(p.k==='hold'&&t>1.6&&t<12));
   cap.innerHTML=`<span class="stk round${p.k==='ask'?' rose':''}">${p.cap}</span>`;
   const i=order.indexOf(p.k);ticks.forEach((b,j)=>b.classList.toggle('on',i>=0&&j<=i));
  });

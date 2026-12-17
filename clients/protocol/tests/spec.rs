@@ -183,6 +183,8 @@ fn client_payloads_round_trip_with_every_field() {
     check::<RoutineStep>(&s, "RoutineStep");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
+    check::<WakeStart>(&s, "WakeStart");
+    check::<Empty>(&s, "WakeStop");
 }
 
 #[test]
@@ -194,6 +196,9 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+    check::<WakeState>(&s, "WakeState");
+    check::<WakeDetected>(&s, "WakeDetected");
+    check::<WakeEnded>(&s, "WakeEnded");
 }
 
 #[test]

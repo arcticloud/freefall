@@ -1384,6 +1384,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    wake_model = sub.add_parser("wake-model", help="wake word listening: download, check or remove its model")
+    wake_model.add_argument("action", choices=["install", "status", "remove"])
+    wake_model.set_defaults(func=cmd_wake_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1574,6 +1577,41 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
 
 
+def _pipe_peeker(stream):
+    """On Windows, for a pipe: a function returning the bytes waiting in it
+    (0 when none) or None once the other end has closed it. None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+        kernel32.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        if kernel32.GetFileType(handle) != 3:  # FILE_TYPE_PIPE
+            return None
+    except (AttributeError, OSError, ValueError):
+        return None
+
+    def peek():
+        avail = wintypes.DWORD(0)
+        if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+            return None  # broken pipe: the app is gone
+        return min(avail.value, 4096)
+
+    return peek
+
+
 def exit_with_app(stdin=None) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
@@ -1582,11 +1620,23 @@ def exit_with_app(stdin=None) -> None:
     import threading
 
     stream = stdin or sys.stdin.buffer
+    peek = _pipe_peeker(stream)
 
     def watch():
         try:
-            while stream.read(4096):
-                pass
+            if peek is not None:
+                # Windows: never block in a read on the pipe. A thread stuck
+                # in ReadFile on stdin makes native libraries that touch the
+                # standard handles while loading (sherpa-onnx's wake word
+                # models) hang until the app exits.
+                while (n := peek()) is not None:
+                    if n:
+                        os.read(stream.fileno(), n)
+                    else:
+                        time.sleep(0.25)
+            else:
+                while stream.read(4096):
+                    pass
         except (OSError, ValueError):
             pass
         os.kill(os.getpid(), signal.SIGTERM)
@@ -1642,6 +1692,44 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_wake_model(args):
+    """Short lines the app reads, like speech-model: status prints
+    "unavailable" (no sherpa-onnx here) or "ready" or "missing"; install
+    prints "progress 0.42" lines, then "ready" or "error <why>"."""
+    import signal
+    import threading
+
+    from .audio import wake
+
+    try:
+        if args.action == "remove":
+            wake.remove()
+            print("missing", flush=True)
+            return 0
+        if args.action == "status":
+            ok = wake.python_supported() and wake.runtime_available()
+            print(("ready" if wake.installed() else "missing") if ok else "unavailable", flush=True)
+            return 0
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        shown = -1
+
+        def progress(p):
+            nonlocal shown
+            if int(p * 100) > shown:
+                shown = int(p * 100)
+                print(f"progress {p:.2f}", flush=True)
+
+        if not (wake.python_supported() and wake.runtime_available()):
+            raise wake.WakeError(wake.NO_RUNTIME)
+        wake.install(progress)
+    except wake.WakeError as exc:
+        print(f"error {exc}", flush=True)
+        return 1
+    print("ready", flush=True)
+    return 0
 
 
 def cmd_speech_model(args):

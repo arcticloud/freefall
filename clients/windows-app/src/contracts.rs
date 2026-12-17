@@ -137,6 +137,16 @@ pub struct Settings {
     pub disclosure_accepted: bool,
     pub onboarded: bool,
     pub launch_at_login: bool,
+    /// Listen for the assistant's name ("Heffy, open the browser"). Off by
+    /// default; the brain's local detector hears the name, nothing leaves the
+    /// PC before it.
+    pub wake_on: bool,
+    /// The name: 2 to 20 Latin or Cyrillic letters.
+    pub wake_word: String,
+    /// `low`, `normal` or `high`.
+    pub wake_sensitivity: String,
+    /// A short soft sound when the name is heard.
+    pub wake_chime: bool,
 }
 
 impl Default for Settings {
@@ -173,8 +183,52 @@ impl Default for Settings {
             disclosure_accepted: false,
             onboarded: false,
             launch_at_login: false,
+            wake_on: false,
+            wake_word: WAKE_WORD_DEFAULT.into(),
+            wake_sensitivity: "normal".into(),
+            wake_chime: true,
         }
     }
+}
+
+pub const WAKE_WORD_DEFAULT: &str = "Heffy";
+/// The speech worker's name for the wake word model (`freefall wake-model`).
+pub const WAKE_MODEL: &str = "wake";
+
+/// The name as the brain accepts it (2 to 20 Latin or Cyrillic letters,
+/// words split by one space or hyphen), tidied; `Err` says why not.
+pub fn check_wake_word(word: &str) -> Result<String, String> {
+    let w = word.split_whitespace().collect::<Vec<_>>().join(" ");
+    let letters = w.chars().filter(|c| c.is_alphabetic()).count();
+    if !(2..=20).contains(&letters) {
+        return Err("The name needs 2 to 20 letters.".into());
+    }
+    let latin = |c: char| c.is_ascii_alphabetic();
+    let cyr = |c: char| matches!(c, '\u{0410}'..='\u{044F}' | '\u{0401}' | '\u{0451}');
+    let ok = |is: &dyn Fn(char) -> bool| {
+        w.split([' ', '-']).all(|part| !part.is_empty() && part.chars().all(is))
+    };
+    if ok(&latin) || ok(&cyr) {
+        Ok(w)
+    } else {
+        Err("Use only Latin or only Cyrillic letters, with a space or hyphen between words.".into())
+    }
+}
+
+/// Wake word listening as the panel shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeView {
+    /// The brain's detector listens for the name now.
+    pub listening: bool,
+    /// The name was heard and the request is being said.
+    pub heard: bool,
+    /// How the detector spells the name ("HEH-fee", "хеффи").
+    pub heard_as: Vec<String>,
+    /// Why it does not listen.
+    pub error: Option<String>,
+    /// The detector's model (spec `wake`): installed, download progress.
+    pub model: SpeechModelView,
 }
 
 /// Provider key env vars the app can store (Credential Manager, `keys.rs`).
@@ -377,6 +431,7 @@ pub struct AppView {
     pub recent: Vec<HistoryItem>,
     pub keys: Vec<KeyStatus>,
     pub speech_models: Vec<SpeechModelView>,
+    pub wake: WakeView,
     /// Why no speech model can run on this PC (the brain has no local speech).
     pub speech_problem: Option<String>,
     pub microphones: Vec<(String, String)>,
@@ -416,6 +471,8 @@ pub enum OverlayCmd {
     /// Let the model see the overlay in frames (`see_freefall`).
     VisibleToCapture { visible: bool },
     Show { visible: bool },
+    /// Wake word listening is on: a small mark by the companion while idle.
+    Wake { on: bool },
 }
 
 /// The microphone. Implemented with WASAPI in `audio/`.
