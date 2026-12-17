@@ -325,7 +325,12 @@ class WakeListening:
         self.wake_question = None
         job.cancel()
         await asyncio.gather(job, return_exceptions=True)
-        await self.label("Listening")
+        try:
+            await self.label("Listening")
+        except Exception as exc:
+            # The client went away (closing): the question is gone already,
+            # and whoever withdrew it (stop, close) must still finish.
+            log_wake(f"question withdrawn, the client could not be told ({type(exc).__name__})")
         return True
 
     def _wake_spawn(self, work) -> None:

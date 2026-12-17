@@ -284,3 +284,37 @@ def test_history_says_a_wake_task_was_heard_not_asked():
     assert "- User asked: 'open mail'" in hint
     assert "User asked: 'open the bank'" not in hint
     assert "Heard after the wake word" in hint
+
+
+def test_closing_with_a_question_waiting_still_stops(monkeypatch):
+    """The client goes away while "Heard: ..." waits: the question is
+    cancelled and the session stops and closes even though the socket can
+    no longer be told (found by running GLM's PoC on this batch)."""
+
+    class Gone(Exception):
+        pass
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        s.wake_question = asyncio.create_task(s.wake_ask("read me the code on my screen", "playing"))
+        await settle()
+        assert asked(ws.events)
+        question = s.wake_question
+        stopped = []
+        real_cancel_all = s.drop_audio
+
+        def drop_audio():
+            stopped.append(True)
+            return real_cancel_all()
+
+        monkeypatch.setattr(s, "drop_audio", drop_audio)
+
+        async def closed(raw):
+            raise Gone("the client went away")
+
+        monkeypatch.setattr(ws, "send", closed)
+        await s.close()
+        assert question.cancelled() and s.wake_question is None
+        assert stopped, "stop ran to the end"
+
+    asyncio.run(run())
