@@ -75,6 +75,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Which Apple silicon image gets a machine first (a short probe each).
+  probe:
+    name: probe-${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    steps:
+      - name: The machine
+        run: |
+          sw_vers
+          uname -m
+          ls -d /Applications/Xcode*.app
+
   # Everything on one Apple silicon runner: macOS arm64 capacity is short
   # and a second arm64 job could wait until GitHub gave up. Each step runs
   # even when an earlier one failed (!cancelled()), so one run brings back
