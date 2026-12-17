@@ -47,6 +47,8 @@ pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_POINT_CHARS: usize = 200;
 pub const MAX_OPEN_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 120;
+/// A task the model adds (B2 review, N13), like a card.
+pub const MAX_TASK_CHARS: usize = 600;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 pub const GRID: i64 = 1000;
 pub const NAME_KEYS: &[&str] = &["title", "label", "placeholder", "help", "id"];
@@ -731,6 +733,9 @@ pub fn parse_line(
                 let t = unquote(tail);
                 if t.is_empty() {
                     return bad("task add needs text".into());
+                }
+                if len(&t) > MAX_TASK_CHARS {
+                    return bad(format!("task text longer than {MAX_TASK_CHARS} chars"));
                 }
                 return cmd("task", args! {"op" => "add", "text" => t});
             }

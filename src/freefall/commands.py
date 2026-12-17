@@ -114,6 +114,9 @@ MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
+# A task the model adds goes to the task store and the panel's list, like a
+# card (draw.MAX_CARD): a million characters used to go through (B2 review, N13).
+MAX_TASK_CHARS = 600
 # say, done and note: the panel clamps the answer it shows to 4000 characters
 # (history.rs MAX_ANSWER_CHARS, overlay MAX_ANSWER). Longer model text is cut
 # here, marked, so megabytes of it never reach the panel.
@@ -578,6 +581,8 @@ def parse_line(
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
+            if len(text) > MAX_TASK_CHARS:
+                return bad(f"task text longer than {MAX_TASK_CHARS} chars")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')
