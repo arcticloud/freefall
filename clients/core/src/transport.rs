@@ -21,6 +21,10 @@ pub enum Incoming {
 }
 
 pub trait Transport {
+    /// Local and peer endpoints of this exact connection, if available.
+    fn endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
+        None
+    }
     fn send_text(&mut self, text: String) -> Result<(), String>;
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String>;
     /// None when nothing arrived within `timeout`.
@@ -71,6 +75,11 @@ impl WsTransport {
 }
 
 impl Transport for WsTransport {
+    fn endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
+        let stream = self.ws.get_ref();
+        Some((stream.local_addr().ok()?, stream.peer_addr().ok()?))
+    }
+
     fn send_text(&mut self, text: String) -> Result<(), String> {
         self.ws.send(Message::text(text)).map_err(|e| e.to_string())
     }
