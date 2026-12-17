@@ -208,10 +208,18 @@ fn typed(text: String) -> Result<String, String> {
     }
 }
 
+/// A key name: never a control character (U+001B would be Escape, N2).
+fn key_name(k: &str) -> Result<String, String> {
+    if k.chars().any(char::is_control) {
+        return Err("a control character is not a key name".into());
+    }
+    Ok(k.to_ascii_lowercase())
+}
+
 /// `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+").
 fn combo(rest: &str) -> Result<Vec<String>, String> {
     if !rest.contains('+') {
-        return Ok(vec![tokens(rest).next().ok_or("missing key")?.to_ascii_lowercase()]);
+        return Ok(vec![key_name(tokens(rest).next().ok_or("missing key")?)?]);
     }
     let text = rest.split_whitespace().collect::<String>().to_ascii_lowercase();
     let mut keys: Vec<String> = text.split('+').map(String::from).collect();
@@ -222,7 +230,7 @@ fn combo(rest: &str) -> Result<Vec<String>, String> {
     if keys.iter().any(String::is_empty) {
         return Err("empty key in combo".into());
     }
-    Ok(keys)
+    keys.iter().map(|k| key_name(k)).collect()
 }
 
 /// Other names the brain accepts for a verb and sends on unchanged.
@@ -303,7 +311,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
         },
         "press" => Line::Press { keys: combo(rest)? },
         "hold" | "release" => {
-            let mut key = toks.next().ok_or("missing key")?.to_ascii_lowercase();
+            let mut key = key_name(toks.next().ok_or("missing key")?)?;
             if key == "mouse" {
                 // hold mouse [left|right|middle] / release mouse [...]: a button, left by default.
                 let button = toks
@@ -462,6 +470,24 @@ mod tests {
         ] {
             assert_eq!(parse(line).unwrap(), Line::Type { text: text.into() }, "{line}");
         }
+    }
+
+    /// N2: a control character is never a key name (U+001B spelled out
+    /// would be Escape, U+0008 Backspace).
+    #[test]
+    fn control_characters_are_not_keys() {
+        for line in [
+            "press ctrl+\u{1b}",
+            "press alt + \u{1b}",
+            "press \u{1b}",
+            "press ctrl+shift+\u{1b}",
+            "hold \u{1b}",
+            "release \u{8}",
+            "press ctrl+\u{7f}",
+        ] {
+            assert!(parse(line).is_err(), "{line:?}");
+        }
+        assert!(parse("press ctrl+esc").is_ok());
     }
 
     #[test]

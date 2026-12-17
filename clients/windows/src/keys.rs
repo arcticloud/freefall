@@ -110,6 +110,9 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
     }
     let mut chars = k.chars();
     match (chars.next(), chars.next()) {
+        // A control character is no key name: the layout would turn U+001B
+        // into Escape, U+0008 into Backspace (N2).
+        (Some(c), None) if c.is_control() => Err(format!("unsupported Windows key: {key:?}")),
         (Some(c), None) if c.is_ascii_alphanumeric() => Ok(Vk::Code(c.to_ascii_uppercase() as u16)),
         (Some(c), None) => Ok(Vk::NeedsLayout(c)),
         _ => Err(format!("unsupported Windows key: {key}")),
@@ -355,8 +358,9 @@ pub const SYSTEM_SHORTCUT: &str =
 
 const VK_ESCAPE: u16 = 0x1B;
 const WIN_VKS: [u16; 2] = [0x5B, 0x5C];
-const ALT_VKS: [u16; 2] = [0xA4, 0xA5];
-const CTRL_VKS: [u16; 2] = [0xA2, 0xA3];
+/// Left and right, and the generic VK_MENU / VK_CONTROL an alias may name.
+const ALT_VKS: [u16; 3] = [0xA4, 0xA5, 0x12];
+const CTRL_VKS: [u16; 3] = [0xA2, 0xA3, 0x11];
 
 /// Private mode in drive (S11a): SendInput goes to the whole system, so the
 /// shortcuts that start or switch to other windows are refused whatever the
@@ -364,10 +368,18 @@ const CTRL_VKS: [u16; 2] = [0xA2, 0xA3];
 /// held, Alt+Tab (also a typed tab under a held Alt), Alt+Esc, Ctrl+Esc and
 /// Ctrl+Shift+Esc. `held` is what the agent holds before the batch. Checked
 /// for the whole batch before anything is sent; letting go always passes.
-pub fn require_no_system_keys(events: &[PlannedEvent], held: &Held) -> Result<(), String> {
+/// A key named by a character is judged by the key `layout` (the one the
+/// sender uses, VkKeyScanExW) makes of it; one it cannot place is refused
+/// while Ctrl, Alt or Win is down (N2).
+pub fn require_no_system_keys(
+    events: &[PlannedEvent],
+    held: &Held,
+    layout: &dyn Fn(char) -> Option<i16>,
+) -> Result<(), String> {
     let vk = |k: &str| match virtual_key(k) {
         Ok(Vk::Code(v)) => Some(v),
-        _ => None,
+        Ok(Vk::NeedsLayout(c)) => layout(c).and_then(|scan| layout_vk(c, scan).ok()),
+        Err(_) => None,
     };
     let mut down: Vec<u16> = held.keys().iter().filter_map(|k| vk(k)).collect();
     let any = |down: &[u16], set: &[u16]| down.iter().any(|v| set.contains(v));
@@ -376,7 +388,7 @@ pub fn require_no_system_keys(events: &[PlannedEvent], held: &Held) -> Result<()
         match e {
             PlannedEvent::KeyDown { key } => {
                 let Some(code) = vk(key) else {
-                    if any(&down, &WIN_VKS) {
+                    if any(&down, &WIN_VKS) || any(&down, &ALT_VKS) || any(&down, &CTRL_VKS) {
                         return refuse();
                     }
                     continue;
@@ -1315,6 +1327,7 @@ mod tests {
             v
         };
         let none = Held::default();
+        let nl = |_: char| None;
         for combo in [
             &["win"][..],
             &["cmd"],
@@ -1336,7 +1349,7 @@ mod tests {
             &["rightoption", "tab"],
         ] {
             assert_eq!(
-                require_no_system_keys(&press(combo), &none),
+                require_no_system_keys(&press(combo), &none, &nl),
                 Err(SYSTEM_SHORTCUT.to_string()),
                 "{combo:?}"
             );
@@ -1344,19 +1357,19 @@ mod tests {
         // `hold win` then `press r`: the key goes down while Win is held.
         let mut held = Held::default();
         held.apply(&down("win"));
-        assert!(require_no_system_keys(&press(&["r"]), &held).is_err());
-        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "r".into() }], &held).is_err());
+        assert!(require_no_system_keys(&press(&["r"]), &held, &nl).is_err());
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "r".into() }], &held, &nl).is_err());
         assert!(
-            require_no_system_keys(&[PlannedEvent::MouseDown { button: Button::Left }], &held).is_err(),
+            require_no_system_keys(&[PlannedEvent::MouseDown { button: Button::Left }], &held, &nl).is_err(),
             "Win+click"
         );
         // Letting go of Win is always allowed.
-        assert!(require_no_system_keys(&[up("win")], &held).is_ok());
+        assert!(require_no_system_keys(&[up("win")], &held, &nl).is_ok());
         // Held Alt, then a typed tab (sent as VK_TAB) is Alt+Tab.
         let mut alt = Held::default();
         alt.apply(&down("alt"));
-        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "a\tb".into() }], &alt).is_err());
-        assert!(require_no_system_keys(&press(&["tab"]), &alt).is_err());
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "a\tb".into() }], &alt, &nl).is_err());
+        assert!(require_no_system_keys(&press(&["tab"]), &alt, &nl).is_err());
         // Ordinary keys and shortcuts inside the app pass.
         for combo in [
             &["control", "s"][..],
@@ -1368,17 +1381,77 @@ mod tests {
             &["control", "tab"],
             &["return"],
         ] {
-            assert!(require_no_system_keys(&press(combo), &none).is_ok(), "{combo:?}");
+            assert!(require_no_system_keys(&press(combo), &none, &nl).is_ok(), "{combo:?}");
         }
         assert!(
             require_no_system_keys(
                 &[PlannedEvent::Unicode {
                     text: "hi\tthere".into()
                 }],
-                &none
+                &none,
+                &nl
             )
             .is_ok()
         );
+    }
+
+    /// N2: a key named by a character goes through the keyboard layout, so
+    /// it is judged by the key it becomes: U+001B is Escape on every layout
+    /// (and a control character is no key name at all), so Ctrl+U+001B,
+    /// Alt+U+001B and Ctrl+Shift+U+001B are Ctrl+Esc, Alt+Esc and Task
+    /// Manager. A character the layout cannot place is refused while Ctrl,
+    /// Alt or Win is down.
+    #[test]
+    fn no_spelling_of_a_key_reaches_a_system_shortcut() {
+        let down = |k: &str| PlannedEvent::KeyDown { key: k.into() };
+        let up = |k: &str| PlannedEvent::KeyUp { key: k.into() };
+        let press = |keys: &[&str]| {
+            let mut v: Vec<PlannedEvent> = keys.iter().map(|k| down(k)).collect();
+            v.extend(keys.iter().rev().map(|k| up(k)));
+            v
+        };
+        let none = Held::default();
+        // What VkKeyScanExW answers on a US layout.
+        let us = |c: char| -> Option<i16> {
+            match c {
+                '\u{1b}' => Some(0x001B),
+                '\u{8}' => Some(0x0008),
+                '\u{3}' => Some(0x0003),
+                '\t' => Some(0x0009),
+                ';' => Some(0x00BA),
+                '`' => Some(0x00C0),
+                _ => None,
+            }
+        };
+        for c in ['\u{1b}', '\u{8}', '\u{3}', '\n', '\t', '\u{7f}', '\u{9b}'] {
+            assert!(virtual_key(&c.to_string()).is_err(), "{c:?}");
+        }
+        for combo in [
+            &["ctrl", "\u{1b}"][..],
+            &["alt", "\u{1b}"],
+            &["ctrl", "shift", "\u{1b}"],
+            &["alt", "\t"],
+        ] {
+            assert!(require_no_system_keys(&press(combo), &none, &us).is_err(), "{combo:?}");
+        }
+        let mut ctrl = Held::default();
+        ctrl.apply(&down("control"));
+        assert!(require_no_system_keys(&press(&["\u{1b}"]), &ctrl, &us).is_err());
+        // A layout that puts Escape or Tab on a printable character.
+        let odd = |c: char| -> Option<i16> { (c == '§').then_some(0x001B).or((c == '°').then_some(0x0009)) };
+        assert_eq!(
+            require_no_system_keys(&press(&["ctrl", "§"]), &none, &odd),
+            Err(SYSTEM_SHORTCUT.to_string())
+        );
+        assert!(require_no_system_keys(&press(&["alt", "°"]), &none, &odd).is_err());
+        // Not on the layout: refused under Ctrl, Alt or Win; alone it is
+        // refused later, when the keys are built.
+        assert!(require_no_system_keys(&press(&["alt", "é"]), &none, &|_| None).is_err());
+        assert!(require_no_system_keys(&press(&["ctrl", "é"]), &none, &|_| None).is_err());
+        assert!(require_no_system_keys(&press(&["é"]), &none, &|_| None).is_ok());
+        // Punctuation shortcuts inside the app still pass.
+        assert!(require_no_system_keys(&press(&["ctrl", ";"]), &none, &us).is_ok());
+        assert!(require_no_system_keys(&press(&["ctrl", "`"]), &none, &us).is_ok());
     }
 
     #[test]
