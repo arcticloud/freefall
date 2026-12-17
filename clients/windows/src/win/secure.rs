@@ -96,7 +96,7 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
         .map(|w| Candidate {
             hwnd: w.hwnd,
             rect: w.rect(),
-            covers: !w.click_through,
+            covers: w.covers(),
         })
         .collect();
     secure::screen_windows(&candidates, region).ok_or_else(|| {

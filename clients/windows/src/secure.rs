@@ -100,7 +100,9 @@ pub struct ScanWindow {
 }
 
 /// A visible window that may be in a whole-screen frame, topmost first.
-/// `covers`: opaque, so what lies wholly under it is not in the frame.
+/// `covers`: opaque, so what lies wholly under it is not in the frame
+/// (`winlist::RawWindow::covers`: never a layered, DirectComposition,
+/// shaped or cloaked window, N3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub hwnd: isize,
@@ -408,7 +410,8 @@ mod tests {
         .unwrap();
         let hwnds: Vec<isize> = picked.iter().map(|w| w.hwnd).collect();
         assert_eq!(hwnds, [1, 2, 5, 6]);
-        // A see-through window covers nothing.
+        // A see-through window (a layered overlay over the whole monitor,
+        // N3) covers nothing: everything under it is scanned.
         let under_glass = screen_windows(
             &[
                 c(1, [0.0, 0.0, 1920.0, 1080.0], false),

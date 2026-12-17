@@ -135,6 +135,15 @@ pub struct RawWindow {
     /// WS_EX_LAYERED plus WS_EX_TRANSPARENT: mouse input passes through it
     /// (an overlay), so a hit test looks below it.
     pub click_through: bool,
+    /// WS_EX_LAYERED: it may be translucent (alpha, a color key).
+    pub layered: bool,
+    /// WS_EX_NOREDIRECTIONBITMAP: drawn by DirectComposition, may be see-through.
+    pub no_redirect: bool,
+    /// It has a window region (a shaped window shows what is around the shape).
+    pub shaped: bool,
+    /// `bounds` are DWMWA_EXTENDED_FRAME_BOUNDS, not GetWindowRect's (which
+    /// takes in the invisible resize borders).
+    pub exact: bool,
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to
@@ -182,6 +191,14 @@ impl RawWindow {
             && self.bounds[2] > self.bounds[0]
             && self.bounds[3] > self.bounds[1]
     }
+    /// Whether it hides what lies wholly under it in a frame, so that need
+    /// not be scanned for password fields (N3): only a plain window on screen
+    /// whose real bounds are known. Anything that may be see-through or
+    /// shaped covers nothing.
+    pub fn covers(&self) -> bool {
+        self.on_screen() && self.exact && !self.layered && !self.no_redirect && !self.shaped
+    }
+
     pub fn rect(&self) -> [f64; 4] {
         let [l, t, r, b] = self.bounds;
         [l as f64, t as f64, (r - l) as f64, (b - t) as f64]
@@ -694,6 +711,32 @@ mod overlay_tests {
         assert_eq!(hit_top_level(&z, (150, 150), true), Some(1), "not looked through");
         let list = window_infos(&z, &|pid| Some(pid as u64));
         assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![1, 2], "listed");
+    }
+
+    /// N3: only a plain window hides what lies under it from the password
+    /// scan. A layered one (a translucent overlay, a screen dimmer), one
+    /// drawn without a redirection bitmap (DirectComposition, may be
+    /// see-through), one with a window region, one whose real frame bounds
+    /// could not be read, a cloaked or a minimized one covers nothing.
+    #[test]
+    fn only_a_plain_opaque_window_covers_what_is_under_it() {
+        let mut plain = raw(1, 10, [0, 0, 2560, 1440]);
+        plain.exact = true;
+        assert!(plain.covers());
+        let variants: [(&str, fn(&mut RawWindow)); 7] = [
+            ("layered", |w| w.layered = true),
+            ("no redirection bitmap", |w| w.no_redirect = true),
+            ("window region", |w| w.shaped = true),
+            ("bounds from GetWindowRect", |w| w.exact = false),
+            ("cloaked", |w| w.cloaked = true),
+            ("minimized", |w| w.iconic = true),
+            ("hidden", |w| w.visible = false),
+        ];
+        for (why, change) in variants {
+            let mut w = plain.clone();
+            change(&mut w);
+            assert!(!w.covers(), "{why}");
+        }
     }
 
     #[test]
