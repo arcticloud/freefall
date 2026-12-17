@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "GROQ_API_KEY", "ASSEMBLYAI_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -23,6 +23,31 @@ import Testing
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+    }
+
+    @Test func theChosenSpeechServicesKeyReachesTheBrainAndNoOther() {
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x", speech: "assemblyai")
+            == ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "ASSEMBLYAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x", speech: "groq")
+            == ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY"])
+        #expect(!BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x", speech: "openai")
+            .contains { $0 == "GROQ_API_KEY" || $0 == "ASSEMBLYAI_API_KEY" })
+        #expect(!BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x")
+            .contains { $0 == "GROQ_API_KEY" || $0 == "ASSEMBLYAI_API_KEY" })
+    }
+
+    @Test func cloudSpeechPassesOnlyFixedSpecsToTheBrain() {
+        #expect(BrainLaunch.Voice(cloud: "groq").serveArguments == ["--stt", "groq:whisper-large-v3-turbo"])
+        #expect(BrainLaunch.Voice(language: "es", cloud: "assemblyai").serveArguments
+            == ["--stt", "assemblyai:assemblyai-stt-3-7-realtime-agent", "--stt-language", "es"])
+        #expect(BrainLaunch.Voice(cloud: "openai").serveArguments == [])  // the brain's default
+        #expect(BrainLaunch.Voice(cloud: "--provider x").serveArguments == [])  // unknown: OpenAI, no flag
+        // On this Mac wins: the audio never goes to the cloud service.
+        #expect(BrainLaunch.Voice(local: true, cloud: "assemblyai").serveArguments == ["--stt", "whisper-local"])
+        #expect(BrainLaunch.Voice(model: LocalSpeechModel.all[0].id, cloud: "groq").serveArguments
+            == ["--stt", LocalSpeechModel.all[0].id])
+        #expect(BrainLaunch.CloudSpeech.named("ASSEMBLYAI").company == "AssemblyAI")
+        #expect(BrainLaunch.CloudSpeech.named(nil) == .openAI)
     }
 
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {

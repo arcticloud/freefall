@@ -59,8 +59,12 @@ public enum Disclosure {
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
+    /// `speech`: the company of the cloud speech-to-text picked in Settings >
+    /// Voice (Groq, AssemblyAI); nil when speech stays on this Mac. The audio
+    /// of every push to talk goes there.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  speech: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
@@ -69,6 +73,7 @@ public enum Disclosure {
             add(company(vendor: String(vendor)))
         }
         if openAIKey { add("OpenAI") }
+        if !voiceLocal { add(speech) }
         return out
     }
 

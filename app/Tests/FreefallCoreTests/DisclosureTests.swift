@@ -26,6 +26,20 @@ import Testing
         #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true).contains("voice and"))
     }
 
+    @Test func theCloudSpeechServiceIsNamedUnlessVoiceStaysOnThisMac() {
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false, speech: "AssemblyAI")
+            == ["Anthropic", "AssemblyAI"])
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: true, speech: "Groq")
+            == ["OpenAI", "Groq"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false, voiceLocal: true,
+                                      speech: "AssemblyAI") == ["Anthropic"])
+        // A new company asks for consent again.
+        var consent = Disclosure.Consent(accepted: ["Anthropic"])
+        #expect(consent.unaccepted(["Anthropic", "AssemblyAI"]) == ["AssemblyAI"])
+        consent.accept(["Anthropic", "AssemblyAI"])
+        #expect(consent.unaccepted(["Anthropic", "AssemblyAI"]).isEmpty)
+    }
+
     @Test func localVoiceWorksWithConsentAndNamedCompanies() {
         // OpenAI stays named with its key saved even with local voice: the safety check uses it.
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: true, voiceLocal: true)

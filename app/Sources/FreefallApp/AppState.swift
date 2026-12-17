@@ -351,6 +351,16 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
+    /// The cloud speech-to-text (BrainLaunch.CloudSpeech id) used when no
+    /// speech model on this Mac is: OpenAI, Groq or AssemblyAI.
+    @Published var speechCloud: String {
+        didSet {
+            guard speechCloud != oldValue else { return }
+            defaults.set(speechCloud, forKey: "speechCloud")
+            brainSettingsChanged()
+        }
+    }
+    var cloudSpeech: BrainLaunch.CloudSpeech { BrainLaunch.CloudSpeech.named(speechCloud) }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -447,6 +457,7 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        speechCloud = BrainLaunch.CloudSpeech.named(d.string(forKey: "speechCloud")).id
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -494,7 +505,9 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel, cloud: speechCloud).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -521,7 +534,15 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, speech: speechRecipient)
+    }
+
+    /// The cloud speech service's company when the audio goes there: not
+    /// while speech stays on this Mac, and only once its key is saved (with
+    /// no key nothing is sent).
+    var speechRecipient: String? {
+        let s = cloudSpeech
+        return voiceKeptLocal || !keyIsSaved(s.keyAccount) ? nil : s.company
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -614,7 +635,8 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     speech: voiceKeptLocal ? "" : speechCloud)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -720,7 +742,22 @@ final class AppState: ObservableObject {
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
+    /// Picks a cloud speech service (and stops using a model on this Mac),
+    /// restarting our brain once for both.
+    func useCloudSpeech(_ id: String) {
+        let changed = speechCloud != id || !speechModel.isEmpty
+        holdBrainRestart = true
+        speechCloud = BrainLaunch.CloudSpeech.named(id).id
+        speechModel = ""
+        holdBrainRestart = false
+        if changed { brainSettingsChanged() }
+    }
+
+    /// True while several settings change together (useCloudSpeech).
+    private var holdBrainRestart = false
+
     func brainSettingsChanged() {
+        if holdBrainRestart { return }
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
             return

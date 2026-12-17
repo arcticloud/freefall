@@ -21,6 +21,7 @@ struct OnboardingView: View {
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
+    @ViewState var speechKeyDraft = KeychainDraft()  // the cloud speech service's key (Voice step)
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []

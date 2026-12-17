@@ -42,15 +42,15 @@ public enum BrainLaunch {
 
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
-                 defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: openrouter.ai/keys"),
+                 defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: " + key("openrouter")),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
-                 defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
+                 defaultModel: "gpt-6-luna", keyHint: key("openai")),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
-                 defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
+                 defaultModel: "claude-haiku-5-5", keyHint: key("anthropic")),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
-                 defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
+                 defaultModel: "gemini-3.1-flash-lite", keyHint: key("gemini")),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
-                 defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+                 defaultModel: "deepseek-flash", keyHint: key("deepseek")),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -59,21 +59,71 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Where to get a vendor's key, as running text (KeyLinks is the one table).
+    static func key(_ vendor: String) -> String { KeyLinks.shown(vendor: vendor) ?? vendor }
+
+    /// Every Keychain account the app can store (Settings > Models > API keys):
+    /// the models' keys, then the speech services'.
+    public static var keyAccounts: [String] {
+        var out = providers.compactMap(\.keyAccount)
+        for a in CloudSpeech.all.map(\.keyAccount) where !out.contains(a) { out.append(a) }
+        return out
+    }
+
+    /// A speech-to-text service in the cloud, picked in Settings > Voice and
+    /// onboarding when no speech model on this Mac is in use.
+    public struct CloudSpeech: Equatable, Sendable, Identifiable {
+        public let id: String  // stored in UserDefaults; the brain vendor prefix
+        public let name: String
+        /// The brain's --stt; nil = the brain's default (OpenAI, or DeepSeek's
+        /// own speech-to-text when DeepSeek is the model and no OpenAI key is saved).
+        public let spec: String?
+        public let keyAccount: String
+        /// Who gets the audio, as the disclosure names companies.
+        public let company: String
+        /// How it hears you, in plain words (Settings > Voice, onboarding).
+        public let note: String
+
+        public static let openAI = CloudSpeech(
+            id: "openai", name: "OpenAI", spec: nil, keyAccount: "OPENAI_API_KEY", company: "OpenAI",
+            note: "Your recording goes to OpenAI when you let go of the keys, and the text comes back in about a second.")
+        public static let groq = CloudSpeech(
+            id: "groq", name: "Groq", spec: "groq:whisper-large-v3-turbo", keyAccount: "GROQ_API_KEY", company: "Groq",
+            note: "Whisper Large v3 Turbo on Groq's servers. Your recording goes to Groq when you let go of the keys, and the text comes back fast.")
+        public static let assemblyAI = CloudSpeech(
+            id: "assemblyai", name: "AssemblyAI", spec: "assemblyai:assemblyai-stt-3-7-realtime-agent",
+            keyAccount: "ASSEMBLYAI_API_KEY", company: "AssemblyAI",
+            note: "Streams your voice to AssemblyAI while you talk, so the text is ready the moment you let go. Nothing is sent until it hears sound.")
+
+        public static let all: [CloudSpeech] = [openAI, groq, assemblyAI]
+
+        /// The stored choice; OpenAI for anything else.
+        public static func named(_ id: String?) -> CloudSpeech {
+            all.first { $0.id == id?.lowercased() } ?? openAI
+        }
+
+        /// The key page (KeyLinks), as a markdown link.
+        public var keyLink: String { KeyLinks.markdown(vendor: id) ?? name }
+
+        /// Live mode never uses it: Live streams the microphone to its own model.
+        public static let liveNote = "Live mode does not use this choice: it streams your voice to its own model."
+    }
 
     /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
+    /// provider's key, the Live model's key, the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    /// falls back to an offline checker without one), and the key of the
+    /// speech service picked in Settings > Voice (`speech`, a CloudSpeech id).
+    /// Other saved keys stay in the Keychain.
+    public static func brainKeyAccounts(provider name: String, liveProvider: String, speech: String = "") -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        let speechKey = CloudSpeech.named(speech).keyAccount  // the chosen speech service's
+        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY", speechKey].compactMap({ $0 })
+        where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -275,10 +325,13 @@ public enum BrainLaunch {
         /// A speech model the brain runs on this Mac (LocalSpeechModel id),
         /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        public init(local: Bool = false, language: String = "", model: String = "") {
+        /// The cloud speech service (CloudSpeech id) when neither of the above.
+        public var cloud: String
+        public init(local: Bool = false, language: String = "", model: String = "", cloud: String = "") {
             self.local = local
             self.language = language
             self.model = model
+            self.cloud = cloud
         }
 
         public static let localSTT = "whisper-local"
@@ -299,6 +352,8 @@ public enum BrainLaunch {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
             } else if local {
                 out += ["--stt", Self.localSTT]
+            } else if let spec = CloudSpeech.named(cloud).spec {
+                out += ["--stt", spec]  // a fixed spec from the table, never the stored text
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]

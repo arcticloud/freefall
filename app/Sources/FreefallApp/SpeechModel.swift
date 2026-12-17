@@ -116,17 +116,39 @@ final class SpeechModels: ObservableObject {
 /// Settings > Voice: who turns speech into text.
 struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
-    @StateObject private var models = SpeechModels()
+    @StateObject private var models: SpeechModels
+    @ViewState var keyDraft = KeychainDraft()
+    /// Bumped after a key is saved, so the row reads the Keychain again.
+    @ViewState var keysChanged = 0
+
+    init(state: AppState, models: SpeechModels = SpeechModels()) {
+        self.state = state
+        _models = StateObject(wrappedValue: models)
+    }
+
+    /// "cloud:groq" for a cloud service, else a LocalSpeechModel id.
+    var choice: Binding<String> {
+        Binding(get: { state.speechModel.isEmpty ? "cloud:" + state.speechCloud : state.speechModel },
+                set: { v in
+                    if v.hasPrefix("cloud:") {
+                        state.useCloudSpeech(String(v.dropFirst("cloud:".count)))
+                    } else {
+                        state.speechModel = v
+                    }
+                    keyDraft = KeychainDraft()
+                })
+    }
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
-            Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+            Picker("Understand speech with", selection: choice) {
+                ForEach(BrainLaunch.CloudSpeech.all) { Text($0.name + " (cloud)").tag("cloud:" + $0.id) }
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
             }
-            Text(note).font(T.callout).foregroundStyle(P.ink2)
+            if state.speechModel.isEmpty { cloudKeyRow }
+            Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { models.refresh() }
         Section(header: FormHeader("Models on this Mac")) {
@@ -173,9 +195,40 @@ struct SpeechRecognitionSection: View {
         }
     }
 
+    /// The chosen cloud service's key: saved, or a field to paste it.
+    @ViewBuilder var cloudKeyRow: some View {
+        let s = state.cloudSpeech
+        let _ = keysChanged
+        if state.keyIsSaved(s.keyAccount) && !keyDraft.replacing {
+            LabeledContent("\(s.name) key") {
+                HStack(spacing: 8) {
+                    Text("Saved in Keychain").font(T.caption).foregroundStyle(P.landed)
+                    Button("Replace") { keyDraft.beginReplacement() }
+                }
+            }
+        } else {
+            HStack {
+                SecureField("Paste your \(s.name) key", text: $keyDraft.value)
+                    .accessibilityLabel("\(s.name) API key")
+                Button("Save") {
+                    if keyDraft.save(using: { KeychainStore.save($0, account: s.keyAccount) }) {
+                        state.keySaved(account: s.keyAccount)
+                        keysChanged += 1
+                    }
+                }
+                .disabled(!keyDraft.canSave)
+            }
+            if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+        }
+        Text(LocalizedStringKey("Get a \(s.name) key at \(s.keyLink). It is kept as \(s.keyAccount) in your login Keychain and goes only to the brain Heffy starts on this Mac."))
+            .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+    }
+
     var note: String {
-        state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        guard state.speechModel.isEmpty else {
+            return "Used for the talk keys and the wake word. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        }
+        let s = state.cloudSpeech
+        return "\(s.note) The talk keys and the wake word use it. \(BrainLaunch.CloudSpeech.liveNote) Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
     }
 }

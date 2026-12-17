@@ -51,7 +51,7 @@ jobs:
       - name: swift test, the suites Heffy's changes touch (they draw nothing)
         working-directory: app
         # Anchored on the dot: a bare "ClientTests" also matches the module FreefallClientTests.
-        run: scripts/test.sh --filter '\.(WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|OpenCommandTests|SafetyTests)\b' --filter '\.ClientTests.privateDrive'
+        run: scripts/test.sh --filter '\.(WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|OpenCommandTests|SafetyTests|BrainLaunchTests|DisclosureTests|KeyLinksTests)\b' --filter '\.ClientTests.privateDrive'
       - name: Build the app (debug)
         id: debug
         if: ${{ !cancelled() }}

@@ -55,6 +55,28 @@ enum RenderShots {
             s.quietSessions = true
             s.wakeModel = .missing
         },
+        // Settings > Voice > Speech recognition with each cloud service: no
+        // key saved yet (the field to paste it), and a saved one.
+        Shot(name: "settings-voice-speech-assemblyai", window: "speech-section") { s in
+            s.speechModel = ""
+            s.speechCloud = "assemblyai"
+            s.keyIsSaved = { _ in false }
+        },
+        Shot(name: "settings-voice-speech-groq", window: "speech-section") { s in
+            s.speechModel = ""
+            s.speechCloud = "groq"
+            s.keyIsSaved = { $0 == "GROQ_API_KEY" }
+        },
+        Shot(name: "settings-voice-speech-openai", window: "speech-section") { s in
+            s.speechModel = ""
+            s.speechCloud = "openai"
+            s.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+        },
+        Shot(name: "onboarding-voice-assemblyai", window: "onboarding-voice", scrollToEnd: true) { s in
+            s.speechModel = ""
+            s.speechCloud = "assemblyai"
+            s.keyIsSaved = { _ in false }
+        },
         Shot(name: "confirm-pill-wake", window: "confirm-wake"),
         Shot(name: "confirm-pill-long", window: "confirm-long"),
     ]
@@ -126,6 +148,10 @@ enum RenderShots {
         case "wake-section":
             // The Wake word section of Settings > Voice as it sits in the pane.
             return hosted(Form { WakeWordSection(state: state) }.formStyle(.grouped).frame(width: 520).fixedSize())
+        case "speech-section":
+            // Settings > Voice > Speech recognition as it sits in the pane.
+            return hosted(Form { SpeechRecognitionSection(state: state, models: SpeechModels(preview: SpeechInstall())) }
+                .formStyle(.grouped).frame(width: 520).fixedSize())
         case "confirm-wake":
             return hosted(ConfirmPill(summary: "Heard: open my calendar and add lunch with Anna on Friday", remaining: 8, total: 10,
                                       wake: true, onApprove: { _ in }, onCancel: {}).padding(20))

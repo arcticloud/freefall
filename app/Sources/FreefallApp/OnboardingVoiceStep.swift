@@ -154,26 +154,78 @@ extension OnboardingView {
 
     var cloudRow: some View {
         let on = state.speechModel.isEmpty
-        return HStack(spacing: 12) {
-            Image(systemName: on ? "checkmark.circle.fill" : "cloud")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
-                .frame(width: 22).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
-                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+        let cloud = state.cloudSpeech
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: on ? "checkmark.circle.fill" : "cloud")
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
+                    .frame(width: 22).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(on ? cloud.note : "No download. Your voice goes with your request, to the companies you agreed to.")
+                        .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                if on {
+                    OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text with \(cloud.name): in use")
+                } else {
+                    Button("Use") { state.useCloudSpeech(state.speechCloud) }
+                        .buttonStyle(OBSecondaryButton())
+                        .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                }
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
-            } else {
-                Button("Use") { state.speechModel = "" }
-                    .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                OBSegments(label: "Speech service", options: BrainLaunch.CloudSpeech.all.map { (value: $0.id, title: $0.name) },
+                           selection: Binding(get: { state.speechCloud }, set: { id in
+                               state.useCloudSpeech(id)
+                               speechKeyDraft = KeychainDraft()
+                           }))
+                    .padding(.leading, 34)
+                speechKeyRow(cloud).padding(.leading, 34)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    /// The chosen service's key: saved, or a field to paste it.
+    @ViewBuilder func speechKeyRow(_ cloud: BrainLaunch.CloudSpeech) -> some View {
+        if state.keyIsSaved(cloud.keyAccount) && !speechKeyDraft.replacing {
+            HStack(spacing: 10) {
+                OBStatusTag(on: true, onText: "\(cloud.name) key saved in Keychain")
+                Button("Replace") { speechKeyDraft.beginReplacement() }.buttonStyle(OBTextButton(accent: true))
+                    .obControl("Replace \(cloud.name) key", hint: "Paste a new \(cloud.name) key")
+            }
+        } else {
+            HStack(spacing: 10) {
+                Group {
+                    if isStatic {
+                        OBFieldLook(text: "Paste your \(cloud.name) key", placeholder: true)
+                    } else {
+                        SecureField("Paste your \(cloud.name) key", text: $speechKeyDraft.value)
+                            .textFieldStyle(.roundedBorder).font(.body)
+                            .onSubmit { saveSpeechKey(cloud) }
+                    }
+                }
+                .obControl("\(cloud.name) API key", hint: "Saved to the login Keychain, never to a file. Return does this.")
+                Button("Save") { saveSpeechKey(cloud) }
+                    .buttonStyle(OBSecondaryButton())
+                    .disabled(!speechKeyDraft.canSave)
+                    .obControl("Save \(cloud.name) key", hint: "Saves the key to the login Keychain")
+            }
+            if speechKeyDraft.saveFailed {
+                Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(OB.ink)
+            }
+        }
+        Text(LocalizedStringKey("Get one at \(cloud.keyLink). \(BrainLaunch.CloudSpeech.liveNote)"))
+            .font(.callout).foregroundStyle(OB.ink2).tint(OB.accentText).fixedSize(horizontal: false, vertical: true)
+    }
+
+    func saveSpeechKey(_ cloud: BrainLaunch.CloudSpeech) {
+        if speechKeyDraft.save(using: { KeychainStore.save($0, account: cloud.keyAccount) }) {
+            state.keySaved(account: cloud.keyAccount)
+        }
     }
 }
 
