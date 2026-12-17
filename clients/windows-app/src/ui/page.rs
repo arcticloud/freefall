@@ -213,7 +213,14 @@ pub fn allowed_url(url: &str) -> bool {
         "github.com",
         "freefall.ai",
     ];
-    HOSTS.contains(&host) && url.chars().all(|c| !c.is_control() && c != ' ')
+    // S4d: on GitHub only the owner's repository (releases, source) and the
+    // credit to upstream Freefall's front page, never another release page.
+    let path = &rest[host.len()..];
+    let github_ok = host != "github.com"
+        || path == "/walidboulanouar/freefall"
+        || path == "/arcticloud/freefall"
+        || path.starts_with("/arcticloud/freefall/");
+    HOSTS.contains(&host) && github_ok && url.chars().all(|c| !c.is_control() && c != ' ')
 }
 
 #[cfg(test)]
@@ -318,5 +325,20 @@ mod tests {
         assert!(!allowed_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!allowed_url("ms-settings:"));
         assert!(!allowed_url("https://github.com/a b"));
+        // S4d: GitHub links go to the owner's repository (and the credit to
+        // upstream Freefall's), never to someone else's releases.
+        assert!(allowed_url("https://github.com/arcticloud/freefall/releases"));
+        assert!(allowed_url("https://github.com/arcticloud/freefall"));
+        assert!(allowed_url("https://github.com/walidboulanouar/freefall"));
+        assert!(!allowed_url("https://github.com/walidboulanouar/freefall/releases"));
+        assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
+        assert!(!allowed_url("https://github.com/arcticloud/freefall-evil"));
+        assert!(!allowed_url("https://github.com/"));
+        // The pages link only where this list lets them.
+        let js = include_str!("../../ui/app.js");
+        for url in js.split('\'').filter(|s| s.starts_with("https://")) {
+            assert!(allowed_url(url), "{url}");
+        }
+        assert!(!js.contains("Check for updates once a day"), "no promise of an update check that does not exist");
     }
 }

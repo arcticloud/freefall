@@ -81,7 +81,8 @@ def test_apps_and_features_lists_it_with_links_and_no_modify():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
     assert props["ARPURLINFOABOUT"] == "https://heffy.dev"
-    assert props["ARPHELPLINK"].startswith("https://github.com/")
+    # S4d: help goes to the owner's repository, not upstream's.
+    assert props["ARPHELPLINK"] == "https://github.com/arcticloud/freefall/issues"
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"

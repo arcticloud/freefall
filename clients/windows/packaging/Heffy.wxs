@@ -39,7 +39,7 @@
          one feature): WixUI_Minimal below sets ARPNOMODIFY itself, and setting
          it here too fails the build (WIX0091, duplicate property). -->
     <Property Id="ARPURLINFOABOUT" Value="https://heffy.dev" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/arcticloud/freefall/issues" />
     <Icon Id="Heffy.ico" SourceFile="$(var.IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="Heffy.ico" />
 

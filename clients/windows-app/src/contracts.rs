@@ -131,6 +131,8 @@ pub struct Settings {
     pub open_shortcut: Shortcut,
     pub microphone_id: Option<String>,
     pub memory_enabled: bool,
+    /// Kept for old settings files; nothing checks for updates yet (S4d),
+    /// so the panel no longer offers it.
     pub update_daily_check: bool,
     pub disclosure_accepted: bool,
     pub onboarded: bool,
@@ -167,7 +169,7 @@ impl Default for Settings {
             open_shortcut: Shortcut::ALT_SHIFT_SPACE,
             microphone_id: None,
             memory_enabled: true,
-            update_daily_check: true,
+            update_daily_check: false,
             disclosure_accepted: false,
             onboarded: false,
             launch_at_login: false,

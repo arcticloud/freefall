@@ -971,9 +971,9 @@
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver,
         link('Built on Freefall by Walid Boulanouar (MIT)', () => openUrl('https://github.com/walidboulanouar/freefall'), 'accent credit'))))),
       group('Updates',
-        toggleRow('Check for updates once a day', 'Asks GitHub for a newer signed release and only tells you. Nothing downloads without your OK.', 'update_daily_check'),
-        row('Release notes', null, button('Open on GitHub', '', () => openUrl('https://github.com/walidboulanouar/freefall/releases'))),
-        row('Source code', 'MIT licence.', button('github.com/walidboulanouar/freefall', '', () => openUrl('https://github.com/walidboulanouar/freefall')))));
+        h('div', { class: 'r note' }, 'Heffy does not check for updates by itself yet. New versions, with their SHA256SUMS, are on the releases page.'),
+        row('Releases', null, button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/freefall/releases'))),
+        row('Source code', 'MIT licence.', button('github.com/arcticloud/freefall', '', () => openUrl('https://github.com/arcticloud/freefall')))));
   }
 
   // ---------------------------------------------------------------- History
