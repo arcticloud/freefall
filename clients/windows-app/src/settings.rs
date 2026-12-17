@@ -1,18 +1,163 @@
 //! Settings at `%APPDATA%\Freefall\settings.json`. Work package C.
+//!
+//! Saved atomically (a temp file in the same folder, then a rename over the
+//! old one), so a crash mid-save leaves the old file or the new one, never
+//! half of one. Fields a newer or older version wrote are ignored, missing
+//! ones get their defaults. A file that is not JSON at all is kept as
+//! `settings.json.bad` and the app starts from the defaults.
 #![allow(dead_code)]
 
 use crate::contracts::Settings;
-use std::path::PathBuf;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-/// `%APPDATA%\Freefall`, created on first use.
+pub const FILE: &str = "settings.json";
+
+/// `%APPDATA%\Freefall` (created when something is saved).
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Freefall")
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Freefall")
 }
 
 pub fn load() -> Settings {
-    Settings::default()
+    load_from(&data_dir())
 }
 
-pub fn save(_s: &Settings) -> Result<(), String> {
-    Err("settings not implemented yet (WP-C)".into())
+pub fn save(s: &Settings) -> Result<(), String> {
+    save_to(&data_dir(), s)
+}
+
+pub fn load_from(dir: &Path) -> Settings {
+    read_json(&dir.join(FILE)).unwrap_or_default()
+}
+
+pub fn save_to(dir: &Path, s: &Settings) -> Result<(), String> {
+    write_json(&dir.join(FILE), s)
+}
+
+/// Reads JSON at `path`. None when there is no file (or it cannot be read);
+/// a file that does not parse is moved aside to `<name>.bad` first.
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes); // a BOM from Notepad
+    match serde_json::from_slice(bytes) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            set_aside(path);
+            None
+        }
+    }
+}
+
+/// Moves a damaged file to `<name>.bad` (replacing an older one), so the
+/// user's data is not lost and the next save does not overwrite it.
+pub(crate) fn set_aside(path: &Path) {
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    let _ = std::fs::rename(path, PathBuf::from(bad));
+}
+
+/// Pretty JSON, written to a temp file next to `path` and renamed over it.
+pub(crate) fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    write_atomic(path, &json)
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("no folder for the file")?;
+    let name = path.file_name().ok_or("no file name")?.to_string_lossy();
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // On Windows this is MoveFileExW with MOVEFILE_REPLACE_EXISTING.
+        std::fs::rename(&tmp, path)
+    })();
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot save {}: {e}", path.display())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("freefall-app-{tag}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults_and_save_round_trips() {
+        let dir = temp_dir("settings");
+        assert_eq!(load_from(&dir), Settings::default());
+        let mut s = Settings {
+            provider: "openai:gpt-5.5".into(),
+            voice_local: true,
+            speech_model: Some("parakeet:v3".into()),
+            ..Default::default()
+        };
+        save_to(&dir, &s).unwrap();
+        assert_eq!(load_from(&dir), s);
+        // Saving again replaces the file; no temp files are left behind.
+        s.mode = "drive".into();
+        save_to(&dir, &s).unwrap();
+        assert_eq!(load_from(&dir), s);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(FILE)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_and_missing_fields_are_tolerated() {
+        let dir = temp_dir("settings-partial");
+        std::fs::write(
+            dir.join(FILE),
+            "\u{feff}{\"mode\": \"guide\", \"from_the_future\": [1, 2], \"countdown\": 3}",
+        )
+        .unwrap();
+        let s = load_from(&dir);
+        assert_eq!(s.mode, "guide");
+        assert_eq!(s.countdown, 3.0);
+        assert_eq!(s.provider, Settings::default().provider);
+        assert!(!dir.join("settings.json.bad").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_file_is_kept_as_bad_and_defaults_load() {
+        let dir = temp_dir("settings-bad");
+        std::fs::write(dir.join(FILE), b"{\"mode\": \"gui").unwrap();
+        assert_eq!(load_from(&dir), Settings::default());
+        assert_eq!(
+            std::fs::read(dir.join("settings.json.bad")).unwrap(),
+            b"{\"mode\": \"gui"
+        );
+        assert!(!dir.join(FILE).exists());
+        // A wrong type is as bad as broken JSON.
+        std::fs::write(dir.join(FILE), b"{\"countdown\": \"soon\"}").unwrap();
+        assert_eq!(load_from(&dir), Settings::default());
+        assert_eq!(
+            std::fs::read(dir.join("settings.json.bad")).unwrap(),
+            b"{\"countdown\": \"soon\"}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

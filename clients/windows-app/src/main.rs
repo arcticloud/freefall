@@ -10,6 +10,7 @@ mod controller;
 mod history;
 mod keys;
 mod overlay;
+mod owner;
 mod settings;
 mod ui;
 
