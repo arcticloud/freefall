@@ -19,7 +19,10 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::{GetCurrentInputMessageSource, IMO_INJECTED, INPUT_MESSAGE_SOURCE};
+use windows::Win32::UI::Input::{
+    GetCurrentInputMessageSource, IMO_HARDWARE, IMO_SYSTEM, INPUT_MESSAGE_ORIGIN_ID,
+    INPUT_MESSAGE_SOURCE,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -44,9 +47,18 @@ fn push(e: Event) {
     EVENTS.with(|v| v.borrow_mut().push(e));
 }
 
+/// Whether the mouse message being handled did not come from the mouse.
+/// Only a hardware or system origin counts as a person: `SendInput` gives
+/// `IMO_INJECTED`, and a message another process posted (`PostMessage`
+/// of WM_LBUTTONDOWN/UP after `SetCursorPos`) gives `IMO_UNAVAILABLE`.
 fn injected_now() -> bool {
     let mut src = INPUT_MESSAGE_SOURCE::default();
-    unsafe { GetCurrentInputMessageSource(&mut src).is_ok() && src.originId == IMO_INJECTED }
+    let ok = unsafe { GetCurrentInputMessageSource(&mut src).is_ok() };
+    !ok || !origin_is_person(src.originId)
+}
+
+pub(crate) fn origin_is_person(origin: INPUT_MESSAGE_ORIGIN_ID) -> bool {
+    origin == IMO_HARDWARE || origin == IMO_SYSTEM
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -659,5 +671,73 @@ impl Overlay {
                 let _ = DestroyWindow(s.hwnd);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::{IMO_INJECTED, IMO_UNAVAILABLE};
+
+    #[test]
+    fn only_the_mouse_answers_the_pill() {
+        assert!(origin_is_person(IMO_HARDWARE));
+        assert!(origin_is_person(IMO_SYSTEM));
+        // SendInput, and a click another process posted to the window.
+        assert!(!origin_is_person(IMO_INJECTED));
+        assert!(!origin_is_person(IMO_UNAVAILABLE));
+        assert!(!origin_is_person(INPUT_MESSAGE_ORIGIN_ID(0x7F)));
+    }
+
+    /// poc_input_source.py against the overlay's own window procedure: a
+    /// program posts WM_LBUTTONDOWN/UP to the window (what a click on the
+    /// pill's Yes after SetCursorPos looks like). Both count as injected.
+    #[test]
+    fn a_posted_click_counts_as_injected() {
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class = w!("FreefallOverlayTest");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: class,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class,
+                w!("probe"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .unwrap();
+            EVENTS.with(|v| v.borrow_mut().clear());
+            PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(0)).unwrap();
+            PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(0)).unwrap();
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+        let evs: Vec<Event> = EVENTS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        let flags: Vec<bool> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Down { injected } | Event::Up { injected } => Some(*injected),
+                _ => None,
+            })
+            .collect();
+        println!("posted click: {evs:?}");
+        assert_eq!(flags, vec![true, true], "{evs:?}");
     }
 }
