@@ -37,8 +37,13 @@ pub fn verdict(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant, 
     let Some(all) = readings else { return Sound::Unknown };
     let heard = |t: Instant| !muted.iter().any(|(a, b)| t >= *a && b.is_none_or(|b| t <= b));
     let inside: Vec<(Instant, f32)> = all.iter().copied().filter(|(t, _)| *t >= from && *t <= to).collect();
-    if inside.iter().any(|(t, p)| heard(*t) && (!p.is_finite() || *p >= PLAYING_PEAK)) {
+    if inside.iter().any(|(t, p)| heard(*t) && (PLAYING_PEAK..=1.0).contains(p)) {
         return Sound::Playing;
+    }
+    // Windows reports peaks in [0, 1]. A failed sample or a change of
+    // endpoints is explicit, even if the next poll succeeds within MAX_GAP.
+    if inside.iter().any(|(_, p)| !(0.0..=1.0).contains(p)) {
+        return Sound::Unknown;
     }
     let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
         return Sound::Unknown;
@@ -113,7 +118,19 @@ mod tests {
         r[60].1 = 0.001;
         assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Silent);
         r[60].1 = f32::NAN;
-        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing, "a reading that makes no sense is not silence");
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Unknown);
+    }
+
+    #[test]
+    fn even_one_failed_poll_means_the_meter_cannot_certify_silence() {
+        let t = Instant::now();
+        let mut r = steady(t, 1.0, 0.0);
+        for bad in [f32::NAN, -0.1, 1.1] {
+            r[20].1 = bad;
+            assert_eq!(verdict(Some(&r), t, t + Duration::from_secs(1), &[]), Sound::Unknown);
+        }
+        r[10].1 = 0.2;
+        assert_eq!(verdict(Some(&r), t, t + Duration::from_secs(1), &[]), Sound::Playing);
     }
 
     #[test]
