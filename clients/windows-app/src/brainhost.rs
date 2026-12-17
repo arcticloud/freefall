@@ -62,6 +62,15 @@ pub struct Launcher {
 }
 
 impl Launcher {
+    /// Keep these handles alive through the call that creates the child.
+    pub fn pin(&self) -> Result<Vec<File>, String> {
+        #[cfg(windows)]
+        if !freefall_windows::brain::dev_run() {
+            return freefall_windows::trust::pin_program(&self.program, self.bundled);
+        }
+        Ok(Vec::new())
+    }
+
     /// The install's own Python: isolated (-I: no user site-packages,
     /// PYTHONPATH or current folder), no bytecode writes (-B), unbuffered
     /// (-u: -I ignores PYTHONUNBUFFERED), UTF-8 I/O (-X utf8: -I ignores
@@ -190,7 +199,12 @@ const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinsta
 /// the current folder, which may be Downloads.
 fn find_in(path: &OsStr, name: &str, trusted: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     std::env::split_paths(path)
-        .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
+        .filter(|d| {
+            #[cfg(windows)]
+            return freefall_windows::trust::local_path(d);
+            #[cfg(not(windows))]
+            d.is_absolute()
+        })
         .map(|d| d.join(name))
         .find(|p| p.is_file() && p.parent().is_some_and(trusted) && trusted(p))
 }
@@ -443,6 +457,14 @@ impl BrainHost {
         if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
             cmd.current_dir(dir);
         }
+        let held = if cfg!(test) && self.launcher.is_some() {
+            Vec::new() // injected stand-in
+        } else {
+            match launcher.pin() {
+                Ok(files) => files,
+                Err(why) => return failed(why),
+            }
+        };
         let (mut child, job) = match spawn_contained(&mut cmd, CREATE_NO_WINDOW) {
             Ok(c) => c,
             Err(e) => {
@@ -453,6 +475,7 @@ impl BrainHost {
                 ));
             }
         };
+        drop(held);
         // The agent never clicks, types into or opens the brain's windows,
         // wherever its Python lives (H1).
         freefall_windows::win::probe::protect(child.id());

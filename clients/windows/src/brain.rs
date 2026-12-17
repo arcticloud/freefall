@@ -89,7 +89,10 @@ pub fn trusted_bundled_python(
     // N8: what Python loads from its folder (its DLLs and extension modules,
     // the ._pth and zip that set its path) and the folders its code comes
     // from: an entry of their own could let others change them.
-    for p in python_code(folder) {
+    let Ok(code) = python_code(folder) else {
+        return refuse("the Python folder could not be checked");
+    };
+    for p in code {
         if !trusted(&p) {
             return refuse(&format!("other users can change {}", p.display()));
         }
@@ -100,31 +103,31 @@ pub fn trusted_bundled_python(
 /// The files in the bundled Python's folder that hold code or set where it
 /// comes from, and its Lib, Lib\site-packages and DLLs folders (those that
 /// exist).
-fn python_code(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn python_code(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     const CODE: [&str; 5] = ["dll", "pyd", "exe", "_pth", "zip"];
-    let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
-        })
-        .collect();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let p = entry?.path();
+        if p.extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
+        {
+            out.push(p);
+        }
+    }
     out.sort();
     for d in [
         folder.join("Lib"),
         folder.join("Lib").join("site-packages"),
         folder.join("DLLs"),
     ] {
-        if d.is_dir() {
-            out.push(d);
+        match std::fs::symlink_metadata(&d) {
+            Ok(_) => out.push(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
-    out
+    Ok(out)
 }
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
@@ -675,6 +678,8 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
         return Ok(None);
     };
     eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
+    #[cfg(windows)]
+    let _held = (!dev_run()).then(|| crate::trust::pin_program(&python, true)).transpose()?;
     StartedBrain::start(command(&python, addr), addr, wait).map(Some)
 }
 
