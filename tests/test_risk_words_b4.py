@@ -262,3 +262,39 @@ def test_an_icon_only_name_is_no_name():
         assert not names_control({"role": "button", "title": title}), title
         assert unnamed_control({"role": "button", "title": title}), title
     assert names_control({"role": "button", "title": "Next \u27a4"})
+
+
+# ----------------------------------------------- the same words in every listed language
+# English reply and forward are risk words (a reply goes to someone), and so
+# is Russian; the other listed languages follow. Subscribe is a name-only word
+# in English; Russian follows, with "write off" (a charge).
+REPLY_FORWARD = [
+    "Antworten",
+    "Weiterleiten",
+    "Responder",
+    "Reenviar",
+    "R\u00e9pondre",
+    "Rispondi",
+    "Inoltra",
+    "Odpowiedz",
+    "Przeka\u017c",
+    "Yan\u0131tla",
+    "\u0412\u0456\u0434\u043f\u043e\u0432\u0456\u0441\u0442\u0438",
+    "\u041f\u0435\u0440\u0435\u0441\u043b\u0430\u0442\u0438",
+]
+
+
+@pytest.mark.parametrize("word", REPLY_FORWARD)
+def test_reply_and_forward_in_every_listed_language(word):
+    assert risky(word), word
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\u041f\u043e\u0434\u043f\u0438\u0441\u0430\u0442\u044c\u0441\u044f",
+        "\u0421\u043f\u0438\u0441\u0430\u0442\u044c",
+    ],
+)
+def test_russian_subscribe_and_write_off_on_a_control(name):
+    assert risky_name(name), name

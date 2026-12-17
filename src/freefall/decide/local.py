@@ -100,6 +100,10 @@ _RISKY_WORDS = (
     "zaloguj się|hasło|opublikuj|opróżnij kosz|"
     # tr
     "gönder|sil|öde|ödeme|satın al|havale|giriş yap|şifre|yayınla|çöp kutusunu boşalt|"
+    # de, es, fr, it, pl, tr, uk: reply and forward, as in English and Russian
+    "antworten|antworte|weiterleiten|responder|reenviar|reenvía|répondre|réponds|répondez|"
+    "rispondi|rispondere|inoltra|inoltrare|odpowiedz|odpowiedzieć|przekaż|przekazać|yanıtla|"
+    "відповісти|переслати|"
     # de, es, fr: emptying the bin
     "papierkorb leeren|vaciar (?:la )?papelera|vider la corbeille"
 )
@@ -129,7 +133,7 @@ NAME_RISKY = re.compile(
     # ru
     r"подтвердить|подтвердите|подтверди|подтверждаю|очистить|очисти|очистите|сбросить|сбросьте|выйти|"
     r"подписать|подпишите|разрешить|разрешите|установить|установите|перевод|переводы|оформить|"
-    r"пополнить|снести|уничтожить|"
+    r"пополнить|снести|уничтожить|подписаться|подпишитесь|списать|спишите|"
     # uk, de, es, fr, it, pl, tr
     r"підтвердити|підтвердіть|bestätigen|confirmar|confirmer|valider|conferma|confermare|potwierdź|"
     r"potwierdzić|onayla|onaylıyorum)\b",
