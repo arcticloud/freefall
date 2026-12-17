@@ -132,3 +132,27 @@ def test_the_owner_token_stays_for_the_hub(user_config, monkeypatch):
     monkeypatch.setenv(OWNER_TOKEN_ENV, TOKEN)
     _serve_cfg(monkeypatch, [])
     assert os.environ.get(OWNER_TOKEN_ENV) == TOKEN
+
+
+def test_the_app_brain_keeps_a_keyless_server_on_this_computer(monkeypatch, tmp_path, capsys):
+    """The macOS app reads the Local model's server from base_urls in the same
+    file (Disclosure.baseURL): a loopback URL for a keyless local vendor is
+    kept, anything that would leave the computer or move a cloud key is not."""
+    p = tmp_path / "config.toml"
+    p.write_text(
+        "[base_urls]\n"
+        'ollama = "http://127.0.0.1:11500/v1"\n'
+        'lmstudio = "http://192.168.1.5:1234/v1"\n'
+        'openrouter = "http://localhost:9999/v1"\n'
+        'vllm = "http://localhost.attacker.example:8000/v1"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "CONFIG_PATHS", [p])
+    cfg = config.load_config(app_owned=True)
+    assert cfg.base_urls["ollama"] == "http://127.0.0.1:11500/v1"
+    assert cfg.base_urls["lmstudio"] == config.DEFAULT_BASE_URLS["lmstudio"]
+    assert cfg.base_urls["openrouter"] == config.DEFAULT_BASE_URLS["openrouter"]
+    assert cfg.base_urls["vllm"] == config.DEFAULT_BASE_URLS["vllm"]
+    err = capsys.readouterr().err
+    assert "base_urls.lmstudio" in err and "base_urls.openrouter" in err and "base_urls.vllm" in err
+    assert "ollama" not in err

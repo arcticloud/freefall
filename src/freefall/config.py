@@ -130,6 +130,30 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 # config file gets the working-directory filter there. A brain started by
 # hand trusts the user config as before.
 APP_CONFIG_UNTRUSTED = CWD_CONFIG_UNTRUSTED
+# Except one thing the macOS app reads from the same file (the Local model's
+# server, Disclosure.baseURL): a keyless server on this computer on another
+# port. A base URL is kept there only for these vendors and only on a
+# loopback host, so nothing leaves the computer and no cloud key moves.
+APP_LOCAL_BASE_URLS = frozenset({"ollama", "lmstudio", "vllm", "openai-compatible", "whisper-local"})
+
+
+def _local_base_urls(value: Any) -> dict[str, str]:
+    """The entries of a base_urls table an app-started brain keeps."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        v: u
+        for v, u in value.items()
+        if str(v).lower() in APP_LOCAL_BASE_URLS and isinstance(u, str) and _loopback_url(u)
+    }
+
+
+def _loopback_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url.strip())
+        return parts.scheme in ("http", "https") and _is_loopback(parts.hostname)
+    except ValueError:
+        return False
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -476,6 +500,13 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
     the app started (`source` is that file)."""
     banned = CWD_CONFIG_UNTRUSTED if source is None else APP_CONFIG_UNTRUSTED
     dropped = [k for k in data if str(k).replace("-", "_") in banned]
+    kept: dict[str, Any] = {}
+    if source is not None and "base_urls" in dropped:
+        local = _local_base_urls(data["base_urls"])
+        if local:
+            kept["base_urls"] = local
+            others = [str(v) for v in data["base_urls"] if v not in local]
+            dropped = [k for k in dropped if k != "base_urls"] + [f"base_urls.{v}" for v in others]
     if dropped and source is None:
         print(
             f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
@@ -490,7 +521,7 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
             file=sys.stderr,
             flush=True,
         )
-    return {k: v for k, v in data.items() if k not in dropped}
+    return {k: v for k, v in data.items() if k not in dropped and k not in banned} | kept
 
 
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
