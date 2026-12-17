@@ -101,7 +101,8 @@ def test_a_click_on_a_document_or_terminal_leaves_the_focus_unknown(monkeypatch,
     else:
         # The click landed on a terminal, so the Return runs its line (S1
         # review, F4): the question says so instead of "unknown".
-        assert len(asked) == 1 and asked[0].startswith('press return (keys last went to a terminal (terminal "Page")')
+        assert len(asked) == 1 and 'a terminal (terminal "Page") keys last went to' in asked[0], asked
+        assert asked[0].startswith("runs ") and "press return" in asked[0], asked
 
 
 # ------------------------------------------------ Pagó

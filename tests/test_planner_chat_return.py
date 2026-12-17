@@ -352,7 +352,7 @@ def test_return_in_a_browser_mail_chat_or_terminal_text_area_still_asks(monkeypa
 
 def asks_as_terminal(v) -> bool:
     """A terminal asks as one since S1: its confirmation shows the line."""
-    return bool(v.terminal) and v.reason.startswith("the focused element is a terminal")
+    return bool(v.terminal) and v.reason.startswith("runs ") and "a terminal (" in v.reason
 
 
 def test_return_with_no_known_app_still_asks(monkeypatch):

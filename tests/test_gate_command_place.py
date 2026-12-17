@@ -319,7 +319,7 @@ def test_a_paste_into_a_terminal_asks_and_says_it_cannot_be_read(paste, confirma
 def test_a_paste_into_a_remembered_terminal_asks(paste):
     v = verdicts(gate(confirmations=False), [('type "echo "', {"recent": [WT]}), (paste, {})])[-1]
     assert v.action == "confirm" and v.terminal, (paste, v)
-    assert 'the line typed before it: "echo "' in v.reason, v.reason
+    assert v.reason.startswith('runs the line "echo " and pasted text'), v.reason
 
 
 def test_a_paste_chord_typed_under_a_held_control_asks():

@@ -1736,6 +1736,56 @@ def clip_middle(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_T
     return f"{visible(text[:head])} … [{len(text) - head - tail} characters] … {visible(text[-tail:])}"
 
 
+# The line a command runs, in its confirmation (S1 review, F3): a run of
+# blanks is one blank, or its count when long, so padding cannot push the
+# payload into the gap; and when the middle is left out, the URL and share
+# hosts, pipe targets and files written that it hides are listed after it.
+LONG_BLANKS = 8
+_BLANK_RUN = re.compile(r"[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]{2,}")
+_GAP_FINDS = (
+    ("hosts", re.compile(r"(?i)\b[a-z][a-z0-9+.-]*+://([^\s/\\\"'|;&<>`)]++)|\\\\([^\s\\\"'|;&<>`)]++)")),
+    ("pipes into", re.compile(r"(?<!\|)\|(?!\|)\s*+([^\s|;&<>]++)")),
+    (
+        "writes to",
+        re.compile(
+            r"(?i)(?<![<>=-])[0-9]?>>?\s*+([^\s|;&<>]++)"
+            r"|\b(?:out-file|set-content|add-content|tee(?:-object)?)\b(?:\s++-[\w-]++)*+\s++([^\s|;&<>-][^\s|;&<>]*+)"
+        ),
+    ),
+)
+GAP_ITEMS = 3
+GAP_ITEM_CHARS = 40
+GAP_NOTE_CHARS = 200
+
+
+def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TAIL) -> str:
+    """The line as its confirmation shows it: blanks collapsed, then
+    clip_middle, then what the gap hides of hosts, pipes and writes."""
+    text = _BLANK_RUN.sub(lambda m: " " if len(m.group()) < LONG_BLANKS else f" [{len(m.group())} blanks] ", text)
+    if len(text) <= head + tail + 20:
+        return visible(text)
+    lo, hi = head, len(text) - tail
+    notes = []
+    for label, rx in _GAP_FINDS:
+        items: list[str] = []
+        for m in rx.finditer(text):
+            if m.start() >= hi or m.end() <= lo:
+                continue
+            item = visible(next(g for g in m.groups() if g)[:GAP_ITEM_CHARS])
+            if item not in items:
+                items.append(item)
+        if items:
+            more = f" and {len(items) - GAP_ITEMS} more" if len(items) > GAP_ITEMS else ""
+            notes.append(f"{label} " + ", ".join(items[:GAP_ITEMS]) + more)
+    out = clip_middle(text, head, tail)
+    if notes:
+        note = "; ".join(notes)
+        if len(note) > GAP_NOTE_CHARS:
+            note = note[: GAP_NOTE_CHARS - 1] + "…"
+        out += f" [the left-out part: {note}]"
+    return out
+
+
 def return_may_send(el: object, app: str | None = None) -> bool:
     """A text input whose Return can send or submit: every text input but a
     single-line search or address field and, with `app` (the bundle id of the
@@ -2289,11 +2339,11 @@ class SafetyGate:
         sub = self.launcher_submit(cmd, v)
         if sub is not None:
             line = self.lines.records[sub.key]
-            shown = f'"{clip_middle(line.text)}"' if line.text else "the pasted text Freefall cannot read"
+            first = f'runs the line "{shown_line(line.text)}"' if line.text else "runs pasted text Freefall cannot read"
             what = element_describe(command_element(cmd) or {}) if command_element(cmd) else "there"
             if v.seen is not None and v.seen is not sub:
                 what = v.seen.where
-            return f"presses {what} after a line was typed into {visible(sub.where)}, which runs the line {shown}"
+            return f"{first}: presses {what} after the line was typed into {visible(sub.where)}"
         if spot is None or not spot.runs:
             return ""
         remembered = spot is not v.seen
@@ -2309,10 +2359,12 @@ class SafetyGate:
             how = "opens the console menu, which pastes," if cmd.verb == "press" and not self.pastes(cmd) else "pastes"
             if cmd.verb == "drag":
                 how = "drops text"
-            reason = f"{how} into {place} ({visible(spot.where)}): {PASTE_NOTE}"
-            if self.line.text:
-                reason += f'; the line typed before it: "{clip_middle(self.line.text)}"'
-            return reason
+            first = (
+                f'runs the line "{shown_line(self.line.text)}" and pasted text Freefall cannot read'
+                if self.line.text
+                else "runs pasted text Freefall cannot read"
+            )
+            return f"{first}: {how} into {place} ({visible(spot.where)}), and a line break in the pasted text runs it"
         return ""
 
     def runs_rule(self, cmd: Command, targets: Sequence[dict]) -> tuple[str, str] | None:
@@ -2477,16 +2529,22 @@ class SafetyGate:
     def terminal_reason(
         self, where: str, cmd: Command, remembered: bool = False, how: str = "Return", kind: str = "terminal"
     ) -> str:
-        """The confirmation of a Return into a terminal: where, and the line
-        it runs (clip_middle), or that Freefall typed nothing; and when a paste
+        """The confirmation of a Return into a terminal: the line it runs
+        (shown_line), or that Freefall typed nothing, then where; and when a paste
         since the last Return put text there that Freefall cannot read.
         `remembered`: nothing in this line shows the terminal, keys went there
         earlier (Lines.spot)."""
         line = self.running_line(cmd)
-        shown = f'"{clip_middle(line)}"' if line else "whatever is on it (Freefall typed nothing since the last Return)"
+        first = (
+            f'runs the line "{shown_line(line)}"'
+            if line
+            else "runs whatever is on the line (Freefall typed nothing since the last Return)"
+        )
         what = "a terminal" if kind == "terminal" else "a field that runs commands"
-        place = f"keys last went to {what}" if remembered else f"the focused element is {what}"
-        reason = f"{place} ({visible(where)}), and {how} runs the line {shown}"
+        place = f"{what} ({visible(where)}) keys last went to" if remembered else f"the focused element, {what} ({visible(where)})"
+        # The line first, then where (S1 review, F3): the pill shows three
+        # lines and the client cuts a long question at its end.
+        reason = f"{first}: {how} in {place}"
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:

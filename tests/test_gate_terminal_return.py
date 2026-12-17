@@ -63,7 +63,8 @@ def _host(monkeypatch):
 def test_return_into_windows_terminal_asks_at_risk_zero(raw):
     v = one(raw, targets=[WT])
     assert v.action == "confirm" and v.terminal == "WindowsTerminal.exe", v
-    assert v.reason.startswith("the focused element is a terminal (WindowsTerminal.exe)")
+    assert v.reason.startswith("runs whatever is on the line"), v.reason
+    assert "the focused element, a terminal (WindowsTerminal.exe)" in v.reason, v.reason
 
 
 @pytest.mark.parametrize(
@@ -344,8 +345,8 @@ def test_a_click_on_nothing_named_keeps_the_terminal(monkeypatch):
     ran, asked, _ = replay(
         monkeypatch, [], 'type "x"\nclick 10 10\npress return\ndone "ok"\n', focus=WT, platform="windows"
     )
-    assert len(asked) == 1 and asked[0].startswith("press return (keys last went to a terminal"), asked
-    assert 'runs the line "x"' in asked[0]
+    assert len(asked) == 1 and asked[0].startswith('runs the line "x"'), asked
+    assert "keys last went to" in asked[0] and "press return" in asked[0], asked
 
 
 def test_a_fresh_address_bar_report_still_runs_return_on_windows(monkeypatch):

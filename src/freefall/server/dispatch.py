@@ -28,7 +28,7 @@ from ..commands import (
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, clip_middle
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, shown_line
 from ..tasks.routines import Recording
 
 
@@ -195,8 +195,24 @@ def summary_action(cmd) -> str:
     return line if len(line) <= SUMMARY_ACTION_CHARS else line[: SUMMARY_ACTION_CHARS - 1] + "\u2026"
 
 
-def confirm_summary(cmd, target: str, held) -> str:
-    """Action, target, held keys, then the text (S14b)."""
+# The client's cap on the question (MAX_SUMMARY_CHARS in the Rust client),
+# which cuts the end. A question that leads with the line it runs is cut here
+# first, so the cut falls on the explanation, never on the line.
+MAX_SUMMARY_CHARS = 600
+
+
+def confirm_summary(cmd, target: str, held, lead: bool = False) -> str:
+    """Action, target, held keys, then the text (S14b). With `lead`, the
+    gate's reason comes first (it starts with the line that runs, S1 review,
+    F3), then the line Freefall sends, without its text."""
+    if lead:
+        out = plain(target) + "; Freefall's line: " + summary_action(cmd)
+        if cmd.verb in TEXT_VERBS:
+            n = len(str(cmd.args.get("text") or ""))
+            out += f", {n} character{'' if n == 1 else 's'}"
+        if held:
+            out += " (held: " + ", ".join(sorted(plain(k) for k in held)) + ")"
+        return out if len(out) <= MAX_SUMMARY_CHARS else out[: MAX_SUMMARY_CHARS - 1] + "\u2026"
     out = summary_action(cmd)
     if target:
         out += f" ({plain(target)})"
@@ -204,7 +220,7 @@ def confirm_summary(cmd, target: str, held) -> str:
         out += " (held: " + ", ".join(sorted(plain(k) for k in held)) + ")"
     if cmd.verb in TEXT_VERBS:
         text = str(cmd.args.get("text") or "")
-        shown = plain(clip_middle(plain(text)))
+        shown = plain(shown_line(plain(text)))
         if cmd.verb == "open":
             out += f': "{shown}"'
         else:
@@ -356,7 +372,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=confirm_summary(cmd, target, self.held),
+            summary=confirm_summary(cmd, target, self.held, lead=target.startswith("runs ")),
             countdown_s=60,
         )
         await s.label("Working")
