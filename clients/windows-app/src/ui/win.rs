@@ -380,7 +380,7 @@ fn set_capture_affinity(hwnd: HWND, visible: bool) {
     let aff = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
     unsafe {
         if let Err(e) = SetWindowDisplayAffinity(hwnd, aff) {
-            eprintln!("freefall-app: SetWindowDisplayAffinity: {e}");
+            eprintln!("heffy: SetWindowDisplayAffinity: {e}");
         }
     }
 }
@@ -459,7 +459,7 @@ fn running_apps() -> Vec<String> {
     let own = unsafe { GetCurrentProcessId() };
     let skip = [
         "applicationframehost", "textinputhost", "shellexperiencehost", "searchhost", "startmenuexperiencehost",
-        "lockapp", "freefall-app", "freefall-brain", "systemsettingsbroker",
+        "lockapp", "heffy", "freefall-app", "freefall-brain", "systemsettingsbroker",
     ];
     let mut names: Vec<String> = Vec::new();
     for pid in pids {
@@ -544,7 +544,7 @@ impl Shell {
         TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
 
         let make = |class: PCWSTR, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>| unsafe {
-            CreateWindowExW(ex, class, w!("Freefall"), style, 0, 0, 0, 0, parent, None, instance(), None)
+            CreateWindowExW(ex, class, w!("Heffy"), style, 0, 0, 0, 0, parent, None, instance(), None)
                 .map_err(|e| format!("could not create a window: {e}"))
         };
         let msg_hwnd = make(w!("FreefallShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
@@ -579,7 +579,7 @@ impl Shell {
             devtools,
             tray_icon: None,
             tray_added: false,
-            tray_tip: "Freefall".into(),
+            tray_tip: "Heffy".into(),
             talk,
             open: Shortcut::ALT_SHIFT_SPACE,
             hook: None,
@@ -706,10 +706,10 @@ impl Shell {
         hotkeys::check_pair(&talk, &open)?;
         let mut problems: Vec<String> = Vec::new();
         if let Some(e) = hotkeys::held_elsewhere(self.msg_hwnd, &talk) {
-            problems.push(format!("{} While Freefall runs, holding it talks to Freefall instead.", e));
+            problems.push(format!("{} While Heffy runs, holding it talks to Heffy instead.", e));
         }
         if let Some(e) = hotkeys::held_elsewhere(self.msg_hwnd, &open) {
-            problems.push(format!("{} While Freefall runs, it opens Freefall instead.", e));
+            problems.push(format!("{} While Heffy runs, it opens Heffy instead.", e));
         }
         if talk == Shortcut::CTRL_SPACE && hotkeys::installed_langids().iter().any(|&l| hotkeys::is_cjk_langid(l)) {
             problems.push("Ctrl+Space also switches the input method on this PC. Ctrl+Shift+Space avoids that.".into());
@@ -791,7 +791,7 @@ impl Shell {
             BrainState::Starting => "Starting".into(),
             _ => "Not running".into(),
         };
-        let tip = format!("Freefall: {state}. Hold {} to talk.", self.extras.talk);
+        let tip = format!("Heffy: {state}. Hold {} to talk.", self.extras.talk);
         if tip != self.tray_tip {
             self.tray_tip = tip;
             if self.tray_added {
@@ -857,7 +857,7 @@ impl Shell {
         let folder = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
-            .join("Freefall")
+            .join("Heffy")
             .join("WebView2");
         let _ = std::fs::create_dir_all(&folder);
         let folder = HSTRING::from(folder.as_os_str());
@@ -881,7 +881,7 @@ impl Shell {
         let r = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler) };
         if let Err(e) = r {
             self.env_error = Some(format!(
-                "Freefall needs the Microsoft Edge WebView2 Runtime, which comes with Windows 11. Install it from Microsoft and start Freefall again. ({e})"
+                "Heffy needs the Microsoft Edge WebView2 Runtime, which comes with Windows 11. Install it from Microsoft and start Heffy again. ({e})"
             ));
         }
     }
@@ -903,7 +903,7 @@ impl Shell {
         }));
         unsafe {
             if let Err(e) = env.CreateCoreWebView2Controller(hwnd, &handler) {
-                eprintln!("freefall-app: WebView2 controller: {e}");
+                eprintln!("heffy: WebView2 controller: {e}");
             }
         }
     }
@@ -982,7 +982,7 @@ impl Shell {
                             Err(_) => false,
                         };
                         if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
-                            eprintln!("freefall-app: navigation {} {}", if allow { "allowed" } else { "refused" }, uri.chars().take(40).collect::<String>());
+                            eprintln!("heffy: navigation {} {}", if allow { "allowed" } else { "refused" }, uri.chars().take(40).collect::<String>());
                         }
                         if !allow {
                             let _ = args.SetCancel(true);
@@ -1036,7 +1036,7 @@ impl Shell {
 
     fn handle(&mut self, ev: Ev) {
         if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
-            eprintln!("freefall-app: event {}", ev.name());
+            eprintln!("heffy: event {}", ev.name());
         }
         match ev {
             Ev::TrayClick => self.toggle_panel(true),
@@ -1069,18 +1069,18 @@ impl Shell {
             }
             Ev::Env(Err(e)) => {
                 self.env_error = Some(format!("WebView2 could not start: {e}"));
-                eprintln!("freefall-app: {}", self.env_error.as_deref().unwrap_or(""));
+                eprintln!("heffy: {}", self.env_error.as_deref().unwrap_or(""));
             }
             Ev::Controller(key, r) => match (self.host_index(key), r) {
                 (Some(i), Ok(c)) => {
                     if let Err(e) = self.setup_controller(i, c) {
-                        eprintln!("freefall-app: WebView2 setup: {e}");
+                        eprintln!("heffy: WebView2 setup: {e}");
                     }
                 }
                 (None, Ok(c)) => unsafe {
                     let _ = c.Close();
                 },
-                (_, Err(e)) => eprintln!("freefall-app: WebView2 controller: {e}"),
+                (_, Err(e)) => eprintln!("heffy: WebView2 controller: {e}"),
             },
             Ev::Message(key, json) => {
                 if let Some(i) = self.host_index(key) {
@@ -1088,7 +1088,7 @@ impl Shell {
                 }
             }
             Ev::Foreign(_, source) => {
-                eprintln!("freefall-app: ignored a message from {}", source.chars().take(60).collect::<String>());
+                eprintln!("heffy: ignored a message from {}", source.chars().take(60).collect::<String>());
             }
             Ev::Crashed(key) => {
                 // The page's renderer died: start it over in the same window.
@@ -1106,7 +1106,7 @@ impl Shell {
     fn on_page(&mut self, i: usize, json: &str) {
         let kind = self.hosts[i].kind;
         if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
-            eprintln!("freefall-app: {} page -> {}", kind.name(), json.chars().take(160).collect::<String>());
+            eprintln!("heffy: {} page -> {}", kind.name(), json.chars().take(160).collect::<String>());
         }
         match page::parse_message(json) {
             PageMsg::Ready => {
@@ -1176,8 +1176,8 @@ impl Shell {
                     self.reveal(i);
                 }
             }
-            PageMsg::Error(e) => eprintln!("freefall-app: {} page: {e}", kind.name()),
-            PageMsg::Unknown(s) => eprintln!("freefall-app: the page sent something unknown: {s}"),
+            PageMsg::Error(e) => eprintln!("heffy: {} page: {e}", kind.name()),
+            PageMsg::Unknown(s) => eprintln!("heffy: the page sent something unknown: {s}"),
         }
     }
 
@@ -1443,14 +1443,14 @@ impl Shell {
         };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let status = HSTRING::from(format!("Freefall: {status}"));
+            let status = HSTRING::from(format!("Heffy: {status}"));
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &status);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Freefall"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Heffy"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
             let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History..."));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Freefall"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Heffy"));
             let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
             let (x, y) = cursor();
             let _ = SetForegroundWindow(self.tray_hwnd);
@@ -1539,9 +1539,9 @@ impl Host {
 
 /// Shows a fatal start-up error to someone who has no console.
 pub fn fatal(message: &str) {
-    eprintln!("freefall-app: {message}");
+    eprintln!("heffy: {message}");
     let text = HSTRING::from(message);
     unsafe {
-        MessageBoxW(None, &text, w!("Freefall"), MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
+        MessageBoxW(None, &text, w!("Heffy"), MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
     }
 }

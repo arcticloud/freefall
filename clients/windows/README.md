@@ -129,9 +129,10 @@ particular apps, Windows versions and display configurations.
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5 with its
-UI and Util extensions, pinned): the desktop app `freefall-app.exe`
-(`../windows-app`, the Start menu entry) and this client in `bin\` (added to
+`packaging/build-msi.ps1` builds `Heffy-<version>-x64.msi` (WiX 5 with its
+UI and Util extensions, pinned, from `packaging/Heffy.wxs`): Heffy, the
+desktop app built on Freefall, as `heffy.exe` (`../windows-app`, the Start
+menu entry) and this client in `bin\` (added to
 PATH), the python.org Windows embeddable Python in `brain\python\` (version
 and SHA-256 pinned in the script), the brain and its dependencies next to it,
 on-device speech included, and `freefall-brain.cmd` to start a brain on
@@ -163,21 +164,22 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   on another port (`--brain ws://127.0.0.1:8799/v1/session`).
 
 - **What a user sees.** The installer shows the license, its progress and a
-  last page that says where Freefall was installed and that it is in the
+  last page that says where Heffy was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) opens `bin\freefall-app.exe`, which starts its
+  entry "Heffy" (all users) opens `bin\heffy.exe`, which starts its
   own brain from `brain\python\` (see `../windows-app/README.md`). Apps and
-  features lists Freefall with the Drop icon (`ARPPRODUCTICON`, the same
-  `.ico` the app's `build.rs` compiles into the exe) and links to the project
-  and its issues, and removes it. The old Start menu prompt loop
+  features lists Heffy with the Drop icon (`ARPPRODUCTICON`, the same
+  `.ico` the app's `build.rs` compiles into the exe) and links to heffy.dev and
+  the project's issues, and removes it. Heffy has its own upgrade code and
+  component GUIDs, so its MSI never upgrades or removes a Freefall MSI. The old Start menu prompt loop
   (`freefall.cmd`) is gone.
 - **A running app.** An install, upgrade or uninstall first ends a running
-  `freefall-app.exe` (`util:CloseApplication` with `TerminateProcess`,
+  `heffy.exe` (`util:CloseApplication` with `TerminateProcess`,
   scheduled before `InstallValidate`, so no "files in use" prompt and no
   restart). The app only hides its windows on `WM_CLOSE`, so it is ended
   rather than asked; its brain runs in a kill-on-close job object and ends
-  with it. The installer never turns on "Open Freefall when I sign in"; that
-  is the app's own setting (a value named `Freefall` under
+  with it. The installer never turns on "Open Heffy when I sign in"; that
+  is the app's own setting (a value named `Heffy` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). A full uninstall
   removes the value for the user who uninstalls (`reg.exe` through
   `WixQuietExec`, impersonated); an upgrade keeps it. Other users of the same
@@ -190,7 +192,7 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   speech loads with the bundled C++ runtime, and, with the PATH a new
   terminal gets, that `freefall-brain.cmd` and `freefall-windows` are found
   by name and the brain starts by name. It then runs the installed app
-  (`freefall-app --headless-test --fake`, no windows, with a throwaway
+  (`heffy --headless-test --fake`, no windows, with a throwaway
   `APPDATA`) and waits until it has started the bundled brain and connected
   to it with a scripted model. With that app and brain still running and the
   sign-in value set, it uninstalls, and checks that both processes ended,

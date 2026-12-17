@@ -4,12 +4,13 @@ The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
 last page that names the install folder; the Start menu entry opens the
-desktop app (freefall-app.exe), which starts its own brain; and Apps and
-features lists Freefall with its icon. An install, upgrade or uninstall ends a
-running app, and an uninstall removes the app's "Open Freefall when I sign in"
-value. The CI and release msi jobs install the built MSI, check all of that,
-start the installed app against the bundled brain and remove it with the app
-still running (check-msi.ps1). These tests read the files; the MSI is built
+desktop app (heffy.exe), which starts its own brain; and Apps and features
+lists Heffy with its icon. An install, upgrade or uninstall ends a running app,
+and an uninstall removes the app's "Open Heffy when I sign in" value. Heffy is
+the Windows desktop app built on Freefall, shipped as its own product. The
+CI and release msi jobs install the built MSI, check all of that, start the
+installed app against the bundled brain and remove it with the app still
+running (check-msi.ps1). These tests read the files; the MSI is built
 and installed on Windows in CI.
 """
 
@@ -19,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "clients/windows/packaging"
-WXS_TEXT = (PKG / "Freefall.wxs").read_text(encoding="utf-8")
+WXS_TEXT = (PKG / "Heffy.wxs").read_text(encoding="utf-8")
 SCRIPT = (PKG / "build-msi.ps1").read_text(encoding="utf-8")
 CHECK = (PKG / "check-msi.ps1").read_text(encoding="utf-8")
 WORKFLOWS = {
@@ -35,9 +36,14 @@ def wxs() -> ET.Element:
 
 def test_the_package_keeps_its_identity():
     pkg = wxs().find(f"{W}Package")
-    # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
-    assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
-    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Freefall"
+    # Heffy's own upgrade code: a new Heffy MSI upgrades the old one in place,
+    # and never upstream Freefall's MSI (8CE23E8A-...), which it must not remove.
+    assert pkg.get("UpgradeCode") == "59AA94A3-7C72-4B4E-AF03-707EBF9E72F8"
+    assert pkg.get("UpgradeCode") != "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
+    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Heffy"
+    # Nor do its components share upstream's GUIDs.
+    guids = {c.get("Guid") for c in wxs().iter(f"{W}Component") if c.get("Guid")}
+    assert guids and not guids & {"5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21", "3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13"}
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
@@ -47,11 +53,11 @@ def test_the_start_menu_entry_opens_the_app():
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[BINFOLDER]freefall-app.exe"
+    assert link.get("Name") == "Heffy" and link.get("Target") == "[BINFOLDER]heffy.exe"
     assert link.get("WorkingDirectory") == "BINFOLDER"
     (files,) = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramFiles64Folder"]
     (install,) = files.findall(f"{W}Directory")
-    assert install.get("Id") == "INSTALLFOLDER"
+    assert install.get("Id") == "INSTALLFOLDER" and install.get("Name") == "Heffy"
     assert [(d.get("Id"), d.get("Name")) for d in install.findall(f"{W}Directory")] == [("BINFOLDER", "bin")]
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -59,7 +65,7 @@ def test_the_start_menu_entry_opens_the_app():
     assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
 
 
-def test_the_installer_has_pages_and_says_where_freefall_went():
+def test_the_installer_has_pages_and_says_where_heffy_went():
     pkg = wxs().find(f"{W}Package")
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
     rtf = [v for v in pkg.findall(f"{W}WixVariable") if v.get("Id") == "WixUILicenseRtf"]
@@ -74,7 +80,7 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 def test_apps_and_features_lists_it_with_links_and_no_modify():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
-    assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
+    assert props["ARPURLINFOABOUT"] == "https://heffy.dev"
     assert props["ARPHELPLINK"].startswith("https://github.com/")
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
@@ -85,7 +91,7 @@ def test_apps_and_features_lists_it_with_links_and_no_modify():
 # What <ui:WixUI Id="WixUI_Minimal"/> links in from the WiX 5.0.2 UI extension
 # (wixtoolset/wix tag v5.0.2, src/ext/UI/wixlib: WixUI_Minimal.wxs, Common.wxs,
 # Common_Platform.wxi for x64, and the dialogs they reference). A symbol defined
-# both there and in Freefall.wxs fails the link: public msi job on 3008523,
+# both there and in Heffy.wxs fails the link: public msi job on 3008523,
 # "WIX0091: Duplicate Property with identifier ARPNOMODIFY". Taken from the
 # sources by following UIRef, DialogRef, Publish and Show references; update it
 # when build-msi.ps1 moves to another WiX version.
@@ -135,7 +141,7 @@ WIXUI_MINIMAL_502 = {
 }
 
 
-def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
+def test_heffy_wxs_defines_nothing_wixui_minimal_defines():
     assert f'[string] $WixVersion = "{WIXUI_MINIMAL_VERSION}"' in SCRIPT, "re-read the UI wixlib for the new WiX"
     ours = {kind: set() for kind in WIXUI_MINIMAL_502}
     for el in wxs().iter():
@@ -163,12 +169,13 @@ def test_the_programs_shipped_are_the_app_and_the_client():
     assert re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin\"\)", SCRIPT) == [
         "$Built[$Name]"
     ]
-    assert 'foreach ($Name in @("freefall-windows", "freefall-app"))' in SCRIPT
-    assert "-p freefall-windows --bin freefall-windows -p freefall-app --bin freefall-app" in SCRIPT
+    assert 'foreach ($Name in @("freefall-windows", "heffy"))' in SCRIPT
+    assert "-p freefall-windows --bin freefall-windows -p freefall-app --bin heffy" in SCRIPT
+    assert '$Msi = Join-Path $Out "Heffy-$Version-x64.msi"' in SCRIPT
     assert "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo" in SCRIPT
     # The app's icon is compiled in; the build fails rather than ship it without.
     assert '$env:FREEFALL_REQUIRE_ICON = "1"' in SCRIPT
-    assert "freefall-app.exe was built without its icon resource" in SCRIPT
+    assert "heffy.exe was built without its icon resource" in SCRIPT
     assert 'foreach ($Launcher in @("freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
     # The old prompt-loop launcher is gone: the app is the Start menu entry.
@@ -219,25 +226,25 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     # before InstallValidate (util:CloseApplication schedules a deferred one,
     # which fails there with error 2762, and after it is too late).
     (kill,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixQuietExecCmdLine"]
-    assert kill.get("Value") == "&quot;[System64Folder]taskkill.exe&quot; /F /T /IM freefall-app.exe".replace(
+    assert kill.get("Value") == "&quot;[System64Folder]taskkill.exe&quot; /F /T /IM heffy.exe".replace(
         "&quot;", '"'
     )
-    assert kill.get("Before") == "EndFreefallApp" and kill.get("Sequence") == "execute"
-    (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndFreefallApp"]
+    assert kill.get("Before") == "EndHeffyApp" and kill.get("Sequence") == "execute"
+    (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndHeffyApp"]
     assert end.get("DllEntry") == "WixQuietExec" and end.get("BinaryRef") == "Wix4UtilCA_X64"
     assert end.get("Execute") == "immediate" and end.get("Return") == "ignore"
     customs = [c for seq in pkg.findall(f"{W}InstallExecuteSequence") for c in seq.findall(f"{W}Custom")]
-    (early,) = [c for c in customs if c.get("Action") == "EndFreefallApp"]
+    (early,) = [c for c in customs if c.get("Action") == "EndHeffyApp"]
     assert early.get("Before") == "InstallValidate" and early.get("Condition") is None, (
         "every install, upgrade, uninstall"
     )
     # The Run value the app writes (autostart.rs), removed on a full uninstall
     # for the user who uninstalls, kept on an upgrade.
     autostart = (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
-    assert 'pub const VALUE_NAME: &str = "Freefall";' in autostart
+    assert 'pub const VALUE_NAME: &str = "Heffy";' in autostart
     assert 'pub const RUN_KEY: &str = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run";' in autostart
     (cmd,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "RemoveRunValue"]
-    assert "delete &quot;HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot; /v Freefall /f" in WXS_TEXT
+    assert "delete &quot;HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot; /v Heffy /f" in WXS_TEXT
     assert cmd.get("Sequence") == "execute"
     (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "RemoveRunValue"]
     assert ca.get("Execute") == "deferred" and ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
@@ -247,9 +254,9 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     assert not [r for r in wxs().iter(f"{W}RegistryValue") if "CurrentVersion\\Run" in (r.get("Key") or "")]
     for needle in (
         "uninstall, with the app and its brain running",
-        "the uninstall did not end freefall-app.exe",
+        "the uninstall did not end heffy.exe",
         "still runs after the uninstall",
-        "the Open Freefall when I sign in value is still there after uninstall",
+        "the Open Heffy when I sign in value is still there after uninstall",
         '"--headless-test", "--fake"',
     ):
         assert needle in CHECK, needle
@@ -276,13 +283,13 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         job = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text).group(1)
         assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
     for needle in (
-        'DisplayName -ceq "Freefall"',
-        "Start Menu\\Programs\\Freefall.lnk",
-        '$Want = Join-Path $InstallDir "bin\\freefall-app.exe"',
+        'DisplayName -ceq "Heffy"',
+        "Start Menu\\Programs\\Heffy.lnk",
+        '$Want = Join-Path $InstallDir "bin\\heffy.exe"',
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
-        "still lists Freefall after uninstall",
+        "still lists Heffy after uninstall",
         "is still there after uninstall",
         "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):

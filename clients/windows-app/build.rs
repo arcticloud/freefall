@@ -47,7 +47,7 @@ fn main() {
         if required {
             panic!("FREEFALL_REQUIRE_ICON=1 but rc.exe was not found: install the Windows SDK or set RC");
         }
-        println!("cargo:warning=rc.exe not found: freefall-app.exe is built without its icon");
+        println!("cargo:warning=rc.exe not found: heffy.exe is built without its icon");
         return;
     };
     let res = out.join("freefall-app.res");
@@ -62,7 +62,7 @@ fn main() {
             if required {
                 panic!("{why}");
             }
-            println!("cargo:warning={why}; freefall-app.exe is built without its icon");
+            println!("cargo:warning={why}; heffy.exe is built without its icon");
         }
     }
 }
@@ -123,12 +123,12 @@ fn rc_script() -> String {
          \x20 BEGIN\r\n\
          \x20   BLOCK \"040904B0\"\r\n\
          \x20   BEGIN\r\n\
-         \x20     VALUE \"CompanyName\", \"Freefall\"\r\n\
-         \x20     VALUE \"FileDescription\", \"Freefall\"\r\n\
+         \x20     VALUE \"CompanyName\", \"Heffy\"\r\n\
+         \x20     VALUE \"FileDescription\", \"Heffy\"\r\n\
          \x20     VALUE \"FileVersion\", \"{version}\"\r\n\
-         \x20     VALUE \"InternalName\", \"freefall-app\"\r\n\
-         \x20     VALUE \"OriginalFilename\", \"freefall-app.exe\"\r\n\
-         \x20     VALUE \"ProductName\", \"Freefall\"\r\n\
+         \x20     VALUE \"InternalName\", \"heffy\"\r\n\
+         \x20     VALUE \"OriginalFilename\", \"heffy.exe\"\r\n\
+         \x20     VALUE \"ProductName\", \"Heffy\"\r\n\
          \x20     VALUE \"ProductVersion\", \"{version}\"\r\n\
          \x20   END\r\n\
          \x20 END\r\n\
