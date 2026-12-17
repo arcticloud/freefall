@@ -189,8 +189,20 @@ def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_ic
     assert '$UiExt = Join-Path $ExtDir "wixtoolset.ui.wixext\\wixext5\\WixToolset.UI.wixext.dll"' in SCRIPT
     assert '$UtilExt = Join-Path $ExtDir "wixtoolset.util.wixext\\wixext5\\WixToolset.Util.wixext.dll"' in SCRIPT
     assert "-ext $UiExt -ext $UtilExt" in SCRIPT
-    # Control Flow Guard and CET shadow-stack compatibility on both exes.
+    # Control Flow Guard and CET shadow-stack compatibility on both exes,
+    # asked for, not dropped by CARGO_ENCODED_RUSTFLAGS, and checked in the
+    # built files (U3 N5).
     assert "-C control-flow-guard -C link-arg=/CETCOMPAT" in SCRIPT
+    assert "Remove-Item Env:CARGO_ENCODED_RUSTFLAGS" in SCRIPT
+    assert 'throw "$Exe was built without Control Flow Guard"' in SCRIPT
+    assert 'throw "$Exe was built without CET compatibility"' in SCRIPT
+    assert 'foreach ($Exe in @("heffy.exe", "freefall-windows.exe"))' in SCRIPT
+    # U3 N4: wix.exe is installed afresh from the checked package every
+    # build, and out\ is writable by this user, Administrators and SYSTEM only.
+    assert "if (Test-Path -LiteralPath $Tools) { Remove-Item -LiteralPath $Tools -Recurse -Force }" in SCRIPT
+    assert 'if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe")))' not in SCRIPT
+    assert "Protect-OutDir $Out" in SCRIPT and "$Acl.SetAccessRuleProtection($true, $false)" in SCRIPT
+    assert SCRIPT.index("Protect-OutDir $Out") < SCRIPT.index("$CargoMessages = @(cargo build")
     assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT and '-d "IconFile=$IconFile"' in SCRIPT
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
