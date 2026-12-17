@@ -59,6 +59,10 @@ on one side and not here fails the tests.
 - `client.state.ax_focus` (the focused element: role, name, dialog text, never a
   value; a password field by its name only) comes from the bound target only, or
   from the app in front without one. `after_cmd` names the last command run.
+  The Windows client adds `program`, the file name of the focused element's
+  program (`WindowsTerminal.exe`, never a path): the brain asks before Return,
+  Control+M or Control+J into a terminal. It only ever adds a confirmation, and
+  it is optional, so older clients and the macOS and Linux ones need not send it.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).

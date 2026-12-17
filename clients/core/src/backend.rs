@@ -71,6 +71,10 @@ pub struct Focused {
     pub title: String,
     /// The title and text of the dialog around it.
     pub context: Option<String>,
+    /// The file name of the program it belongs to (`WindowsTerminal.exe`),
+    /// at most [`FOCUS_PROGRAM_CHARS`] characters, never a path; None when
+    /// the backend cannot tell.
+    pub program: Option<String>,
 }
 
 /// The role a focused password field is reported with: its name is sent,
@@ -80,6 +84,8 @@ pub const SECURE_ROLE: &str = "securefield";
 pub const FOCUS_NAME_CHARS: usize = 120;
 /// The longest dialog context sent.
 pub const FOCUS_CONTEXT_CHARS: usize = 300;
+/// The longest program file name sent.
+pub const FOCUS_PROGRAM_CHARS: usize = 64;
 
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame

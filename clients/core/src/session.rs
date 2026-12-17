@@ -1455,6 +1455,7 @@ impl<T: Transport> Client<T> {
             title: f.title,
             context: f.context.filter(|c| !c.is_empty()),
             after_cmd,
+            program: f.program.filter(|p| !p.is_empty()),
         });
         ClientState {
             held,

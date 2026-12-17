@@ -317,7 +317,8 @@ impl Accessibility for WinAx {
 
     /// The element with keyboard focus (UIA GetFocusedElement): the bound
     /// target's only, else the app in front's (never Freefall's own).
-    /// Its role, name and dialog are read; its value never is.
+    /// Its role, name, dialog and the file name of its program are read
+    /// (the brain asks before a Return into a terminal); its value never is.
     fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
         let uia = self.quick.clone().unwrap_or_else(|| self.uia.clone());
         // SAFETY: UIA client calls on this thread (COM initialized by win::init).
@@ -367,7 +368,15 @@ impl Accessibility for WinAx {
                     at = walker.GetParentElement(&p).ok();
                 }
             }
-            Some(uia::focus_report(control_type, is_password, &name, &help, &ancestors))
+            let mut focused = uia::focus_report(control_type, is_password, &name, &help, &ancestors);
+            // The focused element's own process (Windows Terminal's text area
+            // is WindowsTerminal.exe's; a classic console's is conhost.exe's),
+            // else the program whose window is in front.
+            focused.program = probe::image_path(pid)
+                .or_else(|| probe::image_path(probe::pid_of(GetForegroundWindow())))
+                .as_deref()
+                .and_then(uia::program_name);
+            Some(focused)
         }
     }
 }

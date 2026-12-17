@@ -3,7 +3,9 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::{AxAction, FOCUS_CONTEXT_CHARS, FOCUS_NAME_CHARS, Focused, SECURE_ROLE};
+use freefall_client_core::backend::{
+    AxAction, FOCUS_CONTEXT_CHARS, FOCUS_NAME_CHARS, FOCUS_PROGRAM_CHARS, Focused, SECURE_ROLE,
+};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -339,13 +341,49 @@ pub fn focus_report(
         },
         title,
         context,
+        program: None,
     }
+}
+
+/// `ax_focus.program`: the file name of the program the focused element
+/// belongs to, from its image path (`C:\...\WindowsTerminal.exe` ->
+/// `WindowsTerminal.exe`), so the brain can ask before a Return into a
+/// terminal. Never the path, which can name the user. None when empty;
+/// at most [`FOCUS_PROGRAM_CHARS`] characters, no control characters.
+pub fn program_name(image_path: &str) -> Option<String> {
+    let name = image_path.rsplit(['\\', '/']).next().unwrap_or("").trim();
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(FOCUS_PROGRAM_CHARS)
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn focus_program_is_the_file_name_only() {
+        assert_eq!(
+            program_name(r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21\WindowsTerminal.exe").as_deref(),
+            Some("WindowsTerminal.exe")
+        );
+        assert_eq!(
+            program_name(r"C:\Windows\System32\conhost.exe").as_deref(),
+            Some("conhost.exe")
+        );
+        assert_eq!(program_name("pwsh.exe").as_deref(), Some("pwsh.exe"));
+        assert_eq!(program_name(r"C:\Users\me\"), None);
+        assert_eq!(program_name(""), None);
+        let long = format!(r"C:\x\{}.exe", "a".repeat(200));
+        assert_eq!(program_name(&long).unwrap().chars().count(), FOCUS_PROGRAM_CHARS);
+        assert_eq!(program_name("a\u{7}b.exe").as_deref(), Some("ab.exe"));
+        // focus_report leaves it to the backend, which knows the process.
+        assert_eq!(focus_report(control::TEXT, false, "PowerShell", "", &[]).program, None);
+    }
 
     #[test]
     fn focus_is_named_by_itself_its_ancestor_and_its_dialog() {

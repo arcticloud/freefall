@@ -175,6 +175,7 @@ fn client_payloads_fit_the_spec() {
                 title: "Name".into(),
                 context: Some("Sign in".into()),
                 after_cmd: Some("c_000000000001".into()),
+                program: Some("WindowsTerminal.exe".into()),
             }),
         },
     );

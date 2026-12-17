@@ -166,6 +166,11 @@ pub struct AxFocus {
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_cmd: Option<String>,
+    /// File name of the program the element belongs to (Windows:
+    /// `WindowsTerminal.exe`), so the brain can ask before a Return into a
+    /// terminal. Optional: older clients and other OSes leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

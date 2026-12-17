@@ -1015,10 +1015,35 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         role: "securefield".into(),
         title: "Password".into(),
         context: None,
+        program: None,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
     assert_eq!(s["ax_focus"], json!({"role": "securefield", "title": "Password"}));
+
+    // The program it belongs to goes along, so the brain can tell a
+    // terminal (S1); an empty one is left out.
+    *h.focus.borrow_mut() = Some(Focused {
+        role: "text".into(),
+        title: "Windows PowerShell".into(),
+        context: None,
+        program: Some("WindowsTerminal.exe".into()),
+    });
+    assert!(c.report_state(None).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(
+        s["ax_focus"],
+        json!({"role": "text", "title": "Windows PowerShell", "program": "WindowsTerminal.exe"})
+    );
+    *h.focus.borrow_mut() = Some(Focused {
+        role: "text".into(),
+        title: "Windows PowerShell".into(),
+        context: None,
+        program: Some(String::new()),
+    });
+    assert!(c.report_state(None).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(s["ax_focus"], json!({"role": "text", "title": "Windows PowerShell"}));
 
     // After a command the report names it, and goes out again once the
     // brain would trust it.

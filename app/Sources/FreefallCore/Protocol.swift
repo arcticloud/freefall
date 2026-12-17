@@ -418,6 +418,9 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var context: String?
         /// cmd_id of the last command the client had run when it read this focus.
         public var after_cmd: String?
+        /// Windows only: the file name of the focused element's program. The
+        /// Mac client names the app by `frontmost_bundle` and leaves it out.
+        public var program: String? = nil
     }
     public var held: [String]
     public var frontmost_app: String?
