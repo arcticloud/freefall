@@ -291,3 +291,56 @@ def test_pressed_letters_are_checked_by_the_deny_rules():
 def test_text_typed_before_the_place_is_known_joins_it():
     out = verdicts(gate(), [('type "calc"', {}), ("press return", {"targets": [WT]})])
     assert 'runs the line "calc"' in out[-1].reason, out[-1].reason
+
+
+# ----------------------------------------------- a paste into a terminal (F1)
+PASTES = [
+    "press control+v",
+    "press control+shift+v",
+    "press win+v",
+    "click 400 300 right",
+    "click 400 300 middle",
+    "drag 100 100 400 300",
+    "press option+space",
+]
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+@pytest.mark.parametrize("paste", PASTES)
+def test_a_paste_into_a_terminal_asks_and_says_it_cannot_be_read(paste, confirmations):
+    pointer = paste.split()[0] in ("click", "drag")
+    kw = {"targets": [WT]} if pointer else {"recent": [WT]}
+    v = verdicts(gate(confirmations=confirmations), [(paste, kw)])[0]
+    assert v.action == "confirm" and v.terminal, (paste, v)
+    assert "cannot read" in v.reason, v.reason
+
+
+@pytest.mark.parametrize("paste", PASTES)
+def test_a_paste_into_a_remembered_terminal_asks(paste):
+    v = verdicts(gate(confirmations=False), [('type "echo "', {"recent": [WT]}), (paste, {})])[-1]
+    assert v.action == "confirm" and v.terminal, (paste, v)
+    assert 'the line typed before it: "echo "' in v.reason, v.reason
+
+
+def test_a_paste_chord_typed_under_a_held_control_asks():
+    out = verdicts(gate(confirmations=False), [("hold control", {"recent": [WT]}), ('type "v"', {})])
+    assert out[-1].action == "confirm" and out[-1].terminal, out[-1]
+
+
+@pytest.mark.parametrize("raw", ["click 600 400", "press space", "press return"])
+def test_paste_anyway_asks_whatever_the_switch(raw):
+    button = {"role": "button", "title": "Paste anyway", "program": "WindowsTerminal.exe"}
+    v = verdicts(gate(confirmations=False), [(raw, {"targets": [button]})])[0]
+    assert v.action == "confirm" and v.terminal and "cannot read" in v.reason, v
+
+
+def test_a_paste_into_another_app_does_not_ask():
+    for paste in ("press control+v", "click 10 10 right"):
+        kw = {"targets": [COMPOSER]} if paste.startswith("click") else {"recent": [COMPOSER]}
+        v = verdicts(gate(confirmations=False), [(paste, kw)])[0]
+        assert v.action == "allow" and not v.terminal, (paste, v)
+
+
+def test_the_brain_hands_the_gate_the_focus_for_a_paste():
+    out = planned(["press control+v"], confirmations=False)
+    assert out[-1].action == "confirm" and out[-1].terminal, out[-1]

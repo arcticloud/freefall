@@ -1277,6 +1277,21 @@ def return_may_send(el: object, app: str | None = None) -> bool:
 
 # Lines that act where the pointer is, not where keyboard focus is.
 POINTER_VERBS = frozenset({"click", "double", "drag"})
+# A paste into a terminal (S1 review, F1): a line break in the clipboard runs
+# the line, and the clipboard is not shown to the gate.
+PASTE_NOTE = "Freefall cannot read the pasted text, and a line break in it runs the line"
+# Windows Terminal's warning before a multi-line or long paste, and the plain
+# Paste of a terminal's menu. Compared casefolded, NFKC.
+PASTE_ANYWAY = frozenset({"paste anyway", "всё равно вставить", "все равно вставить", "trotzdem einfügen"})
+PASTE_NAMES = frozenset({"paste", "вставить", "einfügen", "coller", "pegar", "incolla"})
+
+
+def presses_element(cmd: Command) -> bool:
+    """The line presses the element it targets: a left click or double
+    click, `press #N`, or Space or Return on the focused element."""
+    if cmd.verb in ("click", "double"):
+        return cmd.args.get("button", "left") == "left"
+    return cmd.verb == "el_press" or is_focus_key(cmd)
 
 
 def mouse_line(cmd: Command, held: Iterable[str] = ()) -> bool:
@@ -1627,6 +1642,10 @@ class Verdict:
     # on, an element line. Not sure: the brain's own idea of the focus.
     seen: Spot | None = None
     sure: bool = False
+    # A rule found that this line runs a command or program whatever the
+    # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
+    # in command order also with confirmations off, like a terminal Return.
+    runs: str = ""
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1763,6 +1782,42 @@ class SafetyGate:
         if where:
             return Spot("terminal", where, place_key(el))
         return Spot("other", element_describe(el), place_key(el))
+
+    def runs_here(self, cmd: Command, spot: Spot | None, v: Verdict) -> str:
+        """Why this line runs a command at `spot`, or "": a Return-like key
+        in a terminal (the line it runs), or a paste into one (S1 review, F1:
+        Control+V, Control+Shift+V, Shift+Insert, a typed v under a held
+        Control, a right or middle click, a drop, the console menu that
+        pastes), whose text Freefall cannot read."""
+        if spot is None or not spot.runs:
+            return ""
+        remembered = spot is not v.seen
+        if self.enters_line(cmd):
+            return self.terminal_reason(spot.where, cmd, remembered)
+        if self.pastes(cmd) or cmd.verb == "drag" or {"option", "space"} <= self.keys_down(cmd):
+            place = "a terminal keys last went to" if remembered else "a terminal"
+            how = "opens the console menu, which pastes," if cmd.verb == "press" and not self.pastes(cmd) else "pastes"
+            if cmd.verb == "drag":
+                how = "drops text"
+            reason = f"{how} into {place} ({visible(spot.where)}): {PASTE_NOTE}"
+            if self.line.text:
+                reason += f'; the line typed before it: "{clip_middle(self.line.text)}"'
+            return reason
+        return ""
+
+    def runs_rule(self, cmd: Command, targets: Sequence[dict]) -> tuple[str, str] | None:
+        """(where, why) when the element this line presses runs a command
+        whatever the switch says: a terminal's "Paste anyway" (or a Paste
+        button in a terminal program)."""
+        if not presses_element(cmd):
+            return None
+        for el in self._elements(cmd, targets):
+            name = normalize(element_name(el)).strip().casefold().rstrip(".!")
+            program = program_name(el)
+            if name in PASTE_ANYWAY or (name in PASTE_NAMES and terminal_of(el)):
+                where = program or element_describe(el)
+                return where, f"presses {element_describe(el)}, which pastes into a terminal: {PASTE_NOTE}"
+        return None
 
     def evidence(
         self, cmd: Command, targets: Sequence[dict] = (), recent: Sequence[dict] = (), app: str | None = None
@@ -2116,6 +2171,9 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        runs = self.runs_rule(cmd, targets)
+        if runs is not None:
+            return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
         enters = self.enters_line(cmd, held)
         if enters and seen is not None and seen.runs:
             # A Return into a terminal runs a command: it asks whatever the
@@ -2203,15 +2261,17 @@ class SafetyGate:
             # the line into a chord the decider never saw: fail closed.
             v = replace(v, action="confirm", reason="a key or mouse button is held (fast path withdrawn)", risk=None)
         spot = self.spot_at(v)
-        if v.action != "deny" and spot is not None and spot.runs and self.enters_line(cmd):
+        if v.action != "deny" and v.runs:
+            return replace(v, action="confirm", reason=v.runs)
+        runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
+        if runs and spot is not None:
             # Shown in command order: the line typed before it is known now.
             # Where keys go is the session's (Lines.spot) when this line shows
             # nothing: a key, a click on nothing named or another act() call
             # since the last report does not make a terminal an unknown focus.
-            reason = self.terminal_reason(spot.where, cmd, remembered=spot is not v.seen)
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
-            return replace(v, action="confirm", reason=reason, terminal=spot.where)
+            return replace(v, action="confirm", reason=runs, terminal=spot.where)
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
