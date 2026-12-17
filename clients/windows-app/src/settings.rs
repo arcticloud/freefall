@@ -1,4 +1,4 @@
-//! Settings at `%APPDATA%\Freefall\settings.json`. Work package C.
+//! Settings at `%APPDATA%\Heffy\settings.json`. Work package C.
 //!
 //! Saved atomically (a temp file in the same folder, then a rename over the
 //! old one), so a crash mid-save leaves the old file or the new one, never
@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "settings.json";
 
-/// `%APPDATA%\Freefall` (created when something is saved).
+/// `%APPDATA%\Heffy` (created when something is saved).
 pub fn data_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Freefall")
+        .join("Heffy")
 }
 
 pub fn load() -> Settings {

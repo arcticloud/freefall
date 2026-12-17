@@ -253,7 +253,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 ex,
                 CLASS,
-                w!("Freefall overlay"),
+                w!("Heffy overlay"),
                 WS_POPUP,
                 r.x as i32,
                 r.y as i32,

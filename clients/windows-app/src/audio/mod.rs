@@ -8,7 +8,7 @@
 //!   default speakers; `flush()` silences it at once.
 //! - [`list_inputs`]: capture endpoints as (id, friendly name).
 //! - [`Speaker`]: reads `say` text aloud with a Windows voice.
-//! - [`mic_test`]: `freefall-app --mic-test`.
+//! - [`mic_test`]: `heffy --mic-test`.
 //!
 //! Pure logic (chunker, level, watchdog, resampler, format conversion) lives
 //! in modules without Windows calls so it is tested on any OS.
@@ -112,7 +112,7 @@ pub fn mic_test_log_path() -> std::path::PathBuf {
     std::env::temp_dir().join("freefall-mic-test.log")
 }
 
-/// `freefall-app --mic-test`: 3 s from the default microphone, then a quiet
+/// `heffy --mic-test`: 3 s from the default microphone, then a quiet
 /// 0.5 s 440 Hz tone. The app is a GUI-subsystem binary, so the report goes
 /// to the parent console (`AttachConsole`) or the pipe it was started with,
 /// and always to `%TEMP%\freefall-mic-test.log`.
@@ -139,7 +139,7 @@ pub fn mic_test() -> Result<(), String> {
         }
     };
     say(String::new());
-    say(format!("Freefall mic test (report also in {})", log_path.display()));
+    say(format!("Heffy mic test (report also in {})", log_path.display()));
 
     {
         let _com = com::ComGuard::mta()?;

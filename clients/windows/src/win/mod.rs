@@ -37,7 +37,7 @@ pub fn init() -> Result<(), String> {
 pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     let target = winlist::find_target(&probe::windows(), name, &probe::image_path)?;
     if probe::is_own_pid(target.pid) {
-        return Err("Private mode cannot share Freefall itself: pick the app you want help with".into());
+        return Err("Private mode cannot share this app itself: pick the app you want help with".into());
     }
     Ok(target)
 }

@@ -430,7 +430,7 @@ fn text_of(raw: &str, shape: Shape) -> Result<String, String> {
 
 fn secret_refusal(shape: Shape) -> String {
     format!(
-        "{} text asks for a password or code: Freefall never asks for one on screen",
+        "{} text asks for a password or code: Heffy never asks for one on screen",
         shape.name()
     )
 }

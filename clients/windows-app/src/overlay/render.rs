@@ -1164,12 +1164,12 @@ impl Gfx {
         }
     }
 
-    /// The Freefall mark: a small disc with an "F" (points, current transform).
+    /// The Heffy mark: a small disc with an "H" (points, current transform).
     fn mark(&self, c: Vec2, disc: Rgba, ink: Rgba) {
         self.fill_circle(c, 7.0, disc);
-        let (fw, fh) = self.text.measure("F", Font::Mark, 20.0, 1);
+        let (fw, fh) = self.text.measure("H", Font::Mark, 20.0, 1);
         self.text(
-            "F",
+            "H",
             Font::Mark,
             20.0,
             1,
@@ -1303,12 +1303,12 @@ impl Gfx {
         self.set_xf(base);
     }
 
-    /// "Freefall" header with an accent dot (cards never pass for the system's).
+    /// "Heffy" header with an accent dot (cards never pass for the system's).
     fn header(&self, x: f64, y: f64, color: Rgba, alpha: f32, pal: &Palette) {
         self.fill_circle(Vec2::new(x + 4.0, y + 8.0), 4.0, color.alpha(alpha));
-        let (_, h) = self.text.measure("Freefall", Font::Caption, 100.0, 1);
+        let (_, h) = self.text.measure("Heffy", Font::Caption, 100.0, 1);
         self.text(
-            "Freefall",
+            "Heffy",
             Font::Caption,
             100.0,
             1,

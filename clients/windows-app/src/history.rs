@@ -1,4 +1,4 @@
-//! Task history at `%APPDATA%\Freefall\history.json`. Work package C.
+//! Task history at `%APPDATA%\Heffy\history.json`. Work package C.
 //!
 //! A JSON array of [`HistoryItem`]s, newest first, at most [`CAP`]. Saved
 //! atomically like the settings; an item with fields missing gets their
@@ -166,7 +166,7 @@ impl History {
                         items = newer;
                     }
                     if let Err(e) = write_json(&path, &items) {
-                        eprintln!("freefall-app: history: {e}");
+                        eprintln!("heffy: history: {e}");
                     }
                 }
             });

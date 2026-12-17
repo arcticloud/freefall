@@ -1,7 +1,7 @@
 //! Provider API keys in Windows Credential Manager. Work package C.
 //!
 //! One generic credential per key: target `<service>/<ENV_NAME>`
-//! (`ai.freefall.app/OPENROUTER_API_KEY`), user name the env name, the key as
+//! (`dev.heffy.app/OPENROUTER_API_KEY`), user name the env name, the key as
 //! a UTF-8 blob, persisted for this user on this computer
 //! (`CRED_PERSIST_LOCAL_MACHINE`: not roamed to other PCs). Keys leave here
 //! only for the brain the app starts, as that process's environment; the
@@ -11,7 +11,7 @@
 use crate::contracts::{KEY_ENVS, KeyStatus};
 
 /// Generic credentials, target `<service>/<ENV_NAME>`; service defaults to
-/// `ai.freefall.app` (`FREEFALL_KEYCHAIN_SERVICE` overrides it, for tests).
+/// `dev.heffy.app` (`FREEFALL_KEYCHAIN_SERVICE` overrides it, for tests).
 pub struct KeyStore {
     service: String,
 }
@@ -28,7 +28,7 @@ impl KeyStore {
             &std::env::var("FREEFALL_KEYCHAIN_SERVICE")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "ai.freefall.app".into()),
+                .unwrap_or_else(|| "dev.heffy.app".into()),
         )
     }
 

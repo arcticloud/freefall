@@ -369,12 +369,13 @@ pub fn is_browser(image_path: &str) -> bool {
 /// settings.
 pub const OWN_APP: &str = "open_failed: Freefall does not open or bring forward itself or its brain";
 
-/// Whether `entry` is Freefall: the Start menu's "Freefall", or its program
+/// Whether `entry` is Freefall: the Start menu's "Freefall" (or "Heffy", the
+/// Windows app built on it), or its program
 /// file is Freefall's (`is_own`, from [`crate::winlist::is_own_image`]).
 /// Anything else that turns out to be Freefall once found is refused by
 /// its window's process.
 pub fn is_freefall(entry: &AppEntry, is_own: &dyn Fn(&str) -> bool) -> bool {
-    normalize(&entry.name) == "freefall"
+    matches!(normalize(&entry.name).as_str(), "freefall" | "heffy")
         || entry.exe.as_deref().is_some_and(is_own)
         || matches!(&entry.launch, Launch::Shell(f) if is_own(f))
 }
@@ -418,6 +419,15 @@ mod tests {
             entry("brain", Some("freefall-brain.exe")),
         ] {
             assert!(is_freefall(&e, &own), "{e:?}");
+        }
+        let heffy = r"C:\Program Files\Heffy\bin\heffy.exe";
+        let own_heffy = |p: &str| crate::winlist::is_own_image(p, heffy);
+        for e in [
+            entry("Heffy", Some(heffy)),
+            entry("heffy", None),
+            entry("My helper", Some(r"C:\Program Files\Heffy\brain\python\python.exe")),
+        ] {
+            assert!(is_freefall(&e, &own_heffy), "{e:?}");
         }
         for e in [
             entry("Notepad", Some("notepad.exe")),

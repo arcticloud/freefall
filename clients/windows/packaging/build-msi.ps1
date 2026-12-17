@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the desktop app, the command-line
-  client and the bundled brain.
+  Build the Heffy MSI for Windows x64 (Heffy is the Windows desktop app built
+  on Freefall): the desktop app, the command-line client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-app (the desktop app, with
-     its icon compiled in by the Windows SDK's rc.exe) and freefall-windows.
+  1. cargo build --locked --release of freefall-app (the desktop app,
+     heffy.exe, with its icon compiled in by the Windows SDK's rc.exe) and
+     freefall-windows.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -20,7 +21,7 @@
      DLLs that on-device speech (ONNX Runtime) needs are copied next to
      python.exe from this machine's Visual Studio redistributable folder,
      each checked for Microsoft's signature.
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+  4. WiX Toolset 5 (pinned) builds out\Heffy-<version>-x64.msi.
 
   Needs the Visual Studio C++ build tools (dumpbin and the redistributable
   folder) and the Windows SDK (rc.exe), as on the windows-latest runner.
@@ -74,7 +75,7 @@ try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
-    --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin freefall-app)
+    --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
@@ -87,10 +88,10 @@ foreach ($Line in $CargoMessages) {
   $Msg = $Line | ConvertFrom-Json
   if ($Msg.reason -eq "compiler-artifact" -and $Msg.target.kind -contains "bin" -and $Msg.executable) {
     $Built[$Msg.target.name] = $Msg.executable
-    if ($Msg.target.name -eq "freefall-app") { $AppPackage = $Msg.package_id }
+    if ($Msg.target.name -eq "heffy") { $AppPackage = $Msg.package_id }
   }
 }
-foreach ($Name in @("freefall-windows", "freefall-app")) {
+foreach ($Name in @("freefall-windows", "heffy")) {
   if (-not $Built.ContainsKey($Name)) { throw "cargo did not report $Name.exe" }
   Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin")
 }
@@ -100,7 +101,7 @@ if ($AppOut.Count -ne 1) { throw "cargo did not report freefall-app's build-scri
 # The installer's icon (Apps and features), the same file build.rs put in the exe.
 $IconFile = Join-Path $Out "freefall.ico"
 Copy-Item -LiteralPath (Join-Path $AppOut[0] "freefall.ico") -Destination $IconFile -Force
-if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "freefall-app.res"))) { throw "freefall-app.exe was built without its icon resource" }
+if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "freefall-app.res"))) { throw "heffy.exe was built without its icon resource" }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -410,7 +411,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"
-$Msi = Join-Path $Out "Freefall-$Version-x64.msi"
+$Msi = Join-Path $Out "Heffy-$Version-x64.msi"
 # The UI extension (license, progress and last pages) and the Util extension
 # (ending a running app, removing the sign-in entry on uninstall), pinned to
 # the WiX version, in a cache under out\ (wix reads .wix\extensions in the
@@ -423,7 +424,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
   & $Wix extension add $UtilExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UtilExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
+  & $Wix build (Join-Path $Here "Heffy.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -d "IconFile=$IconFile" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {

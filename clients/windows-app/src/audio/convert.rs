@@ -287,7 +287,7 @@ pub fn describe_hresult(code: u32, what: &str) -> String {
         AUDCLNT_E_SERVICE_NOT_RUNNING => {
             "The Windows Audio service is not running. Start it in Services (Audiosrv) or restart the computer.".into()
         }
-        AUDCLNT_E_UNSUPPORTED_FORMAT => format!("The {what} does not support any format Freefall can use."),
+        AUDCLNT_E_UNSUPPORTED_FORMAT => format!("The {what} does not support any format Heffy can use."),
         _ => format!("Could not use the {what} (error {code:#010x})."),
     }
 }

@@ -173,7 +173,7 @@ pub fn reserved(s: &Shortcut) -> Option<&'static str> {
     let none = !s.ctrl && !s.shift && !s.alt && !s.win;
     let only = |c: bool, sh: bool, a: bool, w: bool| s.ctrl == c && s.shift == sh && s.alt == a && s.win == w;
     if s.vk == VK_ESCAPE {
-        return Some("Esc stops Freefall and closes things");
+        return Some("Esc stops Heffy and closes things");
     }
     let fkey = (0x70..=0x87).contains(&s.vk);
     // A bare key, or Shift and a key, fires while typing. Bare F13-F24 are
@@ -217,10 +217,10 @@ pub fn check_pair(talk: &Shortcut, open: &Shortcut) -> Result<(), String> {
         return Err(format!("{} can't be the talk shortcut: {why}.", format(talk)));
     }
     if let Some(why) = reserved(open) {
-        return Err(format!("{} can't open Freefall: {why}.", format(open)));
+        return Err(format!("{} can't open Heffy: {why}.", format(open)));
     }
     if talk == open {
-        return Err(format!("{} is set for both talking and opening Freefall. Each one needs its own keys.", format(talk)));
+        return Err(format!("{} is set for both talking and opening Heffy. Each one needs its own keys.", format(talk)));
     }
     Ok(())
 }
@@ -244,7 +244,7 @@ pub fn default_talk_for(langids: &[u16]) -> (Shortcut, Option<String>) {
 }
 
 pub fn ime_notice() -> String {
-    "Hold Ctrl+Shift+Space to talk. Ctrl+Space switches the input method on this PC, so Freefall leaves it alone. Change it in Settings > Shortcuts.".into()
+    "Hold Ctrl+Shift+Space to talk. Ctrl+Space switches the input method on this PC, so Heffy leaves it alone. Change it in Settings > Shortcuts.".into()
 }
 
 // ---------------------------------------------------------------------------
@@ -863,7 +863,7 @@ mod tests {
         let open = Shortcut::ALT_SHIFT_SPACE;
         let mut m = TalkMachine { combo: Some(CS), open: Some(open), ..Default::default() };
         let mods = Mods { alt: true, shift: true, ..Default::default() };
-        assert_eq!(m.on_key(VK_SPACE, true, true, mods), Verdict::default(), "SendInput never opens Freefall");
+        assert_eq!(m.on_key(VK_SPACE, true, true, mods), Verdict::default(), "SendInput never opens Heffy");
         assert_eq!(m.on_key(VK_SPACE, false, true, mods), Verdict::default());
         // A person: opens once, repeats and the release are swallowed.
         let v = m.on_key(VK_SPACE, true, false, mods);
