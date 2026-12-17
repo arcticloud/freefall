@@ -294,7 +294,8 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
         "the uninstall did not end heffy.exe",
         "still runs after the uninstall",
         "the Open Heffy when I sign in value is still there after uninstall",
-        '"--headless-test", "--fake"',
+        '"--self-test", "--out"',
+        "the self-test did not keep its files in a folder of its own under TEMP",
     ):
         assert needle in CHECK, needle
 

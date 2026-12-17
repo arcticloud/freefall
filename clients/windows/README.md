@@ -199,8 +199,8 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   speech loads with the bundled C++ runtime, and, with the PATH a new
   terminal gets, that `freefall-brain.cmd` and `freefall-windows` are found
   by name and the brain starts by name. It then runs the installed app
-  (`heffy --headless-test --fake`, no windows, with a throwaway
-  `APPDATA`) and waits until it has started the bundled brain and connected
+  (`heffy --self-test`: no windows, keys in memory, its files in a new
+  folder under `%TEMP%`) and waits until it has started the bundled brain and connected
   to it with a scripted model. With that app and brain still running and the
   sign-in value set, it uninstalls, and checks that both processes ended,
   that no restart was needed, and that the entry, the Start menu entry, the

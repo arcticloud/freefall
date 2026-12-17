@@ -39,7 +39,7 @@ use state::{Controller, Effect};
 
 use crate::contracts::{MicSource, Settings};
 
-pub const USAGE: &str = "usage: heffy [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       heffy --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]";
+pub const USAGE: &str = "usage: heffy [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       heffy --self-test [--out FILE] [--timeout SECS]\n       heffy --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]   (debug builds)";
 
 /// `--brain`, `--no-brain`, `--fake` (and the headless flags, returned apart).
 pub fn parse_options(args: &[String]) -> Result<(Options, Vec<(String, String)>), String> {
@@ -52,7 +52,7 @@ pub fn parse_options(args: &[String]) -> Result<(Options, Vec<(String, String)>)
             "--brain" => o.brain_url = Some(value()?),
             "--no-brain" => o.no_brain = true,
             "--fake" => o.fake = true,
-            "--headless-test" => {}
+            "--headless-test" | "--self-test" => {}
             "--script" | "--out" | "--timeout" => extra.push((a.clone(), value()?)),
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -115,6 +115,28 @@ impl Speech for Silent {
     fn configure(&mut self, _: &Settings) {}
 }
 
+/// Where a controller keeps its data: the person's profile for the app, a
+/// throwaway folder and in-memory keys for the self-test (U3-1).
+pub struct Store {
+    pub keys: Box<dyn KeyPort>,
+    pub data_dir: std::path::PathBuf,
+    pub local_dir: std::path::PathBuf,
+    /// brain.log of the brain this controller starts.
+    pub brain_log: std::path::PathBuf,
+}
+
+impl Store {
+    /// Credential Manager, `%APPDATA%\Heffy`, `%LOCALAPPDATA%\Heffy`.
+    pub fn profile() -> Store {
+        Store {
+            keys: Box::new(crate::keys::KeyStore::new()),
+            data_dir: crate::settings::data_dir(),
+            local_dir: crate::settings::local_dir(),
+            brain_log: crate::brainhost::default_log_path(),
+        }
+    }
+}
+
 /// The real ports; `mic` and `speech` are passed in (headless uses fakes).
 pub fn real_ports(
     opts: &Options,
@@ -124,7 +146,21 @@ pub fn real_ports(
     speech: Box<dyn Speech>,
     voice: session::SharedVoice,
 ) -> Result<Ports, String> {
-    let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal.clone(), wake.clone())?;
+    ports_in(Store::profile(), opts, internal, wake, mic, speech, voice)
+}
+
+/// The ports with the keys and folders of `store`.
+pub fn ports_in(
+    store: Store,
+    opts: &Options,
+    internal: Sender<Internal>,
+    wake: Wake,
+    mic: Box<dyn MicSource>,
+    speech: Box<dyn Speech>,
+    voice: session::SharedVoice,
+) -> Result<Ports, String> {
+    let host = crate::brainhost::BrainHost::new().with_log_path(store.brain_log);
+    let brain = brain::BrainWorker::spawn(host, internal.clone(), wake.clone())?;
     let speech_models = speech::SpeechWorker::spawn(internal, wake.clone())?;
     let fake = opts.fake;
     Ok(Ports {
@@ -132,13 +168,13 @@ pub fn real_ports(
         sessions: session::factory(fake, wake, voice),
         mic,
         speech,
-        keys: Box::new(crate::keys::KeyStore::new()),
+        keys: store.keys,
         cursor: Box::new(platform::cursor),
         clipboard: Box::new(platform::copy_text),
         microphones: Box::new(crate::audio::list_inputs),
         speech_models: Box::new(speech_models),
-        data_dir: crate::settings::data_dir(),
-        local_dir: crate::settings::local_dir(),
+        data_dir: store.data_dir,
+        local_dir: store.local_dir,
     })
 }
 
@@ -164,7 +200,7 @@ fn real_mic(internal: Sender<Internal>, wake: Wake) -> Box<dyn MicSource> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a == "--headless-test") {
+    if args.iter().any(|a| a == "--headless-test" || a == "--self-test") {
         return headless::run(args);
     }
     let (opts, _) = parse_options(args)?;
