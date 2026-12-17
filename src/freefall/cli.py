@@ -82,6 +82,7 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "gigaam",
     }:
         return None
     if vendor == "structured":
@@ -1391,7 +1392,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "gigaam:v4", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
     stt_check = sub.add_parser(

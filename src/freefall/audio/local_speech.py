@@ -1,7 +1,8 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `parakeet:v3`, `gigaam:v4` (Russian), `canary:180m-flash`, `whisper:small`,
+`whisper:turbo`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -230,6 +231,42 @@ MODELS = {
         },
         "whisper",
         "quantized",
+    ),
+    # GigaAM v4 (SaluteDevices, MIT), trained for Russian, English words
+    # inside Russian speech included. The e2e RNN-T head writes punctuation
+    # and capitals. The most accurate for Russian of the models measured
+    # (TASK-VOICE report): about half Parakeet v3's word errors there, and
+    # faster. Pinned to the export tagged for onnx-asr 0.13, the runtime in
+    # the brain's lock.
+    "gigaam:v4": LocalModel(
+        "gigaam-v4-e2e-rnnt-int8",
+        "istupakov/gigaam-v4-onnx",
+        "70b2e510c7d756ef5c4d6b98a74a9a8c53775ccf",  # tag onnx-asr-v0.13
+        {
+            "config.json": ("config.json", 136, "b59c9ed104261ee91ae634e545cded67dd351c9cb80613b54d1fcdd7965eb1a3"),
+            "v4_rnnt_e2e_vocab.txt": (
+                "v4_rnnt_e2e_vocab.txt",
+                9982,
+                "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+            ),
+            "v4_rnnt_encoder.int8.onnx": (
+                "v4_rnnt_encoder.int8.onnx",
+                246558713,
+                "3abfdcb3eb0d5577b217c3e5ccb7ce7a758aa3d44e8f4b5e3ebe27d03d39c157",
+            ),
+            "v4_rnnt_e2e_decoder.int8.onnx": (
+                "v4_rnnt_e2e_decoder.int8.onnx",
+                2156586,
+                "2a99ad1b0628ed070c1abacfa96625580b9bdc53c698191a4946855e3c42bd5a",
+            ),
+            "v4_rnnt_e2e_joint.int8.onnx": (
+                "v4_rnnt_e2e_joint.int8.onnx",
+                695687,
+                "e1071b3d31206d9afcc4e9f9e13fea4f8e2fe3f32aaecce1195d1a886849372b",
+            ),
+        },
+        "gigaam-v4-e2e-rnnt",
+        "int8",
     ),
 }
 DEFAULT = "parakeet:v3"

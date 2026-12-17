@@ -278,6 +278,12 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
     assert len({m.folder for m in local_speech.MODELS.values()}) == len(local_speech.MODELS)
 
 
+def test_gigaam_is_the_russian_model_and_needs_no_language():
+    m = local_speech.MODELS["gigaam:v4"]
+    assert m.kind == "gigaam-v4-e2e-rnnt" and m.languages == ()
+    assert make_stt("gigaam:v4", Config(stt_language="ru")).name == "gigaam:v4"
+
+
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
