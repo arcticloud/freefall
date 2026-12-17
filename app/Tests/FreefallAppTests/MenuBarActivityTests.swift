@@ -45,3 +45,15 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(AppDelegate.statusClickRefusal(ax, voiceOver: false) == "no click or key is being handled (an accessibility action)")
     #expect(AppDelegate.statusClickRefusal(ax, voiceOver: true) == nil)
 }
+
+/// H1c, S14e: the talk and open shortcuts follow the press the input tap
+/// saw. The person's press counts while the agent acts; a posted one never
+/// does. Only when the tap did not see the press does Heffy's own activity decide.
+@MainActor
+@Test func theShortcutsAnswerThePersonsPressEvenWhileTheAgentActs() {
+    #expect(AppDelegate.shortcutRefusal(.person, agentPosting: true) == nil)
+    #expect(AppDelegate.shortcutRefusal(.posted("the key was posted by another program (process 9)"), agentPosting: false)
+        == "the key was posted by another program (process 9)")
+    #expect(AppDelegate.shortcutRefusal(.unseen, agentPosting: false) == nil)
+    #expect(AppDelegate.shortcutRefusal(.unseen, agentPosting: true) != nil)
+}

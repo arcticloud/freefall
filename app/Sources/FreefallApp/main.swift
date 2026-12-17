@@ -290,15 +290,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
-        // S14e, H1c: the talk and open shortcuts pressed by Heffy's own agent
-        // (keys it posts) never open the microphone or the command box. Stop
-        // always counts.
+        // S14e, H1c: the talk and open shortcuts count only when the person
+        // pressed them, decided by the key press itself (ShortcutWitness): a
+        // key Heffy's agent or another program posts never opens the
+        // microphone or the command box, and a real press counts while the
+        // agent acts. Stop always counts.
+        ShortcutWitness.shared.start()
         let h = Hotkey(id: 1, keyCode: UInt32(talk.keyCode), modifiers: talk.carbonModifiers,
                        down: { [weak self] in
-                           guard !InjectedInput.shared.posting else { NSLog("Heffy: talk shortcut from Heffy's own input ignored"); return }
-                           self?.state.startListening()
+                           guard let self else { return }
+                           self.talkPress += 1
+                           let press = self.talkPress
+                           ShortcutWitness.shared.decide(talk) { [weak self] v in
+                               // Let go before the press was checked: no talk.
+                               guard let self, press == self.talkPress else { return }
+                               if let why = Self.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                                   NSLog("Heffy: talk shortcut ignored: %@", why)
+                                   return
+                               }
+                               self.state.startListening()
+                           }
                        },
-                       up: { [weak self] in self?.state.stopListening() })
+                       up: { [weak self] in
+                           self?.talkPress += 1
+                           self?.state.stopListening()
+                       })
         if h.registered { hotkey = h } else { taken.append(talk.display) }
         if let stop = state.companion.stop {
             let s = Hotkey(id: 2, keyCode: UInt32(stop.keyCode), modifiers: stop.carbonModifiers,
@@ -312,9 +328,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                                          systemHeld: c.open.map(systemHolds) ?? false)
         if let open = c.open, openProblem == nil {
             let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
-                           down: { [weak self] in
-                               guard !InjectedInput.shared.posting else { NSLog("Heffy: open shortcut from Heffy's own input ignored"); return }
-                               self?.openCommandBox()
+                           down: {
+                               ShortcutWitness.shared.decide(open) { [weak self] v in
+                                   if let why = Self.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                                       NSLog("Heffy: open shortcut ignored: %@", why)
+                                       return
+                                   }
+                                   self?.openCommandBox()
+                               }
                            }, up: {})
             if o.registered {
                 openHotkey = o
@@ -328,6 +349,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
             : (held ? SystemShortcuts.note(talk) : nil)
+    }
+
+    /// Counts talk presses and releases, so a release cancels a press still being checked.
+    var talkPress = 0
+
+    /// Why a talk or open shortcut press does not count, or nil. When the
+    /// input tap did not see the press (no Input Monitoring or Accessibility
+    /// yet), the old rule stands: nothing while Heffy itself posts input.
+    nonisolated static func shortcutRefusal(_ v: ShortcutWitness.Verdict, agentPosting: Bool) -> String? {
+        switch v {
+        case .person: return nil
+        case .posted(let why): return why
+        case .unseen: return agentPosting ? "the input tap did not see the key, and Heffy was posting input" : nil
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {
