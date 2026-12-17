@@ -293,6 +293,71 @@ def windows_deny(text: str) -> bool:
     return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
 
 
+# Windows download-and-run (S1), a second net behind the terminal Return
+# floor (a deny list is never complete). Kept apart from WINDOWS_DENY_TEXT,
+# whose pattern the Rust gate compiles as it is (pypatterns.rs).
+# PowerShell's fetchers, and curl and wget, which PowerShell 5 reads as
+# Invoke-WebRequest.
+_WIN_FETCH = (
+    r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\b"
+    r"|\bnew-object\s++(?:-typename\s++)?(?:system\.)?net\.webclient\b)"
+)
+# What runs text it reads on stdin, after a pipe: PowerShell or an interpreter
+# reading its program from stdin (_STDIN_INTERP: `| powershell -`, `| pwsh
+# -NoProfile -`, `| python`), cmd with no command of its own, iex,
+# Invoke-Command, and a script block that calls or dot-sources what comes
+# down the pipe (`| % { & $_ }`, `| ForEach-Object { iex $_ }`).
+_WIN_PIPE_RUNS = (
+    r"(?:[({]\s*+)*+(?:[\w.:$%{}~-]*+[\\/])?"
+    rf"(?:{_STDIN_INTERP}|cmd(?:\.exe)?{_END}|(?:iex|invoke-expression|invoke-command|icm)\b"
+    r"|(?:%|foreach-object|foreach)\s*+\{[^{}|\r\n]*?(?:&|\biex\b|invoke-expression|invoke-command|\.\s++\$))"
+)
+# A fetch whose output is run: piped into one of the above later on the same
+# line (the scan stops at the next fetch, whose own match covers the rest),
+# or handed as the program to PowerShell, cmd, an interpreter or the call
+# operator through ( ), $( ) (`powershell -c (irm x)`, `& (irm x)`,
+# `python -c "$(irm x)"`).
+# The fetch has an argument of its own, as in the Unix rule (`irm x`, not
+# the Markdown table `| installer | curl | python |`), or is a WebClient's
+# Download call; an empty pipe segment is no pipe (_PIPE).
+_WIN_FETCH_ARG = (
+    r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\s++[^|\s]"
+    r"|\bnet\.webclient\s*+\)\s*+\.\s*+download\w)"
+)
+_WIN_FETCH_PIPED = rf"{_WIN_FETCH_ARG}(?:(?!{_WIN_FETCH})[^\r\n])*?{_PIPE}\s*+{_WIN_PIPE_RUNS}"
+_WIN_FETCH_SUBST = (
+    rf"(?:(?<![\w-])(?:{_PS}|cmd(?:\.exe)?|{_INTERP}|wscript|cscript)(?:\s++[-/][\w:-]++)*+\s*+"
+    r"|(?:^|(?<=[\s;|({]))[&.]\s*+)"
+    rf"[\"']?\$?\(\s*+{_WIN_FETCH}"
+)
+# The classic download-and-run tools, each with what makes it fetch or run
+# remote code. The scan after the tool's name stops at the end of its command
+# (; & | or a line break) and at the next mention of the same tool, so a
+# repeated name is not scanned again from every start.
+_WIN_LOLBINS = (
+    r"\bcertutil(?:\.exe)?\b(?:(?!certutil)[^\r\n;&|])*?(?:[-/]urlcache\b|[-/]verifyctl\b|https?:|\\\\)"
+    r"|\bmshta(?:\.exe)?\s++[\"']?(?:https?:|javascript:|vbscript:|about:|\\\\)"
+    r"|\bregsvr32(?:\.exe)?\b(?:(?!regsvr32)[^\r\n;&|])*?(?:[-/]i:\s*+[\"']?(?:https?:|\\\\)|\bscrobj\b)"
+    r"|\brundll32(?:\.exe)?\b(?:(?!rundll32)[^\r\n;&|])*?"
+    r"(?:\burl\.dll\b|\bieframe\.dll\b|\bshdocvw\b|\bmshtml\b|\bzipfldr\b|javascript:|vbscript:|https?:|\\\\)"
+    r"|\bbitsadmin(?:\.exe)?\b(?:(?!bitsadmin)[^\r\n;&|])*?[-/](?:transfer|addfile|download)\b"
+    r"|\bmsiexec(?:\.exe)?\b(?:(?!msiexec)[^\r\n;&|])*?(?:https?:|\\\\)"
+)
+WINDOWS_FETCH_RUN = re.compile(rf"{_WIN_FETCH_PIPED}|{_WIN_FETCH_SUBST}|{_WIN_LOLBINS}", re.I | re.M)
+# A fetch that saves a program or script (`curl.exe -o a.exe URL`, `iwr URL
+# -OutFile a.ps1`): it may run next, and nothing here can tell. It asks.
+_RUNNABLE_EXT = r"\.(?:exe|scr|pif|msi|msp|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|dll|cpl|lnk|reg|jar)\b(?![\w/-])"
+WINDOWS_FETCH_PROGRAM = re.compile(rf"{_WIN_FETCH}(?:(?!{_WIN_FETCH})[^\r\n;&|])*?{_RUNNABLE_EXT}", re.I)
+FETCH_PROGRAM_REASON = "downloads a program or script"
+
+
+def windows_fetch_runs(text: str) -> bool:
+    """WINDOWS_FETCH_RUN on the raw text and without cmd.exe's ^ escapes."""
+    if WINDOWS_FETCH_RUN.search(text):
+        return True
+    return "^" in text and bool(WINDOWS_FETCH_RUN.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+
+
 # Characters that type as Return: line feed and carriage return, Enter
 # (U+0003), the other line breaks Python splits lines on (vertical tab, form
 # feed, file/group/record separators, next line) and the Unicode line and
@@ -1393,7 +1458,7 @@ class SafetyGate:
         if (
             DENY_TEXT.search(normalize_for_deny(text))
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
-            or (self.platform == "windows" and windows_deny(text))
+            or (self.platform == "windows" and (windows_deny(text) or windows_fetch_runs(text)))
         ):
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
@@ -1401,6 +1466,8 @@ class SafetyGate:
             return Verdict("deny", "starts another Freefall agent with its checks off")
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
+        if self.platform == "windows" and WINDOWS_FETCH_PROGRAM.search(text):
+            return Verdict("confirm", FETCH_PROGRAM_REASON)
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
         # the readings above may miss when escape codes spell the command;
