@@ -423,7 +423,9 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         // Password fields: the focus is read before and after the pixels, so
         // a field focused while the frame is read is masked or the frame held.
+        // The windows the frame shows are scanned first, the wait bounded (N1).
         let scope = if plan.keep.is_some() { self.target } else { None };
+        self.mask.settle(&super::secure::frame_windows(scope, plan.region)?);
         let before = self.mask.focus(scope);
         let (mut img, owner) = self.pixels(display, plan)?;
         let after = self.mask.focus(scope);

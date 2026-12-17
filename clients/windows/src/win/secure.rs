@@ -4,7 +4,7 @@
 //! frame shows for IsPassword elements. Only bounds are read, never a value.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::privacy::TargetBinding;
@@ -54,8 +54,20 @@ pub struct SecureMask {
     uia: Option<IUIAutomation>,
     /// UIA's "not supported" marker, what ignoreDefault reads answer with.
     not_supported: Option<IUnknown>,
-    last: Arc<Mutex<Scans>>,
+    /// The scans, and a signal for every one that is done.
+    last: Arc<(Mutex<Scans>, Condvar)>,
     scans: Option<Sender<Vec<ScanWindow>>>,
+}
+
+impl Scans {
+    fn result(&self, now: Instant) -> Option<ScanResult> {
+        self.done.as_ref().map(|d| ScanResult {
+            windows: d.windows.clone(),
+            fields: d.fields.clone(),
+            ok: d.ok,
+            age_ms: now.saturating_duration_since(d.started).as_millis() as u64,
+        })
+    }
 }
 
 impl Default for SecureMask {
@@ -127,7 +139,7 @@ impl SecureMask {
     /// On the capture thread (COM initialized by `win::init`). Without UI
     /// Automation every frame is held ([`secure::HOLD_NO_UIA`]).
     pub fn new() -> SecureMask {
-        let last = Arc::new(Mutex::new(Scans::default()));
+        let last = Arc::new((Mutex::new(Scans::default()), Condvar::new()));
         let (tx, rx) = channel::<Vec<ScanWindow>>();
         let shared = last.clone();
         let scans = std::thread::Builder::new()
@@ -186,6 +198,34 @@ impl SecureMask {
         }
     }
 
+    /// Before a frame of `shown` is taken: when no fresh scan covers these
+    /// windows (the first frame after a pause, a window that opened or
+    /// moved), ask for one and wait for it, at most [`secure::SCAN_WAIT_MS`]
+    /// (N1). [`Self::verdict`] then judges the frame as before.
+    pub fn settle(&self, shown: &[ScanWindow]) {
+        let Some(tx) = self.scans.as_ref().filter(|_| self.uia.is_some() && !shown.is_empty()) else {
+            return;
+        };
+        let pending = |s: &Scans| {
+            secure::scan_verdict(shown, s.result(Instant::now()).as_ref()) == Err(secure::HOLD_SCAN_PENDING)
+        };
+        let (lock, done) = &*self.last;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !pending(&s) {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_millis(secure::SCAN_WAIT_MS);
+        s.asked = Some((Instant::now(), shown.to_vec()));
+        let _ = tx.send(shown.to_vec());
+        while pending(&s) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            s = done.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
     /// The rects to black out of a frame showing `shown` ([`frame_windows`]),
     /// taken between the `before` and `after` focus reads, or why it is held.
     /// Asks for a new scan when the windows changed or the last ask is due.
@@ -194,7 +234,7 @@ impl SecureMask {
             return Err(secure::HOLD_NO_UIA.into());
         }
         let now = Instant::now();
-        let mut s = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.last.0.lock().unwrap_or_else(|e| e.into_inner());
         let due = s.asked.as_ref().is_none_or(|(at, asked)| {
             *asked != shown || now.duration_since(*at) >= Duration::from_millis(SCAN_EVERY_MS)
         });
@@ -205,18 +245,13 @@ impl SecureMask {
             s.asked = Some((now, shown.clone()));
             let _ = tx.send(shown.clone());
         }
-        let last = s.done.as_ref().map(|d| ScanResult {
-            windows: d.windows.clone(),
-            fields: d.fields.clone(),
-            ok: d.ok,
-            age_ms: now.saturating_duration_since(d.started).as_millis() as u64,
-        });
+        let last = s.result(now);
         drop(s);
         secure::verdict(&[before, after], secure::scan_verdict(&shown, last.as_ref())).map_err(str::to_string)
     }
 }
 
-fn scan_loop(rx: Receiver<Vec<ScanWindow>>, last: Arc<Mutex<Scans>>) {
+fn scan_loop(rx: Receiver<Vec<ScanWindow>>, last: Arc<(Mutex<Scans>, Condvar)>) {
     // SAFETY: this thread's own COM apartment, for its lifetime.
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
@@ -231,13 +266,15 @@ fn scan_loop(rx: Receiver<Vec<ScanWindow>>, last: Arc<Mutex<Scans>>) {
         }
         let started = Instant::now();
         let (fields, ok) = scan(&uia, &windows, started);
-        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = last.0.lock().unwrap_or_else(|e| e.into_inner());
         l.done = Some(Done {
             started,
             windows,
             fields,
             ok,
         });
+        drop(l);
+        last.1.notify_all();
     }
 }
 
@@ -318,6 +355,30 @@ mod tests {
         assert_eq!(classify(&VARIANT::from(ns.clone()), None), PasswordProp::Unreadable);
         assert_eq!(classify(&VARIANT::default(), Some(&ns)), PasswordProp::Unreadable);
         assert_eq!(classify(&VARIANT::from(1i32), Some(&ns)), PasswordProp::Unreadable);
+    }
+
+    /// N1: the first frame after a pause waits (bounded) for the scan of
+    /// the windows it shows instead of being held at once. Read only: the
+    /// IsPassword flags and bounds of this desktop's windows.
+    #[test]
+    fn the_first_frame_after_a_pause_waits_for_its_scan() {
+        // SAFETY: this test thread's own apartment.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let mask = SecureMask::new();
+        let region = [-100_000.0, -100_000.0, 200_000.0, 200_000.0];
+        let Ok(shown) = frame_windows(None, region) else {
+            eprintln!("more windows than one scan covers: skipped");
+            return;
+        };
+        let started = Instant::now();
+        mask.settle(&shown);
+        let waited = started.elapsed();
+        let v = mask.verdict(shown, Focus::Plain, Focus::Plain);
+        eprintln!("waited {waited:?}: {v:?}");
+        assert!(waited < Duration::from_millis(secure::SCAN_WAIT_MS + 200));
+        assert_ne!(v, Err(secure::HOLD_SCAN_PENDING.to_string()));
     }
 
     /// The scan of this desktop's visible windows (read only: IsPassword and

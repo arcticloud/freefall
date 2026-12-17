@@ -223,6 +223,10 @@ impl Out {
 const PUMP: Duration = Duration::from_millis(20);
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 const STATE_EVERY: Duration = Duration::from_millis(500);
+/// How long a request waits for a frame that is held (N1), and how often it
+/// asks again meanwhile.
+const FRESH_WAIT: Duration = Duration::from_millis(2500);
+const FRESH_RETRY: Duration = Duration::from_millis(300);
 
 /// Why the connected loop ended.
 enum Exit {
@@ -411,23 +415,36 @@ fn request<T: Transport>(
     last_frame: &mut Option<Instant>,
 ) -> Result<(), String> {
     // A request about the screen gets a fresh frame first, so the planner
-    // never starts from a stale one.
-    let mut fresh = |c: &mut Client<T>| -> Result<(), String> {
-        let captured = c.capture_once().map(drop);
-        *last_frame = Some(Instant::now());
-        match captured {
-            Err(e) if !c.link_broken() => {
-                out.send(SessionEvent::Log(format!("no frame: {e}")));
-                Ok(())
+    // never starts from a stale one (N1): a held frame is asked for again for
+    // a moment; without one the request is not sent and the user hears why.
+    let mut fresh = |c: &mut Client<T>| -> Result<bool, String> {
+        let started = Instant::now();
+        let why = loop {
+            let captured = c.capture_once();
+            *last_frame = Some(Instant::now());
+            match captured {
+                Ok(true) => return Ok(true),
+                Err(e) if c.link_broken() => return Err(e),
+                Err(e) if started.elapsed() + FRESH_RETRY < FRESH_WAIT => {
+                    out.send(SessionEvent::Log(format!("no frame yet: {e}")));
+                    std::thread::sleep(FRESH_RETRY);
+                }
+                Err(e) => break e,
+                Ok(false) => break "nothing on screen may be shown in this mode".into(),
             }
-            other => other,
-        }
+        };
+        out.send(SessionEvent::Error {
+            code: "no_frame".into(),
+            message: format!("Not sent: Heffy has no current picture of the screen ({why})."),
+        });
+        Ok(false)
     };
     match msg {
         Inbound::Ask { text, replay } => {
             c.resume();
-            fresh(c)?;
-            if replay {
+            if !fresh(c)? {
+                Ok(())
+            } else if replay {
                 c.send_replay(&text)
             } else {
                 c.send_text(&text)
@@ -436,12 +453,16 @@ fn request<T: Transport>(
         Inbound::Audio(pcm) => c.send_audio(&pcm),
         Inbound::AudioEnd { pointer } => {
             c.resume();
-            fresh(c)?;
+            if !fresh(c)? {
+                return Ok(());
+            }
             c.end_audio(pointer)
         }
         Inbound::LiveStart { provider, speak } => {
             c.resume();
-            fresh(c)?;
+            if !fresh(c)? {
+                return Ok(());
+            }
             c.start_live(provider, speak)
         }
         Inbound::LiveStop => c.stop_live(),

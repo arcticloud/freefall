@@ -780,3 +780,109 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
     );
     h.shutdown();
 }
+
+/// A capture that holds its first `held` frames (password fields not yet
+/// checked, as the Windows capture says), then gives the fixture.
+struct HeldCapture {
+    inner: fakes::FakeCapture,
+    held: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl freefall_client_core::backend::Capture for HeldCapture {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.inner.displays()
+    }
+    fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        self.inner.display_bounds(display)
+    }
+    fn windows(&self) -> Vec<freefall_client_core::privacy::WindowInfo> {
+        self.inner.windows()
+    }
+    fn grab(
+        &mut self,
+        display: u32,
+        plan: &freefall_client_core::privacy::CapturePlan,
+    ) -> Result<freefall_client_core::backend::Frame, String> {
+        if self.held.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err("frame held: the windows in it have not been checked for password fields yet".into());
+        }
+        self.inner.grab(display, plan)
+    }
+}
+
+fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain) {
+    let (connect, brains) = connector();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        move || {
+            let mut b = fakes::backends(None).0;
+            b.capture = Box::new(HeldCapture {
+                inner: fakes::FakeCapture::new(),
+                held,
+            });
+            Ok(b)
+        },
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    brain.expect("session.create");
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
+    (h, brain)
+}
+
+/// N1: the first frame after a pause can be held for a moment (the
+/// password scan of the windows in it is not done yet). A request waits for
+/// a real frame and goes out after it, so the brain never plans its first
+/// turn on the previous task's screenshot.
+#[test]
+fn a_request_waits_for_a_held_frame_and_goes_out_after_a_real_one() {
+    let (h, mut brain) = held_driver(2);
+    h.send(Inbound::Ask {
+        text: "what is on the screen".into(),
+        replay: false,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut order = Vec::new();
+    while Instant::now() < deadline && !order.iter().any(|k: &String| k == "input.text.append") {
+        if let Some(m) = brain.0.recv(Duration::from_millis(100)).unwrap() {
+            order.push(Brain::decode(m).0);
+        }
+    }
+    assert_eq!(
+        order.iter().filter(|k| *k != "client.state").collect::<Vec<_>>(),
+        ["media", "media.frame.meta", "input.text.append"],
+        "a frame first, then the request"
+    );
+    h.shutdown();
+}
+
+/// N1: when no frame comes at all, the request is not sent on an old one:
+/// the user is told why, and the brain gets nothing.
+#[test]
+fn a_request_without_any_frame_is_not_sent_and_the_user_hears_why() {
+    let (h, mut brain) = held_driver(i32::MAX);
+    h.send(Inbound::Ask {
+        text: "what is on the screen".into(),
+        replay: false,
+    });
+    let SessionEvent::Error { message, .. } = wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.contains("password fields"), "{message}");
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            assert!(k == "client.state", "nothing but state reaches the brain: {k} {d}");
+        }
+    }
+    h.shutdown();
+}

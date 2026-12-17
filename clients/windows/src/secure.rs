@@ -34,6 +34,9 @@ pub const HOLD_SCAN_FAILED: &str = "frame held: the windows in it could not be c
 pub const SCAN_EVERY_MS: u64 = 500;
 /// A scan older than this is not used.
 pub const SCAN_TTL_MS: u64 = 2000;
+/// How long a frame waits for the scan of the windows it shows before it is
+/// held (N1): the first frame after a pause has no fresh scan yet.
+pub const SCAN_WAIT_MS: u64 = 1200;
 /// Pixels added around every masked field (rounding, focus rings).
 pub const PAD: f64 = 2.0;
 /// Bounds beyond this are not a field on any screen.
