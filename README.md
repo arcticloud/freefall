@@ -26,7 +26,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) with the desktop app ([see below](#the-windows-app-preview)) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) with the desktop app ([see below](#the-windows-app-preview)) and a Linux AppImage are on the [releases page](https://github.com/arcticloud/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -320,12 +320,13 @@ On Windows, Freefall comes as Heffy, a desktop app built on Freefall ([heffy.dev
 The MSI is not signed yet, so Windows SmartScreen warns before it runs. Before you choose **More info**, then **Run anyway**, check that the file is the one the release built. Download `SHA256SUMS` from the same [release](https://github.com/arcticloud/freefall/releases) into the same folder, then in PowerShell in that folder:
 
 ```powershell
-$f = "Heffy-0.2.0-x64.msi"   # the file you downloaded
-$want = (Select-String -SimpleMatch $f .\SHA256SUMS).Line.Split(" ")[0]
-if ((Get-FileHash $f -Algorithm SHA256).Hash -eq $want) { "OK: matches SHA256SUMS" } else { "STOP: does not match, do not run it" }
+$f = "Freefall-windows-x64.msi"   # the file you downloaded
+$line = @(Select-String -LiteralPath .\SHA256SUMS -SimpleMatch "  $f")
+$hash = if (Test-Path -LiteralPath $f) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash }
+if ($hash -and $line.Count -eq 1 -and $line[0].Line.Split(" ")[0] -eq $hash) { "OK: matches SHA256SUMS" } else { "STOP: does not match, do not run it" }
 ```
 
-Both files come from the same page, so this catches a broken or swapped download, not a release page someone else controls. With the GitHub CLI, `gh attestation verify Heffy-0.2.0-x64.msi --repo arcticloud/freefall` also checks that GitHub's own build of this repository made the file. Run the MSI only when the check says OK.
+Both files come from the same page, so this catches a broken or swapped download, not a release page someone else controls. With the GitHub CLI, `gh attestation verify Freefall-windows-x64.msi --repo arcticloud/freefall --signer-workflow arcticloud/freefall/.github/workflows/release.yml` also checks that GitHub's own build of this repository made the file. Run the MSI only when the check says OK.
 
 Installing over an older version, or uninstalling, closes a running Heffy first. Heffy is its own product, so its MSI neither upgrades nor removes a Freefall MSI.
 
@@ -521,7 +522,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer with a tray app, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer with a tray app, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/arcticloud/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 

@@ -361,3 +361,24 @@ def test_the_lock_tool_reads_and_writes_utf8():
     assert len(calls) >= 8
     for call in calls:
         assert 'encoding="utf-8"' in call, call
+
+
+def test_the_readme_check_names_the_released_file_and_fails_closed():
+    # U3-9: the README's hash check must name the file the release publishes,
+    # and every failure (no file, no line, two lines, another hash) is STOP;
+    # the attestation must come from the release workflow itself.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    released = re.search(r"out/(Freefall-windows-x64\.msi)", WORKFLOWS["release.yml"]).group(1)
+    (snippet,) = re.findall(r"```powershell\n(\$f = .*?)```", readme, re.S)
+    assert f'$f = "{released}"' in snippet
+    assert "Test-Path -LiteralPath $f" in snippet and "$line.Count -eq 1" in snippet
+    assert 'if ($hash -and $line.Count -eq 1 -and' in snippet
+    assert snippet.count('"OK: matches SHA256SUMS"') == 1
+    assert (
+        f"gh attestation verify {released} --repo arcticloud/freefall "
+        "--signer-workflow arcticloud/freefall/.github/workflows/release.yml" in readme
+    )
+    # Windows readers are sent to this repository's releases, not upstream's.
+    for line in readme.splitlines():
+        if "Windows" in line and "/releases" in line:
+            assert "walidboulanouar/freefall/releases" not in line, line
