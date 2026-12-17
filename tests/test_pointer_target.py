@@ -24,7 +24,7 @@ from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub, session as session_mod
 from freefall.server.session import NoModel
-from freefall.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, pointer_point, reported_element
+from freefall.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, names_control, pointer_point, reported_element
 from freefall.safety.gate import SafetyGate
 from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
@@ -347,6 +347,82 @@ def test_a_press_under_a_checker_that_sees_the_screenshot_keeps_todays_behaviour
         async with client(decider="fake") as (ws, s):
             sent, asked, queries = await act(ws, s, PRESS, None)
             assert asked == [] and sent == PRESS and len(queries) == 2
+
+    run(go())
+
+
+# ------------------------------------------------------------ B2 review, N2: what names a control
+# What the Windows client reports for a surface that cannot name the control
+# under the point (uia.rs role() folds every other UIA type into "group").
+SURFACES = [
+    {"role": "group", "title": ""},
+    {"role": "group"},
+    {"role": "group", "title": "Chrome Legacy Window", "program": "chrome.exe"},
+    {"role": "document", "title": "Inbox (3) - mail - Google Chrome", "program": "chrome.exe"},
+    {"role": "window", "title": "Telegram", "program": "Telegram.exe"},
+    {"role": "group", "title": "Input Capture Window", "program": "mstsc.exe"},
+    {"role": "image", "title": "Message actions"},
+    {"role": "text", "title": "Hello there"},
+    {"role": "element", "title": "Canvas"},
+    {"role": "spinner-thing", "title": "Volume"},
+    {"role": "button", "title": ""},
+    {"role": "securefield", "title": ""},
+    {"role": "button", "title": "Main content", "named_by": "ancestor"},
+    {"role": "button", "title": "Telegram", "named_by": "window"},
+    {"role": "button", "title": "OK", "named_by": "something new"},
+]
+
+
+@pytest.mark.parametrize("at", SURFACES)
+def test_a_surface_that_cannot_name_the_control_is_unknown(at):
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, queries = await act(ws, s, "click 4 6", at, approve=False)
+            assert asked == [f"click 4 6 {UNKNOWN}"] and sent == [], (asked, sent)
+            assert not names_control(at)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    "at",
+    [
+        DOCS,
+        {"role": "field", "title": "Search"},
+        {"role": "row", "title": "Report.pdf"},
+        {"role": "menuitem", "title": "Copy", "named_by": "self"},
+    ],
+)
+def test_a_control_named_by_its_own_name_runs(at):
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, _ = await act(ws, s, "click 4 6", at)
+            assert asked == [] and sent == ["click 4 6"], asked
+            assert names_control(at)
+
+    run(go())
+
+
+@pytest.mark.parametrize("at", [{"role": "group", "title": "Delete"}, {"role": "text", "title": "Send"}])
+def test_a_risky_name_on_a_surface_still_floors(at):
+    async def go():
+        async with client() as (ws, s):
+            _, asked, _ = await act(ws, s, "click 4 6", at, approve=False)
+            assert asked == [f'click 4 6 ({at["role"]} "{at["title"]}")'], asked
+
+    run(go())
+
+
+def test_a_surface_under_a_screenshot_checker_or_the_persons_pointer_runs():
+    async def go():
+        async with client(decider="fake") as (ws, s):
+            sent, asked, _ = await act(ws, s, "click 4 6", SURFACES[3])
+            assert asked == [] and sent == ["click 4 6"], asked
+        async with client() as (ws, s):
+            b = s.brain(model=NoModel())
+            b.user_pointed = True
+            sent, asked, _ = await act(ws, s, "click 4 6", SURFACES[0], brain=b)
+            assert asked == [] and sent == ["click 4 6"], asked
 
     run(go())
 

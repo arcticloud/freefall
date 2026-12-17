@@ -1039,6 +1039,7 @@ impl<T: Transport> Client<T> {
                         context: f.context.filter(|c| !c.is_empty()),
                         after_cmd: None,
                         program: f.program.filter(|p| !p.is_empty()),
+                        named_by: f.named_by.map(str::to_string),
                     });
                 self.send(
                     ev::AX_RESULT,
@@ -1487,6 +1488,7 @@ impl<T: Transport> Client<T> {
             context: f.context.filter(|c| !c.is_empty()),
             after_cmd,
             program: f.program.filter(|p| !p.is_empty()),
+            named_by: None,
         });
         ClientState {
             held,

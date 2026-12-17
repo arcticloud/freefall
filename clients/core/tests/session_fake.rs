@@ -1016,6 +1016,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Password".into(),
         context: None,
         program: None,
+        named_by: None,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1028,6 +1029,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Windows PowerShell".into(),
         context: None,
         program: Some("WindowsTerminal.exe".into()),
+        named_by: None,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1040,6 +1042,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Windows PowerShell".into(),
         context: None,
         program: Some(String::new()),
+        named_by: None,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1304,6 +1307,7 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
         title: "Send".into(),
         context: Some("".into()),
         program: Some("olk.exe".into()),
+        named_by: Some("ancestor"),
     });
     brain.say(
         "ax.query",
@@ -1313,7 +1317,7 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
     assert_eq!(
         brain.expect("ax.result"),
         json!({"query_id": "at_1", "app": null, "elements": [],
-               "at": {"role": "button", "title": "Send", "program": "olk.exe"}})
+               "at": {"role": "button", "title": "Send", "program": "olk.exe", "named_by": "ancestor"}})
     );
     assert_eq!(h.under_reads.borrow().len(), 1);
     assert!(h.ax_reads.borrow().is_empty(), "no element table is read for a point");
@@ -1334,6 +1338,7 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
         title: "".into(),
         context: None,
         program: None,
+        named_by: None,
     });
     brain.say(
         "ax.query",

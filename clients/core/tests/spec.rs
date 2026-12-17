@@ -176,6 +176,7 @@ fn client_payloads_fit_the_spec() {
                 context: Some("Sign in".into()),
                 after_cmd: Some("c_000000000001".into()),
                 program: Some("WindowsTerminal.exe".into()),
+                named_by: None,
             }),
         },
     );
@@ -216,6 +217,7 @@ fn client_payloads_fit_the_spec() {
                 context: Some("Reply".into()),
                 after_cmd: None,
                 program: Some("olk.exe".into()),
+                named_by: Some("ancestor".into()),
             }),
         },
     );

@@ -75,6 +75,10 @@ pub struct Focused {
     /// at most [`FOCUS_PROGRAM_CHARS`] characters, never a path; None when
     /// the backend cannot tell.
     pub program: Option<String>,
+    /// `Some("ancestor")` when `title` is a named ancestor's, not the
+    /// element's own name: the brain then does not know what a click there
+    /// presses (S12). None when the name is its own or empty.
+    pub named_by: Option<&'static str>,
 }
 
 /// The role a focused password field is reported with: its name is sent,

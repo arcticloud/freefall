@@ -171,6 +171,10 @@ pub struct AxFocus {
     /// terminal. Optional: older clients and other OSes leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// `ax.result.at` only: "ancestor" when `title` is not the control's own
+    /// name; the brain then reads the target as unknown. Absent: its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_by: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

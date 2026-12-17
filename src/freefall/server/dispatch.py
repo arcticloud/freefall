@@ -294,6 +294,29 @@ def reported_element(report) -> dict | None:
     return el
 
 
+# B2 review, N2: the roles a client report names a control with, when the
+# name is the control's own. Anything else (a pane, list or toolbar the
+# Windows client folds into "group", a whole window or page, a bare image or
+# text, a role the brain does not know, an empty name, a name the client took
+# from an ancestor or the window) cannot say what a click there presses: the
+# target is unknown, and the line asks under a checker that does not see the
+# screenshot. A risky name on such a surface still floors.
+NAMED_ROLES = frozenset(
+    {"button", "link", "tab", "menuitem", "checkbox", "radio", "combobox", "field", "securefield", "slider"}
+    | {"row", "cell"}
+)
+
+
+def names_control(report) -> bool:
+    """Does a client's `ax.result.at` report name the control itself: a role
+    in NAMED_ROLES, a non-empty name, and the name its own (`named_by`
+    absent or "self")?"""
+    el = reported_element(report)
+    if el is None or not el.get("title") or el["role"] not in NAMED_ROLES:
+        return False
+    return (_clean_text(report.get("named_by")) or "") in ("", "self")
+
+
 def _reported_name(name: str) -> str:
     """A client's held-key name as the gate names it: mouse_left -> mouse,
     ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
@@ -416,7 +439,8 @@ class WireGate(SafetyGate):
             # A table entry is under it (assess floored on it), or the point
             # is on no control of a complete table: as before.
             return v
-        el = None if point is None else reported_element(await s.ax_at(point[0], point[1], frame_seq))
+        report = None if point is None else await s.ax_at(point[0], point[1], frame_seq)
+        el = reported_element(report)
         if el is not None:
             runs = self.runs_rule(cmd, [el])
             if runs is not None:
@@ -430,7 +454,10 @@ class WireGate(SafetyGate):
                 if v.action != "allow":
                     return v
             floor = self.floor(cmd, "", [el])
-            return replace(v, action="confirm", reason=floor) if floor else v
+            if floor:
+                return replace(v, action="confirm", reason=floor)
+            if names_control(report):
+                return v
         if seen == "pointed" or self.sees_screen(v):
             return v
         return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
