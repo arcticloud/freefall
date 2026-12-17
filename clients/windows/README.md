@@ -127,14 +127,23 @@ particular apps, Windows versions and display configurations.
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
-embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
-`bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
-folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
-and `freefall-windows` both work by name in a new terminal (public #1105).
+`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5 with its
+UI and Util extensions, pinned): the desktop app `freefall-app.exe`
+(`../windows-app`, the Start menu entry) and this client in `bin\` (added to
+PATH), the python.org Windows embeddable Python in `brain\python\` (version
+and SHA-256 pinned in the script), the brain and its dependencies next to it,
+on-device speech included, and `freefall-brain.cmd` to start a brain on
+loopback. Only `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the
+brain launcher one folder up: `freefall-brain.cmd` (arguments pass through,
+e.g. `--port 8799`) and `freefall-windows` both work by name in a new
+terminal (public #1105).
+
+The build needs the Visual Studio C++ build tools (`dumpbin` and the
+redistributable folder, found with `vswhere`) and the Windows SDK (`rc.exe`
+for the app's icon), as on the `windows-latest` runner, a host Python 3.13
+and the .NET SDK for the WiX tool. If the checkout is in a deep folder, pass
+`-OutDir C:\some\short\folder`: the deepest brain files (onnxruntime's
+byte-code) can otherwise pass Windows' 260-character path limit.
 
 - **Started by hand.** `freefall-windows` run from a terminal, without
   `--fake`, starts the bundled brain itself when nothing listens at `--brain`
@@ -146,30 +155,45 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   it closes. If the brain exits before it listens, never listens, or dies
   during the run, the error ends with the brain's own output, one `brain:`
   line each. A brain that already listens is used as is. `--fake` never
-  starts one (it is the Start menu entry's check), and a client outside an
-  install adds how to start a brain to "cannot reach the brain".
+  starts one, and a client outside an install adds how to start a brain to
+  "cannot reach the brain". A brain the desktop app started takes sessions
+  from the app only (owner token), so with the app running, start the client
+  on another port (`--brain ws://127.0.0.1:8799/v1/session`).
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
-  `freefall-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`freefall-windows --fake` with no
-  task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
-  with links to the project and its issues, and removes it.
+  entry "Freefall" (all users) opens `bin\freefall-app.exe`, which starts its
+  own brain from `brain\python\` (see `../windows-app/README.md`). Apps and
+  features lists Freefall with the Drop icon (`ARPPRODUCTICON`, the same
+  `.ico` the app's `build.rs` compiles into the exe) and links to the project
+  and its issues, and removes it. The old Start menu prompt loop
+  (`freefall.cmd`) is gone.
+- **A running app.** An install, upgrade or uninstall first ends a running
+  `freefall-app.exe` (`util:CloseApplication` with `TerminateProcess`,
+  scheduled before `InstallValidate`, so no "files in use" prompt and no
+  restart). The app only hides its windows on `WM_CLOSE`, so it is ended
+  rather than asked; its brain runs in a kill-on-close job object and ends
+  with it. The installer never turns on "Open Freefall when I sign in"; that
+  is the app's own setting (a value named `Freefall` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). A full uninstall
+  removes the value for the user who uninstalls (`reg.exe` through
+  `WixQuietExec`, impersonated); an upgrade keeps it. Other users of the same
+  PC keep a stale value that Windows skips at sign-in.
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,
-  publisher, uninstall command), the Start menu entry and its target, the
-  installed files, that the installed brain imports, and, with the PATH a
-  new terminal gets, that `freefall-brain.cmd` and `freefall-windows` are
-  found by name and the brain starts by name. Then it uninstalls
-  and checks that the entry, the Start menu entry and the folder are gone.
+  publisher, uninstall command, icon), the Start menu entry and its target,
+  the installed files, that the installed brain imports and that on-device
+  speech loads with the bundled C++ runtime, and, with the PATH a new
+  terminal gets, that `freefall-brain.cmd` and `freefall-windows` are found
+  by name and the brain starts by name. It then runs the installed app
+  (`freefall-app --headless-test --fake`, no windows, with a throwaway
+  `APPDATA`) and waits until it has started the bundled brain and connected
+  to it with a scripted model. With that app and brain still running and the
+  sign-in value set, it uninstalls, and checks that both processes ended,
+  that no restart was needed, and that the entry, the Start menu entry, the
+  folder, the PATH entry and the sign-in value are gone.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or
   reputable code, blocked the unsigned `_asyncio.pyd` and `_overlapped.pyd` of
@@ -185,7 +209,8 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   failed check lists every file that did not match.
 - **Hash-locked dependencies,** as the macOS DMG does: every dependency is an
   exact pin in `pyproject.toml` (with `pywin32`, mcp's Windows-only
-  dependency, under a `sys_platform == 'win32'` marker), installed from
+  dependency, under a `sys_platform == 'win32'` marker), the `local-stt` extra
+  for on-device speech (onnxruntime, onnx-asr, numpy) included, installed from
   `scripts/brain-lock-windows.txt` (`python3 scripts/dmg_brain.py lock`
   regenerates it with `uv pip compile --python-platform x86_64-pc-windows-msvc
   --generate-hashes`) with `--require-hashes --no-deps`, wheels only, from
@@ -205,13 +230,29 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   headers and the other extension modules are left out. The build, and the
   install check on the installed copy, import these modules and fail if they
   do not load.
-- **Still unsigned:** the client and the compiled parts of some dependency
-  wheels (cffi, cryptography, msgpack, pillow, pydantic-core, pywin32,
-  rpds-py, websockets). The build prints them; Smart App Control judges those
-  by reputation.
+- **The C++ runtime for on-device speech.** ONNX Runtime links the Microsoft
+  C++ runtime (`msvcp140.dll`, `msvcp140_1.dll`), which the embeddable Python
+  does not ship and many PCs do not have. The build lists, with `dumpbin
+  /dependents`, the runtime DLLs each shipped `.pyd` and `.dll` imports and
+  finds neither beside itself nor beside `python.exe`, and copies those from
+  the build machine's Visual Studio redistributable folder next to
+  `python.exe`, where Windows looks first. Each must be validly signed by
+  Microsoft with a chain ending at Microsoft Root Certificate Authority 2010
+  or 2011 (the leaf certificates change with Visual Studio updates). When
+  that runtime is newer than python.org's `vcruntime140.dll`, the matching
+  `vcruntime140*.dll` are copied too, so the set is one version.
+  `packaging/speech-check.py`, run with the bundled Python by the build and
+  by the install check, imports onnxruntime, onnx_asr and numpy, runs a
+  one-node ONNX model, and fails unless `msvcp140.dll` and `msvcp140_1.dll`
+  were loaded from `python.exe`'s folder.
+- **Still unsigned:** the app, the client and the compiled parts of some
+  dependency wheels (cffi, cryptography, msgpack, numpy, pillow, protobuf,
+  pydantic-core, pywin32, rpds-py, websockets; onnxruntime's are signed by
+  Microsoft). The build prints them; Smart App Control judges those by
+  reputation.
 - **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.
-- **No build-machine paths:** the client is built with `--remap-path-prefix`
+- **No build-machine paths:** the app and the client are built with `--remap-path-prefix`
   for the checkout and the cargo home, pip installs with `--no-compile`,
   `direct_url.json` and the console-script launchers are removed, byte-code is
   compiled once with

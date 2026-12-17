@@ -266,6 +266,11 @@ fn apply(shell: &mut crate::ui::Shell, overlay: Option<&crate::overlay::OverlayH
             }
         }
         Effect::Notify { title, body } => shell.notify(&title, &body),
+        Effect::LaunchAtLogin(on) => {
+            if let Err(e) = crate::autostart::apply(on) {
+                return Some(e);
+            }
+        }
         Effect::Quit => {
             if let Some(o) = overlay {
                 o.quit();
