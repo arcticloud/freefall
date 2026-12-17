@@ -1329,13 +1329,14 @@ def _tab_then_press(text: str) -> bool:
 # The line typed since the last Return. A command typed in pieces (`type
 # "freefall run "`, `type "--live --yes-live"`, `press return`) passes each
 # piece's check, so the Return that runs it checks the whole line again against
-# the deny and agent rules. One record per session (TypedLine), so it spans
-# the session's tasks and direct commands, clicks and focus changes (the gate
-# cannot see what a click did to it); any Return ends it, also one in another
-# field. A lone Delete drops its last character. Not seen: other erase and
-# reorder keys, shell continuation lines, history recall, pasted text
-# (docs/safety.md). A line longer than the cap keeps its tail and its Return
-# asks.
+# the deny and agent rules. One record per place keys went to (Lines: the
+# program a report names), kept for the session, so it spans tasks and direct
+# commands; a Return ends the line of its own place only. Typed text, pressed
+# letters and a lone Backspace change it; a line ending in a continuation
+# mark (\\, `, ^) goes on after its Return. Not read: what other erase and
+# reorder keys, history recall and Tab completion do, and pasted text; the
+# line notes that they happened. A line longer than the cap
+# keeps its tail and its Return asks.
 TYPED_LINE_CAP = 4000
 TYPED_LINE_NOTE = " (the whole typed line)"
 # Control+M is a carriage return and Control+J a line feed in a terminal: both
@@ -1354,13 +1355,19 @@ class TypedLine:
     # Cmd+V, a right or middle click, which paste in terminals): the line
     # holds text the gate never read.
     pasted: bool = False
+    # A key that edits or recalls the line since the last Return (an arrow,
+    # Home, Tab completion, history, Control+A, a typed control character):
+    # what is on the line may differ from what was typed.
+    edited: bool = False
 
 
 @dataclass(frozen=True)
 class Spot:
     """Where keys go, as far as the gate knows (S1 review, F4). `kind`:
     "terminal" (a typed line runs as a command), or "other". `where`: what
-    shows it, for the question. `key`: whose line typed text joins."""
+    shows it, for the question. `key`: whose line typed text joins (the
+    program, place_key); "" when unknown, and a key starting with "?" for a
+    place the gate expects but no report has named yet."""
 
     kind: str
     where: str = ""
@@ -1380,16 +1387,61 @@ class Lines:
     a key, a click on nothing named or a `focus #N` does not end it, so a
     terminal stays one while the agent edits its line."""
 
+    # Places whose lines are kept, most recent last.
+    PLACES = 32
+
     def __init__(self) -> None:
         self.spot: Spot | None = None
-        self.line = TypedLine()
+        # One line per place (Spot.key), so a Return in another window does
+        # not end the terminal's line, and text typed elsewhere does not join it.
+        self.records: dict[str, TypedLine] = {}
+        self.key = ""
+
+    @property
+    def line(self) -> TypedLine:
+        """The line of the place keys go to now (`focus`)."""
+        rec = self.records.get(self.key)
+        if rec is None:
+            rec = self.records[self.key] = TypedLine()
+        return rec
+
+    def focus(self, spot: Spot | None) -> None:
+        """Make `line` the line of `spot`. What was typed while the place was
+        unknown or not yet named by a report joins the place once named: it
+        went there as far as the gate knows."""
+        key = spot.key if spot is not None else ""
+        if key == self.key:
+            return
+        loose = self.records.get(self.key)
+        if key and (self.key == "" or self.key.startswith("?")) and loose is not None:
+            del self.records[self.key]
+            rec = self.records.setdefault(key, TypedLine())
+            text = rec.text + loose.text
+            rec.overflow = rec.overflow or loose.overflow or len(text) > TYPED_LINE_CAP
+            rec.text = text[-TYPED_LINE_CAP:]
+            rec.pasted, rec.edited = rec.pasted or loose.pasted, rec.edited or loose.edited
+        self.key = key
+        rec = self.records.pop(key, None) or TypedLine()
+        self.records[key] = rec  # most recent last
+        while len(self.records) > self.PLACES:
+            del self.records[next(iter(self.records))]
+
+
+# A line ending in one of these continues on the next: a backslash (sh), a
+# backtick (PowerShell), a caret (cmd).
+CONTINUATION_MARKS = "\\`^"
+
+
+def continued(text: str, i: int) -> bool:
+    """The line break at text[i] continues the line (CONTINUATION_MARKS)."""
+    return i > 0 and text[i - 1] in CONTINUATION_MARKS
 
 
 def line_after(text: str) -> str | None:
     """The text after its last line break that ends a line, or None when no
-    line ends in it. A backslash before the break continues the line."""
+    line ends in it. A continuation mark before the break continues the line."""
     for i in range(len(text) - 1, -1, -1):
-        if text[i] in LINE_BREAKS and not (i > 0 and text[i - 1] == "\\"):
+        if text[i] in LINE_BREAKS and not continued(text, i):
             return text[i + 1 :]
     return None
 
@@ -1762,7 +1814,7 @@ class SafetyGate:
             text = line + cmd.args["text"]
             end = len(text)
             for i in range(len(line), len(text)):
-                if text[i] in LINE_BREAKS and not (i > 0 and text[i - 1] == "\\"):
+                if text[i] in LINE_BREAKS and not continued(text, i):
                     end = i
                     break
             line = text[:end]
@@ -1782,6 +1834,8 @@ class SafetyGate:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:
             reason += "; text was pasted on this line since the last Return, and Freefall cannot read it"
+        if self.line.edited:
+            reason += "; keys that edit or recall the line were pressed since, so the line on screen may differ"
         return reason
 
     def keys_down(self, cmd: Command, held: Iterable[str] = ()) -> set[str]:
@@ -2133,7 +2187,9 @@ class SafetyGate:
         # nothing asks but a Return into a terminal and the quit and close
         # shortcuts; deny rules still hold.
         # Every verdict built here keeps `seen` and `sure` (replace): the
-        # server runs this twice, and finalize reads them.
+        # server runs this twice, and finalize reads them. The line is the
+        # one of the place this line acts on (Lines.focus).
+        self.lines.focus(self.spot_at(v))
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
@@ -2180,27 +2236,64 @@ class SafetyGate:
         return None
 
     def track_line(self, cmd: Command) -> None:
-        """Update `typed_line` after a line that runs (command order), and
-        whether a paste may have put text on the line since the last Return."""
+        """Update the line of the place keys go to (Lines.line) after a line
+        that runs (command order): what was typed, whether a paste may have
+        put text on it, and whether a key edited or recalled it."""
+        rec = self.line
         if self.pastes(cmd):
-            self.line.pasted = True
+            rec.pasted = True
+        pressed = self.pressed_text(cmd)
         if cmd.verb in TEXT_VERBS and not self.chords():
-            line = self.typed_line + cmd.args["text"]
+            text = cmd.args["text"]
+            line = rec.text + text
             rest = line_after(line)
             if rest is not None:
-                line, self.typed_overflow, self.line.pasted = rest, False, False
+                line, rec.overflow, rec.pasted, rec.edited = rest, False, False, False
+                text = rest
+            if leaves_field_at(text) >= 0:
+                rec.edited = True  # a typed Tab, Escape or other control character
         elif self.enters_line(cmd):
-            if not self.typed_line.endswith("\\"):
-                self.typed_line, self.typed_overflow, self.line.pasted = "", False, False
+            if not rec.text or rec.text[-1] not in CONTINUATION_MARKS:
+                rec.text, rec.overflow, rec.pasted, rec.edited = "", False, False, False
                 return
-            line = self.typed_line + "\n"  # a backslash continues the line
+            line = rec.text + "\n"  # a continuation mark continues the line
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:
-            line = self.typed_line[:-1]
+            line = rec.text[:-1]
+        elif pressed is not None:
+            line = rec.text + pressed
         else:
+            if self.edits_line(cmd):
+                rec.edited = True
             return
         if len(line) > TYPED_LINE_CAP:
-            line, self.typed_overflow = line[-TYPED_LINE_CAP:], True
-        self.typed_line = line
+            line, rec.overflow = line[-TYPED_LINE_CAP:], True
+        rec.text = line
+
+    def pressed_text(self, cmd: Command) -> str | None:
+        """The character a `press` of one key types (`press c`, `press
+        shift+c`, `press space`), with no Control, Option or Cmd down; else
+        None."""
+        if cmd.verb != "press" or self.held_keys() & CHORD_MODIFIERS:
+            return None
+        keys = [_unside(k) for k in cmd.args["keys"]]
+        rest = [k for k in keys if k != "shift"]
+        if len(rest) != 1:
+            return None
+        key = rest[0]
+        if key == "space":
+            return " "
+        if len(key) == 1 and key.isprintable():
+            return key.upper() if "shift" in keys and key.isalpha() else key
+        return None
+
+    def edits_line(self, cmd: Command) -> bool:
+        """A key that may change what is on the line other than by typing:
+        arrows, Home, End, Tab completion, history, forward delete, Escape,
+        F-keys, any chord. Modifiers alone and Return do not."""
+        keys = self.keys_down(cmd)
+        if not keys or keys <= MODIFIER_KEYS or self.enters_line(cmd):
+            return False
+        return cmd.verb == "press" or not cmd.args.get("modifier")
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an
