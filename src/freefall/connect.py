@@ -479,18 +479,20 @@ def _ping(spec: str, cfg: Config) -> None:
     from .providers import Message, get_provider
     from .providers._http import aclose_all
 
+    vendor = spec.split(":", 1)[0]
+    limit = LOCAL_PING_TIMEOUT_S if vendor in LOCAL_VENDORS else PING_TIMEOUT_S
+
     async def run() -> None:
         try:
-            p = get_provider(spec, cfg)
-            msgs = [Message("system", "Reply with the word OK."), Message("user", "Say OK.")]
-            async for _ in p.stream(msgs, max_tokens=16):
-                break
+            async with asyncio.timeout(limit):
+                p = get_provider(spec, cfg)
+                msgs = [Message("system", "Reply with the word OK."), Message("user", "Say OK.")]
+                async for _ in p.stream(msgs, max_tokens=16):
+                    break
         finally:
             await aclose_all()
 
-    vendor = spec.split(":", 1)[0]
-    limit = LOCAL_PING_TIMEOUT_S if vendor in LOCAL_VENDORS else PING_TIMEOUT_S
-    asyncio.run(asyncio.wait_for(run(), limit))
+    asyncio.run(run())
 
 
 _STATUS = re.compile(r"HTTP (\d{3})")
