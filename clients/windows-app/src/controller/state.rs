@@ -221,6 +221,31 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
         || a.see_freefall != b.see_freefall
 }
 
+/// What a settings change would weaken, when it does: confirmations off,
+/// Drive allowed or picked, another model, decider or brain, a brain the app
+/// does not start, the model seeing Freefall, or more of the screen shared.
+/// Refused while a task runs or Live is on ([`Controller::busy`]).
+pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
+    let private = |s: &Settings| s.capture_mode.trim() == "private";
+    if old.confirm_risky && !new.confirm_risky {
+        Some("\u{201C}Ask before risky actions\u{201D}")
+    } else if !old.drive_consent && new.drive_consent || old.mode.trim() != "drive" && new.mode.trim() == "drive" {
+        Some("Drive mode")
+    } else if old.provider != new.provider || old.decider != new.decider || old.live_provider != new.live_provider {
+        Some("the model")
+    } else if old.brain_url != new.brain_url || old.auto_start_brain != new.auto_start_brain {
+        Some("the brain")
+    } else if !old.see_freefall && new.see_freefall {
+        Some("what the model sees")
+    } else if private(old) && (!private(new) || old.private_app != new.private_app) {
+        Some("what Freefall shares")
+    } else if !old.disclosure_accepted && new.disclosure_accepted {
+        Some("screen sharing")
+    } else {
+        None
+    }
+}
+
 /// The app's capabilities beyond core's: Live, the brain's voice, and
 /// drawing when it is on (its drawings in the frames only when the user lets
 /// the model see Freefall and the whole screen is shared, as macOS).
@@ -555,6 +580,8 @@ impl Controller {
         if let Some(s) = self.session.take() {
             s.close();
         }
+        // Its tasks ended with it.
+        self.active_task = None;
         self.session_serial += 1;
         lock(&self.route).tx = None;
         self.drop_confirm();
@@ -770,15 +797,32 @@ impl Controller {
                 self.send(Inbound::Stop);
             }
             UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
-            UiAction::SetMode { mode } => self.set_mode(&mode),
-            UiAction::SaveSettings { settings } => self.save_settings(settings),
+            UiAction::SetMode { mode } => {
+                if mode.trim() == "drive" && self.settings.mode != "drive" && self.busy() {
+                    self.refuse("Drive mode");
+                } else {
+                    self.set_mode(&mode)
+                }
+            }
+            UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
+                Some(what) if self.busy() => self.refuse(what),
+                _ => self.save_settings(settings),
+            },
             UiAction::SaveKey { env, value } => {
-                let r = self.ports.keys.set(&env, &value);
-                self.key_changed(&env, r);
+                if self.busy() {
+                    self.refuse("API keys");
+                } else {
+                    let r = self.ports.keys.set(&env, &value);
+                    self.key_changed(&env, r);
+                }
             }
             UiAction::DeleteKey { env } => {
-                let r = self.ports.keys.delete(&env);
-                self.key_changed(&env, r);
+                if self.busy() {
+                    self.refuse("API keys");
+                } else {
+                    let r = self.ports.keys.delete(&env);
+                    self.key_changed(&env, r);
+                }
             }
             UiAction::CopyAnswer => {
                 // The real shell copies by itself and only tells us.
@@ -860,12 +904,34 @@ impl Controller {
 
     // ------------------------------------------------------------ confirmations
 
-    /// A "no" always counts; a "yes" only from a real click (not posted by
-    /// a program) and not in the first moments of the request.
+    /// A task runs or Live listens: the agent may be acting on the screen,
+    /// and what it sees (a page, a document) could tell it to open
+    /// Freefall's own windows. Keys and safety settings stay as they are.
+    pub fn busy(&self) -> bool {
+        self.active_task.is_some() || self.live_on
+    }
+
+    /// Says in the panel why a change did not happen.
+    fn refuse(&mut self, what: &str) {
+        log(&format!("refused while busy: {what}"));
+        self.trace(format!("refused:{what}"));
+        self.notice(format!(
+            "Stop the task first: Freefall does not change {what} while a task runs or Live is on."
+        ));
+    }
+
+    /// Answers only the request that waits now. A "no" always counts; a
+    /// "yes" only from a real click (not posted by a program) and not in
+    /// the first moments of the request.
     fn confirm_reply(&mut self, id: String, ok: bool, injected: bool) {
         if injected {
             log("confirm: a synthetic click was ignored");
             self.trace("confirm_ignored".into());
+            return;
+        }
+        if !self.confirm.as_ref().is_some_and(|c| c.id == id) {
+            log("confirm: an answer to a request that is not waiting was ignored");
+            self.trace("confirm_stale".into());
             return;
         }
         if ok
@@ -1401,8 +1467,10 @@ impl Controller {
                 if self.live_on {
                     self.end_live(false);
                 }
-                // The brain's side of an asked confirmation ended with the socket.
+                // The brain's side of an asked confirmation, and its task,
+                // ended with the socket.
                 self.drop_confirm();
+                self.active_task = None;
                 if self.brain_owned {
                     self.ports.brain.send(BrainReq::Check);
                 }

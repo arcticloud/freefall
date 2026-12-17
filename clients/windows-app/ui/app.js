@@ -7,7 +7,16 @@
 (() => {
   const PAGE = document.documentElement.dataset.page;
   const WV = window.chrome && window.chrome.webview;
-  const send = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
+  // What changes the agent's own safety (settings, keys, mode, the screen
+  // sharing consent) goes only from a person's own input event: never from
+  // an event a script made (isTrusted false) or from no event at all.
+  const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure']);
+  const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
+  const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
+  const send = (o) => {
+    if (GUARDED.has(o.type) && !byPerson()) { post({ type: 'ui_error', message: 'ignored ' + o.type + ': not from a real click or key' }); return; }
+    post(o);
+  };
   const root = document.getElementById('app');
   const report = (m) => send({ type: 'ui_error', message: String(m).slice(0, 500) });
   window.addEventListener('error', (e) => report(e.message + ' at ' + e.lineno + ':' + e.colno));
@@ -801,7 +810,7 @@
     function keyRow(env) {
       const p = PROVIDERS.find((x) => x.key === env);
       const input = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the key', autocomplete: 'off', spellcheck: 'false', 'aria-label': (KEY_NAMES[env] || env) + ' key', style: { width: '220px' } });
-      const saveBtn = button('Save', 'small primary', () => {
+      const saveKey = () => {
         const value = input.value.trim();
         if (!value) return;
         send({ type: 'save_key', env, value });
@@ -809,10 +818,11 @@
         replacing[env] = false;
         saveBtn.disabled = true;
         render();
-      });
+      };
+      const saveBtn = button('Save', 'small primary', saveKey);
       saveBtn.disabled = true;
       input.addEventListener('input', () => { saveBtn.disabled = !input.value.trim(); });
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveBtn.click(); if (e.key === 'Escape' && replacing[env]) { replacing[env] = false; input.value = ''; render(); } });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !saveBtn.disabled) saveKey(); if (e.key === 'Escape' && replacing[env]) { replacing[env] = false; input.value = ''; render(); } });
       const savedTag = h('span', { class: 'tag ok' }, icon('check'), 'Saved');
       const replaceBtn = button('Replace', 'small', () => { replacing[env] = true; render(); input.focus(); });
       const removeBtn = button('Remove', 'small danger', () => send({ type: 'delete_key', env }));
@@ -939,7 +949,6 @@
         row('Talk (hold)', 'Hold to talk from any app. Let go and Freefall acts.', shortcutRecorder('talk')),
         row('Open Freefall', 'Opens this panel from any app, even when the tray icon is hidden.', shortcutRecorder('open')),
         row('Stop everything', 'Always on and cannot be changed.', keycaps(['Esc', 'Esc'])),
-        row('Confirm or cancel', 'When Freefall asks first.', h('span', { class: 'row' }, keycaps(['Enter']), keycaps(['Esc']))),
         err),
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'r note' },
         'Shortcuts Windows already uses (Alt+Tab, Win+L, Ctrl+C and others) are refused. A shortcut another program holds is named here. ', restore))));
@@ -1123,13 +1132,14 @@
     grid.append(demo);
     const keyBox = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } });
     const keyInput = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the key', autocomplete: 'off', spellcheck: 'false', style: { flex: '1 1 auto', height: '34px' } });
-    const keySave = button('Save key', 'primary', () => {
+    const saveObKey = () => {
       const p = providerOf(S().provider).preset;
       if (!p || !p.key || !keyInput.value.trim()) return;
       send({ type: 'save_key', env: p.key, value: keyInput.value.trim() });
       keyInput.value = '';
-    });
-    keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); keySave.click(); } });
+    };
+    const keySave = button('Save key', 'primary', saveObKey);
+    keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); if (!keySave.disabled) saveObKey(); } });
     const model = textField('Model', () => providerOf(S().provider).model, (m) => {
       const p = providerOf(S().provider);
       save({ provider: p.vendor + ':' + m });
