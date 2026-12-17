@@ -1327,6 +1327,10 @@ impl Shell {
                 self.hide_panel();
                 self.show_onboarding();
             }
+            UiAction::OpenConnect => {
+                self.hide_panel();
+                self.show_page(PageKind::Onboarding, Some("connect"));
+            }
             UiAction::CopyAnswer => {
                 if let Some(t) = self.view.answer.clone() {
                     set_clipboard(self.msg_hwnd, &t);

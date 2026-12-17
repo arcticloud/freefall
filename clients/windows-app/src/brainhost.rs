@@ -748,7 +748,69 @@ pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String>
         args.push("--stt-language".into());
         args.push(lang);
     }
+    if is_custom(&s.provider) && !s.provider_base_url.trim().is_empty() {
+        let url = custom_url(&s.provider_base_url)
+            .map_err(|why| format!("The custom model's address in Settings does not work: {why}"))?;
+        args.push("--base-url".into());
+        args.push(url);
+    }
     Ok(args)
+}
+
+/// A planner at a custom OpenAI-compatible endpoint.
+pub fn is_custom(spec: &str) -> bool {
+    spec.split_once(':').map_or(spec, |(v, _)| v).trim().eq_ignore_ascii_case("openai-compatible")
+}
+
+/// A custom endpoint's address, tidied (no trailing `/`), or why it cannot
+/// be one: https, or http to this PC only; a host; no name, password,
+/// query or fragment (a key in the address would reach logs); nothing that
+/// could read as another flag. The brain checks it again (`--base-url`).
+pub fn custom_url(url: &str) -> Result<String, String> {
+    let u = url.trim().trim_end_matches('/');
+    if u.is_empty() {
+        return Err("type the provider's base URL, for example https://api.example.com/v1".into());
+    }
+    if u.len() > 200 || !u.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("the address is too long or has spaces or other characters in it".into());
+    }
+    if u.contains(['?', '#']) {
+        return Err("the base URL cannot have a ? or # part; put the key in the key field".into());
+    }
+    let (scheme, rest) = u.split_once("://").ok_or("it does not start with https://")?;
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.contains('@') {
+        return Err("the address cannot have a name or password in it".into());
+    }
+    let host = if let Some(h) = host_port.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host_port.rsplit_once(':').map_or(host_port, |(h, _)| h)
+    };
+    if host.is_empty() {
+        return Err("the address has no host name".into());
+    }
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Ok(u.to_string()),
+        "http" if loopback => Ok(u.to_string()),
+        "http" => Err("use an https:// address; plain http:// is only for a server on this PC".into()),
+        _ => Err("it does not start with https://".into()),
+    }
+}
+
+/// The Credential Manager name of a custom endpoint's key: bound to its
+/// address, so a key only ever goes to the address it was saved for.
+pub fn custom_key_env(base_url: &str) -> String {
+    let u = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    // FNV-1a: stable across runs and builds (the name is stored).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in u.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("CUSTOM_{:012X}_API_KEY", h >> 16)
 }
 
 /// Speech-to-text: a model on this computer when `voice_local`, else the
@@ -838,6 +900,7 @@ pub fn key_env(vendor: &str) -> Option<&'static str> {
         "anthropic" => "ANTHROPIC_API_KEY",
         "gemini" => "GEMINI_API_KEY",
         "deepseek" => "DEEPSEEK_API_KEY",
+        "groq" => "GROQ_API_KEY",
         "vercel" => "AI_GATEWAY_API_KEY",
         _ => return None,
     })
@@ -850,6 +913,7 @@ fn vendor_name(vendor: &str) -> &str {
         "anthropic" => "Anthropic",
         "gemini" => "Gemini",
         "deepseek" => "DeepSeek",
+        "groq" => "Groq",
         "vercel" => "Vercel AI Gateway",
         other => other,
     }
@@ -882,8 +946,23 @@ pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
 
 /// The saved keys for [`key_envs_for`], ready for [`BrainHost::ensure`].
 pub fn brain_keys(s: &Settings, store: &KeyStore) -> Vec<(String, String)> {
-    store.values(&key_envs_for(s))
+    let mut keys = store.values(&key_envs_for(s));
+    keys.extend(custom_key(s, |env| store.get(env)));
+    keys
 }
+
+/// A custom planner's key, saved under its address ([`custom_key_env`]),
+/// handed to the brain as `OPENAI_COMPATIBLE_API_KEY` (the name the brain
+/// reads). Only the key saved for the address in Settings.
+pub fn custom_key(s: &Settings, get: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    if !is_custom(&s.provider) || s.provider_base_url.trim().is_empty() {
+        return None;
+    }
+    get(&custom_key_env(&s.provider_base_url)).map(|v| (CUSTOM_KEY_NAME.to_string(), v))
+}
+
+/// The environment variable the brain reads a custom endpoint's key from.
+pub const CUSTOM_KEY_NAME: &str = "OPENAI_COMPATIBLE_API_KEY";
 
 /// "Add your OpenRouter key in Settings" when the planner needs a key that
 /// is not among `keys`.
@@ -891,7 +970,7 @@ pub fn missing_key_line(provider: &str, keys: &[(String, String)]) -> Option<Str
     let vendor = key_vendor(provider)?;
     let env = key_env(&vendor)?;
     let have = keys.iter().any(|(k, v)| k == env && !v.is_empty());
-    (!have).then(|| format!("Add your {} key in Settings", vendor_name(&vendor)))
+    (!have).then(|| format!("Heffy has no {} key yet. Connect a model to start.", vendor_name(&vendor)))
 }
 
 fn is_key_name(name: &str) -> bool {
@@ -1351,7 +1430,7 @@ mod tests {
         let keys = vec![("OPENAI_API_KEY".to_string(), "x".repeat(20))];
         assert_eq!(
             missing_key_line("openrouter:google/gemini-3.1-flash-lite", &keys).as_deref(),
-            Some("Add your OpenRouter key in Settings")
+            Some("Heffy has no OpenRouter key yet. Connect a model to start.")
         );
         assert_eq!(missing_key_line("openai:gpt-5", &keys), None);
         assert_eq!(missing_key_line("ollama:qwen3", &[]), None);
@@ -1752,7 +1831,7 @@ mod tests {
 
         s.auto_start_brain = true;
         let v = host.ensure(&s, &[]);
-        assert_eq!(v.detail.as_deref(), Some("Add your OpenRouter key in Settings"));
+        assert_eq!(v.detail.as_deref(), Some("Heffy has no OpenRouter key yet. Connect a model to start."));
         let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
         assert_eq!(v.state, BrainState::Failed);
         assert!(v.detail.unwrap().starts_with("Could not start the brain"));
