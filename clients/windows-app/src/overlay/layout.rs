@@ -96,6 +96,20 @@ pub const CONFIRM_LINES: usize = 3;
 /// More than any summary needs: the height that tells whether it fits.
 const ALL_LINES: usize = 10_000;
 
+/// Points around the confirmation pill where no drawing the model made is
+/// shown while the question waits (S14d).
+pub const PILL_CLEAR: f64 = 200.0;
+/// The header of everything the model wrote that the overlay shows (a
+/// `say` bubble, note and answer cards), so it never passes for the app's
+/// own words (S14d).
+pub const MODEL_MARK: &str = "AI model";
+
+/// A drawing covering `item` (global px) is near the pill at `pill` (global
+/// px) on a monitor of `s` px per pt.
+pub fn near_pill(item: &Rect, pill: &Rect, s: f64) -> bool {
+    item.intersects(&pill.inset(-PILL_CLEAR * s, -PILL_CLEAR * s))
+}
+
 /// Points from the top of the primary monitor to the top of the
 /// confirmation pill.
 pub const CONFIRM_TOP: f64 = 64.0;
@@ -215,15 +229,22 @@ pub struct BubbleLayout {
     pub tail_y: f64,
 }
 
+/// Height of the `MODEL_MARK` line over a `say` bubble's text.
+pub const MARK_H: f64 = 15.0;
+
 /// Bubble beside the body: right of it, or left when it would run off the
-/// monitor. Its tail tip sits 16 pt from the body centre.
-pub fn bubble(m: &dyn Measure, text: &str, bounds: &Rect) -> BubbleLayout {
+/// monitor. Its tail tip sits 16 pt from the body centre. `marked`: the
+/// model's words (a `say`), headed by `MODEL_MARK`; a transcript (the
+/// person's own words) is not.
+pub fn bubble(m: &dyn Measure, text: &str, bounds: &Rect, marked: bool) -> BubbleLayout {
     let inner = size::BUBBLE_MAX_W - 24.0;
     let (tw, th) = m.measure(text, Font::Bubble, inner, size::BUBBLE_LINES);
+    let mark = if marked { MARK_H } else { 0.0 };
     let tw = tw.min(inner) + 3.0; // room for the transcript caret
+    let tw = if marked { tw.max(m.measure(MODEL_MARK, Font::Caption, inner, 1).0 + 13.0) } else { tw };
     let tail = size::BUBBLE_TAIL;
     let w = tw + 24.0 + tail;
-    let h = th + 18.0;
+    let h = th + 18.0 + mark;
     let flip = 24.0 + size::BUBBLE_MAX_W > bounds.right();
     let x = if flip { -16.0 - w } else { 16.0 };
     let rect = clamp_y(Rect::new(x, -h / 2.0, w, h), bounds);
@@ -232,7 +253,7 @@ pub fn bubble(m: &dyn Measure, text: &str, bounds: &Rect) -> BubbleLayout {
     } else {
         Rect::new(rect.x + tail, rect.y, w - tail, h)
     };
-    let text = Rect::new(body.x + 12.0, body.y + 9.0, tw, th);
+    let text = Rect::new(body.x + 12.0, body.y + 9.0 + mark, tw, th);
     let tail_y = 0.0f64.clamp(body.y + 12.0, body.bottom() - 12.0);
     BubbleLayout {
         rect,
@@ -348,13 +369,28 @@ pub mod tests {
 
     #[test]
     fn bubble_flips_near_the_right_edge_and_wraps() {
-        let b = bubble(&Fake, "Hello", &screen());
+        let b = bubble(&Fake, "Hello", &screen(), false);
         assert!(b.tail_left && b.rect.x == 16.0);
         let near = Rect::new(-1000.0, -500.0, 1100.0, 1000.0); // 100 pt to the right edge
-        let f = bubble(&Fake, "Hello", &near);
+        let f = bubble(&Fake, "Hello", &near, false);
         assert!(!f.tail_left && f.rect.right() == -16.0);
-        let long = bubble(&Fake, &"word ".repeat(80), &screen());
+        let long = bubble(&Fake, &"word ".repeat(80), &screen(), false);
         assert!(long.body.w <= size::BUBBLE_MAX_W + 3.0);
         assert_eq!(long.text.h, 64.0, "four lines at most");
+    }
+
+    /// S14d: the model's words carry the model's mark; drawings near the
+    /// waiting pill are hidden.
+    #[test]
+    fn a_say_bubble_is_marked_and_drawings_keep_clear_of_the_pill() {
+        let plain = bubble(&Fake, "Hi", &screen(), false);
+        let said = bubble(&Fake, "Hi", &screen(), true);
+        assert_eq!(said.body.h, plain.body.h + MARK_H);
+        assert!(said.text.y >= said.body.y + MARK_H);
+        assert!(said.body.w >= MODEL_MARK.len() as f64 * 7.0, "the mark fits: {said:?}");
+        let pill = Rect::new(1000.0, 96.0, 500.0, 51.0);
+        assert!(near_pill(&Rect::new(1100.0, 200.0, 50.0, 20.0), &pill, 1.5), "just under the pill");
+        assert!(near_pill(&Rect::new(700.0, 0.0, 30.0, 30.0), &pill, 1.5), "beside it");
+        assert!(!near_pill(&Rect::new(1100.0, 900.0, 50.0, 20.0), &pill, 1.5), "far below");
     }
 }

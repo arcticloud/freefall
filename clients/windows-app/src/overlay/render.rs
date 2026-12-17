@@ -653,11 +653,22 @@ impl Gfx {
     fn scene(&mut self, sc: &Scene, mon: Rect) {
         let base = translate(-mon.x, -mon.y);
         let m = sc.model;
-        // Drawings under everything else.
+        // Drawings under everything else; while a question waits, none of
+        // them near its pill (S14d), and no answer card that follows the
+        // pointer.
+        let pill = sc.confirm_px().map(|(r, _, _)| r);
         for it in &m.board.items {
             let (mrect, ms) = sc.monitor_of(it.place.anchor);
             if !it.place.free && !it.place.rect.inset(-400.0, -400.0).intersects(&mon) {
                 continue;
+            }
+            if let Some(pill) = pill {
+                // Cards and labels reach past `rect` from their anchor.
+                let a = it.place.anchor;
+                let reach = Rect::new(a.x - 420.0 * ms, a.y - 420.0 * ms, 840.0 * ms, 840.0 * ms);
+                if it.place.free || layout::near_pill(&it.place.rect.union(&reach), &pill, sc.home.s) {
+                    continue;
+                }
             }
             self.item(sc, it, base, mrect, ms);
         }
@@ -697,7 +708,7 @@ impl Gfx {
         // Bubble, pill and confirmation in points around the body centre.
         let group = mat_mul(scale(s), mat_mul(translate(sc.center.x, sc.center.y), base));
         self.set_xf(group);
-        if let (Some(b), Some(bl)) = (&m.bubble, &sc.bubble) {
+        if let (Some(b), Some(bl)) = (m.shown_bubble(), &sc.bubble) {
             self.bubble(sc, b, bl);
         }
         if let Some(p) = &sc.pill {
@@ -842,7 +853,7 @@ impl Gfx {
         };
         self.fill_circle(Vec2::new(p.dot.0, p.dot.1), 3.0, pal.dot(m.state).alpha(dot_a));
         let at = Vec2::new(p.text.x, p.text.y);
-        self.text(&m.label, Font::Label, 260.0, 1, at, pal.ink);
+        self.text(m.shown_label(), Font::Label, 260.0, 1, at, pal.ink);
         if m.state == BuddyState::Thinking {
             let phase = ((sc.time % 1.1) / 1.1) as f32;
             let clear = pal.sky.alpha(0.0);
@@ -855,7 +866,7 @@ impl Gfx {
             ];
             if let Ok(g) = self.linear(at, Vec2::new(p.text.right(), at.y), &stops) {
                 let b: ID2D1Brush = g.cast().expect("brush");
-                self.text_brush(&m.label, Font::Label, 260.0, 1, at, &b);
+                self.text_brush(m.shown_label(), Font::Label, 260.0, 1, at, &b);
             }
         }
     }
@@ -975,6 +986,17 @@ impl Gfx {
             self.dc.FillGeometry(&shape, self.color(pal.material.alpha(op)), None);
             self.dc
                 .DrawGeometry(&shape, self.color(pal.hairline_strong.alpha(op)), 0.5, None);
+        }
+        if b.say {
+            // The model's words, marked as the model's (S14d).
+            self.text(
+                layout::MODEL_MARK,
+                Font::Caption,
+                200.0,
+                1,
+                Vec2::new(l.body.x + 12.0, l.body.y + 7.0),
+                pal.ink2.alpha(op),
+            );
         }
         let shown: String = b.text.chars().take(b.visible_chars(sc.time)).collect();
         let ink = if b.say { pal.ink } else { pal.ink2 };
@@ -1332,12 +1354,13 @@ impl Gfx {
         self.set_xf(base);
     }
 
-    /// "Heffy" header with an accent dot (cards never pass for the system's).
+    /// "AI model" header with an accent dot: the model wrote this card, not
+    /// Heffy and not the system (S14d).
     fn header(&self, x: f64, y: f64, color: Rgba, alpha: f32, pal: &Palette) {
         self.fill_circle(Vec2::new(x + 4.0, y + 8.0), 4.0, color.alpha(alpha));
-        let (_, h) = self.text.measure("Heffy", Font::Caption, 100.0, 1);
+        let (_, h) = self.text.measure(layout::MODEL_MARK, Font::Caption, 100.0, 1);
         self.text(
-            "Heffy",
+            layout::MODEL_MARK,
             Font::Caption,
             100.0,
             1,
@@ -1484,11 +1507,11 @@ pub fn build_scene<'a>(
     if let Some(c) = &model.confirm {
         sc.confirm = Some(layout::confirm_pill(text, &c.summary, &sc.home.bounds));
     }
-    if model.state != BuddyState::Idle && !model.label.is_empty() {
-        sc.pill = Some(layout::status_pill(text, &model.label, &bounds));
+    if model.state != BuddyState::Idle && !model.shown_label().is_empty() {
+        sc.pill = Some(layout::status_pill(text, model.shown_label(), &bounds));
     }
-    if let Some(b) = &model.bubble {
-        sc.bubble = Some(layout::bubble(text, &b.text, &bounds));
+    if let Some(b) = model.shown_bubble() {
+        sc.bubble = Some(layout::bubble(text, &b.text, &bounds, b.say));
     }
     sc
 }

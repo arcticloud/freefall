@@ -411,7 +411,7 @@
     const answerText = h('div', { class: 'answer-text sel' });
     const copied = h('span', { class: 'note' });
     const answer = h('section', { class: 'p-sec' },
-      h('div', { class: 'sec-head' }, h('span', null, 'Answer'), link('Dismiss', () => send({ type: 'dismiss_answer' }))),
+      h('div', { class: 'sec-head' }, h('span', { title: 'Written by the AI model, not by Heffy' }, 'Answer from the AI model'), link('Dismiss', () => send({ type: 'dismiss_answer' }))),
       h('div', { class: 'card' }, answerText, h('div', { class: 'answer-actions' },
         button('Copy', 'small', () => { send({ type: 'copy_answer' }); setText(copied, 'Copied'); setTimeout(() => setText(copied, ''), 1600); }),
         button('Insert', 'small', () => send({ type: 'insert_answer' }), { title: 'Types the answer into the field you were in, through the safety checks, in the current mode.' }),

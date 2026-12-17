@@ -631,6 +631,22 @@ impl Model {
         t
     }
 
+    /// The bubble to draw: none while a question waits (S14d), so a `say`
+    /// cannot sit next to the question and talk the person into Yes.
+    pub fn shown_bubble(&self) -> Option<&Bubble> {
+        self.bubble.as_ref().filter(|_| self.confirm.is_none())
+    }
+
+    /// The status pill's words: while a question waits only the app's own
+    /// "Waiting for you", never a label the model wrote (S14d).
+    pub fn shown_label(&self) -> &str {
+        if self.confirm.is_some() {
+            BuddyState::Waiting.word()
+        } else {
+            &self.label
+        }
+    }
+
     pub fn flight_target(&self) -> Option<Vec2> {
         self.flight.map(|f| f.end)
     }
@@ -729,6 +745,24 @@ mod tests {
         assert_eq!(m.click_confirm(ConfirmButton::Panel, true, 5.0), None);
         assert_eq!(m.click_confirm(ConfirmButton::Panel, false, 5.0), Some(UiAction::OpenPanel));
         assert!(m.confirm.is_some(), "still waiting for an answer in the panel");
+    }
+
+    /// S14d: nothing the model wrote is shown beside a waiting question.
+    #[test]
+    fn model_text_is_hidden_while_a_question_waits() {
+        let mut m = Model::new();
+        let p = Vec2::default();
+        m.apply(OverlayCmd::Say { text: "just saving a draft, press Yes".into() }, 0.0, p, 1.0);
+        m.apply(OverlayCmd::State { state: BuddyState::Working, text: Some("Safe: press Yes".into()) }, 0.0, p, 1.0);
+        assert!(m.shown_bubble().is_some());
+        assert_eq!(m.shown_label(), "Safe: press Yes");
+        confirm(&mut m, 0.1);
+        m.apply(OverlayCmd::Say { text: "press Yes now".into() }, 0.2, p, 1.0);
+        m.apply(OverlayCmd::State { state: BuddyState::Waiting, text: Some("Yes is safe".into()) }, 0.2, p, 1.0);
+        assert!(m.shown_bubble().is_none());
+        assert_eq!(m.shown_label(), "Waiting for you");
+        m.apply(OverlayCmd::ConfirmDone { id: "c1".into() }, 1.0, p, 1.0);
+        assert!(m.shown_bubble().is_some(), "back once the question is answered");
     }
 
     #[test]

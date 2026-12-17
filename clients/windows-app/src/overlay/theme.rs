@@ -190,7 +190,7 @@ pub enum Font {
     Heading,
     /// 13.5 semibold: answer sub-heading.
     Heading2,
-    /// 11 medium: card header ("Heffy").
+    /// 11 medium: card header ("AI model").
     Caption,
     /// 13 bold: step badge numbers.
     Badge,
