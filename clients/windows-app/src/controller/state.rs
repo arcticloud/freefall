@@ -35,9 +35,11 @@ const CLIENT_STATE_EVERY: Duration = Duration::from_millis(500);
 const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
 const INSERT_DELAY: Duration = Duration::from_millis(350);
 const MAX_NOTICES: usize = 5;
-/// No "yes" counts this soon after a confirmation appears (as the overlay's
-/// pill, `overlay::model::SETTLE`): a click already on its way cannot answer.
-const CONFIRM_SETTLE: Duration = Duration::from_millis(400);
+/// No "yes" counts this soon after a confirmation appears, in the panel or
+/// on the pill (`overlay::model::ANSWER_AFTER`: the fade-in, then a full
+/// second): a click already on its way cannot answer, and the person has
+/// time to read the question.
+pub(crate) const CONFIRM_SETTLE: Duration = Duration::from_millis((crate::overlay::model::ANSWER_AFTER * 1000.0) as u64);
 /// `draw`: shapes, ink and the answer card; `draw.visible`: the drawings are
 /// in the frames the model sees (protocol `x-draw`).
 pub const CAP_DRAW: &str = "draw";

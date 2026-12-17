@@ -403,6 +403,7 @@ impl Overlay {
         let now = self.now();
         self.model.hover_confirm(over, now);
         let hover = if over { self.button_at(p) } else { None };
+        self.model.hover_button(hover, now);
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
@@ -479,10 +480,7 @@ impl Overlay {
         let mons: Vec<(Rect, f64)> = self.surfaces.iter().map(|s| (s.rect, s.scale)).collect();
         let pal = self.pal;
         let scene = build_scene(&self.model, &self.gfx.text, pal, mons, p, self.hover);
-        self.pill_px = scene
-            .confirm
-            .as_ref()
-            .map(|c| (scene.to_px(c.rect), scene.to_px(c.no), scene.to_px(c.yes)));
+        self.pill_px = scene.confirm_px();
         if self.opts.log && self.pill_px.is_some() != self.pill_logged {
             self.pill_logged = self.pill_px.is_some();
             if let Some((r, no, yes)) = self.pill_px {
@@ -497,6 +495,7 @@ impl Overlay {
             for surf in &mut self.surfaces {
                 let r = surf.rect;
                 let touches = (m.visible && (group.intersects(&r) || !m.trail.is_empty() || m.ripple.is_some()))
+                    || self.pill_px.is_some_and(|(pill, _, _)| pill.intersects(&r))
                     || m.board.items.iter().any(|it| {
                         if it.place.free {
                             r.contains(p)

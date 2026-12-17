@@ -6,7 +6,7 @@
 
 use super::anim::{Rect, Vec2, polyline};
 use super::draw::{self, Block, Item, Shape};
-use super::layout::{self, BubbleLayout, ConfirmPill, Measure, StatusPill};
+use super::layout::{self, BubbleLayout, ConfirmHome, ConfirmPill, Measure, StatusPill};
 use super::model::{ConfirmButton, Model};
 use super::theme::{Font, Palette, Rgba, buddy};
 use crate::contracts::BuddyState;
@@ -241,7 +241,9 @@ pub struct Scene<'a> {
     pub center: Vec2,
     pub s: f64,
     pub pill: Option<StatusPill>,
+    /// Laid out relative to `home`, not to the companion (S14a).
     pub confirm: Option<ConfirmPill>,
+    pub home: ConfirmHome,
     pub bubble: Option<BubbleLayout>,
     pub hover: Option<ConfirmButton>,
     pub pointer: Vec2,
@@ -276,6 +278,13 @@ impl Scene<'_> {
             880.0 * s,
             240.0 * s,
         )
+    }
+
+    /// Global px rects of the confirmation pill, its No and its Yes.
+    pub fn confirm_px(&self) -> Option<(Rect, Rect, Rect)> {
+        let c = self.confirm.as_ref()?;
+        let h = &self.home;
+        Some((h.to_px(c.rect), h.to_px(c.no), h.to_px(c.yes)))
     }
 
     /// Global px rect of a group-space (pt from the body centre) rect.
@@ -652,12 +661,23 @@ impl Gfx {
             }
             self.item(sc, it, base, mrect, ms);
         }
-        if !m.visible {
-            return;
+        if m.visible && (sc.group_bounds().intersects(&mon) || !m.trail.is_empty() || m.ripple.is_some()) {
+            self.companion(sc, base);
         }
-        if !sc.group_bounds().intersects(&mon) && m.trail.is_empty() && m.ripple.is_none() {
-            return;
+        // The confirmation on top of everything, in its own place, shown
+        // even while the companion is hidden: a question nobody can see
+        // must not be answerable.
+        if let (Some(c), Some(cl), Some((px, _, _))) = (&m.confirm, &sc.confirm, sc.confirm_px()) {
+            if px.intersects(&mon) {
+                let h = sc.home;
+                self.set_xf(mat_mul(scale(h.s), mat_mul(translate(h.origin.x, h.origin.y), base)));
+                self.confirm(sc, c, cl);
+            }
         }
+    }
+
+    fn companion(&mut self, sc: &Scene, base: Mat) {
+        let m = sc.model;
         let s = sc.s;
         // Trail dots and the arrival ripple (global px).
         self.set_xf(base);
@@ -680,9 +700,7 @@ impl Gfx {
         if let (Some(b), Some(bl)) = (&m.bubble, &sc.bubble) {
             self.bubble(sc, b, bl);
         }
-        if let (Some(c), Some(cl)) = (&m.confirm, &sc.confirm) {
-            self.confirm(sc, c, cl);
-        } else if let Some(p) = &sc.pill {
+        if let Some(p) = &sc.pill {
             self.status_pill(sc, p);
         }
     }
@@ -846,9 +864,9 @@ impl Gfx {
         let pal = sc.pal;
         let rem = c.remaining(sc.time);
         let secs = rem.ceil().max(0.0) as i64;
-        // Pop in over the settle time.
+        // Pop in; it counts as shown when this is over (model::FADE_IN).
         let age = sc.time - c.start;
-        let k = super::anim::ease_out_cubic(age / 0.24) as f32;
+        let k = super::anim::ease_out_cubic(age / super::model::FADE_IN) as f32;
         let a = k.clamp(0.0, 1.0);
         self.surface_rrect(l.rect, l.rect.h / 2.0, &pal, a);
         // Countdown ring.
@@ -912,20 +930,21 @@ impl Gfx {
             Vec2::new(l.no_text.x, l.no_text.y),
             pal.ink.alpha(a),
         );
-        let yes_fill = if sc.hover == Some(ConfirmButton::Yes) {
-            0.22
-        } else {
-            0.13
-        };
+        // Yes stays dim until a press on it would count (S14a): settled,
+        // and the pointer came onto it after the pill was shown.
+        let armed = c.yes_armed(sc.time);
+        let yes_fill = if armed { 0.22 } else if sc.time >= c.settled_at() { 0.13 } else { 0.06 };
+        let a_yes = if sc.time >= c.settled_at() { a } else { a * 0.45 };
         self.fill_rrect(l.yes, l.yes.h / 2.0, pal.canopy.alpha(yes_fill * a));
         let yes_ink = if pal.dark { pal.canopy_hi } else { pal.canopy_deep };
+        let yes_ink = yes_ink.alpha(a_yes);
         self.text(
             layout::YES,
             Font::Label,
             200.0,
             1,
             Vec2::new(l.yes_text.x, l.yes_text.y),
-            yes_ink.alpha(a),
+            yes_ink,
         );
     }
 
@@ -1433,6 +1452,7 @@ pub fn build_scene<'a>(
         s: 1.0,
         pill: None,
         confirm: None,
+        home: layout::confirm_home(&monitors),
         bubble: None,
         hover,
         pointer,
@@ -1452,8 +1472,9 @@ pub fn build_scene<'a>(
         mon.h / s,
     );
     if let Some(c) = &model.confirm {
-        sc.confirm = Some(layout::confirm_pill(text, &c.summary, &bounds));
-    } else if model.state != BuddyState::Idle && !model.label.is_empty() {
+        sc.confirm = Some(layout::confirm_pill(text, &c.summary, &sc.home.bounds));
+    }
+    if model.state != BuddyState::Idle && !model.label.is_empty() {
         sc.pill = Some(layout::status_pill(text, &model.label, &bounds));
     }
     if let Some(b) = &model.bubble {

@@ -289,6 +289,12 @@ impl Harness {
         r.drivers.last().map(Driver::sent).unwrap_or_default()
     }
 
+    /// The confirmation answers sent (a wait longer than
+    /// `CLIENT_STATE_EVERY` also sends a client state).
+    fn confirms(&self) -> Vec<Inbound> {
+        self.sent().into_iter().filter(|m| matches!(m, Inbound::Confirm { .. })).collect()
+    }
+
     /// Started, brain ready, session connected; what was sent so far drained.
     fn connected(settings: Settings) -> Harness {
         let mut h = harness_with(settings);
@@ -500,14 +506,23 @@ fn only_a_real_click_answers_a_confirmation() {
         injected: false,
     });
     assert!(h.sent().is_empty(), "a yes right after the request appeared does not count");
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    // S14a: half a second (the old settle time) is still too soon.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    });
+    assert!(h.confirms().is_empty(), "a yes 0.5 s after the request does not count");
+    assert!(super::state::CONFIRM_SETTLE >= std::time::Duration::from_millis(1240));
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
     h.act(UiAction::ConfirmReply {
         id: "c1".into(),
         ok: true,
         injected: false,
     });
     assert_eq!(
-        h.sent(),
+        h.confirms(),
         vec![Inbound::Confirm {
             id: "c1".into(),
             ok: true
@@ -981,7 +996,7 @@ fn an_answer_to_no_waiting_request_is_ignored() {
         summary: "Send".into(),
         seconds: 8.0,
     }));
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
     h.act(UiAction::ConfirmReply { id: "c0".into(), ok: true, injected: false });
-    assert!(h.sent().is_empty(), "another id does not answer c1");
+    assert!(h.confirms().is_empty(), "another id does not answer c1");
 }
