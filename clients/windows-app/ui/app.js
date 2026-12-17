@@ -1731,7 +1731,7 @@
         status.className = 'wake-status ' + st.kind;
         let kids = [];
         if (st.kind === 'before') {
-          kids = [h('span', { class: 'faint' }, m.installed ? 'It starts listening when you continue.' : 'When you continue, Heffy downloads the name detector (' + sizeText(m.size_mb) + ') and starts listening.')];
+          kids = [h('span', { class: 'faint' }, m.installed ? 'Press Start listening below to turn it on.' : 'Start listening below downloads the name detector (' + sizeText(m.size_mb) + ') and turns it on.')];
         } else if (st.kind === 'busy') {
           const pct = st.progress != null ? Math.round(st.progress * 100) : null;
           kids = [h('span', { class: 'spinner' }), h('span', { class: 'grow' }, st.text + (pct != null ? ', ' + pct + '% of ' + sizeText(m.size_mb) : '') + '\u2026')];

@@ -102,7 +102,7 @@ pub const CATALOG: [ModelInfo; 5] = [
 // Measured with onnx-asr 0.13 on a 6-core desktop CPU (i5-12400F, 4 threads)
 // over 155 Russian clips, December 2026.
 const SPEED_PARAKEET: &str = "About 0.8 s for 5 s of speech";
-const SPEED_GIGAAM: &str = "About 0.4 s for 5 s of speech";
+const SPEED_GIGAAM: &str = "About 0.25 s for 5 s of speech";
 const SPEED_WHISPER_TURBO: &str = "Slow: about 9 s for 5 s of speech";
 
 pub fn info(spec: &str) -> Option<&'static ModelInfo> {
