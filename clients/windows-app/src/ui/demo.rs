@@ -91,6 +91,9 @@ pub fn base_view() -> AppView {
                 spec: m.spec.into(),
                 name: m.name.into(),
                 note: m.note.into(),
+                languages: m.languages.into(),
+                speed: m.speed.into(),
+                best_for: m.best_for.iter().map(|c| c.to_string()).collect(),
                 installed: m.spec == "parakeet:v3",
                 size_mb: Some(m.size_mb),
                 progress: (m.spec == "whisper:small").then_some(0.42),
@@ -115,8 +118,10 @@ pub fn base_view() -> AppView {
                 size_mb: Some(crate::controller::speech::WAKE_SIZE_MB),
                 ..SpeechModelView::default()
             },
+            armed: true,
         },
         speech_problem: None,
+        stt_check: None,
         microphones: vec![
             ("{0.0.1.00000000}.{a1}".into(), "Microphone (Realtek(R) Audio)".into()),
             ("{0.0.1.00000000}.{b2}".into(), "Shure MV7".into()),

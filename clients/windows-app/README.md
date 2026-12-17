@@ -107,7 +107,11 @@ Credential Manager, so no command line can change what the app does at its
 next start. `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in
 debug builds only.
 
-Wake word (Settings > Voice > Wake word, off by default). When the brain is
+Wake word (Settings > Voice > Wake word). A new install starts with it on in
+the protected settings, but nothing downloads or listens until the person
+leaves the onboarding's voice step with its box checked (`wake_setup`) or
+finishes onboarding; unchecking the box turns it off first. An existing
+install keeps its own choice. When the brain is
 connected, is the app's own verified brain, says `wake: true` in
 `session.created` and the name detector's
 models (61 MB, `freefall wake-model install`, checked by SHA-256 before each

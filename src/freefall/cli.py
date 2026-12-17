@@ -43,6 +43,7 @@ def _config_from_args(args, *, app_owned: bool = False) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "stt_base_url": getattr(args, "stt_base_url", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
@@ -75,11 +76,13 @@ def _key_vendor(spec: str) -> str | None:
         "vllm",
         "openai-compatible",
         "whisper-local",
+        "custom-stt",
         "chatgpt",
         "codex",
         "parakeet",
         "canary",
         "whisper",
+        "gigaam",
     }:
         return None
     if vendor == "structured":
@@ -278,6 +281,9 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "assemblyai": "ASSEMBLYAI_API_KEY",
+    "deepgram": "DEEPGRAM_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -544,7 +550,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
+        where = "sent to " + ((cfg.stt_base_url if vendor == "custom-stt" else cfg.base_url(vendor)) or vendor)
         key = _key_vendor(cfg.stt)
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
@@ -1381,6 +1387,7 @@ def build_parser() -> argparse.ArgumentParser:
         "https, or http on this computer only",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--stt-base-url", metavar="URL", help=STT_BASE_URL_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
@@ -1390,9 +1397,19 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "gigaam:v4", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    stt_check = sub.add_parser(
+        "stt-check", help="check that a speech-to-text choice works (its key, with one free request; no audio)"
+    )
+    stt_check.add_argument("stt", help="the speech-to-text spec, e.g. groq:whisper-large-v3-turbo")
+    stt_check.add_argument("--stt-base-url", metavar="URL", help=STT_BASE_URL_HELP)
+    stt_check.add_argument("--config")
+    # The app's own run: config files and FREEFALL_* variables count only as
+    # they do for the brain the app starts (no endpoints from files).
+    stt_check.add_argument("--app", action="store_true", help=argparse.SUPPRESS)
+    stt_check.set_defaults(func=cmd_stt_check)
     wake_model = sub.add_parser("wake-model", help="wake word listening: download, check or remove its model")
     wake_model.add_argument("action", choices=["install", "status", "remove"])
     wake_model.set_defaults(func=cmd_wake_model)
@@ -1787,6 +1804,23 @@ def cmd_wake_model(args):
         return 1
     print("ready", flush=True)
     return 0
+
+
+STT_BASE_URL_HELP = "your own OpenAI-compatible speech server for --stt custom-stt:<model> (https, or http on this computer)"
+
+
+def cmd_stt_check(args):
+    """One line the app reads: `ok <words>` or `error <words>`."""
+    from .audio.stt_check import check
+
+    try:
+        cfg = _config_from_args(args, app_owned=args.app)
+    except SystemExit as exc:
+        print(f"error {exc}", flush=True)
+        return 1
+    result = asyncio.run(check(args.stt, cfg))
+    print(("ok " if result.ok else "error ") + " ".join(result.message.split()), flush=True)
+    return 0 if result.ok else 1
 
 
 def cmd_speech_model(args):

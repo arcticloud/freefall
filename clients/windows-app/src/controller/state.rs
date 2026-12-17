@@ -79,12 +79,26 @@ fn stt_company(stt: &str) -> String {
         "openrouter" => "OpenRouter",
         "groq" => "Groq",
         "deepgram" => "Deepgram",
+        "assemblyai" => "AssemblyAI",
         "openai-compatible" => "the server set in Settings",
+        "custom-stt" => "your own speech server",
         "fake" => return "the test transcriber (it keeps nothing)".into(),
         "" => "the speech service",
         v => v,
     };
     if model.is_empty() { who.to_string() } else { format!("{who} ({model})") }
+}
+
+/// [`stt_company`], with your own speech server's address (S22: the person
+/// knows where the voice goes).
+fn stt_who(s: &Settings) -> String {
+    if crate::brainhost::is_custom_stt(&s.stt) {
+        let host = s.stt_base_url.trim().split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+        if !host.is_empty() {
+            return format!("your own speech server at {host}");
+        }
+    }
+    stt_company(&s.stt)
 }
 
 /// Settings, when the connected brain cannot listen for a name (S20).
@@ -229,6 +243,12 @@ pub struct Controller {
     wake_heard_max: Duration,
     /// Windows is locked, disconnected or on the secure desktop (S21).
     desk_away: bool,
+    /// The wake word may listen and fetch its model (TASK-VOICE 1): set
+    /// when onboarding is done (at start, or by its end), by the voice
+    /// step's Continue with the wake word checked, or by turning it on in
+    /// Settings. A new install's wake word is on from the first start, but
+    /// nothing listens before the person has seen the voice step's box.
+    wake_armed: bool,
     timers: Vec<(Instant, Timer)>,
     last_state: Instant,
     /// History and memory are pruned to their retention hourly too, not
@@ -383,6 +403,7 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
         || a.voice_language != b.voice_language
         || a.speech_model != b.speech_model
         || a.stt != b.stt
+        || a.stt_base_url != b.stt_base_url
         // The capabilities in session.create.
         || a.drawing_on != b.drawing_on
         || a.see_freefall != b.see_freefall
@@ -413,7 +434,11 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("what Heffy shares")
     } else if !old.disclosure_accepted && new.disclosure_accepted {
         Some("screen sharing")
-    } else if old.stt != new.stt || old.voice_local != new.voice_local || old.speech_model != new.speech_model {
+    } else if old.stt != new.stt
+        || old.stt_base_url != new.stt_base_url
+        || old.voice_local != new.voice_local
+        || old.speech_model != new.speech_model
+    {
         Some("speech recognition")
     } else if !old.memory_enabled && new.memory_enabled {
         Some("memory")
@@ -494,6 +519,9 @@ fn initial_models() -> Vec<SpeechModelView> {
             note: m.note.into(),
             size_mb: Some(m.size_mb),
             checking: true,
+            languages: m.languages.into(),
+            speed: m.speed.into(),
+            best_for: m.best_for.iter().map(|c| c.to_string()).collect(),
             ..SpeechModelView::default()
         })
         .collect()
@@ -601,6 +629,7 @@ impl Controller {
             wake_answer_wait: WAKE_ANSWER_WAIT,
             wake_heard_max: WAKE_HEARD_MAX,
             desk_away: false,
+            wake_armed: false,
             timers: Vec::new(),
             last_state: Instant::now(),
             last_prune: Instant::now(),
@@ -623,6 +652,8 @@ impl Controller {
         };
         ctl.view.settings_ask = ctl.ask_view();
         ctl.refresh_custom_keys();
+        ctl.wake_armed = ctl.settings.onboarded;
+        ctl.view.wake.armed = ctl.wake_armed;
         ctl
     }
 
@@ -1264,8 +1295,11 @@ impl Controller {
             UiAction::FinishOnboarding => {
                 self.settings.onboarded = true;
                 self.persist();
+                self.arm_wake();
                 self.effects.push(Effect::ShowPanel);
             }
+            UiAction::WakeSetup => self.arm_wake(),
+            UiAction::CheckStt { spec, base_url } => self.check_stt(spec, base_url),
             // The real shell opens and hides its pages itself and forwards
             // the action; headless and tests get the effect from here.
             UiAction::OpenPanel => self.page(Effect::ShowPanel),
@@ -1515,10 +1549,18 @@ impl Controller {
                 m.installed = ready;
                 if let Some(p) = problem {
                     self.view.wake.error = Some(p);
-                } else if !ready && self.settings.wake_on && !self.wake_word.auto_installed {
+                } else if !ready && self.settings.wake_on && self.wake_armed && !self.wake_word.auto_installed {
                     // On, but the model is gone (or never came): fetch it once.
                     self.wake_word.auto_installed = true;
                     self.install_model(WAKE_MODEL.into());
+                }
+            }
+            SpeechMsg::Checked { spec, base_url, ok, message } => {
+                self.trace(format!("stt_checked:{spec}:{ok}"));
+                if let Some(c) = self.view.stt_check.as_mut().filter(|c| c.spec == spec && c.base_url == base_url) {
+                    c.running = false;
+                    c.ok = ok;
+                    c.message = short(&message);
                 }
             }
             SpeechMsg::Failed { spec, why } => {
@@ -1645,17 +1687,59 @@ impl Controller {
             self.brain_failures = 0;
             self.reconnect_if_running();
         }
-        if s.wake_on && !old.wake_on {
-            // S24: turning it on again tries again what failed before.
-            self.view.wake.error = None;
-            self.wake_word.refused = None;
-            let m = &self.view.wake.model;
-            if !m.installed && !m.checking && m.progress.is_none() {
-                self.wake_word.auto_installed = true;
-                self.install_model(WAKE_MODEL.into());
-            }
+        if s.wake_on && !old.wake_on && (self.wake_armed || s.onboarded) {
+            // S24: turning it on again tries again what failed before. In
+            // onboarding the voice step's Continue does this (WakeSetup).
+            self.arm_wake();
         }
         // Name, sensitivity or on/off: applied on the next pass (sync_wake).
+    }
+
+    /// Lets the wake word listen (TASK-VOICE 1) and, when it is on, tries
+    /// again what failed before and fetches its model if missing.
+    fn arm_wake(&mut self) {
+        self.wake_armed = true;
+        self.view.wake.armed = true;
+        if !self.settings.wake_on {
+            return;
+        }
+        self.trace("wake_armed".into());
+        self.view.wake.error = None;
+        self.wake_word.refused = None;
+        let m = &self.view.wake.model;
+        if !m.installed && !m.checking && m.progress.is_none() && !m.removing {
+            self.wake_word.auto_installed = true;
+            self.install_model(WAKE_MODEL.into());
+        }
+    }
+
+    /// Checks a speech-to-text choice with its saved key (TASK-VOICE 2).
+    fn check_stt(&mut self, spec: String, base_url: String) {
+        let spec = spec.trim().to_string();
+        let base_url = base_url.trim().to_string();
+        let mut view = SttCheckView { spec: spec.clone(), base_url: base_url.clone(), running: true, ..SttCheckView::default() };
+        let env = crate::brainhost::stt_key_env(&spec);
+        let probe = Settings { stt: spec.clone(), voice_local: false, provider: String::new(), decider: "local".into(), live_provider: String::new(), ..self.settings.clone() };
+        let key = env.and_then(|e| {
+            self.ports.keys.brain_keys(&probe).into_iter().find(|(k, v)| k == e && !v.trim().is_empty()).map(|(k, v)| (k, Secret::from(v)))
+        });
+        let custom = crate::brainhost::is_custom_stt(&spec);
+        let refused = if let Err(e) = super::speech::check_args(&spec, &base_url) {
+            Some(e)
+        } else if key.is_none() && !custom {
+            Some("Save the key first, then check it.".to_string())
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            view.running = false;
+            view.message = why;
+            self.view.stt_check = Some(view);
+            return;
+        }
+        self.trace(format!("stt_check:{spec}"));
+        self.view.stt_check = Some(view);
+        self.ports.speech_models.send(SpeechReq::Check { spec, base_url, key });
     }
 
     fn memory_context(&self) -> String {
@@ -1908,6 +1992,7 @@ impl Controller {
     /// and the microphone not taken by the talk key or Live.
     fn wake_wanted(&self) -> bool {
         self.settings.wake_on
+            && self.wake_armed
             && self.settings.disclosure_accepted
             && self.conn == Conn::Connected
             && self.session.is_some()
@@ -2059,7 +2144,7 @@ impl Controller {
                 format!(
                     "After the name, up to {} seconds of what the microphone hears are sent over the internet to {} to be turned into text, a video or a call playing nearby included. Before the name, nothing leaves this PC.",
                     WAKE_REQUEST_S,
-                    stt_company(&self.settings.stt)
+                    stt_who(&self.settings)
                 ),
                 true,
                 offer,

@@ -34,40 +34,76 @@ pub struct ModelInfo {
     pub folder: &'static str,
     pub size_mb: f64,
     pub note: &'static str,
+    /// The languages it hears, in words.
+    pub languages: &'static str,
+    /// How quickly it writes 5 s of speech on a usual PC (measured with the
+    /// brain's 4 threads, REPORT-VOICE.md).
+    pub speed: &'static str,
+    /// Language codes it is the best choice for: Settings suggests it when
+    /// the person picks that language.
+    pub best_for: &'static [&'static str],
 }
 
 /// The brain's catalog (`src/freefall/audio/local_speech.py`), sizes summed
 /// from its file list.
-pub const CATALOG: [ModelInfo; 4] = [
+pub const CATALOG: [ModelInfo; 5] = [
     ModelInfo {
         spec: "parakeet:v3",
         name: "Parakeet v3",
         folder: "parakeet-tdt-0.6b-v3-int8",
         size_mb: 670.0,
-        note: "Recommended. Accurate and quick, 25 European languages.",
+        note: "Recommended for most languages. Accurate and quick.",
+        languages: "25 European languages",
+        speed: SPEED_PARAKEET,
+        best_for: &[],
+    },
+    ModelInfo {
+        spec: "gigaam:v4",
+        name: "GigaAM v4",
+        folder: "gigaam-v4-e2e-rnnt-int8",
+        size_mb: 249.0,
+        note: "The fewest mistakes on Russian in our tests. Writes punctuation.",
+        languages: "Russian",
+        speed: SPEED_GIGAAM,
+        best_for: &["ru"],
     },
     ModelInfo {
         spec: "canary:180m-flash",
         name: "Canary 180M Flash",
         folder: "canary-180m-flash-mix",
-        size_mb: 582.0,
-        note: "Fastest, but misses more words. English, French, German or Spanish.",
+        size_mb: 543.0,
+        note: "Fastest, but misses more words.",
+        languages: "English, French, German or Spanish",
+        speed: "Very fast",
+        best_for: &[],
     },
     ModelInfo {
         spec: "whisper:small",
         name: "Whisper Small",
         folder: "whisper-small-quantized",
         size_mb: 250.0,
-        note: "Smallest, 99 languages. Weak on single words.",
+        note: "Smallest. Weak on single words.",
+        languages: "99 languages",
+        speed: "Fast",
+        best_for: &[],
     },
     ModelInfo {
         spec: "whisper:turbo",
         name: "Whisper Turbo",
         folder: "whisper-large-v3-turbo-quantized",
         size_mb: 1086.0,
-        note: "Accurate, 99 languages. Slow on older PCs; uses up to 4 GB of memory.",
+        note: "Accurate, but slow on most PCs; uses up to 4 GB of memory.",
+        languages: "99 languages",
+        speed: SPEED_WHISPER_TURBO,
+        best_for: &[],
     },
 ];
+
+// Measured with onnx-asr 0.13 on a 6-core desktop CPU (i5-12400F, 4 threads)
+// over 155 Russian clips, December 2026.
+const SPEED_PARAKEET: &str = "About 0.8 s for 5 s of speech";
+const SPEED_GIGAAM: &str = "About 0.25 s for 5 s of speech";
+const SPEED_WHISPER_TURBO: &str = "Slow: about 9 s for 5 s of speech";
 
 pub fn info(spec: &str) -> Option<&'static ModelInfo> {
     CATALOG.iter().find(|m| m.spec == spec)
@@ -98,6 +134,14 @@ pub enum SpeechReq {
     Remove(String),
     /// Stop the running download.
     Cancel,
+    /// `stt-check <spec>`: does this speech-to-text choice work? Runs beside
+    /// a download, with only `key` (its env var and value) added to the
+    /// helper's keyless environment.
+    Check {
+        spec: String,
+        base_url: String,
+        key: Option<(String, crate::contracts::Secret)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +172,13 @@ pub enum SpeechMsg {
     WakeStatus {
         ready: bool,
         problem: Option<String>,
+    },
+    /// What `stt-check` said.
+    Checked {
+        spec: String,
+        base_url: String,
+        ok: bool,
+        message: String,
     },
 }
 
@@ -251,6 +302,16 @@ impl SpeechWorker {
                         }
                         SpeechReq::Remove(spec) => send(remove(&spec, &run)),
                         SpeechReq::Cancel => {}
+                        SpeechReq::Check { spec, base_url, key } => {
+                            // Beside a download, on its own thread.
+                            let (out, wake) = (out.clone(), wake.clone());
+                            let _ = std::thread::Builder::new().name("freefall-stt-check".into()).spawn(move || {
+                                let m = check(&spec, &base_url, key);
+                                if out.send(Internal::Speech(m)).is_ok() {
+                                    wake();
+                                }
+                            });
+                        }
                     }
                 }
             })
@@ -281,6 +342,13 @@ impl SpeechPort for SpeechWorker {
 /// kill-on-close job, its stdout piped. Its environment is the brain's
 /// allow list without keys (N7).
 fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
+    start_with(args, speech_env(std::env::vars_os()))
+}
+
+fn start_with(
+    args: &[String],
+    env: Vec<(OsString, OsString)>,
+) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
         "The brain is missing, so speech models cannot be checked. Reinstall Heffy.",
@@ -289,7 +357,7 @@ fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>
     cmd.args(&launcher.prefix)
         .args(args)
         .env_clear()
-        .envs(speech_env(std::env::vars_os()))
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -407,6 +475,97 @@ fn install(
     msg
 }
 
+/// The longest a key check may take: the brain gives the service 15 s.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// `stt-check` arguments. The spec and the address are checked again here
+/// so a stored value can never become another flag; the key never goes on
+/// the command line (only into the child's environment).
+pub fn check_args(spec: &str, base_url: &str) -> Result<Vec<String>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.len() > 200 || spec.starts_with('-') || !spec.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("Pick a speech-to-text service first.".into());
+    }
+    let mut args = vec!["stt-check".to_string(), spec.to_string()];
+    if spec.starts_with("custom-stt") {
+        args.push("--stt-base-url".into());
+        args.push(crate::brainhost::stt_base_url_arg(base_url)?);
+    }
+    args.push("--app".into());
+    Ok(args)
+}
+
+/// The check's environment: the helper's (no key, no proxy) plus the one key.
+pub fn check_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    key: Option<&(String, crate::contracts::Secret)>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = speech_env(base);
+    if let Some((name, value)) = key.filter(|(n, v)| crate::contracts::KEY_ENVS.contains(&n.as_str()) && !v.trim().is_empty()) {
+        env.push((name.into(), value.trim().into()));
+        env.push(("FREEFALL_APP_KEYS".into(), name.into()));
+    }
+    env
+}
+
+/// `ok <words>` / `error <words>` from `stt-check`.
+pub fn parse_check(line: &str) -> Option<(bool, String)> {
+    let l = line.trim();
+    if let Some(m) = l.strip_prefix("ok ") {
+        return Some((true, m.trim().to_string()));
+    }
+    l.strip_prefix("error ").map(|m| (false, m.trim().to_string()))
+}
+
+fn check(spec: &str, base_url: &str, key: Option<(String, crate::contracts::Secret)>) -> SpeechMsg {
+    let done = |ok: bool, message: String| SpeechMsg::Checked { spec: spec.into(), base_url: base_url.into(), ok, message };
+    let args = match check_args(spec, base_url) {
+        Ok(a) => a,
+        Err(e) => return done(false, e),
+    };
+    log(&format!("stt check: {}", spec));
+    let (mut child, _job) = match start_with(&args, check_env(std::env::vars_os(), key.as_ref())) {
+        Ok(c) => c,
+        Err(e) => return done(false, e),
+    };
+    let stdout = child.stdout.take();
+    let child = Arc::new(Mutex::new(Some(child)));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (c2, f2) = (child.clone(), finished.clone());
+    let _ = std::thread::Builder::new().name("freefall-stt-check-wait".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        while start.elapsed() < CHECK_WAIT {
+            if f2.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if let Some(c) = lock(&c2).as_mut() {
+            let _ = c.kill();
+        }
+    });
+    let mut result = None;
+    if let Some(out) = stdout {
+        for line in BufReader::new(out).lines() {
+            match line {
+                Ok(l) => {
+                    if result.is_none() {
+                        result = parse_check(&l);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    finished.store(true, Ordering::SeqCst);
+    if let Some(mut c) = lock(&child).take() {
+        let _ = c.wait();
+    }
+    let (ok, message) = result.unwrap_or((false, "The check did not finish. Check your internet connection and try again.".into()));
+    log(&format!("stt check: {}", if ok { "ok" } else { "failed" }));
+    done(ok, message)
+}
+
 fn remove(spec: &str, running: &Mutex<Option<Child>>) -> SpeechMsg {
     let mut why = None;
     log(&format!("speech model {spec}: remove"));
@@ -516,7 +675,39 @@ mod tests {
     #[test]
     fn the_catalog_matches_the_brain() {
         let specs: Vec<_> = CATALOG.iter().map(|m| m.spec).collect();
-        assert_eq!(specs, ["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"]);
+        assert_eq!(specs, ["parakeet:v3", "gigaam:v4", "canary:180m-flash", "whisper:small", "whisper:turbo"]);
         assert!(info("whisper:small").is_some_and(|m| m.size_mb < 600.0));
+        // Exactly one model is suggested for Russian: the measured winner.
+        let ru: Vec<_> = CATALOG.iter().filter(|m| m.best_for.contains(&"ru")).map(|m| m.spec).collect();
+        assert_eq!(ru, ["gigaam:v4"]);
+        assert!(CATALOG.iter().all(|m| !m.languages.is_empty() && !m.speed.is_empty()));
+        assert_eq!(parse_line("gigaam:v4 ready"), Some(Line::Model { spec: "gigaam:v4".into(), ready: true }));
+    }
+
+    /// The key check: the key only in the child's environment, never in its
+    /// arguments; a spec or address that could become a flag is refused.
+    #[test]
+    fn the_key_check_keeps_the_key_off_the_command_line() {
+        let args = check_args("groq:whisper-large-v3-turbo", "").unwrap();
+        assert_eq!(args, ["stt-check", "groq:whisper-large-v3-turbo", "--app"]);
+        let args = check_args("custom-stt:whisper-1", "https://stt.example.com/v1").unwrap();
+        assert_eq!(args, ["stt-check", "custom-stt:whisper-1", "--stt-base-url", "https://stt.example.com/v1", "--app"]);
+        assert!(check_args("--provider=x", "").is_err());
+        assert!(check_args("", "").is_err());
+        assert!(check_args("custom-stt:x", "").is_err());
+        assert!(check_args("custom-stt:x", "http://stt.example.com/v1").is_err(), "plain http only on this PC");
+        assert!(check_args("custom-stt:x", "https://me:pw@stt.example.com").is_err());
+        assert!(check_args("custom-stt:x", "http://127.0.0.1:9000/v1").is_ok());
+
+        let base = vec![("PATH".into(), "C:\\Windows".into()), ("GROQ_API_KEY".into(), "gsk-from-outside".into()), ("OPENAI_API_KEY".into(), "sk-x".into())];
+        let key = ("GROQ_API_KEY".to_string(), crate::contracts::Secret::from("gsk-saved"));
+        let env = check_env(base.clone(), Some(&key));
+        let vals: Vec<_> = env.iter().filter(|(k, _)| k.to_string_lossy().ends_with("_API_KEY")).collect();
+        assert_eq!(vals, [&(OsString::from("GROQ_API_KEY"), OsString::from("gsk-saved"))], "only the saved key, nothing from outside");
+        let unknown = ("SOMETHING_ELSE".to_string(), crate::contracts::Secret::from("x"));
+        assert!(!check_env(base, Some(&unknown)).iter().any(|(k, _)| k == "SOMETHING_ELSE"));
+        assert_eq!(parse_check("ok Connected. Groq accepted the key."), Some((true, "Connected. Groq accepted the key.".into())));
+        assert_eq!(parse_check("error Groq refused the key (HTTP 401)."), Some((false, "Groq refused the key (HTTP 401).".into())));
+        assert_eq!(parse_check("note something"), None);
     }
 }
