@@ -52,7 +52,8 @@ pub fn dev_run() -> bool {
 /// writable by nobody else: [`crate::trust::only_trusted_can_write`]).
 /// Otherwise another local user who made `C:\brain\python\python.exe`
 /// would run as the victim with the victim's keys when a copy of the app
-/// runs from `C:\Tools\`. `Ok(None)`: there is no bundled brain. `Err`:
+/// runs from `C:\Tools\`. The code files in the Python folder and its
+/// `Lib`, `Lib\site-packages` and `DLLs` folders pass `trusted` too (N8). `Ok(None)`: there is no bundled brain. `Err`:
 /// there is one, and it is not trusted. `dev`: [`dev_run`], no checks.
 pub fn trusted_bundled_python(
     exe: &Path,
@@ -85,7 +86,45 @@ pub fn trusted_bundled_python(
             return refuse(&format!("other users can change {}", p.display()));
         }
     }
+    // N8: what Python loads from its folder (its DLLs and extension modules,
+    // the ._pth and zip that set its path) and the folders its code comes
+    // from: an entry of their own could let others change them.
+    for p in python_code(folder) {
+        if !trusted(&p) {
+            return refuse(&format!("other users can change {}", p.display()));
+        }
+    }
     Ok(Some(python))
+}
+
+/// The files in the bundled Python's folder that hold code or set where it
+/// comes from, and its Lib, Lib\site-packages and DLLs folders (those that
+/// exist).
+fn python_code(folder: &Path) -> Vec<PathBuf> {
+    const CODE: [&str; 5] = ["dll", "pyd", "exe", "_pth", "zip"];
+    let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
+        })
+        .collect();
+    out.sort();
+    for d in [
+        folder.join("Lib"),
+        folder.join("Lib").join("site-packages"),
+        folder.join("DLLs"),
+    ] {
+        if d.is_dir() {
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
@@ -723,6 +762,48 @@ mod tests {
                 "{err}"
             );
         }
+        // N8: the code Python loads from its folder is checked too: its DLLs
+        // and extension modules, the ._pth and the zip that set its path,
+        // and the Lib, Lib\site-packages and DLLs folders.
+        let folder = python.parent().unwrap().to_path_buf();
+        for d in ["Lib", "DLLs"] {
+            std::fs::create_dir_all(folder.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(folder.join("Lib").join("site-packages")).unwrap();
+        for f in [
+            "python313.dll",
+            "python3.dll",
+            "python313._pth",
+            "python313.zip",
+            "_socket.pyd",
+            "VCRUNTIME140.dll",
+        ] {
+            std::fs::write(folder.join(f), b"").unwrap();
+        }
+        std::fs::write(folder.join("LICENSE.txt"), b"").unwrap();
+        for bad in [
+            folder.join("python313.dll"),
+            folder.join("python3.dll"),
+            folder.join("python313._pth"),
+            folder.join("python313.zip"),
+            folder.join("_socket.pyd"),
+            folder.join("VCRUNTIME140.dll"),
+            folder.join("Lib"),
+            folder.join("Lib").join("site-packages"),
+            folder.join("DLLs"),
+        ] {
+            let check = |p: &Path| p != bad;
+            let err = trusted_bundled_python(&in_bin, false, &check).unwrap_err();
+            assert!(
+                err.contains(&format!("other users can change {}", bad.display())),
+                "{err}"
+            );
+        }
+        let not_text = |p: &Path| p != folder.join("LICENSE.txt");
+        assert!(
+            trusted_bundled_python(&in_bin, false, &not_text).is_ok(),
+            "a text file runs nothing"
+        );
         // The install root itself is not asked (C:\ lets users make folders).
         let only_three = |p: &Path| p.starts_with(root.join("brain"));
         assert!(trusted_bundled_python(&in_bin, false, &only_three).is_ok());

@@ -24,9 +24,13 @@ pub const SYSTEM_SIDS: [&str; 4] = [
 ];
 
 /// Rights that let a holder change the file or folder, or what it holds:
-/// write or append data (add a file or a folder), delete a child, delete,
-/// change the permissions or the owner, generic write and generic all.
-pub const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x1000_0000 | 0x4000_0000;
+/// write or append data (add a file or a folder), write extended attributes
+/// or attributes, delete a child, delete, change the permissions or the
+/// owner, generic write and generic all.
+pub const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x1000_0000 | 0x4000_0000;
+/// CREATOR OWNER: in an inherit-only entry it stands for whoever creates a
+/// file or folder inside, who could already write there.
+const CREATOR_OWNER: &str = "S-1-3-0";
 const INHERIT_ONLY_ACE: u8 = 0x08;
 const ACCESS_ALLOWED_ACE: u8 = 0x00;
 const ACCESS_ALLOWED_CALLBACK_ACE: u8 = 0x09;
@@ -64,8 +68,13 @@ pub fn decide(sd: &Security, user_sid: &str) -> bool {
         return false;
     };
     for a in dacl {
-        if DENIED_TYPES.contains(&a.kind) || AUDIT_TYPES.contains(&a.kind) || a.flags & INHERIT_ONLY_ACE != 0 {
-            continue; // takes rights away, or applies only to what is created inside
+        if DENIED_TYPES.contains(&a.kind) || AUDIT_TYPES.contains(&a.kind) {
+            continue; // takes rights away, or grants nothing
+        }
+        // An inherit-only entry applies to what is inside (N8): it counts
+        // like any other, except CREATOR OWNER's.
+        if a.flags & INHERIT_ONLY_ACE != 0 && a.sid.as_deref() == Some(CREATOR_OWNER) {
+            continue;
         }
         if a.kind != ACCESS_ALLOWED_ACE && a.kind != ACCESS_ALLOWED_CALLBACK_ACE {
             return false; // an object ACE: not expected on files, so not trusted
@@ -301,10 +310,38 @@ mod tests {
         assert!(decide(&sd(ME, vec![allow(ME, FULL), allow("S-1-5-18", FULL)]), ME));
         // Owned by someone else (the other user who made C:\brain).
         assert!(!decide(&sd("S-1-5-21-1-2-3-1002", vec![allow(ME, FULL)]), ME));
-        // Anyone else may write, append, delete or change permissions.
-        for right in [0x2, 0x4, 0x40, 0x10000, 0x40000, 0x80000, 0x1000_0000, 0x4000_0000] {
+        // Anyone else may write, append, write extended attributes or
+        // attributes, delete or change permissions (N8: 0x10, 0x100).
+        for right in [
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x10000,
+            0x40000,
+            0x80000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
             assert!(!decide(&sd(ME, vec![allow(EVERYONE, right)]), ME), "{right:#x}");
         }
+        // N8: an inherit-only entry decides what the tree inside may become:
+        // Everyone:(CI)(IO)(M) on brain\python makes Lib writable by everyone.
+        // Only CREATOR OWNER's (on Program Files) stands for whoever creates
+        // a file there, who could already write.
+        let inherit_only = |sid: &str, mask: u32| Ace {
+            kind: 0,
+            flags: 0x08 | 0x02 | 0x01,
+            mask,
+            sid: Some(sid.into()),
+        };
+        const MODIFY: u32 = 0x1301BF;
+        assert!(!decide(&sd(ME, vec![inherit_only(EVERYONE, MODIFY)]), ME));
+        assert!(!decide(&sd(ME, vec![inherit_only(USERS, 0x1000_0000)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only(USERS, READ_RUN)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only("S-1-3-0", 0x1000_0000)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only("S-1-5-18", 0x1000_0000)]), ME));
         // Authenticated Users "create folders" on a drive root.
         assert!(!decide(&sd("S-1-5-18", vec![allow("S-1-5-11", 0x4)]), ME));
         // A deny entry or an audit entry changes nothing.
