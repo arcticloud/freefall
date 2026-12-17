@@ -1,0 +1,444 @@
+//! Who may change a program Heffy runs (S3): the port of
+//! `only_trusted_can_write` in `src/freefall/_win32.py`.
+//!
+//! A file or folder is trusted when it is owned by this user or by an
+//! account that can already act as the system (SYSTEM, Administrators,
+//! TrustedInstaller), and its DACL grants write, delete or permission
+//! changes to nobody else. Anything the check cannot read or does not
+//! understand (no such path, a NULL DACL, an object ACE, a SID it cannot
+//! name) is not trusted.
+//!
+//! [`decide`] is the rule, OS-neutral and tested anywhere;
+//! [`only_trusted_can_write`] reads the owner and DACL on Windows (always
+//! false elsewhere).
+
+use std::path::Path;
+
+/// LocalSystem, BUILTIN\Administrators, TrustedInstaller and OWNER RIGHTS
+/// (which stands for the owner, checked on its own).
+pub const SYSTEM_SIDS: [&str; 4] = [
+    "S-1-5-18",
+    "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    "S-1-3-4",
+];
+
+/// Rights that let a holder change the file or folder, or what it holds:
+/// write or append data (add a file or a folder), write extended attributes
+/// or attributes, delete a child, delete, change the permissions or the
+/// owner, generic write and generic all.
+pub const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x1000_0000 | 0x4000_0000;
+/// CREATOR OWNER: in an inherit-only entry it stands for whoever creates a
+/// file or folder inside, who could already write there.
+const CREATOR_OWNER: &str = "S-1-3-0";
+const INHERIT_ONLY_ACE: u8 = 0x08;
+const ACCESS_ALLOWED_ACE: u8 = 0x00;
+const ACCESS_ALLOWED_CALLBACK_ACE: u8 = 0x09;
+/// Access denied, object, callback, callback object: they take rights away.
+const DENIED_TYPES: [u8; 4] = [0x01, 0x06, 0x0A, 0x0C];
+/// System audit and alarm entries, labels: they grant nothing.
+const AUDIT_TYPES: [u8; 11] = [0x02, 0x03, 0x07, 0x08, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13];
+
+/// One access control entry as read: its type, flags, access mask and the
+/// SID it names (None when it could not be read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ace {
+    pub kind: u8,
+    pub flags: u8,
+    pub mask: u32,
+    pub sid: Option<String>,
+}
+
+/// The owner and the DACL of one path. `dacl` None is a NULL DACL, which
+/// grants everyone everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Security {
+    pub owner: Option<String>,
+    pub dacl: Option<Vec<Ace>>,
+}
+
+/// The rule: owned by `user_sid` or the system, and no entry grants a
+/// write right to anyone else.
+pub fn decide(sd: &Security, user_sid: &str) -> bool {
+    let trusted = |s: &str| !user_sid.is_empty() && s == user_sid || SYSTEM_SIDS.contains(&s);
+    if !sd.owner.as_deref().is_some_and(trusted) {
+        return false;
+    }
+    let Some(dacl) = &sd.dacl else {
+        return false;
+    };
+    for a in dacl {
+        if DENIED_TYPES.contains(&a.kind) || AUDIT_TYPES.contains(&a.kind) {
+            continue; // takes rights away, or grants nothing
+        }
+        // An inherit-only entry applies to what is inside (N8): it counts
+        // like any other, except CREATOR OWNER's.
+        if a.flags & INHERIT_ONLY_ACE != 0 && a.sid.as_deref() == Some(CREATOR_OWNER) {
+            continue;
+        }
+        if a.kind != ACCESS_ALLOWED_ACE && a.kind != ACCESS_ALLOWED_CALLBACK_ACE {
+            return false; // an object ACE: not expected on files, so not trusted
+        }
+        if a.mask & WRITE_RIGHTS != 0 && !a.sid.as_deref().is_some_and(trusted) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether only this user and the system can change `path` ([`decide`] on
+/// its real owner and DACL). False when it cannot tell, and off Windows.
+pub fn only_trusted_can_write(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(user) = win::current_user_sid() else {
+            return false;
+        };
+        win::security(path).is_some_and(|sd| decide(&sd, &user))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::{Ace, Security};
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    const SE_FILE_OBJECT: i32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: i32 = 1;
+
+    // Declared here rather than through the `windows` crate (as `brain.rs`
+    // does for job objects): plain advapi32 calls, no extra features.
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetNamedSecurityInfoW(
+            name: *const u16,
+            object_type: i32,
+            info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            sd: *mut *mut c_void,
+        ) -> u32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, out: *mut *mut u16) -> i32;
+        fn GetAce(acl: *mut c_void, index: u32, ace: *mut *mut c_void) -> i32;
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(token: *mut c_void, class: i32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// `S-1-5-...` for a SID pointer, or None.
+    unsafe fn sid_string(sid: *mut c_void) -> Option<String> {
+        if sid.is_null() {
+            return None;
+        }
+        let mut out: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a SID from the system; the string is freed with LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut out) == 0 || out.is_null() {
+                return None;
+            }
+            let mut n = 0usize;
+            while *out.add(n) != 0 && n < 256 {
+                n += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(out, n));
+            LocalFree(out.cast());
+            Some(s)
+        }
+    }
+
+    /// This process's user SID, read once.
+    pub(super) fn current_user_sid() -> Option<String> {
+        static SID: OnceLock<Option<String>> = OnceLock::new();
+        SID.get_or_init(|| {
+            // SAFETY: this process's token, queried into a sized buffer and closed.
+            unsafe {
+                let mut token: *mut c_void = std::ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return None;
+                }
+                let mut buf = vec![0u64; 64]; // 512 bytes, pointer-aligned
+                let mut len = 0u32;
+                let ok = GetTokenInformation(
+                    token,
+                    TOKEN_USER_CLASS,
+                    buf.as_mut_ptr().cast(),
+                    (buf.len() * 8) as u32,
+                    &mut len,
+                ) != 0;
+                CloseHandle(token);
+                if !ok {
+                    return None;
+                }
+                // TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field is the SID pointer.
+                let sid = *(buf.as_ptr() as *const *mut c_void);
+                sid_string(sid)
+            }
+        })
+        .clone()
+    }
+
+    /// The owner and DACL of `path`, or None when they cannot be read.
+    pub(super) fn security(path: &Path) -> Option<Security> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: out pointers into the one security descriptor, freed below.
+        unsafe {
+            let err = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if err != 0 {
+                return None;
+            }
+            let out = read(owner, dacl);
+            LocalFree(sd);
+            Some(out)
+        }
+    }
+
+    /// SAFETY: `owner` and `dacl` point into a live security descriptor.
+    unsafe fn read(owner: *mut c_void, dacl: *mut c_void) -> Security {
+        unsafe {
+            let owner = sid_string(owner);
+            if dacl.is_null() {
+                return Security { owner, dacl: None };
+            }
+            // ACL header: AclRevision (1), Sbz1 (1), AclSize (2), AceCount (2), Sbz2 (2).
+            let count = *(dacl as *const u8).add(4).cast::<u16>();
+            let mut aces = Vec::with_capacity(count as usize);
+            for i in 0..count as u32 {
+                let mut ace: *mut c_void = std::ptr::null_mut();
+                if GetAce(dacl, i, &mut ace) == 0 || ace.is_null() {
+                    // Unreadable: an allowed entry for nobody known, never trusted.
+                    aces.push(Ace {
+                        kind: 0,
+                        flags: 0,
+                        mask: u32::MAX,
+                        sid: None,
+                    });
+                    continue;
+                }
+                let p = ace as *const u8;
+                let kind = *p;
+                let flags = *p.add(1);
+                let mask = p.add(4).cast::<u32>().read_unaligned();
+                // ACCESS_ALLOWED(_CALLBACK)_ACE: header (4), mask (4), then the SID.
+                let sid = if kind == 0x00 || kind == 0x09 {
+                    sid_string(p.add(8) as *mut c_void)
+                } else {
+                    None
+                };
+                aces.push(Ace { kind, flags, mask, sid });
+            }
+            Security {
+                owner,
+                dacl: Some(aces),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+    const EVERYONE: &str = "S-1-1-0";
+    const USERS: &str = "S-1-5-32-545";
+
+    fn allow(sid: &str, mask: u32) -> Ace {
+        Ace {
+            kind: 0,
+            flags: 0,
+            mask,
+            sid: Some(sid.into()),
+        }
+    }
+
+    fn sd(owner: &str, aces: Vec<Ace>) -> Security {
+        Security {
+            owner: Some(owner.into()),
+            dacl: Some(aces),
+        }
+    }
+
+    #[test]
+    fn owned_by_us_or_the_system_and_writable_by_nobody_else() {
+        const FULL: u32 = 0x1F01FF;
+        const READ_RUN: u32 = 0x1200A9;
+        let program_files = sd(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            vec![
+                allow("S-1-5-18", FULL),
+                allow("S-1-5-32-544", FULL),
+                allow(USERS, READ_RUN),
+                allow("S-1-15-2-1", READ_RUN),
+                // CREATOR OWNER, inherit only: applies to what is created inside.
+                Ace {
+                    kind: 0,
+                    flags: 0x08 | 0x02,
+                    mask: 0x1000_0000,
+                    sid: Some("S-1-3-0".into()),
+                },
+            ],
+        );
+        assert!(decide(&program_files, ME));
+        assert!(decide(&sd(ME, vec![allow(ME, FULL), allow("S-1-5-18", FULL)]), ME));
+        // Owned by someone else (the other user who made C:\brain).
+        assert!(!decide(&sd("S-1-5-21-1-2-3-1002", vec![allow(ME, FULL)]), ME));
+        // Anyone else may write, append, write extended attributes or
+        // attributes, delete or change permissions (N8: 0x10, 0x100).
+        for right in [
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x10000,
+            0x40000,
+            0x80000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(!decide(&sd(ME, vec![allow(EVERYONE, right)]), ME), "{right:#x}");
+        }
+        // N8: an inherit-only entry decides what the tree inside may become:
+        // Everyone:(CI)(IO)(M) on brain\python makes Lib writable by everyone.
+        // Only CREATOR OWNER's (on Program Files) stands for whoever creates
+        // a file there, who could already write.
+        let inherit_only = |sid: &str, mask: u32| Ace {
+            kind: 0,
+            flags: 0x08 | 0x02 | 0x01,
+            mask,
+            sid: Some(sid.into()),
+        };
+        const MODIFY: u32 = 0x1301BF;
+        assert!(!decide(&sd(ME, vec![inherit_only(EVERYONE, MODIFY)]), ME));
+        assert!(!decide(&sd(ME, vec![inherit_only(USERS, 0x1000_0000)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only(USERS, READ_RUN)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only("S-1-3-0", 0x1000_0000)]), ME));
+        assert!(decide(&sd(ME, vec![inherit_only("S-1-5-18", 0x1000_0000)]), ME));
+        // Authenticated Users "create folders" on a drive root.
+        assert!(!decide(&sd("S-1-5-18", vec![allow("S-1-5-11", 0x4)]), ME));
+        // A deny entry or an audit entry changes nothing.
+        let deny = Ace {
+            kind: 0x01,
+            flags: 0,
+            mask: FULL,
+            sid: Some(EVERYONE.into()),
+        };
+        assert!(decide(&sd(ME, vec![deny, allow(USERS, READ_RUN)]), ME));
+        // What cannot be read or is not understood is not trusted.
+        assert!(
+            !decide(
+                &Security {
+                    owner: Some(ME.into()),
+                    dacl: None
+                },
+                ME
+            ),
+            "NULL DACL"
+        );
+        assert!(!decide(
+            &Security {
+                owner: None,
+                dacl: Some(vec![])
+            },
+            ME
+        ));
+        assert!(!decide(
+            &sd(
+                ME,
+                vec![Ace {
+                    kind: 0,
+                    flags: 0,
+                    mask: 0x2,
+                    sid: None
+                }]
+            ),
+            ME
+        ));
+        assert!(
+            !decide(
+                &sd(
+                    ME,
+                    vec![Ace {
+                        kind: 0x05,
+                        flags: 0,
+                        mask: 0,
+                        sid: None
+                    }]
+                ),
+                ME
+            ),
+            "object ACE"
+        );
+        // Without our own SID only the system counts.
+        assert!(!decide(&sd(ME, vec![]), ""));
+        assert!(decide(&sd("S-1-5-18", vec![]), ""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_are_trusted_and_a_folder_everyone_may_change_is_not() {
+        let sys = crate::win::system_dirs();
+        assert!(only_trusted_can_write(Path::new(&sys.system32)));
+        assert!(only_trusted_can_write(&Path::new(&sys.system32).join("cmd.exe")));
+        let icacls = |dir: &Path, args: &[&str]| {
+            let ok = std::process::Command::new(Path::new(&sys.system32).join("icacls.exe"))
+                .arg(dir)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "icacls {args:?}");
+        };
+        let me = win::current_user_sid().expect("our SID");
+        assert!(me.starts_with("S-1-5-"), "{me}");
+        let dir = std::env::temp_dir().join(format!("heffy-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Only us and SYSTEM, nothing inherited from %TEMP% (which may grant
+        // others, as sandbox accounts do on some machines).
+        let mine = format!("*{me}:(OI)(CI)F");
+        icacls(
+            &dir,
+            &["/inheritance:r", "/grant:r", &mine, "*S-1-5-18:(OI)(CI)F", "/Q"],
+        );
+        assert!(only_trusted_can_write(&dir), "our own private folder");
+        assert!(!only_trusted_can_write(&dir.join("missing")));
+        let file = dir.join("python.exe");
+        std::fs::write(&file, b"").unwrap();
+        assert!(only_trusted_can_write(&file));
+        // Everyone may modify: our own temporary folder only.
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)M", "/T", "/Q"]);
+        assert!(!only_trusted_can_write(&dir));
+        assert!(!only_trusted_can_write(&file), "inherited onto the file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

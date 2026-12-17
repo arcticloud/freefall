@@ -19,22 +19,19 @@ mod seal;
 mod settings;
 mod ui;
 
-/// Before anything else runs: DLLs load only from System32 and the app's
-/// own folder (never the current folder or PATH), and WebView2 takes
+/// Before anything else runs: DLLs load only from System32 (never the
+/// current folder, PATH or the app's own folder), the current folder is
+/// System32, and WebView2 takes
 /// nothing from the environment (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
 /// could open a debugging port that drives the panel,
 /// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` could load another browser).
 fn harden() {
+    // The current folder is System32 (S2): ShellExecuteEx and a bare program
+    // name look there first, never in the folder Heffy was started from.
+    // DLLs load from System32 only (S4b): WebView2Loader is linked in, so
+    // the app's own folder is not needed either.
     #[cfg(windows)]
-    {
-        use windows::Win32::System::LibraryLoader::{
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
-        };
-        // SAFETY: a process-wide loader setting, made before other threads start.
-        unsafe {
-            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
-        }
-    }
+    freefall_windows::win::harden_process();
     let names: Vec<std::ffi::OsString> =
         std::env::vars_os().map(|(k, _)| k).filter(|k| is_webview2_env(&k.to_string_lossy())).collect();
     for k in names {
@@ -50,9 +47,31 @@ fn is_webview2_env(name: &str) -> bool {
     n.starts_with("WEBVIEW2_") || n.starts_with("COREWEBVIEW2_")
 }
 
+/// `--script FILE` and `--out FILE` made absolute against the folder the
+/// app was started in, before [`harden`] moves the current folder to
+/// System32.
+fn absolute_file_args(args: Vec<String>, cwd: Option<&std::path::Path>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut file_next = false;
+    for a in args {
+        let path = std::path::Path::new(&a);
+        if file_next
+            && let Some(cwd) = cwd
+            && path.is_relative()
+        {
+            out.push(cwd.join(path).to_string_lossy().into_owned());
+        } else {
+            out.push(a.clone());
+        }
+        file_next = matches!(a.as_str(), "--script" | "--out");
+    }
+    out
+}
+
 fn main() {
+    let started_in = std::env::current_dir().ok();
     harden();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = absolute_file_args(std::env::args().skip(1).collect(), started_in.as_deref());
     let result = match args.first().map(String::as_str) {
         // Developer tools: debug builds only (U3-1).
         Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
@@ -72,6 +91,48 @@ fn main() {
 
 #[cfg(test)]
 mod harden_tests {
+    /// S11f: the program the checks call the app is the one this crate builds.
+    #[test]
+    fn the_app_is_built_as_heffy_exe() {
+        assert_eq!(env!("CARGO_BIN_NAME"), "heffy");
+        let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
+        assert!(freefall_windows::winlist::is_own_image(exe, exe));
+        assert!(freefall_windows::winlist::same_program(exe, exe));
+    }
+
+    #[test]
+    fn file_arguments_keep_pointing_where_they_did() {
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let cwd = std::path::Path::new(r"D:\work");
+        assert_eq!(
+            super::absolute_file_args(
+                s(&[
+                    "--headless-test",
+                    "--script",
+                    "t.json",
+                    "--out",
+                    r"C:\o.json",
+                    "--brain",
+                    "x"
+                ]),
+                Some(cwd)
+            ),
+            s(&[
+                "--headless-test",
+                "--script",
+                r"D:\work\t.json",
+                "--out",
+                r"C:\o.json",
+                "--brain",
+                "x"
+            ])
+        );
+        assert_eq!(
+            super::absolute_file_args(s(&["--script", "t.json"]), None),
+            s(&["--script", "t.json"])
+        );
+    }
+
     #[test]
     fn webview2_variables_are_dropped() {
         for n in [

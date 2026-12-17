@@ -180,7 +180,7 @@ pub fn parse_line(line: &str) -> Option<Line> {
 
 /// `~\.freefall\models`: where the brain and the `speech-model` process
 /// keep the models (`local_speech.models_root`). Both get no `FREEFALL_*`
-/// variable (brainhost `stripped`), so `FREEFALL_MODELS_DIR` is not followed
+/// variable (brainhost's allow list), so `FREEFALL_MODELS_DIR` is not followed
 /// here either: the app cleans the folder they use (S24).
 pub fn models_root() -> PathBuf {
     models_root_with(|k| std::env::var_os(k))
@@ -272,7 +272,8 @@ impl SpeechPort for SpeechWorker {
 }
 
 /// The brain's `speech-model <args>` with no console window, inside a
-/// kill-on-close job, its stdout piped. No model keys in its environment.
+/// kill-on-close job, its stdout piped. Its environment is the brain's
+/// allow list without keys (N7).
 fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
@@ -293,17 +294,11 @@ fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>
         .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
 }
 
-/// The speech process's environment: the brain's cleaning (no model key,
-/// no `FREEFALL_*` setting from outside, S7h), plus UTF-8 output.
+/// The speech process's environment: the brain's allow list without keys
+/// or the owner token (N7), so no model key, proxy or `FREEFALL_*` setting
+/// from outside reaches it (S7h), and Python in UTF-8.
 fn speech_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    let set = ["PYTHONUNBUFFERED", "PYTHONUTF8"];
-    let mut env: Vec<(OsString, OsString)> = base
-        .into_iter()
-        .filter(|(k, _)| !crate::brainhost::stripped(k) && !set.iter().any(|s| k.eq_ignore_ascii_case(s)))
-        .collect();
-    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
-    env.push(("PYTHONUTF8".into(), "1".into()));
-    env
+    crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs())
 }
 
 /// Runs `args`, calling `each` per output line. Returns whether it exited 0.
@@ -445,10 +440,15 @@ mod tests {
             ("FREEFALL_OWNER_TOKEN".into(), "t".into()),
             ("PYTHONUTF8".into(), "0".into()),
         ];
-        let env = speech_env(base);
-        let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["PATH", "PYTHONUNBUFFERED", "PYTHONUTF8"]);
+        let env = speech_env(base.clone());
+        let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
+        for gone in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "OPENAI_API_KEY", "FREEFALL_BRAIN_URL", "FREEFALL_OWNER_TOKEN"] {
+            assert!(!names.iter().any(|n| n == gone), "{gone} in {names:?}");
+        }
         assert!(env.iter().any(|(k, v)| k == "PYTHONUTF8" && v == "1"));
+        assert!(names.iter().any(|n| n == "PATH"));
+        // N7: it is the brain's allow list without keys, nothing of its own.
+        assert_eq!(env, crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs()));
     }
 
     /// S24: the app, the model-install process and the brain agree on the
@@ -466,7 +466,7 @@ mod tests {
         let child = speech_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
         assert!(!child.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
         assert!(child.iter().any(|(k, v)| k == "USERPROFILE" && v == "C:\\Users\\me"));
-        let brain = crate::brainhost::child_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t");
+        let brain = crate::brainhost::child_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t", &freefall_windows::win::system_dirs());
         assert!(!brain.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
     }
 

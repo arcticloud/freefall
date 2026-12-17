@@ -420,14 +420,25 @@ impl Capture for WinCapture {
         probe::windows().into_iter().map(|(_, w)| w).collect()
     }
 
+    fn take_note(&mut self) -> Option<String> {
+        self.mask.take_note()
+    }
+
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         // Password fields: the focus is read before and after the pixels, so
         // a field focused while the frame is read is masked or the frame held.
+        // The windows the frame shows are scanned first, the wait bounded (N1).
         let scope = if plan.keep.is_some() { self.target } else { None };
+        let initial = super::secure::frame_windows(scope, plan.region)?;
+        self.mask.settle(&initial);
         let before = self.mask.focus(scope);
         let (mut img, owner) = self.pixels(display, plan)?;
         let after = self.mask.focus(scope);
-        let rects = self.mask.verdict(scope, before, after)?;
+        // Every window the frame shows is scanned where it is now, or
+        // blacked out where it is visible (S9, N5).
+        let shown = super::secure::frame_windows(scope, plan.region)?;
+        secure::check_capture_windows(&initial, &shown)?;
+        let rects = self.mask.verdict(&shown, before, after)?;
         secure::black_out(&mut img, [plan.region[0], plan.region[1]], &rects);
         self.encode(img, owner)
     }

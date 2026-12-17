@@ -5,15 +5,12 @@
 #[cfg(windows)]
 pub use imp::*;
 
-/// The running Heffy is this very executable (S4e): its full image path as
-/// Windows compares paths (any case, `\\?\` prefix, either slash), not its
-/// file name, which any program can copy.
+/// The running Heffy is this very executable (S4e, S11f): its full image
+/// path as Windows compares paths (any case, `\\?\` prefix, either slash),
+/// not its file name, which any program can copy. One rule for both:
+/// [`freefall_windows::winlist::same_program`].
 pub fn same_image(image: &str, exe: &std::path::Path) -> bool {
-    fn norm(p: &str) -> String {
-        let p = p.replace('/', "\\");
-        p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p).to_lowercase()
-    }
-    !image.is_empty() && norm(image) == norm(&exe.to_string_lossy())
+    freefall_windows::winlist::same_program(image, &exe.to_string_lossy())
 }
 
 /// The single-instance guard is someone else's: it existed already, or it
@@ -127,7 +124,7 @@ mod imp {
     const FIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// None: another Heffy runs; it was asked to open its panel. When
-    /// the guard is taken but no Heffy window (of a `heffy.exe`)
+    /// the guard is taken but no Heffy window (of this very program file)
     /// answers within 2 s, something else squats the name: start anyway,
     /// with a notice, instead of quietly not starting at all.
     pub fn acquire() -> Option<Instance> {
@@ -168,8 +165,9 @@ mod imp {
         })
     }
 
-    /// The running Heffy's instance window, when this same executable
-    /// (by full path, S4e) owns it.
+    /// The running Heffy's instance window, when this very program file
+    /// owns it, by full path (S4e, S11f: not another heffy.exe, not a
+    /// leftover freefall-app.exe).
     fn running_window() -> Option<HWND> {
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,

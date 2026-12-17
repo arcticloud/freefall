@@ -170,7 +170,8 @@ fn a_brain_that_cannot_prove_it_is_the_owners_gets_nothing() {
         assert_eq!(c.start(Duration::from_secs(1)).unwrap_err(), UNVERIFIED_BRAIN);
         assert!(c.session.is_none());
         brain.expect("session.create");
-        assert!(brain.idle(), "nothing else goes to an unverified brain");
+        // Nothing else goes to an unverified brain, and the client hangs up (S5).
+        assert_eq!(brain.0.recv(T).unwrap(), Some(Incoming::Closed));
         assert!(matches!(&take(&events)[..], [SessionEvent::Error { code, .. }] if code == "unverified_brain"));
     }
 }
@@ -354,7 +355,9 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
     let events: Events = Rc::default();
     let sink = events.clone();
     early.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
-    early.start(Duration::from_secs(1)).unwrap();
+    // S5: an event before the proof cuts the link off; none of it counts.
+    let cut = early.start(Duration::from_secs(1)).unwrap_err();
+    assert!(cut.contains("could not prove"), "{cut}");
     assert!(wakes(&events).is_empty(), "nothing before the proof");
     assert!(!early.take_wake_request());
 
@@ -637,6 +640,55 @@ fn wait_for(events: &Receiver<SessionEvent>, what: impl Fn(&SessionEvent) -> boo
     }
 }
 
+/// S5: the owner source refuses when the listener that answered is not
+/// our brain (BrainHost::owner checks the port's owner after the socket
+/// opened). Then nothing goes to it, not even session.create, and the
+/// driver tries again later.
+#[test]
+fn the_driver_sends_nothing_to_a_listener_the_owner_source_refuses() {
+    let (connect, brains) = connector();
+    let mut asked = 0u32;
+    let opts = DriverOptions {
+        owner: Some(Box::new(move || {
+            asked += 1;
+            if asked == 1 {
+                return Err("the brain's port is held by another program".into());
+            }
+            Ok(OwnerAuth {
+                nonce: format!("{asked:0>32}"),
+                app_proof: "1".repeat(64),
+                expected_brain_proof: "2".repeat(64),
+            })
+        })),
+        retry_first: Duration::from_millis(20),
+        retry_max: Duration::from_millis(50),
+        create_timeout: Duration::from_secs(2),
+        ..Default::default()
+    };
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        opts,
+    )
+    .unwrap();
+    let mut squatter = Brain(brains.recv_timeout(T).unwrap());
+    let why = wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    assert!(
+        matches!(&why, SessionEvent::Disconnected { reason, .. } if reason.contains("another program")),
+        "{why:?}"
+    );
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    // The squatter got nothing at all; the reconnect hung up on it.
+    assert_eq!(squatter.0.recv(T).unwrap(), Some(Incoming::Closed));
+    assert_eq!(
+        brain.expect("session.create")["owner_nonce"],
+        json!(format!("{:0>32}", 2))
+    );
+    h.shutdown();
+}
+
 #[test]
 fn the_driver_runs_a_request_asks_and_reconnects() {
     let (connect, brains) = connector();
@@ -646,11 +698,11 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     let opts = DriverOptions {
         owner: Some(Box::new(move || {
             owners += 1;
-            OwnerAuth {
+            Ok(OwnerAuth {
                 nonce: format!("{owners:0>32}"),
                 app_proof: "1".repeat(64),
                 expected_brain_proof: "2".repeat(64),
-            }
+            })
         })),
         waker: Some(std::sync::Arc::new(move || {
             w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -763,7 +815,10 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     h.send(Inbound::AudioEnd {
         pointer: Some(Point { x: 1.0, y: 2.0 }),
     });
-    let audio = brain.until("media");
+    let mut audio = brain.until("media");
+    while audio["kind"] == json!(1) {
+        audio = brain.until("media"); // the fresh frame goes first
+    }
     assert_eq!((audio["kind"].clone(), audio["seq"].clone()), (json!(2), json!(1)));
     assert_eq!(brain.until("input.audio.end"), json!({"pointer": {"x": 1.0, "y": 2.0}}));
 
@@ -888,11 +943,11 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
         DriverOptions {
             owner: Some(Box::new(move || {
                 n += 1;
-                OwnerAuth {
+                Ok(OwnerAuth {
                     nonce: format!("{n:0>32}"),
                     app_proof: "1".repeat(64),
                     expected_brain_proof: "2".repeat(64),
-                }
+                })
             })),
             retry_first: Duration::from_millis(300),
             retry_max: Duration::from_millis(300),
@@ -926,5 +981,343 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
         next.expect("session.create")["owner_nonce"],
         json!(format!("{:0>32}", 2))
     );
+    h.shutdown();
+}
+
+/// A capture that holds its first `held` frames (password fields not yet
+/// checked, as the Windows capture says), then gives the fixture.
+struct HeldCapture {
+    inner: fakes::FakeCapture,
+    held: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl freefall_client_core::backend::Capture for HeldCapture {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.inner.displays()
+    }
+    fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        self.inner.display_bounds(display)
+    }
+    fn windows(&self) -> Vec<freefall_client_core::privacy::WindowInfo> {
+        self.inner.windows()
+    }
+    fn grab(
+        &mut self,
+        display: u32,
+        plan: &freefall_client_core::privacy::CapturePlan,
+    ) -> Result<freefall_client_core::backend::Frame, String> {
+        if self.held.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err("frame held: the windows in it have not been checked for password fields yet".into());
+        }
+        self.inner.grab(display, plan)
+    }
+}
+
+type Held = std::sync::Arc<std::sync::atomic::AtomicI32>;
+
+fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain) {
+    let (h, brain, _) = held_driver_with(held);
+    (h, brain)
+}
+
+fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
+    let (connect, brains) = connector();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
+    let handle = held.clone();
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        move || {
+            let mut b = fakes::backends(None).0;
+            b.capture = Box::new(HeldCapture {
+                inner: fakes::FakeCapture::new(),
+                held,
+            });
+            Ok(b)
+        },
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    brain.expect("session.create");
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
+    (h, brain, handle)
+}
+
+/// N1: push to talk without a frame. The utterance is not sent, and none
+/// of its sound reaches the brain either (the brain keeps sound until
+/// input.audio.end, so it would be glued in front of the next utterance).
+/// The next utterance goes out alone, after its frame.
+#[test]
+fn an_utterance_without_a_frame_is_dropped_whole() {
+    let (h, mut brain, held) = held_driver_with(i32::MAX);
+    h.send(Inbound::Audio(vec![1; 1920]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    );
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            assert!(k == "client.state", "nothing but state reaches the brain: {k} {d}");
+        }
+    }
+    held.store(0, std::sync::atomic::Ordering::SeqCst);
+    h.send(Inbound::Audio(vec![2; 960]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !seen.iter().any(|(k, _): &(String, Value)| k == "input.audio.end") {
+        if let Some(m) = brain.0.recv(Duration::from_millis(100)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            if k != "client.state" {
+                seen.push((k, d));
+            }
+        }
+    }
+    let kinds: Vec<String> = seen
+        .iter()
+        .map(|(k, d)| {
+            if k == "media" {
+                format!("media:{}", d["kind"])
+            } else {
+                k.clone()
+            }
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "media:1",
+            "media.frame.meta",
+            "media:2",
+            "media:1",
+            "media.frame.meta",
+            "input.audio.end"
+        ],
+        "a frame at the start, the sound streamed, a frame at the end"
+    );
+    let sound: Vec<&Value> = seen
+        .iter()
+        .filter(|(k, d)| k == "media" && d["kind"] == json!(2))
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(sound.len(), 1);
+    assert_eq!(sound[0]["len"], json!(960), "only the new utterance's sound");
+
+    // A frame at the start but none at the end: the sound already went out
+    // after that frame, so the utterance ends; it is not left hanging.
+    h.send(Inbound::Audio(vec![3; 960]));
+    assert_eq!(brain.until("media")["kind"], json!(1));
+    held.store(i32::MAX, std::sync::atomic::Ordering::SeqCst);
+    h.send(Inbound::AudioEnd { pointer: None });
+    brain.until("input.audio.end");
+    h.shutdown();
+}
+
+/// N1: the first frame after a pause can be held for a moment (the
+/// password scan of the windows in it is not done yet). A request waits for
+/// a real frame and goes out after it, so the brain never plans its first
+/// turn on the previous task's screenshot.
+#[test]
+fn a_request_waits_for_a_held_frame_and_goes_out_after_a_real_one() {
+    let (h, mut brain) = held_driver(2);
+    h.send(Inbound::Ask {
+        text: "what is on the screen".into(),
+        replay: false,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut order = Vec::new();
+    while Instant::now() < deadline && !order.iter().any(|k: &String| k == "input.text.append") {
+        if let Some(m) = brain.0.recv(Duration::from_millis(100)).unwrap() {
+            order.push(Brain::decode(m).0);
+        }
+    }
+    assert_eq!(
+        order.iter().filter(|k| *k != "client.state").collect::<Vec<_>>(),
+        ["media", "media.frame.meta", "input.text.append"],
+        "a frame first, then the request"
+    );
+    h.shutdown();
+}
+
+/// N1: when no frame comes at all, the request is not sent on an old one:
+/// the user is told why, and the brain gets nothing.
+#[test]
+fn a_request_without_any_frame_is_not_sent_and_the_user_hears_why() {
+    let (h, mut brain) = held_driver(i32::MAX);
+    h.send(Inbound::Ask {
+        text: "what is on the screen".into(),
+        replay: false,
+    });
+    let SessionEvent::Error { message, .. } = wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.contains("password fields"), "{message}");
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            assert!(k == "client.state", "nothing but state reaches the brain: {k} {d}");
+        }
+    }
+    h.shutdown();
+}
+
+/// Like [`held_driver_with`], with a brain that can listen for the name.
+fn held_wake_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
+    let (connect, brains) = connector();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
+    let handle = held.clone();
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        move || {
+            let mut b = fakes::backends(None).0;
+            b.capture = Box::new(HeldCapture {
+                inner: fakes::FakeCapture::new(),
+                held,
+            });
+            Ok(b)
+        },
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    brain.expect("session.create");
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "wake": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
+    h.send(Inbound::WakeStart {
+        words: vec!["Heffy".into()],
+        sensitivity: WakeSensitivity::Normal,
+    });
+    brain.until("wake.start");
+    brain.say("wake.state", json!({"on": true, "word": "Heffy"}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeState(_)));
+    (h, brain, handle)
+}
+
+/// What the brain gets within `wait`, client.state left out.
+fn sent_within(brain: &mut Brain, wait: Duration, until: &str) -> Vec<(String, Value)> {
+    let deadline = Instant::now() + wait;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline && !seen.iter().any(|(k, _): &(String, Value)| k == until) {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            if k != "client.state" {
+                seen.push((k, d));
+            }
+        }
+    }
+    seen
+}
+
+fn kinds(seen: &[(String, Value)]) -> Vec<&str> {
+    seen.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+/// N1 for a request heard after the name: the brain already has the
+/// request, so the client cannot leave it unsent; it never lets it start on
+/// an old frame instead. Without a frame taken after the name, the client's
+/// sound report goes as "unknown" (the brain asks "Heard: ..." first) and a
+/// yes goes as no, each with the reason; with the person's stop in place,
+/// the frame is taken when the app resumes for the request.
+#[test]
+fn a_request_after_the_name_never_starts_on_an_old_frame() {
+    let (h, mut brain, held) = held_wake_driver(i32::MAX);
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 1.0}));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    // The app's silent verdict: Resume, then the sound.
+    h.send(Inbound::Resume);
+    h.send(Inbound::WakeSound(Sound::Silent));
+    let seen = sent_within(&mut brain, Duration::from_secs(10), "wake.sound");
+    assert_eq!(kinds(&seen), ["wake.sound"], "no frame went out: {seen:?}");
+    assert_eq!(seen[0].1, json!({"sound": "unknown"}), "asked first, not started hands-free");
+    let SessionEvent::Error { message, .. } = wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.contains("asks"), "{message}");
+    // The question; a yes while there is still no frame is a no.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w1", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::ConfirmAsk(a) if a.wake));
+    h.send(Inbound::Resume);
+    h.send(Inbound::Confirm { id: "w1".into(), ok: true });
+    let seen = sent_within(&mut brain, Duration::from_secs(10), "confirm.reply");
+    assert_eq!(kinds(&seen), ["confirm.reply"], "{seen:?}");
+    assert_eq!(seen[0].1, json!({"confirm_id": "w1", "approved": false}));
+    let SessionEvent::Error { message, .. } = wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    ) else {
+        unreachable!()
+    };
+    assert!(message.starts_with("Not sent"), "{message}");
+
+    // Frames flow: the next request gets its frame and goes as the app says.
+    held.store(0, std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1100));
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 9.0}));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    h.send(Inbound::Resume);
+    h.send(Inbound::WakeSound(Sound::Silent));
+    let seen = sent_within(&mut brain, Duration::from_secs(5), "wake.sound");
+    assert_eq!(kinds(&seen), ["media", "media.frame.meta", "wake.sound"], "{seen:?}");
+    assert_eq!(seen[2].1, json!({"sound": "silent"}));
+
+    // After the person's stop no frame is taken for it (a stopped client
+    // takes none); the app's resume for the request takes it, before the
+    // sound report.
+    h.send(Inbound::Stop);
+    std::thread::sleep(Duration::from_millis(1100));
+    brain.say("wake.detected", json!({"word": "Heffy", "at": 17.0}));
+    brain.say("wake.ended", json!({"heard": true}));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    h.send(Inbound::Resume);
+    h.send(Inbound::WakeSound(Sound::Silent));
+    let seen = sent_within(&mut brain, Duration::from_secs(5), "wake.sound");
+    let at = seen.iter().position(|(k, _)| k == "wake.sound").expect("the sound report");
+    assert!(seen[..at].iter().any(|(k, d)| k == "media" && d["kind"] == json!(1)), "{seen:?}");
+    assert_eq!(seen[at].1, json!({"sound": "silent"}));
+    h.shutdown();
+}
+
+/// S5 residual (AUDIT-R1 1.1.3): a listener the owner source refuses is hung
+/// up on at once, not left open until the next connection replaces it.
+#[test]
+fn a_refused_listener_is_hung_up_on_at_once() {
+    let (connect, brains) = connector();
+    let opts = DriverOptions {
+        owner: Some(Box::new(|| Err("the brain's port is held by another program".into()))),
+        retry_first: Duration::from_secs(5),
+        retry_max: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        opts,
+    )
+    .unwrap();
+    let mut squatter = Brain(brains.recv_timeout(T).unwrap());
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    assert_eq!(squatter.0.recv(T).unwrap(), Some(Incoming::Closed));
     h.shutdown();
 }

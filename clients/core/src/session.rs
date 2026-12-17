@@ -901,7 +901,11 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = self.b.capture.grab(display, &plan);
+        if let Some(note) = self.b.capture.take_note() {
+            self.note(note);
+        }
+        let frame = frame?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             let why = format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard"));
             self.note(why);
@@ -996,6 +1000,7 @@ impl<T: Transport> Client<T> {
                 self.expire_confirms()?;
                 return self.run_queue().map(|_| None);
             }
+            Some(Incoming::Binary(_)) if self.unproven() => return self.cut_off(),
             Some(Incoming::Binary(b)) => {
                 self.media_in(&b);
                 return Ok(None);
@@ -1006,9 +1011,32 @@ impl<T: Transport> Client<T> {
             }
             Some(Incoming::Text(t)) => t,
         };
-        let event = BrainEvent::parse(&text)?;
+        let event = BrainEvent::parse(&text);
+        if self.unproven() && !matches!(event, Ok(BrainEvent::SessionCreated(_))) {
+            return self.cut_off();
+        }
+        let event = event?;
         self.handle(&event)?;
         Ok(Some(event))
+    }
+
+    /// The app started this brain (an owner is set) and no `session.created`
+    /// has proven it yet: whoever answers may be another program on the port.
+    fn unproven(&self) -> bool {
+        self.cfg.owner.is_some() && self.session.is_none()
+    }
+
+    /// A peer that has not proven it is our brain sent something else, or a
+    /// wrong proof: none of it runs, the link is closed and counts as lost
+    /// (S5). The driver reconnects with a fresh nonce.
+    fn cut_off<R>(&mut self) -> Result<R, String> {
+        self.broken = true;
+        self.t.close();
+        self.emit(SessionEvent::Error {
+            code: "unverified_brain".into(),
+            message: UNVERIFIED_BRAIN.into(),
+        });
+        Err(UNVERIFIED_BRAIN.into())
     }
 
     /// A binary frame from the brain: the Live model's voice goes to the
@@ -1038,11 +1066,7 @@ impl<T: Transport> Client<T> {
                         .as_deref()
                         .is_some_and(|p| same_secret(p, &o.expected_brain_proof))
                 {
-                    self.emit(SessionEvent::Error {
-                        code: "unverified_brain".into(),
-                        message: UNVERIFIED_BRAIN.into(),
-                    });
-                    return Err(UNVERIFIED_BRAIN.into());
+                    return self.cut_off();
                 }
                 self.session = Some(c.session.clone());
                 self.brain_wake = c.wake == Some(true);

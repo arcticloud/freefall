@@ -86,8 +86,10 @@ pub enum Inbound {
 
 /// Called after events were pushed; wakes the UI thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
-/// Makes the owner proof of one connection.
-pub type OwnerSource = Box<dyn FnMut() -> OwnerAuth + Send>;
+/// Makes the owner proof of one connection, called after the socket opened
+/// and before anything is sent. Err: the listener is not the brain the app
+/// started (S5); nothing goes to it and the driver tries again later.
+pub type OwnerSource = Box<dyn FnMut() -> Result<OwnerAuth, String> + Send>;
 /// Plays PCM16 24 kHz mono on the session thread.
 pub type VoicePlayer = Box<dyn FnMut(&[u8]) + Send>;
 
@@ -477,6 +479,11 @@ fn grab_outcome<T: Transport>(c: &Client<T>, r: &Result<bool, String>) -> Option
     }
 }
 
+/// How long a request waits for a frame that is held (N1), and how often it
+/// asks again meanwhile.
+const FRESH_WAIT: Duration = Duration::from_millis(2500);
+const FRESH_RETRY: Duration = Duration::from_millis(300);
+
 /// Why the connected loop ended.
 enum Exit {
     Shutdown,
@@ -490,6 +497,21 @@ struct Kept {
     frontmost: Option<TargetBinding>,
     memory: Option<String>,
     hold: HoldWatch,
+    /// A request said after the name is waiting for a frame taken after
+    /// it: why there is none yet (N1 for the wake word).
+    wake_unframed: Option<String>,
+    /// Push to talk now (N1).
+    talk: Talk,
+}
+
+/// One push-to-talk utterance. A frame taken at its start lets its sound
+/// stream to the brain (which transcribes early); without one the sound is
+/// kept here and goes out only after a frame at the end, or not at all.
+#[derive(Default)]
+struct Talk {
+    started: bool,
+    framed: bool,
+    kept: Vec<Vec<u8>>,
 }
 
 fn run<T, C, B, M>(
@@ -575,7 +597,17 @@ where
     T: Transport,
     C: FnMut() -> Result<T, String>,
 {
-    let t = connect()?;
+    let mut t = connect()?;
+    // Asked once the socket is open (S5); a listener that is refused is
+    // hung up on at once, with nothing written to it.
+    let owner = match opts.owner.as_mut().map(|o| o()) {
+        Some(Err(e)) => {
+            t.close();
+            return Err(e);
+        }
+        Some(Ok(o)) => Some(o),
+        None => None,
+    };
     let c = match client {
         Some(c) => {
             c.replace_transport(t);
@@ -605,8 +637,8 @@ where
             client.insert(c)
         }
     };
-    if let Some(owner) = opts.owner.as_mut() {
-        c.cfg.owner = Some(owner());
+    if owner.is_some() {
+        c.cfg.owner = owner;
     }
     c.start(opts.create_timeout)?;
     Ok(c)
@@ -619,6 +651,8 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     {
         return Exit::Lost(e);
     }
+    // A request after the name belongs to the brain it was heard by.
+    kept.wake_unframed = None;
     let mut last_frame: Option<Instant> = None;
     let mut last_state = Instant::now();
     let mut last_cmd: Option<Instant> = None;
@@ -656,24 +690,24 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             last_cmd = Some(Instant::now());
         }
         if wake_request {
-            // As a typed request's frame (`fresh`): the frame is known to the
-            // hold watch, so a line mapped through it is not refused as one
-            // from before a failed grab, and a failed grab counts (U3-7).
-            let captured = c.capture_once();
-            last_frame = Some(Instant::now());
-            if matches!(captured, Ok(true)) {
-                kept.hold.frame_sent(c.frame_seq(), Instant::now());
-            }
-            let step = match grab_outcome(c, &captured) {
-                Some(o) if !c.link_broken() => kept.hold.grab(o, Instant::now(), c.now()),
-                _ => HoldStep::Nothing,
-            };
-            if let Err(e) = quiet(c, captured.map(drop), out) {
-                return e;
-            }
-            let held = on_hold(c, step, out);
-            if let Err(e) = check(c, held, "client", out) {
-                return e;
+            // As a typed request's frame (N1, U3-7). Until one is taken the
+            // request does not start hands-free and a yes to it is a no
+            // (`request`). A stopped client takes none: the app's resume for
+            // the request does (S19).
+            kept.wake_unframed = Some("stopped".into());
+            if !c.stopped() {
+                match try_fresh(c, kept, out, &mut last_frame, FRESH_WAIT) {
+                    Ok(None) => {}
+                    Ok(Some(why)) => {
+                        out.send(SessionEvent::Log(format!("no frame for the request after the name: {why}")));
+                        kept.wake_unframed = Some(why);
+                    }
+                    Err(e) => {
+                        if let Err(x) = check(c, Err(e), "client", out) {
+                            return x;
+                        }
+                    }
+                }
             }
         }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
@@ -681,6 +715,7 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             last_frame = Some(Instant::now());
             if matches!(captured, Ok(true)) {
                 kept.hold.frame_sent(c.frame_seq(), Instant::now());
+                kept.wake_unframed = None;
             }
             let step = match grab_outcome(c, &captured) {
                 Some(o) if !c.link_broken() => kept.hold.grab(o, Instant::now(), c.now()),
@@ -716,6 +751,53 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     }
 }
 
+/// A frame now, for a request about the screen, so the planner never starts
+/// from a stale one (N1): a held frame is asked for again every
+/// [`FRESH_RETRY`] for up to `wait`. Each grab is told to the hold watch
+/// (U3-7), and a frame that went out is one a request after the name may
+/// start on. None: a frame went out; Some: why none did.
+fn try_fresh<T: Transport>(
+    c: &mut Client<T>,
+    kept: &mut Kept,
+    out: &Out,
+    last_frame: &mut Option<Instant>,
+    wait: Duration,
+) -> Result<Option<String>, String> {
+    let started = Instant::now();
+    loop {
+        let captured = c.capture_once();
+        *last_frame = Some(Instant::now());
+        if matches!(captured, Ok(true)) {
+            kept.hold.frame_sent(c.frame_seq(), Instant::now());
+            kept.wake_unframed = None;
+        }
+        if let Some(o) = grab_outcome(c, &captured).filter(|_| !c.link_broken()) {
+            let step = kept.hold.grab(o, Instant::now(), c.now());
+            on_hold(c, step, out)?;
+        }
+        match captured {
+            Ok(true) => return Ok(None),
+            Err(e) if c.link_broken() => return Err(e),
+            Err(e) if started.elapsed() + FRESH_RETRY < wait => {
+                out.send(SessionEvent::Log(format!("no frame yet: {e}")));
+                std::thread::sleep(FRESH_RETRY);
+            }
+            Err(e) => return Ok(Some(e)),
+            Ok(false) if c.stopped() => return Ok(Some("stopped".into())),
+            Ok(false) => return Ok(Some("nothing on screen may be shown in this mode".into())),
+        }
+    }
+}
+
+/// N1: a request the user made is not sent without a current frame; the
+/// user hears why.
+fn refuse(out: &Out, why: &str) {
+    out.send(SessionEvent::Error {
+        code: "no_frame".into(),
+        message: format!("Not sent: Heffy has no current picture of the screen ({why})."),
+    });
+}
+
 /// One UI request while connected.
 fn request<T: Transport>(
     c: &mut Client<T>,
@@ -724,50 +806,61 @@ fn request<T: Transport>(
     out: &Out,
     last_frame: &mut Option<Instant>,
 ) -> Result<(), String> {
-    // A request about the screen gets a fresh frame first, so the planner
-    // never starts from a stale one.
-    let hold = &mut kept.hold;
+    // The user asks now: where they point and what has focus, once (idle,
+    // nothing else reads it: S11d), then a fresh frame (N1).
     let ui = kept.pointer.map(|p| (p, kept.frontmost));
-    let mut fresh = |c: &mut Client<T>| -> Result<(), String> {
-        // The user asks now: where they point and what has focus, once
-        // (idle, nothing else reads it: S11d).
-        c.report_state(ui)?;
-        let captured = c.capture_once();
-        *last_frame = Some(Instant::now());
-        if matches!(captured, Ok(true)) {
-            hold.frame_sent(c.frame_seq(), Instant::now());
-        }
-        if let Some(o) = grab_outcome(c, &captured).filter(|_| !c.link_broken()) {
-            let step = hold.grab(o, Instant::now(), c.now());
-            on_hold(c, step, out)?;
-        }
-        match captured.map(drop) {
-            Err(e) if !c.link_broken() => {
-                out.send(SessionEvent::Log(format!("no frame: {e}")));
-                Ok(())
-            }
-            other => other,
-        }
-    };
     match msg {
         Inbound::Ask { text, replay } => {
             c.resume();
-            fresh(c)?;
-            if replay {
+            c.report_state(ui)?;
+            if let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                refuse(out, &why);
+                Ok(())
+            } else if replay {
                 c.send_replay(&text)
             } else {
                 c.send_text(&text)
             }
         }
-        Inbound::Audio(pcm) => c.send_audio(&pcm),
+        Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
+        Inbound::Audio(pcm) => {
+            if !std::mem::replace(&mut kept.talk.started, true) {
+                kept.talk.framed = try_fresh(c, kept, out, last_frame, Duration::ZERO)?.is_none();
+            }
+            if kept.talk.framed {
+                c.send_audio(&pcm)
+            } else {
+                kept.talk.kept.push(pcm);
+                Ok(())
+            }
+        }
         Inbound::AudioEnd { pointer } => {
             c.resume();
-            fresh(c)?;
+            c.report_state(ui)?;
+            let talk = std::mem::take(&mut kept.talk);
+            match try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                None => {}
+                // Its sound already went out after the frame of its start:
+                // that frame stands.
+                Some(why) if talk.framed => out.send(SessionEvent::Log(format!("no frame at the end: {why}"))),
+                Some(why) => {
+                    refuse(out, &why);
+                    return Ok(());
+                }
+            }
+            for pcm in talk.kept {
+                c.send_audio(&pcm)?;
+            }
             c.end_audio(pointer)
         }
         Inbound::LiveStart { provider, speak } => {
             c.resume();
-            fresh(c)?;
+            kept.talk = Talk::default(); // the brain drops a recording when Live starts
+            c.report_state(ui)?;
+            if let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                refuse(out, &why);
+                return Ok(());
+            }
             c.start_live(provider, speak)
         }
         Inbound::LiveStop => c.stop_live(),
@@ -776,11 +869,44 @@ fn request<T: Transport>(
             sensitivity: Some(sensitivity),
         }),
         Inbound::WakeStop => c.stop_wake(),
+        // N1 for a request heard after the name: the brain has it already,
+        // so it cannot stay unsent. Without a frame taken after the name it
+        // never starts hands-free: "silent" goes as "unknown", and the brain
+        // asks "Heard: ..." first.
+        Inbound::WakeSound(Sound::Silent) if kept.wake_unframed.is_some() => {
+            let sound = match try_fresh(c, kept, out, last_frame, Duration::ZERO)? {
+                None => Sound::Silent,
+                Some(why) => {
+                    out.send(SessionEvent::Error {
+                        code: "no_frame".into(),
+                        message: format!(
+                            "Heffy has no current picture of the screen ({why}), so it asks before it starts what it heard."
+                        ),
+                    });
+                    Sound::Unknown
+                }
+            };
+            c.send_wake_sound(sound)
+        }
         Inbound::WakeSound(sound) => c.send_wake_sound(sound),
+        // ... and a yes to it, while there is still no such frame, is a no.
+        Inbound::Confirm { id, ok: true } if kept.wake_unframed.is_some() => {
+            if let Some(why) = try_fresh(c, kept, out, last_frame, Duration::ZERO)? {
+                refuse(out, &why);
+                return c.answer_confirm(&id, false).map(drop);
+            }
+            c.answer_confirm(&id, true).map(drop)
+        }
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
         Inbound::Stop => c.user_stop(),
         Inbound::Resume => {
             c.resume();
+            // The app resumes for a request after the name that passed S17's
+            // rule (S19); a stopped client took no frame for it, so it does
+            // now.
+            if kept.wake_unframed.is_some() {
+                try_fresh(c, kept, out, last_frame, FRESH_WAIT)?;
+            }
             Ok(())
         }
         Inbound::Memory(text) => {
@@ -877,14 +1003,18 @@ fn offline<T: Transport>(
                     let _ = c.user_stop(); // nothing to tell the brain; this stops locally
                 }
             }
-            Inbound::Ask { .. }
-            | Inbound::AudioEnd { .. }
-            | Inbound::LiveStart { .. }
-            | Inbound::InsertAnswer(_)
-            | Inbound::Task { .. } => out.send(SessionEvent::Error {
-                code: "offline".into(),
-                message: "Not connected to the brain yet. Try again in a moment.".into(),
-            }),
+            Inbound::AudioEnd { .. } => {
+                kept.talk = Talk::default();
+                out.send(SessionEvent::Error {
+                    code: "offline".into(),
+                    message: "Not connected to the brain yet. Try again in a moment.".into(),
+                });
+            }
+            Inbound::Ask { .. } | Inbound::LiveStart { .. } | Inbound::InsertAnswer(_) | Inbound::Task { .. } => out
+                .send(SessionEvent::Error {
+                    code: "offline".into(),
+                    message: "Not connected to the brain yet. Try again in a moment.".into(),
+                }),
         }
     }
 }

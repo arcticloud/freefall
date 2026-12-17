@@ -28,8 +28,103 @@ const KEEP_LINES: usize = 200;
 /// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
+    let python = bundled_python_path(exe)?;
     python.is_file().then_some(python)
+}
+
+/// Where the installer puts the bundled brain's Python for the client at
+/// `exe` (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`).
+pub fn bundled_python_path(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("brain").join("python").join("python.exe"))
+}
+
+/// A developer's run: a debug build with `FREEFALL_DEV=1`. It keeps the
+/// old behaviour (no layout or owner checks); a release build never is one
+/// (S3, S4a).
+pub fn dev_run() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FREEFALL_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+/// The bundled brain's Python for the client at `exe`, accepted only from an
+/// install's layout that nobody else can change (S3): `exe` sits in a `bin`
+/// folder, and `python.exe`, its folder and that folder's parent
+/// (`<install>\brain`) pass `trusted` (owned by this user or the system,
+/// writable by nobody else: [`crate::trust::only_trusted_can_write`]).
+/// Otherwise another local user who made `C:\brain\python\python.exe`
+/// would run as the victim with the victim's keys when a copy of the app
+/// runs from `C:\Tools\`. The code files in the Python folder and its
+/// `Lib`, `Lib\site-packages` and `DLLs` folders pass `trusted` too (N8). `Ok(None)`: there is no bundled brain. `Err`:
+/// there is one, and it is not trusted. `dev`: [`dev_run`], no checks.
+pub fn trusted_bundled_python(
+    exe: &Path,
+    dev: bool,
+    trusted: &dyn Fn(&Path) -> bool,
+) -> Result<Option<PathBuf>, String> {
+    let Some(python) = bundled_python(exe) else {
+        return Ok(None);
+    };
+    if dev {
+        return Ok(Some(python));
+    }
+    let refuse = |why: &str| {
+        Err(format!(
+            "The brain at {} is not used: {why}. Reinstall Heffy (the installer puts it in Program Files).",
+            python.display()
+        ))
+    };
+    let in_bin = exe
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"));
+    if !in_bin {
+        return refuse("the program is not in an install's bin folder");
+    }
+    let folder = python.parent().unwrap_or(&python);
+    let brain = folder.parent().unwrap_or(folder);
+    for p in [python.as_path(), folder, brain] {
+        if !trusted(p) {
+            return refuse(&format!("other users can change {}", p.display()));
+        }
+    }
+    // N8: what Python loads from its folder (its DLLs and extension modules,
+    // the ._pth and zip that set its path) and the folders its code comes
+    // from: an entry of their own could let others change them.
+    for p in python_code(folder) {
+        if !trusted(&p) {
+            return refuse(&format!("other users can change {}", p.display()));
+        }
+    }
+    Ok(Some(python))
+}
+
+/// The files in the bundled Python's folder that hold code or set where it
+/// comes from, and its Lib, Lib\site-packages and DLLs folders (those that
+/// exist).
+fn python_code(folder: &Path) -> Vec<PathBuf> {
+    const CODE: [&str; 5] = ["dll", "pyd", "exe", "_pth", "zip"];
+    let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
+        })
+        .collect();
+    out.sort();
+    for d in [
+        folder.join("Lib"),
+        folder.join("Lib").join("site-packages"),
+        folder.join("DLLs"),
+    ] {
+        if d.is_dir() {
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
@@ -58,14 +153,46 @@ pub fn listening(addr: SocketAddr) -> bool {
 /// the any-address), from the system's TCP table. Err when the table
 /// cannot be read (and always off Windows).
 pub fn listener_pids(addr: SocketAddr) -> std::io::Result<Vec<u32>> {
+    let mut pids: Vec<u32> = listeners(addr)?.into_iter().map(|l| l.pid).collect();
+    pids.dedup();
+    Ok(pids)
+}
+
+/// One listening socket on the brain's port (S7e).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Listener {
+    pub pid: u32,
+    /// Bound to the any-address (`0.0.0.0`, `[::]`), not to `addr` itself.
+    pub wildcard: bool,
+}
+
+/// Every socket listening on `addr`'s port at `addr` or at an any-address
+/// (for an IPv4 address `[::]` counts too: a dual-stack socket takes IPv4
+/// connections, and the table cannot tell which ones are), sorted. Err when
+/// the table cannot be read (and always off Windows).
+pub fn listeners(addr: SocketAddr) -> std::io::Result<Vec<Listener>> {
     #[cfg(windows)]
     {
-        job_win::listener_pids(addr)
+        job_win::listeners(addr)
     }
     #[cfg(not(windows))]
     {
         let _ = addr;
         Err(std::io::Error::other("no TCP owner table on this platform"))
+    }
+}
+
+/// A process's program file name ("python.exe"), for messages.
+pub fn process_name(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = crate::win::probe::image_path(pid)?;
+        Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -332,44 +459,111 @@ mod job_win {
         Err(std::io::Error::other("the TCP table kept growing"))
     }
 
-    pub(super) fn listener_pids(addr: std::net::SocketAddr) -> std::io::Result<Vec<u32>> {
+    /// MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes), scope,
+    /// port, remote address (16), scope, port, state, pid.
+    fn v6_rows(t: &[u32]) -> impl Iterator<Item = (std::net::Ipv6Addr, u16, u32)> + '_ {
+        let n = t.first().copied().unwrap_or(0) as usize;
+        t.get(1..).unwrap_or(&[]).chunks_exact(14).take(n).map(|row| {
+            let mut b = [0u8; 16];
+            for (i, w) in row[0..4].iter().enumerate() {
+                b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+            }
+            (std::net::Ipv6Addr::from(b), u16::from_be(row[5] as u16), row[13])
+        })
+    }
+
+    pub(super) fn listeners(addr: std::net::SocketAddr) -> std::io::Result<Vec<super::Listener>> {
+        use super::Listener;
         let port = addr.port();
-        let mut pids = Vec::new();
+        let mut found = Vec::new();
         match addr {
             std::net::SocketAddr::V4(a) => {
                 // MIB_TCPTABLE_OWNER_PID: count, then rows of state, local
                 // address, local port, remote address, remote port, pid.
                 let t = table(AF_INET)?;
                 let n = t.first().copied().unwrap_or(0) as usize;
-                for row in t[1..].chunks_exact(6).take(n) {
+                for row in t.get(1..).unwrap_or(&[]).chunks_exact(6).take(n) {
                     let local = std::net::Ipv4Addr::from(u32::from_be(row[1]));
                     let lport = u16::from_be(row[2] as u16);
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        pids.push(row[5]);
+                        found.push(Listener {
+                            pid: row[5],
+                            wildcard: local.is_unspecified(),
+                        });
+                    }
+                }
+                // A dual-stack [::] socket answers IPv4 too. Without an IPv6
+                // stack there is no such socket either.
+                if let Ok(t) = table(AF_INET6) {
+                    for (local, lport, pid) in v6_rows(&t) {
+                        if lport == port && local.is_unspecified() {
+                            found.push(Listener { pid, wildcard: true });
+                        }
                     }
                 }
             }
             std::net::SocketAddr::V6(a) => {
-                // MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes),
-                // scope, port, remote address (16), scope, port, state, pid.
                 let t = table(AF_INET6)?;
-                let n = t.first().copied().unwrap_or(0) as usize;
-                for row in t[1..].chunks_exact(14).take(n) {
-                    let mut b = [0u8; 16];
-                    for (i, w) in row[0..4].iter().enumerate() {
-                        b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
-                    }
-                    let local = std::net::Ipv6Addr::from(b);
-                    let lport = u16::from_be(row[5] as u16);
+                for (local, lport, pid) in v6_rows(&t) {
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        pids.push(row[13]);
+                        found.push(Listener {
+                            pid,
+                            wildcard: local.is_unspecified(),
+                        });
                     }
                 }
             }
         }
-        pids.sort_unstable();
-        pids.dedup();
-        Ok(pids)
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// S7e: a listener on the any-address is told apart from one on the
+    /// brain's own address.
+    #[cfg(test)]
+    #[test]
+    fn the_tcp_table_tells_the_any_address_apart() {
+        let l = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let me = std::process::id();
+        let at = |ip: &str| super::listeners(format!("{ip}:{port}").parse().unwrap()).unwrap();
+        assert_eq!(
+            at("127.0.0.1"),
+            vec![super::Listener {
+                pid: me,
+                wildcard: true
+            }]
+        );
+        if let Ok(exact) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            assert_eq!(
+                at("127.0.0.1"),
+                vec![
+                    super::Listener {
+                        pid: me,
+                        wildcard: false
+                    },
+                    super::Listener {
+                        pid: me,
+                        wildcard: true
+                    }
+                ]
+            );
+            drop(exact);
+        }
+        // A dual-stack socket on [::] takes IPv4 connections too.
+        drop(l);
+        if let Ok(l6) = std::net::TcpListener::bind("[::]:0") {
+            let port = l6.local_addr().unwrap().port();
+            let v4 = super::listeners(format!("127.0.0.1:{port}").parse().unwrap()).unwrap();
+            assert_eq!(
+                v4,
+                vec![super::Listener {
+                    pid: me,
+                    wildcard: true
+                }]
+            );
+        }
     }
 
     #[cfg(test)]
@@ -377,12 +571,15 @@ mod job_win {
     fn the_tcp_table_names_the_listener() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
-        assert_eq!(listener_pids(addr).unwrap(), vec![std::process::id()]);
+        assert_eq!(super::listener_pids(addr).unwrap(), vec![std::process::id()]);
         drop(l);
-        assert!(listener_pids(addr).unwrap().is_empty());
+        assert!(super::listener_pids(addr).unwrap().is_empty());
         let l6 = std::net::TcpListener::bind("[::1]:0");
         if let Ok(l6) = l6 {
-            assert_eq!(listener_pids(l6.local_addr().unwrap()).unwrap(), vec![std::process::id()]);
+            assert_eq!(
+                super::listener_pids(l6.local_addr().unwrap()).unwrap(),
+                vec![std::process::id()]
+            );
         }
         // A job holds its process and nothing else.
         let job = super::Job::new().unwrap();
@@ -474,7 +671,7 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
     if listening(addr) {
         return Ok(None);
     }
-    let Some(python) = bundled_python(exe) else {
+    let Some(python) = trusted_bundled_python(exe, dev_run(), &crate::trust::only_trusted_can_write)? else {
         return Ok(None);
     };
     eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
@@ -507,6 +704,118 @@ mod tests {
         std::fs::write(python.join("python.exe"), b"").unwrap();
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
         assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// S11f: the paths the checks use are the ones the Heffy installer lays
+    /// out: `<install>\bin\heffy.exe` and `<install>\brain\python\python.exe`,
+    /// and that brain is one of the app's own images.
+    #[test]
+    fn the_checks_use_the_layout_the_installer_makes() {
+        let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging");
+        let wxs = std::fs::read_to_string(pkg.join("Heffy.wxs")).unwrap();
+        let msi = std::fs::read_to_string(pkg.join("build-msi.ps1")).unwrap();
+        assert!(
+            wxs.contains(r#"<Directory Id="InstallDir" Name="Heffy">"#),
+            "install folder"
+        );
+        assert!(wxs.contains(r#"<Directory Id="BinDir" Name="bin" />"#), "bin folder");
+        assert!(wxs.contains("[BinDir]heffy.exe"), "the app in bin");
+        assert!(msi.contains(r#"Join-Path $Stage "brain\python""#), "the brain's Python");
+        let exe = Path::new(r"C:\Program Files\Heffy\bin\heffy.exe");
+        let python = bundled_python_path(exe).unwrap();
+        assert_eq!(python, Path::new(r"C:\Program Files\Heffy\brain\python\python.exe"));
+        assert!(crate::winlist::is_own_image(
+            &python.to_string_lossy(),
+            &exe.to_string_lossy()
+        ));
+    }
+
+    /// S3: another user's `C:\brain\python\python.exe` two folders above a
+    /// copied exe is never run; an install's layout is, when nobody else can
+    /// change it.
+    #[test]
+    fn the_bundled_brain_comes_only_from_a_trusted_bin_layout() {
+        let root = std::env::temp_dir().join(format!("freefall-brain-trust-{}", std::process::id()));
+        let python = root.join("brain").join("python").join("python.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("Tools")).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        let all = |_: &Path| true;
+        let in_bin = root.join("bin").join("heffy.exe");
+        assert_eq!(trusted_bundled_python(&in_bin, false, &all), Ok(Some(python.clone())));
+        // A copy in C:\Tools\ (any folder but bin): refused, with the reason.
+        let tools = root.join("Tools").join("heffy.exe");
+        let err = trusted_bundled_python(&tools, false, &all).unwrap_err();
+        assert!(err.contains("bin folder") && err.contains("Reinstall Heffy"), "{err}");
+        // Each of python.exe, brain\python and brain must be trusted.
+        for bad in [
+            python.clone(),
+            python.parent().unwrap().to_path_buf(),
+            root.join("brain"),
+        ] {
+            let check = |p: &Path| p != bad;
+            let err = trusted_bundled_python(&in_bin, false, &check).unwrap_err();
+            assert!(
+                err.contains(&format!("other users can change {}", bad.display())),
+                "{err}"
+            );
+        }
+        // N8: the code Python loads from its folder is checked too: its DLLs
+        // and extension modules, the ._pth and the zip that set its path,
+        // and the Lib, Lib\site-packages and DLLs folders.
+        let folder = python.parent().unwrap().to_path_buf();
+        for d in ["Lib", "DLLs"] {
+            std::fs::create_dir_all(folder.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(folder.join("Lib").join("site-packages")).unwrap();
+        for f in [
+            "python313.dll",
+            "python3.dll",
+            "python313._pth",
+            "python313.zip",
+            "_socket.pyd",
+            "VCRUNTIME140.dll",
+        ] {
+            std::fs::write(folder.join(f), b"").unwrap();
+        }
+        std::fs::write(folder.join("LICENSE.txt"), b"").unwrap();
+        for bad in [
+            folder.join("python313.dll"),
+            folder.join("python3.dll"),
+            folder.join("python313._pth"),
+            folder.join("python313.zip"),
+            folder.join("_socket.pyd"),
+            folder.join("VCRUNTIME140.dll"),
+            folder.join("Lib"),
+            folder.join("Lib").join("site-packages"),
+            folder.join("DLLs"),
+        ] {
+            let check = |p: &Path| p != bad;
+            let err = trusted_bundled_python(&in_bin, false, &check).unwrap_err();
+            assert!(
+                err.contains(&format!("other users can change {}", bad.display())),
+                "{err}"
+            );
+        }
+        let not_text = |p: &Path| p != folder.join("LICENSE.txt");
+        assert!(
+            trusted_bundled_python(&in_bin, false, &not_text).is_ok(),
+            "a text file runs nothing"
+        );
+        // The install root itself is not asked (C:\ lets users make folders).
+        let only_three = |p: &Path| p.starts_with(root.join("brain"));
+        assert!(trusted_bundled_python(&in_bin, false, &only_three).is_ok());
+        // A developer's debug run keeps the old behaviour.
+        assert_eq!(
+            trusted_bundled_python(&tools, true, &|_| false),
+            Ok(Some(python.clone()))
+        );
+        // No bundled brain at all: nothing to refuse.
+        assert_eq!(trusted_bundled_python(Path::new("heffy.exe"), false, &all), Ok(None));
+        #[cfg(not(debug_assertions))]
+        assert!(!dev_run(), "a release build is never a dev run");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

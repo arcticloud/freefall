@@ -162,6 +162,9 @@ impl Capture for Guarded {
         }
         Ok(frame)
     }
+    fn take_note(&mut self) -> Option<String> {
+        self.inner.take_note()
+    }
     fn pointer(&self) -> Option<[f64; 2]> {
         self.inner.pointer()
     }
@@ -235,5 +238,33 @@ mod tests {
         assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
         on.set(false);
         assert!(g.grab(d, &plan).is_ok());
+    }
+    /// N5 through the guard: the backend's note on the last grab (which
+    /// windows the password scan blacked out) reaches the session's log.
+    #[test]
+    fn the_guard_passes_the_backend_note_on() {
+        struct Noting(Box<dyn Capture>, Option<String>);
+        impl Capture for Noting {
+            fn displays(&self) -> Vec<DisplayInfo> {
+                self.0.displays()
+            }
+            fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+                self.0.display_bounds(display)
+            }
+            fn windows(&self) -> Vec<WindowInfo> {
+                self.0.windows()
+            }
+            fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+                self.0.grab(display, plan)
+            }
+            fn take_note(&mut self) -> Option<String> {
+                self.1.take()
+            }
+        }
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let noted = Noting(b.capture, Some("password scan: blacked out: Chrome_WidgetWin_1".into()));
+        let mut g = Guarded::new(Box::new(noted), Box::new(|| None));
+        assert_eq!(g.take_note().as_deref(), Some("password scan: blacked out: Chrome_WidgetWin_1"));
+        assert_eq!(g.take_note(), None);
     }
 }

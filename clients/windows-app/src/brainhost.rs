@@ -24,10 +24,10 @@
 //!   ours (an in-memory fingerprint, never logged).
 #![allow(dead_code)]
 
-use crate::contracts::{BrainState, BrainView, KEY_ENVS, Settings};
+use crate::contracts::{BrainState, BrainView, Settings};
 use crate::keys::KeyStore;
 use crate::owner::{OwnerAuth, new_token};
-use freefall_windows::brain::{Job, listener_pids, listening, spawn_contained};
+use freefall_windows::brain::{Job, Listener, listeners, listening, process_name, spawn_contained};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -94,23 +94,56 @@ impl Launcher {
     }
 
     /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
-    /// `FREEFALL_DEV=1`, then the bundled Python next to `exe`
-    /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`,
-    /// or `brain\` beside the exe), then `freefall.exe` on PATH (absolute
-    /// entries only).
+    /// `FREEFALL_DEV=1` in a debug build, then the bundled Python next to `exe`
+    /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`),
+    /// then `freefall.exe` on PATH (absolute entries only). Only what nobody
+    /// but this user and the system can change ([`Launcher::search`], S3).
     pub fn find(exe: &Path) -> Option<Launcher> {
-        if let Some(cmd) = dev_brain_cmd(std::env::var_os("FREEFALL_DEV"), std::env::var_os("FREEFALL_BRAIN_CMD")) {
-            return Some(Self::from_path(cmd));
+        Self::find_checked(exe).ok()
+    }
+
+    /// [`find`](Self::find), with why nothing usable was found.
+    pub fn find_checked(exe: &Path) -> Result<Launcher, String> {
+        if let Some(cmd) = dev_brain_cmd(
+            cfg!(debug_assertions),
+            std::env::var_os("FREEFALL_DEV"),
+            std::env::var_os("FREEFALL_BRAIN_CMD"),
+        ) {
+            return Ok(Self::from_path(cmd));
         }
-        if let Some(python) = freefall_windows::brain::bundled_python(exe) {
-            return Some(Self::bundled(python));
+        Self::search(
+            exe,
+            freefall_windows::brain::dev_run(),
+            &freefall_windows::trust::only_trusted_can_write,
+            std::env::var_os("PATH").as_deref(),
+        )
+    }
+
+    /// The bundled brain from an install's trusted layout
+    /// ([`freefall_windows::brain::trusted_bundled_python`]): a brain that is
+    /// there but that others can change is refused, never passed over.
+    /// Then `freefall.exe` in the first absolute PATH folder where both the
+    /// folder and the file pass `trusted`. `dev` (a debug build with
+    /// `FREEFALL_DEV=1`): no checks, and `brain\` beside the exe counts too.
+    fn search(
+        exe: &Path,
+        dev: bool,
+        trusted: &dyn Fn(&Path) -> bool,
+        path: Option<&OsStr>,
+    ) -> Result<Launcher, String> {
+        if let Some(python) = freefall_windows::brain::trusted_bundled_python(exe, dev, trusted)? {
+            return Ok(Self::bundled(python));
         }
-        if let Some(python) = exe.parent().map(|d| d.join("brain").join("python").join("python.exe"))
+        if dev
+            && let Some(python) = exe.parent().map(|d| d.join("brain").join("python").join("python.exe"))
             && python.is_file()
         {
-            return Some(Self::bundled(python));
+            return Ok(Self::bundled(python));
         }
-        on_path("freefall.exe").map(Self::cli)
+        let pass = |p: &Path| dev || trusted(p);
+        path.and_then(|p| find_in(p, "freefall.exe", &pass))
+            .map(Self::cli)
+            .ok_or_else(|| MISSING_BRAIN.to_string())
     }
 
     fn from_path(path: PathBuf) -> Launcher {
@@ -131,29 +164,35 @@ fn strings(a: &[&str]) -> Vec<String> {
 }
 
 /// `FREEFALL_BRAIN_CMD` gets the brain's keys, so it counts only in a dev
-/// setup (`FREEFALL_DEV=1`): any program the user's environment names
-/// would otherwise run with them. Ignored otherwise, with a log line.
-fn dev_brain_cmd(dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
+/// setup: a debug build (`debug`, `cfg!(debug_assertions)`) with
+/// `FREEFALL_DEV=1`. Any program the user's environment names would
+/// otherwise run with them, and both variables come from the same
+/// environment (S4a). Ignored otherwise, with a log line.
+fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
     let cmd = cmd.filter(|v| !v.is_empty())?;
-    if dev.as_deref() == Some(OsStr::new("1")) {
+    if debug && dev.as_deref() == Some(OsStr::new("1")) {
         return Some(PathBuf::from(cmd));
     }
-    crate::controller::applog::log("FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own");
+    crate::controller::applog::log(if debug {
+        "FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own"
+    } else {
+        "FREEFALL_BRAIN_CMD is ignored: a release build runs only its own brain"
+    });
     None
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    find_in(&std::env::var_os("PATH")?, name)
-}
+/// What the panel says when no brain can be used.
+const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH).";
 
-/// The first `dir\name` in a PATH value. Empty and relative entries (`a;;b`,
-/// `.`, `bin`) are skipped: they mean the current folder, which may be
-/// Downloads.
-fn find_in(path: &OsStr, name: &str) -> Option<PathBuf> {
+/// The first `dir\name` in a PATH value whose folder and file pass
+/// `trusted` (S3: a folder another user can write may hold anything).
+/// Empty and relative entries (`a;;b`, `.`, `bin`) are skipped: they mean
+/// the current folder, which may be Downloads.
+fn find_in(path: &OsStr, name: &str, trusted: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
         .map(|d| d.join(name))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && p.parent().is_some_and(trusted) && trusted(p))
 }
 
 /// `%LOCALAPPDATA%\Heffy\logs\brain.log`.
@@ -172,6 +211,8 @@ pub struct BrainHost {
     start_wait: Duration,
     launcher: Option<Launcher>,
     base_env: Option<Vec<(OsString, OsString)>>,
+    /// Who listens on a port ([`listeners`]; a test swaps it).
+    listeners: fn(SocketAddr) -> std::io::Result<Vec<Listener>>,
     /// Seeds the config fingerprint; per process, never persisted.
     seed: RandomState,
     running: Option<Running>,
@@ -203,6 +244,7 @@ impl BrainHost {
             start_wait: START_WAIT,
             launcher: None,
             base_env: None,
+            listeners,
             seed: RandomState::new(),
             running: None,
         }
@@ -221,6 +263,12 @@ impl BrainHost {
 
     pub fn with_start_wait(mut self, wait: Duration) -> Self {
         self.start_wait = wait;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_listeners(mut self, f: fn(SocketAddr) -> std::io::Result<Vec<Listener>>) -> Self {
+        self.listeners = f;
         self
     }
 
@@ -275,14 +323,15 @@ impl BrainHost {
         }
 
         let keys = usable_keys(keys);
-        let launcher = match self.launcher.clone().or_else(|| Launcher::find(&self.exe)) {
-            Some(l) => l,
-            None => {
+        let found = match self.launcher.clone() {
+            Some(l) => Ok(l),
+            None => Launcher::find_checked(&self.exe),
+        };
+        let launcher = match found {
+            Ok(l) => l,
+            Err(why) => {
                 self.stop();
-                return failed(
-                    "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH)."
-                        .into(),
-                );
+                return failed(why);
             }
         };
         let args = match serve_args(s, addr) {
@@ -295,7 +344,7 @@ impl BrainHost {
         let fingerprint = self.fingerprint(&launcher, &args, &keys);
 
         // Ours, still alive, same config: keep it.
-        let ours_listens = self.ours_listening(addr) == Some(true);
+        let ours_listens = self.ours_listening(addr) == Listen::Ours;
         if let Some(r) = &mut self.running {
             let alive = matches!(r.child.try_wait(), Ok(None));
             if alive && r.fingerprint == fingerprint && r.addr == addr && ours_listens {
@@ -311,7 +360,7 @@ impl BrainHost {
         if listening(addr) {
             return BrainView {
                 state: BrainState::Foreign,
-                detail: Some(foreign_line(addr.port())),
+                detail: Some(self.foreign_detail(addr)),
             };
         }
         if let Some(line) = missing_key_line(&s.provider, &keys) {
@@ -320,24 +369,25 @@ impl BrainHost {
         self.start(launcher, args, keys, addr, fingerprint, progress)
     }
 
-    /// Who listens at `addr`: `Some(true)` when every listener there is our
-    /// brain or a process in its job, `Some(false)` when another process
-    /// does, `None` when nobody listens yet. A local program that takes the
-    /// port while our brain loads never gets `session.create`.
-    fn ours_listening(&self, addr: SocketAddr) -> Option<bool> {
-        let r = self.running.as_ref()?;
-        let pids = match listener_pids(addr) {
-            Ok(p) => p,
-            Err(e) => {
-                lock(&r.log).line(&format!("--- could not read the TCP table ({e}); trusting the port"));
-                return listening(addr).then_some(true);
-            }
+    /// Who listens at `addr` ([`judge`]), our brain being the child this host
+    /// started or a process in its job. A local program that takes the port
+    /// while our brain loads never gets `session.create`.
+    fn ours_listening(&self, addr: SocketAddr) -> Listen {
+        let Some(r) = self.running.as_ref() else {
+            return Listen::Nobody;
         };
-        if pids.is_empty() {
-            return None;
-        }
         let child = r.child.id();
-        Some(pids.iter().all(|&p| p == child || r._job.as_ref().is_some_and(|j| j.contains(p))))
+        judge((self.listeners)(addr), &|p| {
+            p == child || r._job.as_ref().is_some_and(|j| j.contains(p))
+        })
+    }
+
+    /// The Foreign line for whoever holds `addr` now (no brain of ours runs).
+    fn foreign_detail(&self, addr: SocketAddr) -> String {
+        match judge((self.listeners)(addr), &|_| false) {
+            Listen::OtherOnAllAddresses(pid) => wildcard_line(addr.port(), pid, process_name(pid).as_deref()),
+            _ => foreign_line(addr.port()),
+        }
     }
 
     fn fingerprint(&self, launcher: &Launcher, args: &[String], keys: &[(String, String)]) -> u64 {
@@ -386,7 +436,7 @@ impl BrainHost {
         cmd.args(&launcher.prefix)
             .args(&args)
             .env_clear()
-            .envs(child_env(base, &keys, &token))
+            .envs(child_env(base, &keys, &token, &freefall_windows::win::system_dirs()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -428,6 +478,7 @@ impl BrainHost {
 
         let started = Instant::now();
         let mut last_report = 0;
+        let mut unchecked: Option<String> = None;
         progress(&starting(0));
         loop {
             let r = self.running.as_mut().expect("just started");
@@ -436,8 +487,8 @@ impl BrainHost {
                 self.stop();
                 return failed(why);
             }
-            match self.ours_listening(addr) {
-                Some(true) => {
+            let foreign = match self.ours_listening(addr) {
+                Listen::Ours => {
                     let r = self.running.as_mut().expect("just started");
                     lock(&r.log).line("--- the brain listens");
                     return BrainView {
@@ -445,25 +496,44 @@ impl BrainHost {
                         detail: None,
                     };
                 }
-                Some(false) => {
-                    let r = self.running.as_mut().expect("just started");
-                    lock(&r.log).line("--- another program took the port; stopped");
-                    self.stop();
-                    return BrainView {
-                        state: BrainState::Foreign,
-                        detail: Some(foreign_line(addr.port())),
-                    };
+                Listen::Other => Some(foreign_line(addr.port())),
+                Listen::OtherOnAllAddresses(pid) => Some(wildcard_line(addr.port(), pid, process_name(pid).as_deref())),
+                // S7e: an unreadable table is not proof the port is ours;
+                // keep looking until the start deadline.
+                Listen::Unknown(e) => {
+                    if unchecked.is_none() {
+                        let r = self.running.as_mut().expect("just started");
+                        lock(&r.log).line(&format!("--- could not read the TCP table ({e}); waiting"));
+                    }
+                    unchecked = Some(e);
+                    None
                 }
-                None => {}
+                Listen::Nobody => None,
+            };
+            if let Some(line) = foreign {
+                let r = self.running.as_mut().expect("just started");
+                lock(&r.log).line("--- another program took the port; stopped");
+                self.stop();
+                return BrainView {
+                    state: BrainState::Foreign,
+                    detail: Some(line),
+                };
             }
             let r = self.running.as_mut().expect("just started");
             let secs = started.elapsed().as_secs();
             if secs >= self.start_wait.as_secs().max(1) {
-                let line = format!(
-                    "The brain did not start within {} s, so Heffy stopped it. Details: {}",
-                    self.start_wait.as_secs(),
-                    self.log_path.display()
-                );
+                let line = match &unchecked {
+                    Some(e) => format!(
+                        "Heffy could not check which program listens on port {} ({e}), so it stopped the brain rather than send it your screen. Details: {}",
+                        addr.port(),
+                        self.log_path.display()
+                    ),
+                    None => format!(
+                        "The brain did not start within {} s, so Heffy stopped it. Details: {}",
+                        self.start_wait.as_secs(),
+                        self.log_path.display()
+                    ),
+                };
                 lock(&r.log).line("--- did not listen in time; stopped");
                 self.stop();
                 return failed(line);
@@ -491,9 +561,16 @@ impl BrainHost {
     }
 
     /// A fresh nonce and proofs for one `session.create` to the brain this
-    /// host started; None when it did not start the one running (or none).
+    /// host started; None when it did not start the one running (or none),
+    /// or when its port is held by anyone else right now (S5). The driver
+    /// asks on every (re)connect, after its socket is open, so a program that
+    /// took the port while the brain was away never gets a proof.
     pub fn owner(&self) -> Option<OwnerAuth> {
         let r = self.running.as_ref()?;
+        if self.ours_listening(r.addr) != Listen::Ours {
+            lock(&r.log).line("--- the brain's port is not held by our brain alone: no owner proof sent");
+            return None;
+        }
         OwnerAuth::new(&r.token).ok()
     }
 
@@ -572,6 +649,50 @@ fn starting(secs: u64) -> BrainView {
 
 /// What the app says when another program holds the brain's port. That
 /// program gets no session and no keys.
+/// Who listens on the brain's port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Listen {
+    Nobody,
+    /// Every listener there is our brain (or a process in its job).
+    Ours,
+    /// Another process listens on the brain's own address.
+    Other,
+    /// Another process listens on every address (`0.0.0.0` or `[::]`), and
+    /// nobody else but ours does: the message names it (S7e).
+    OtherOnAllAddresses(u32),
+    /// The TCP table could not be read: never taken as ours (S7e).
+    Unknown(String),
+}
+
+/// [`Listen`] from the TCP table's answer, closed: an error is Unknown, any
+/// listener that is not ours makes it not Ours.
+fn judge(table: std::io::Result<Vec<Listener>>, ours: &dyn Fn(u32) -> bool) -> Listen {
+    let listeners = match table {
+        Ok(l) => l,
+        Err(e) => return Listen::Unknown(e.to_string()),
+    };
+    if listeners.is_empty() {
+        return Listen::Nobody;
+    }
+    let others: Vec<&Listener> = listeners.iter().filter(|l| !ours(l.pid)).collect();
+    match others.as_slice() {
+        [] => Listen::Ours,
+        all if all.iter().all(|l| l.wildcard) => Listen::OtherOnAllAddresses(all[0].pid),
+        _ => Listen::Other,
+    }
+}
+
+/// The Foreign line for a program on every address of the brain's port.
+pub fn wildcard_line(port: u16, pid: u32, name: Option<&str>) -> String {
+    let who = match name {
+        Some(n) => format!("{n} (process {pid})"),
+        None => format!("Process {pid}"),
+    };
+    format!(
+        "{who} listens on port {port} on every network address, so Heffy will not send your screen to that port. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    )
+}
+
 pub fn foreign_line(port: u16) -> String {
     format!(
         "Another program is using port {port}, so Heffy did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
@@ -772,32 +893,128 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------ environment
 
-/// Whether an inherited variable must not reach the app's brain: any model
-/// key (the app passes only the keys saved in it, public #1220) and any
-/// `FREEFALL_*` setting (base URLs, an old owner token, a test service),
-/// and any other secret by the names the brain's own redaction knows
-/// (`*_KEY`, `*_TOKEN`, `*_SECRET`: `HF_TOKEN`, `GITHUB_TOKEN`,
-/// `AWS_SECRET_ACCESS_KEY`), which nothing would redact in its log (N9).
-pub(crate) fn stripped(name: &OsStr) -> bool {
-    let upper = name.to_string_lossy().to_uppercase();
-    upper.ends_with("_KEY")
-        || upper.ends_with("_PROXY")
-        || upper.ends_with("_TOKEN")
-        || upper.ends_with("_SECRET")
-        || upper.contains("_SECRET_")
-        || upper.starts_with("FREEFALL_")
-        || KEY_ENVS.contains(&upper.as_str())
+/// The inherited variables the brain and its helpers get (N7), in any case:
+/// where this user's folders and programs are, and what Windows says about
+/// the machine. Nothing else reaches them: no model key (the app passes only
+/// the keys saved in it, public #1220), no `FREEFALL_*` setting (base URLs,
+/// an old owner token, a test service), no proxy, CA bundle or TLS key log
+/// (S7a), no OpenSSL, Python or Node option. SystemRoot, windir,
+/// SystemDrive, ComSpec and PATH are made by [`system_env`].
+const PASSED_ENVS: &[&str] = &[
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "PATHEXT",
+    "LANG",
+    // Where an agent CLI the brain may use (Codex, Claude Code) keeps its own
+    // settings and sign-in; never a key.
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+];
+
+/// `X:\...` or `X:/...`: a folder on a local drive letter, not a relative,
+/// empty or network (UNC) entry.
+fn drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-/// The brain's environment from `base` (the app's own).
+/// SystemRoot, windir, SystemDrive and ComSpec from the system folders
+/// (GetSystemDirectoryW, not inherited values), and a PATH of the system
+/// folders followed by the inherited PATH's local absolute folders (agent
+/// CLIs and node.exe are looked up there; the brain checks who owns each
+/// folder before it runs anything from it).
+fn system_env(base: &[(OsString, OsString)], system: &freefall_windows::open::SystemDirs) -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+    let mut path: Vec<String> = Vec::new();
+    if drive_path(&system.windows) && drive_path(&system.system32) {
+        env.push(("SystemRoot".into(), system.windows.clone().into()));
+        env.push(("windir".into(), system.windows.clone().into()));
+        env.push(("SystemDrive".into(), system.windows[..2].to_string().into()));
+        env.push(("ComSpec".into(), format!(r"{}\cmd.exe", system.system32).into()));
+        path.extend([
+            system.system32.clone(),
+            system.windows.clone(),
+            format!(r"{}\Wbem", system.system32),
+            format!(r"{}\WindowsPowerShell\v1.0", system.system32),
+        ]);
+    } else {
+        // The system folders could not be read: the inherited values, as before.
+        for name in ["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC"] {
+            env.extend(
+                base.iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .take(1)
+                    .cloned(),
+            );
+        }
+    }
+    let inherited = base
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for dir in inherited.split(';').map(str::trim) {
+        if drive_path(dir) && !path.iter().any(|p| p.eq_ignore_ascii_case(dir)) {
+            path.push(dir.to_string());
+        }
+    }
+    env.push(("PATH".into(), path.join(";").into()));
+    env
+}
+
+/// The environment of the brain's helpers (`speech-model`) from `base`
+/// (the app's own): [`PASSED_ENVS`], [`system_env`], Python in UTF-8 and
+/// unbuffered. No key, no owner token.
+pub fn helper_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    system: &freefall_windows::open::SystemDirs,
+) -> Vec<(OsString, OsString)> {
+    let base: Vec<(OsString, OsString)> = base.into_iter().collect();
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    for (k, v) in &base {
+        let upper = k.to_string_lossy().to_uppercase();
+        if PASSED_ENVS.contains(&upper.as_str()) && !env.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)) {
+            env.push((k.clone(), v.clone()));
+        }
+    }
+    env.extend(system_env(&base, system));
+    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    env.push(("PYTHONUTF8".into(), "1".into()));
+    env
+}
+
+/// The brain's environment from `base` (the app's own): [`helper_env`],
+/// the keys saved in the app, and the app's own settings for it.
 pub fn child_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
     keys: &[(String, String)],
     owner_token: &str,
+    system: &freefall_windows::open::SystemDirs,
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = base.into_iter().filter(|(k, _)| !stripped(k)).collect();
-    let set = ["PYTHONUNBUFFERED", "PYTHONUTF8"];
-    env.retain(|(k, _)| !set.iter().any(|s| k.eq_ignore_ascii_case(s)));
+    let mut env = helper_env(base, system);
     let keys = usable_keys(keys);
     let mut names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
     names.sort_unstable();
@@ -807,8 +1024,6 @@ pub fn child_env(
     env.push(("FREEFALL_APP_KEYS".into(), names.join(",").into()));
     env.push(("FREEFALL_OWNER_TOKEN".into(), owner_token.into()));
     env.push(("FREEFALL_EXIT_WITH_APP".into(), "1".into()));
-    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
-    env.push(("PYTHONUTF8".into(), "1".into()));
     env
 }
 
@@ -1145,7 +1360,7 @@ mod tests {
             ("GEMINI_API_KEY".to_string(), "".to_string()),
             ("PATH".to_string(), "nope".to_string()),
         ];
-        let env = child_env(base, &keys, "tok");
+        let env = child_env(base, &keys, "tok", &sys());
         let get = |name: &str| {
             let hits: Vec<_> = env
                 .iter()
@@ -1155,7 +1370,7 @@ mod tests {
             assert!(hits.len() <= 1, "{name} once");
             hits.into_iter().next().map(|v| v.to_string_lossy().into_owned())
         };
-        assert_eq!(get("Path").as_deref(), Some("C:\\Windows"));
+        assert_eq!(get("Path").as_deref(), Some(SYS_PATH));
         assert_eq!(get("SystemRoot").as_deref(), Some("C:\\Windows"));
         assert_eq!(get("OPENROUTER_API_KEY").as_deref(), Some("from-store-1234"));
         assert_eq!(get("FOO_API_KEY"), None);
@@ -1172,6 +1387,179 @@ mod tests {
         assert_eq!(get("PYTHONUTF8").as_deref(), Some("1"));
     }
 
+    /// S7a: a proxy or a certificate store from the user's environment never
+    /// reaches the brain (the app has no proxy setting of its own), in any case.
+    #[test]
+    fn the_child_env_drops_proxies_and_certificate_overrides() {
+        let names = [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "Http_Proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "ssl_cert_dir",
+            "SSLKEYLOGFILE",
+            "sslkeylogfile",
+        ];
+        let base: Vec<(OsString, OsString)> = names
+            .iter()
+            .map(|k| (OsString::from(*k), OsString::from("x")))
+            .chain([(OsString::from("Path"), OsString::from("C:\\Windows"))])
+            .collect();
+        let env = child_env(base, &[], "tok", &sys());
+        for n in names {
+            assert!(
+                !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)),
+                "{n} reached the brain"
+            );
+        }
+        assert!(env.iter().any(|(k, _)| k == "PATH"));
+    }
+
+    fn sys() -> freefall_windows::open::SystemDirs {
+        freefall_windows::open::SystemDirs {
+            system32: r"C:\Windows\system32".into(),
+            windows: r"C:\Windows".into(),
+        }
+    }
+
+    const SYS_PATH: &str =
+        r"C:\Windows\system32;C:\Windows;C:\Windows\system32\Wbem;C:\Windows\system32\WindowsPowerShell\v1.0";
+
+    /// N7: the brain's environment is an allow list, not a deny list: an
+    /// OpenSSL config or module folder, any *_PROXY, a CA bundle, Node or
+    /// Python options and anything else the app does not know stay out.
+    /// SystemRoot, windir, SystemDrive and ComSpec come from the system,
+    /// not from the inherited values; PATH starts with the system folders
+    /// and keeps only the user's absolute drive folders after them (agent
+    /// CLIs such as Codex and node.exe are looked up there).
+    #[test]
+    fn the_child_env_is_an_allow_list() {
+        let base: Vec<(OsString, OsString)> = [
+            ("OPENSSL_CONF", r"C:\x\openssl.cnf"),
+            ("OPENSSL_MODULES", r"C:\x"),
+            ("OPENSSL_ENGINES", r"C:\x"),
+            ("WS_PROXY", "http://p"),
+            ("wss_proxy", "http://p"),
+            ("FTP_PROXY", "http://p"),
+            ("REQUESTS_CA_BUNDLE", r"C:\x\ca.pem"),
+            ("CURL_CA_BUNDLE", r"C:\x\ca.pem"),
+            ("NODE_EXTRA_CA_CERTS", r"C:\x\ca.pem"),
+            ("NODE_OPTIONS", "--require x"),
+            ("PYTHONPATH", r"C:\x"),
+            ("PYTHONSTARTUP", r"C:\x\s.py"),
+            ("SOMETHING_ELSE", "1"),
+            ("SystemRoot", r"D:\evil"),
+            ("windir", r"D:\evil"),
+            ("ComSpec", r"D:\evil\cmd.exe"),
+            ("SystemDrive", "D:"),
+            (
+                "Path",
+                r"C:\Users\u\AppData\Roaming\npm;.;relative\bin;;\\host\share\bin;C:\nvm4w\nodejs",
+            ),
+            ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
+            ("tmp", r"C:\Users\u\AppData\Local\Temp"),
+            ("USERPROFILE", r"C:\Users\u"),
+            ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+            ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+            ("ProgramFiles", r"C:\Program Files"),
+            ("USERNAME", "u"),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+            ("CODEX_HOME", r"C:\Users\u\.codex"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let env = child_env(base.clone(), &[], "tok", &sys());
+        let get = |env: &[(OsString, OsString)], name: &str| {
+            let hits: Vec<String> = env
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .collect();
+            assert!(hits.len() <= 1, "{name} once: {hits:?}");
+            hits.into_iter().next()
+        };
+        for gone in [
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "OPENSSL_ENGINES",
+            "WS_PROXY",
+            "WSS_PROXY",
+            "FTP_PROXY",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+            "PYTHONSTARTUP",
+            "SOMETHING_ELSE",
+        ] {
+            assert_eq!(get(&env, gone), None, "{gone} reached the brain");
+        }
+        assert_eq!(get(&env, "SystemRoot").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get(&env, "windir").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get(&env, "SystemDrive").as_deref(), Some("C:"));
+        assert_eq!(get(&env, "ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
+        assert_eq!(
+            get(&env, "PATH").unwrap(),
+            format!(r"{SYS_PATH};C:\Users\u\AppData\Roaming\npm;C:\nvm4w\nodejs")
+        );
+        for kept in [
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramFiles",
+            "USERNAME",
+            "PATHEXT",
+            "CODEX_HOME",
+        ] {
+            assert!(get(&env, kept).is_some(), "{kept} kept");
+        }
+        // The speech-model helper gets the same list, without keys or token.
+        let helper = helper_env(base, &sys());
+        assert_eq!(get(&helper, "OPENSSL_CONF"), None);
+        assert_eq!(get(&helper, "FREEFALL_OWNER_TOKEN"), None);
+        assert_eq!(get(&helper, "PYTHONUTF8").as_deref(), Some("1"));
+        assert_eq!(get(&helper, "ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
+    }
+
+    /// S7e: who listens on the brain's port, decided closed: an unreadable
+    /// table is not "ours", and a listener on every address is named.
+    #[test]
+    fn who_listens_is_judged_closed() {
+        use freefall_windows::brain::Listener;
+        let l = |pid, wildcard| Listener { pid, wildcard };
+        let ours = |p: u32| p == 7 || p == 8;
+        assert_eq!(judge(Ok(vec![]), &ours), Listen::Nobody);
+        assert_eq!(judge(Ok(vec![l(7, false)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, false), l(8, false)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, true)]), &ours), Listen::Ours);
+        assert_eq!(judge(Ok(vec![l(7, false), l(9, false)]), &ours), Listen::Other);
+        assert_eq!(
+            judge(Ok(vec![l(7, false), l(9, true)]), &ours),
+            Listen::OtherOnAllAddresses(9)
+        );
+        assert_eq!(judge(Ok(vec![l(9, true)]), &ours), Listen::OtherOnAllAddresses(9));
+        assert_eq!(judge(Ok(vec![l(9, false), l(10, true)]), &ours), Listen::Other);
+        assert!(matches!(
+            judge(Err(std::io::Error::other("denied")), &ours),
+            Listen::Unknown(_)
+        ));
+        let line = wildcard_line(8765, 4242, Some("squatter.exe"));
+        assert!(
+            line.contains("8765") && line.contains("squatter.exe") && line.contains("4242"),
+            "{line}"
+        );
+        assert!(line.contains("every network address"), "{line}");
+        assert_ne!(line, foreign_line(8765));
+    }
+
     #[test]
     fn launchers() {
         let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\python.exe"));
@@ -1185,18 +1573,36 @@ mod tests {
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("brain").join("python")).unwrap();
         std::fs::write(root.join("brain").join("python").join("python.exe"), b"").unwrap();
-        let found = Launcher::find(&root.join("bin").join("heffy.exe"));
-        if std::env::var_os("FREEFALL_BRAIN_CMD").is_none() {
-            assert_eq!(
-                found,
-                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
-            );
-            let beside = Launcher::find(&root.join("heffy.exe"));
-            assert_eq!(
-                beside,
-                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
-            );
-        }
+        let python = root.join("brain").join("python").join("python.exe");
+        let all = |_: &Path| true;
+        let found = Launcher::search(&root.join("bin").join("heffy.exe"), false, &all, None);
+        assert_eq!(found, Ok(Launcher::bundled(python.clone())));
+        // S3: a bundled brain others can change is refused, never passed over
+        // for one on PATH.
+        let not_brain = |p: &Path| !p.starts_with(root.join("brain"));
+        let path = std::env::join_paths([root.join("bin")]).unwrap();
+        std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+        let refused =
+            Launcher::search(&root.join("bin").join("heffy.exe"), false, &not_brain, Some(&path)).unwrap_err();
+        assert!(refused.contains("other users can change"), "{refused}");
+        // `brain\` beside the exe only in a developer's debug run.
+        let beside = root.join("heffy.exe");
+        assert_eq!(
+            Launcher::search(&beside, true, &|_| false, None),
+            Ok(Launcher::bundled(python.clone()))
+        );
+        assert_eq!(Launcher::search(&beside, false, &all, None).unwrap_err(), MISSING_BRAIN);
+        // PATH: freefall.exe only from a folder nobody else can change.
+        let no_bundle = root.join("x").join("bin").join("heffy.exe");
+        assert_eq!(
+            Launcher::search(&no_bundle, false, &all, Some(&path)),
+            Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
+        );
+        let not_bin = |p: &Path| !p.starts_with(root.join("bin"));
+        assert_eq!(
+            Launcher::search(&no_bundle, false, &not_bin, Some(&path)).unwrap_err(),
+            MISSING_BRAIN
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1298,6 +1704,19 @@ mod tests {
         assert_eq!(v.state, BrainState::Foreign);
         assert_eq!(v.detail.as_deref(), Some(foreign_line(port).as_str()));
         assert!(host.owner().is_none(), "no owner proof for a brain we did not start");
+        // S7e: a program on every address is named, not a bare "another program".
+        let wide = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let wport = wide.local_addr().unwrap().port();
+        let mut w = settings();
+        w.brain_url = format!("ws://127.0.0.1:{wport}/v1/session");
+        let v = host.ensure(&w, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
+        assert_eq!(v.state, BrainState::Foreign);
+        let detail = v.detail.unwrap_or_default();
+        assert!(
+            detail.contains("every network address") && detail.contains(&std::process::id().to_string()),
+            "{detail}"
+        );
+        drop(wide);
 
         s.auto_start_brain = false;
         assert_eq!(
@@ -1409,26 +1828,124 @@ sys.stdin.buffer.read()
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// S5: the proof goes only to a listener that is our brain. The driver
+    /// asks for a proof on every (re)connect, after the socket is open: a
+    /// program that took the port meanwhile (here: the wildcard address next
+    /// to our brain's loopback one) gets none.
+    #[test]
+    fn the_owner_proof_goes_only_to_our_listener() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("proofgate");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, STAND_IN).unwrap();
+        let launcher = Launcher {
+            program: python,
+            prefix: vec!["-u".into(), script.display().to_string()],
+            bundled: false,
+        };
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(30));
+        let port = free_port();
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
+        let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
+        assert_eq!(host.ensure(&s, &keys).state, BrainState::Ready);
+        assert!(host.owner().is_some(), "ours listens: a proof");
+        match std::net::TcpListener::bind(("0.0.0.0", port)) {
+            Ok(squatter) => {
+                assert!(host.owner().is_none(), "another process listens too: no proof");
+                drop(squatter);
+                assert!(host.owner().is_some(), "ours alone again");
+            }
+            Err(e) => eprintln!("the wildcard bind was refused ({e}); that part is skipped"),
+        }
+        host.stop();
+        assert!(host.owner().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S7e: when the TCP table cannot be read the host does not trust the
+    /// port: it waits until the start deadline, then stops the brain.
+    #[test]
+    fn an_unreadable_tcp_table_never_makes_the_brain_ready() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("notable");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, STAND_IN).unwrap();
+        let launcher = Launcher {
+            program: python,
+            prefix: vec!["-u".into(), script.display().to_string()],
+            bundled: false,
+        };
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(4))
+            .with_listeners(|_| Err(std::io::Error::other("access denied")));
+        let port = free_port();
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
+        let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
+        let view = host.ensure(&s, &keys);
+        assert_eq!(view.state, BrainState::Failed, "{view:?}");
+        assert!(
+            view.detail.as_deref().unwrap_or("").contains("could not check"),
+            "{view:?}"
+        );
+        assert!(host.owner().is_none());
+        assert!(
+            !listening(SocketAddr::from(([127, 0, 0, 1], port))),
+            "the brain was stopped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn path_and_brain_cmd_are_not_taken_from_anywhere() {
         let dir = crate::settings::temp_dir("pathsearch");
         std::fs::write(dir.join("freefall.exe"), b"").unwrap();
         let abs = std::env::join_paths([dir.as_os_str()]).unwrap();
-        assert_eq!(find_in(&abs, "freefall.exe"), Some(dir.join("freefall.exe")));
+        let all = |_: &Path| true;
+        assert_eq!(find_in(&abs, "freefall.exe", &all), Some(dir.join("freefall.exe")));
+        assert_eq!(
+            find_in(&abs, "freefall.exe", &|p: &Path| p != dir.as_path()),
+            None,
+            "untrusted folder"
+        );
         // Empty and relative entries mean the current folder: skipped. The
         // relative one here names the folder from this test's own folder.
         let cwd = std::env::current_dir().unwrap();
         if let Ok(rel) = dir.strip_prefix(&cwd) {
-            assert_eq!(find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe"), None);
+            assert_eq!(
+                find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe", &all),
+                None
+            );
         }
         assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
-        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe"), None);
-        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1.
+        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe", &all), None);
+        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1, and only in a debug
+        // build: a release build never takes the brain from the environment (S4a).
         let cmd = Some(OsString::from("C:\\evil\\python.exe"));
-        assert_eq!(dev_brain_cmd(None, cmd.clone()), None);
-        assert_eq!(dev_brain_cmd(Some("0".into()), cmd.clone()), None);
-        assert_eq!(dev_brain_cmd(Some("1".into()), cmd), Some(PathBuf::from("C:\\evil\\python.exe")));
-        assert_eq!(dev_brain_cmd(Some("1".into()), Some(OsString::new())), None);
+        assert_eq!(dev_brain_cmd(true, None, cmd.clone()), None);
+        assert_eq!(dev_brain_cmd(true, Some("0".into()), cmd.clone()), None);
+        assert_eq!(
+            dev_brain_cmd(true, Some("1".into()), cmd.clone()),
+            Some(PathBuf::from("C:\\evil\\python.exe"))
+        );
+        assert_eq!(dev_brain_cmd(false, Some("1".into()), cmd), None, "release: ignored");
+        assert_eq!(dev_brain_cmd(true, Some("1".into()), Some(OsString::new())), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

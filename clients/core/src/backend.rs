@@ -39,6 +39,11 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// A line for the local log about the last grab, when there is news
+    /// (Windows: which windows the password scan blacked out).
+    fn take_note(&mut self) -> Option<String> {
+        None
+    }
     /// The pointer in global points, for `client.state` when no UI reports
     /// it. None (the default): the session sends no state of its own.
     fn pointer(&self) -> Option<[f64; 2]> {

@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, Interface, PCWSTR, PWSTR};
 
 use super::probe;
-use crate::open::{self as rules, AppEntry, HomeFolder, Launch, Resolved};
+use crate::open::{self as rules, AppEntry, HomeFolder, Launch, Resolved, in_block};
 use crate::winlist;
 
 /// Where `open` looks for apps.
@@ -146,28 +146,16 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
     if let Some(link) = &job.link {
         return open_link(link, job);
     }
-    let target = job.target.as_ref();
-    // The target by its own name: nothing to look up.
-    let named_target = target
-        .is_some_and(|(b, name)| rules::is_target(&job.text, None, name, probe::image_path(b.pid).as_deref(), None));
-    let resolved = if named_target {
-        None
-    } else {
-        Some(resolve(cfg, &job.text).ok_or(NOT_FOUND)?)
-    };
-    if let Some((binding, name)) = target {
-        let entry = match &resolved {
-            Some(Resolved::Folder(_)) => return Err(OFF_TARGET.into()),
-            Some(Resolved::App(e)) => Some(e),
-            None => None,
-        };
-        if entry.is_some() {
-            let image = probe::image_path(binding.pid);
-            let description = image.as_deref().and_then(file_description);
-            if !rules::is_target(&job.text, entry, name, image.as_deref(), description.as_deref()) {
-                return Err(OFF_TARGET.into());
-            }
-        }
+    if let Some((binding, name)) = job.target.as_ref() {
+        // Private mode: the target, or one and the same error for anything
+        // else, installed or not (S11b).
+        let image = probe::image_path(binding.pid);
+        let named = rules::is_target(&job.text, None, name, image.as_deref(), None);
+        let resolved = if named { None } else { resolve(cfg, &job.text) };
+        let description = image.as_deref().and_then(file_description);
+        let is_target =
+            |e: &AppEntry| rules::is_target(&job.text, Some(e), name, image.as_deref(), description.as_deref());
+        rules::private_open(named, resolved.as_ref(), &is_target)?;
         return match job.mode {
             Mode::DryRun | Mode::Background => Ok(done(OpenKind::App, job.mode, None)),
             _ => {
@@ -178,7 +166,7 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
             }
         };
     }
-    match resolved.ok_or(NOT_FOUND)? {
+    match resolve(cfg, &job.text).ok_or(NOT_FOUND)? {
         Resolved::Folder(path) => {
             // S14c: never Heffy's settings, history or logs.
             if crate::datadir::is_data_path(&path) {
@@ -263,7 +251,7 @@ fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
     {
         return Some(Resolved::Folder(path));
     }
-    if let Some(e) = rules::well_known(text) {
+    if let Some(e) = rules::well_known(text, &super::system_dirs()) {
         return Some(Resolved::App(e));
     }
     let mut entries = Vec::new();
@@ -476,7 +464,9 @@ fn app_path(key: &str) -> Option<String> {
         if ok {
             let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
             let path = String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"').to_string();
-            if path.to_lowercase().ends_with(".exe") && Path::new(&path).is_file() {
+            // A relative value would be found from the current folder (S2),
+            // a network one is not looked at.
+            if rules::app_path_value(&path) && Path::new(&path).is_file() {
                 return Some(path);
             }
         }
@@ -542,7 +532,7 @@ fn app_windows() -> Vec<(isize, u32)> {
             w.visible
                 && !w.cloaked
                 && !w.tool
-                && !winlist::is_overlay(&w.class)
+                && !winlist::is_overlay(&w.class, w.pid)
                 && !rules::is_shell_window(&w.class)
                 && (w.iconic || w.bounds[2] > w.bounds[0] && w.bounds[3] > w.bounds[1])
         })
@@ -578,7 +568,15 @@ fn target_window(t: TargetBinding) -> Option<HWND> {
 fn launch(entry: &AppEntry, wait: Duration) -> Result<(isize, u32), String> {
     let before: HashSet<isize> = app_windows().into_iter().map(|(h, _)| h).collect();
     let pid = match &entry.launch {
-        Launch::AppsFolder(id) if id.contains('!') => Some(activate_store(id)?),
+        Launch::AppsFolder(id) if id.contains('!') => match activate_store(id) {
+            Ok(pid) => Some(pid),
+            // A well-known Store app Windows cannot activate (Windows 10,
+            // LTSC): its System32 program, by full path.
+            Err(e) => match rules::store_fallback(id, &super::system_dirs()) {
+                Some(file) if Path::new(&file).is_file() => shell_execute(&file, None, false)?,
+                _ => return Err(e),
+            },
+        },
         Launch::AppsFolder(id) => shell_execute(&format!(r"shell:AppsFolder\{id}"), None, false)?,
         Launch::Shell(file) => shell_execute(file, None, false)?,
     };
@@ -651,7 +649,8 @@ pub fn bring_forward(h: HWND) -> bool {
 /// version resource.
 pub fn file_description(image: &str) -> Option<String> {
     let path = wide(image);
-    // SAFETY: the version block is sized by the first call and read in place.
+    // SAFETY: the version block is sized by the first call and read in place;
+    // a value is sliced only after `in_block` puts it wholly inside the block.
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
         if size == 0 {
@@ -659,6 +658,7 @@ pub fn file_description(image: &str) -> Option<String> {
         }
         let mut block = vec![0u8; size as usize];
         GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, block.as_mut_ptr() as *mut _).ok()?;
+        let bounds = (block.as_ptr() as usize, block.len());
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         let translation = wide(r"\VarFileInfo\Translation");
@@ -670,6 +670,7 @@ pub fn file_description(image: &str) -> Option<String> {
         )
         .as_bool()
             && len >= 4
+            && in_block(bounds, ptr as usize, len as usize, 2)
         {
             std::slice::from_raw_parts(ptr as *const u16, (len / 2) as usize)
                 .chunks_exact(2)
@@ -680,7 +681,9 @@ pub fn file_description(image: &str) -> Option<String> {
         };
         for (lang, cp) in langs.into_iter().chain([(0x0409, 0x04B0), (0x0409, 0x04E4)]) {
             let key = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\FileDescription"));
-            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool() && len > 1
+            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool()
+                && len > 1
+                && in_block(bounds, ptr as usize, (len as usize).saturating_mul(2), 2)
             {
                 let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
                 let n = s.iter().position(|c| *c == 0).unwrap_or(s.len());

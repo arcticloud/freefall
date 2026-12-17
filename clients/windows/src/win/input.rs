@@ -240,13 +240,16 @@ impl WinInput {
         // on or near a waiting confirmation pill, click-through or not (U3-4).
         let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y)) || crate::pillguard::covers(x, y);
         keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
+        let (screen, layout) = screen_and_layout();
         if let Some(target) = target {
+            // Private mode: no system shortcut leaves the bound app (S11a),
+            // keys judged on the layout they are sent with (N2).
+            keys::require_no_system_keys(events, &self.held, &layout_fn(layout))?;
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
             let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
             keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
-        let (screen, layout) = screen_and_layout();
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.

@@ -98,6 +98,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $
 Write-Host "1/4 desktop app and command-line client (release)"
 # No build-machine paths in the binaries: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
+# The C runtime is linked in (+crt-static, as clients/.cargo/config.toml,
+# which RUSTFLAGS replaces): the exes load their DLLs from System32 only and
+# a clean Windows has no VCRUNTIME140.dll there (N6).
 # FREEFALL_REQUIRE_ICON: freefall-app's build.rs fails instead of building an
 # exe without its icon when the Windows SDK's rc.exe is missing.
 # Control Flow Guard and CET shadow-stack compatibility (S4f): the linker marks
@@ -113,7 +116,7 @@ try {
   # CARGO_ENCODED_RUSTFLAGS would win over RUSTFLAGS and silently drop CFG,
   # CET and the path remapping (U3 N5); the built exes are checked below.
   Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
+  $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
     --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)

@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR, ScreenToClient};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
@@ -15,7 +15,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumChildWindows, EnumWindows,
     GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
+    IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -104,12 +105,22 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
 
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
+    try_raw_windows().unwrap_or_default()
+}
+
+/// [`raw_windows`], or None when the list could not be read.
+pub fn try_raw_windows() -> Option<Vec<RawWindow>> {
     let mut hwnds: Vec<HWND> = Vec::new();
     // SAFETY: the callback only pushes into `hwnds`, which outlives the call.
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
-        return Vec::new();
+        return None;
     }
-    hwnds.into_iter().map(raw_window).collect()
+    Some(hwnds.into_iter().map(raw_window).collect())
+}
+
+/// The class name of a window (empty when it is gone).
+pub fn class_of(raw: isize) -> String {
+    class_name(hwnd(raw))
 }
 
 fn class_name(h: HWND) -> String {
@@ -163,16 +174,18 @@ fn raw_window(h: HWND) -> RawWindow {
         let cloaked =
             DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4).is_ok() && cloaked != 0;
         let mut r = RECT::default();
-        if DwmGetWindowAttribute(
+        let exact = DwmGetWindowAttribute(
             h,
             DWMWA_EXTENDED_FRAME_BOUNDS,
             &mut r as *mut RECT as *mut c_void,
             size_of::<RECT>() as u32,
         )
-        .is_err()
-        {
+        .is_ok();
+        if !exact {
             let _ = GetWindowRect(h, &mut r);
         }
+        let mut region = RECT::default();
+        let shaped = GetWindowRgnBox(h, &mut region) != RGN_ERROR;
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let class = class_name(h);
         let pid = pid_of(h);
@@ -187,6 +200,10 @@ fn raw_window(h: HWND) -> RawWindow {
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
             click_through: ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0,
+            layered: ex & WS_EX_LAYERED.0 != 0,
+            no_redirect: ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0,
+            shaped,
+            exact,
             bounds: [r.left, r.top, r.right, r.bottom],
         }
     }
@@ -207,7 +224,7 @@ pub fn window_at(x: i32, y: i32, all_overlays: bool) -> HWND {
         let h = WindowFromPoint(p);
         (h, GetAncestor(h, GA_ROOT))
     };
-    if h.0.is_null() || !winlist::is_overlay(&class_name(root)) {
+    if h.0.is_null() || !winlist::is_overlay(&class_name(root), pid_of(root)) {
         return h;
     }
     if !all_overlays && !raw_window(root).click_through {

@@ -14,17 +14,61 @@ pub mod shellview;
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext,
+};
 
+use crate::open::SystemDirs;
 use crate::winlist;
+
+/// Windows' own folders as the system reports them (GetSystemDirectoryW,
+/// GetSystemWindowsDirectoryW), never from the environment. Empty when a
+/// read fails.
+pub fn system_dirs() -> SystemDirs {
+    fn read(f: unsafe fn(Option<&mut [u16]>) -> u32) -> String {
+        let mut buf = [0u16; 520];
+        // SAFETY: a sized buffer; the call writes at most its length.
+        let n = unsafe { f(Some(&mut buf)) } as usize;
+        if n == 0 || n >= buf.len() {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n])
+    }
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
+    SystemDirs {
+        system32: read(GetSystemDirectoryW),
+        windows: read(GetSystemWindowsDirectoryW),
+    }
+}
+
+/// First thing in `main` of both executables, before any other thread:
+/// DLLs load from System32 only (S4b: not the current folder, not PATH, not
+/// the program's own folder; nothing Heffy needs ships next to it), and the
+/// current folder becomes System32 (S2), so nothing started or loaded by a
+/// bare name can come from the folder the user ran Heffy in (a cloned
+/// repository, an unpacked archive, Downloads).
+pub fn harden_process() {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a process-wide loader setting, made before other threads start.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let dirs = system_dirs();
+    if !dirs.system32.is_empty() {
+        let _ = std::env::set_current_dir(&dirs.system32);
+    }
+}
 
 /// Once per process, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
+/// Fails, and so no frame is ever captured, when the thread did not end up
+/// per-monitor aware (S11e).
 pub fn init() -> Result<(), String> {
     // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
-        // Fails when already set (by a manifest): fine either way.
+        // Fails when already set (by a manifest or the app's UI); what counts
+        // is the awareness this thread really has, checked next.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::frame::require_per_monitor(GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()).0)?;
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
@@ -52,4 +96,41 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::with_open(open::OpenConfig::system())),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_folders_come_from_the_system_and_hold_the_well_known_programs() {
+        let d = super::system_dirs();
+        assert!(d.system32.to_lowercase().ends_with(r"\system32"), "{d:?}");
+        assert!(std::path::Path::new(&d.windows).join("explorer.exe").is_file(), "{d:?}");
+        for n in [
+            "notepad",
+            "cmd",
+            "powershell",
+            "task manager",
+            "control panel",
+            "explorer",
+        ] {
+            let e = crate::open::well_known(n, &d).unwrap();
+            let crate::open::Launch::Shell(f) = e.launch else {
+                panic!("{n}")
+            };
+            assert!(std::path::Path::new(&f).is_file(), "{n}: {f}");
+        }
+    }
+
+    /// S11e: after init the session thread is per-monitor aware, or init fails.
+    #[test]
+    fn init_leaves_the_thread_per_monitor_aware() {
+        super::init().unwrap();
+        // SAFETY: plain queries of this thread's DPI context.
+        let a = unsafe {
+            windows::Win32::UI::HiDpi::GetAwarenessFromDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::GetThreadDpiAwarenessContext(),
+            )
+        };
+        assert_eq!(a.0, 2);
+    }
 }

@@ -14,6 +14,10 @@ use super::applog::log;
 use super::ports::*;
 use crate::brainhost::BrainHost;
 
+/// Why a connection got no owner proof (S5): the driver says it and retries.
+const OWNER_REFUSED: &str =
+    "the brain's port is held by another program or the brain is not running; nothing was sent to it";
+
 pub struct BrainWorker {
     tx: Sender<BrainReq>,
     host: Arc<Mutex<BrainHost>>,
@@ -99,17 +103,14 @@ impl BrainPort for BrainWorker {
     fn owner(&self) -> Option<OwnerSource> {
         let host = self.host.clone();
         Some(Box::new(move || match lock(&host).owner() {
-            Some(o) => OwnerAuth {
+            Some(o) => Ok(OwnerAuth {
                 nonce: o.nonce,
                 app_proof: o.app_proof,
                 expected_brain_proof: o.expected_brain_proof,
-            },
-            // Ours is gone: a proof no brain can match, never none.
-            None => OwnerAuth {
-                nonce: "0".repeat(64),
-                app_proof: "0".repeat(64),
-                expected_brain_proof: "1".repeat(64),
-            },
+            }),
+            // Ours is gone, or another program holds its port (S5): nothing
+            // goes to the listener, not even session.create.
+            None => Err(OWNER_REFUSED.into()),
         }))
     }
 }

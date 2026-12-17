@@ -25,6 +25,8 @@ pub trait Transport {
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String>;
     /// None when nothing arrived within `timeout`.
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String>;
+    /// Hang up: the peer sees the connection end. Nothing is sent after it.
+    fn close(&mut self) {}
 }
 
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
@@ -96,6 +98,9 @@ impl Transport for WsTransport {
             };
         }
     }
+    fn close(&mut self) {
+        let _ = self.ws.get_mut().shutdown(std::net::Shutdown::Both);
+    }
 }
 
 /// One end of an in-memory connection.
@@ -124,6 +129,10 @@ impl Transport for MemTransport {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Ok(Some(Incoming::Closed)),
         }
+    }
+    fn close(&mut self) {
+        // The peer's receiver sees its sender gone: `Closed`.
+        self.tx = channel().0;
     }
 }
 
