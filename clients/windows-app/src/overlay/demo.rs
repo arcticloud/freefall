@@ -236,6 +236,7 @@ pub fn run() -> Result<(), String> {
             id: "demo-1".into(),
             summary: "Send the email to Anna".into(),
             seconds: 8.0,
+            more: false,
         },
     );
     println!(

@@ -138,6 +138,9 @@ pub struct Confirm {
     /// monitor) and a random spot in that monitor's middle (fractions of
     /// its width and height), so no page can say where Yes will be.
     pub place: (Vec2, f64, f64),
+    /// The question has more text than the summary, shown only in the
+    /// panel: the pill offers the panel, never Yes.
+    pub more: bool,
 }
 
 impl Confirm {
@@ -321,7 +324,7 @@ impl Model {
                 self.trace = None;
                 self.hold_until = None;
             }
-            OverlayCmd::Confirm { id, summary, seconds } => {
+            OverlayCmd::Confirm { id, summary, seconds, more } => {
                 let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
                 let (fx, fy) = self.fixed_place.unwrap_or_else(random_place);
                 self.confirm = Some(Confirm {
@@ -335,6 +338,7 @@ impl Model {
                     settle_from: now + FADE_IN,
                     away: false,
                     place: (pointer, fx, fy),
+                    more,
                 });
                 self.set_state(BuddyState::Waiting, None, now);
             }
@@ -731,6 +735,7 @@ mod tests {
                 id: "c1".into(),
                 summary: "Press Return".into(),
                 seconds: 8.0,
+                more: false,
             },
             now,
             Vec2::default(),
@@ -863,6 +868,7 @@ mod tests {
                 id: "c1".into(),
                 summary: "Send \u{202E}fdp.exe\u{202C}\n\n\nto Bob\u{200B}".into(),
                 seconds: 8.0,
+                more: false,
             },
             0.0,
             Vec2::default(),
@@ -1104,7 +1110,7 @@ mod hostile {
         assert!(b.text.starts_with('\u{2026}') && b.text.ends_with("END"), "a transcript keeps its newest words");
         m.apply(OverlayCmd::State { state: BuddyState::Error, text: Some("e".repeat(10_000)) }, 0.0, p, 1.0);
         assert_eq!(m.label.chars().count(), MAX_LABEL_CHARS);
-        m.apply(OverlayCmd::Confirm { id: "c".into(), summary: "s".repeat(10_000), seconds: f64::INFINITY }, 0.0, p, 1.0);
+        m.apply(OverlayCmd::Confirm { id: "c".into(), summary: "s".repeat(10_000), seconds: f64::INFINITY, more: false }, 0.0, p, 1.0);
         let c = m.confirm.as_ref().unwrap();
         assert_eq!(c.summary.chars().count(), MAX_SUMMARY_CHARS);
         assert_eq!(c.total, 10.0);

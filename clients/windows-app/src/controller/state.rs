@@ -2387,10 +2387,14 @@ impl Controller {
                         .filter(|d| !d.is_empty())
                         .map(freefall_client_core::safety::detail_text),
                 });
+                // The whole text is only on the panel's card: the pill
+                // must not take a Yes for what it does not show.
+                let more = self.confirm.as_ref().is_some_and(|c| c.detail.is_some());
                 self.overlay(OverlayCmd::Confirm {
                     id: a.confirm_id,
                     summary,
                     seconds: a.seconds,
+                    more,
                 });
             }
             SessionEvent::ConfirmDone { confirm_id, approved } => {

@@ -1509,7 +1509,7 @@ pub fn build_scene<'a>(
         mon.h / s,
     );
     if let Some(c) = &model.confirm {
-        sc.confirm = Some(layout::confirm_pill(text, &c.summary, &sc.home.bounds));
+        sc.confirm = Some(layout::confirm_pill(text, &c.summary, !c.more, &sc.home.bounds));
     }
     if model.state != BuddyState::Idle && !model.shown_label().is_empty() {
         sc.pill = Some(layout::status_pill(text, model.shown_label(), &bounds));
@@ -1570,6 +1570,7 @@ mod tests {
                 id: "c1".into(),
                 summary: "Send the email".into(),
                 seconds: 8.0,
+                more: false,
             },
             0.1,
             p,

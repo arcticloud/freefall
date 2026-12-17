@@ -517,7 +517,10 @@ pub enum OverlayCmd {
     Clear,
     /// Show the confirmation pill; the user's answer comes back as
     /// `UiAction::ConfirmReply`. Denies by itself when `seconds` run out.
-    Confirm { id: String, summary: String, seconds: f64 },
+    /// `more`: the question has more text than its summary
+    /// (`confirm.request.detail`), which only the panel shows: the pill then
+    /// offers the panel, never Yes.
+    Confirm { id: String, summary: String, seconds: f64, more: bool },
     /// The brain withdrew or answered the request; hide the pill.
     ConfirmDone { id: String },
     /// Let the model see the overlay in frames (`see_freefall`).

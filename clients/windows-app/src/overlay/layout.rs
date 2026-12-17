@@ -172,13 +172,14 @@ pub fn confirm_home(monitors: &[(Rect, f64)], place: Option<(Vec2, f64, f64)>) -
 
 /// Countdown ring, summary (up to `CONFIRM_LINES` lines), divider, No and
 /// Yes, in points relative to the pill's home (`confirm_home`): centred
-/// under it, kept on that monitor. A summary longer than that keeps two
-/// lines and the note that the full text and Yes are in the panel.
-pub fn confirm_pill(m: &dyn Measure, summary: &str, bounds: &Rect) -> ConfirmPill {
+/// under it, kept on that monitor. A summary longer than that, or one that
+/// is not the `whole` question (the panel shows more), keeps two lines and
+/// the note that the full text and Yes are in the panel.
+pub fn confirm_pill(m: &dyn Measure, summary: &str, whole: bool, bounds: &Rect) -> ConfirmPill {
     let max_w = size::CONFIRM_SUMMARY_MAX_W;
     let (_, line_h) = m.measure("Ag", Font::Label, max_w, 1);
     let (_, full_h) = m.measure(summary, Font::Label, max_w, ALL_LINES);
-    let fits = full_h <= line_h * CONFIRM_LINES as f64 + 0.5;
+    let fits = whole && full_h <= line_h * CONFIRM_LINES as f64 + 0.5;
     let lines = if fits { CONFIRM_LINES } else { CONFIRM_LINES - 1 };
     let (sw, sh) = m.measure(summary, Font::Label, max_w, lines);
     let (sw, sh) = (sw.min(max_w), sh.min(line_h * lines as f64 + 0.5));
@@ -318,7 +319,7 @@ pub mod tests {
         let home = confirm_home(&desk, Some((Vec2::new(-100.0, 700.0), 0.5, 0.4)));
         assert_eq!(home.s, 1.0);
         assert_eq!(home.origin, Vec2::new(-1280.0, 576.0));
-        let a = confirm_pill(&Fake, "Press Return in Mail", &home.bounds);
+        let a = confirm_pill(&Fake, "Press Return in Mail", true, &home.bounds);
         let px = home.to_px(a.rect);
         assert!((px.center().x + 1280.0).abs() < 1e-9, "centred on the spot: {px:?}");
         // Not the top strip of the monitor (a browser's tabs and address bar).
@@ -335,7 +336,7 @@ pub mod tests {
         let narrow = [(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0)];
         for fx in [0.0, 0.3, 0.7, 1.0] {
             let n = confirm_home(&narrow, Some((Vec2::new(1.0, 1.0), fx, 0.55)));
-            let p = n.to_px(confirm_pill(&Fake, &"x".repeat(200), &n.bounds).rect);
+            let p = n.to_px(confirm_pill(&Fake, &"x".repeat(200), true, &n.bounds).rect);
             assert!(p.x >= 0.0 && p.right() <= 800.0 && p.y >= 0.0 && p.bottom() <= 600.0, "{p:?}");
         }
         // No monitors at all (between display changes): still a place.
@@ -344,7 +345,7 @@ pub mod tests {
 
     #[test]
     fn confirm_parts_in_order_and_hit_rects() {
-        let c = confirm_pill(&Fake, "Press Return in Mail", &screen());
+        let c = confirm_pill(&Fake, "Press Return in Mail", true, &screen());
         assert_eq!(c.rect.h, 34.0);
         assert!(c.fits && c.note.is_none());
         assert!(c.ring.right() < c.summary.x);
@@ -352,8 +353,19 @@ pub mod tests {
         assert!(c.divider.right() < c.no.x && c.no.right() < c.yes.x);
         assert!(c.yes.right() <= c.rect.right());
         let long = "x".repeat(200);
-        let l = confirm_pill(&Fake, &long, &screen());
+        let l = confirm_pill(&Fake, &long, true, &screen());
         assert!(l.summary.w <= size::CONFIRM_SUMMARY_MAX_W);
+    }
+
+    /// Round 2 seam (S14a x N4/S17): a question whose whole text only the
+    /// panel shows offers the panel on the pill, never Yes, however short
+    /// its summary.
+    #[test]
+    fn a_question_with_more_text_than_its_summary_sends_yes_to_the_panel() {
+        let short = confirm_pill(&Fake, "type: 851 characters", false, &screen());
+        assert!(!short.fits && short.note.is_some(), "{short:?}");
+        assert_eq!(short.lines, 2);
+        assert!(confirm_pill(&Fake, "type: 851 characters", true, &screen()).fits);
     }
 
     /// S14b: up to three lines on the pill; past that the pill says the
@@ -361,12 +373,12 @@ pub mod tests {
     #[test]
     fn a_long_summary_wraps_and_a_longer_one_sends_yes_to_the_panel() {
         // 340 pt at 7 pt a character: 48 characters a line.
-        let two = confirm_pill(&Fake, &"a".repeat(60), &screen());
+        let two = confirm_pill(&Fake, &"a".repeat(60), true, &screen());
         assert!(two.fits && two.summary.h == 32.0 && two.lines == 3, "{two:?}");
         assert!(two.rect.h >= two.summary.h + 16.0);
-        let three = confirm_pill(&Fake, &"a".repeat(140), &screen());
+        let three = confirm_pill(&Fake, &"a".repeat(140), true, &screen());
         assert!(three.fits && three.summary.h == 48.0, "{three:?}");
-        let four = confirm_pill(&Fake, &"a".repeat(150), &screen());
+        let four = confirm_pill(&Fake, &"a".repeat(150), true, &screen());
         assert!(!four.fits, "{four:?}");
         assert_eq!(four.lines, 2);
         assert_eq!(four.summary.h, 32.0);

@@ -595,7 +595,8 @@ fn only_a_real_click_answers_a_confirmation() {
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
         id: "c1".into(),
         summary: "Send the email".into(),
-        seconds: 8.0
+        seconds: 8.0,
+        more: false,
     }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Waiting);
     // The panel shows it too.
@@ -667,7 +668,7 @@ fn a_confirmation_summary_is_shown_without_control_or_format_characters() {
     }));
     let want = "Send txt.exe (held: shift)";
     assert_eq!(h.ctl.view().confirm.as_ref().unwrap().summary, want);
-    assert!(h.overlay().contains(&OverlayCmd::Confirm { id: "c1".into(), summary: want.into(), seconds: 8.0 }));
+    assert!(h.overlay().contains(&OverlayCmd::Confirm { id: "c1".into(), summary: want.into(), seconds: 8.0, more: false }));
     let long = format!("type HEAD{}TAIL", "x".repeat(100_000));
     let shown = super::state::confirm_summary(&long);
     assert!(shown.chars().count() <= super::state::MAX_CONFIRM_CHARS, "{}", shown.chars().count());
@@ -677,7 +678,9 @@ fn a_confirmation_summary_is_shown_without_control_or_format_characters() {
 
 /// N4: the brain's whole text of a clipped question shows in the panel's
 /// card, lines kept and every hidden character escaped; the pill keeps the
-/// short question. A question without it has no box.
+/// short question, and (round 2 seam, S14a x S17) offers only the panel,
+/// never Yes, since the whole text is not on it. A question without it has
+/// no box.
 #[test]
 fn the_card_shows_the_whole_text_the_question_clipped() {
     let mut h = Harness::connected(accepted());
@@ -698,7 +701,8 @@ fn the_card_shows_the_whole_text_the_question_clipped() {
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
         id: "d1".into(),
         summary: "type: 851 characters, \"Dear Anna \u{2026}\"".into(),
-        seconds: 8.0
+        seconds: 8.0,
+        more: true,
     }));
     h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
         confirm_id: "d2".into(),
@@ -709,6 +713,23 @@ fn the_card_shows_the_whole_text_the_question_clipped() {
         detail: None,
     }));
     assert_eq!(h.ctl.view().confirm.as_ref().unwrap().detail, None);
+    assert!(h.overlay().contains(&OverlayCmd::Confirm {
+        id: "d2".into(),
+        summary: "press return (send)".into(),
+        seconds: 8.0,
+        more: false,
+    }));
+    // A long question heard after the name (S17): "Heard: head ... tail",
+    // the whole request as its detail.
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "d3".into(),
+        cmd_id: None,
+        summary: "Heard: describe \u{2026} and the last line".into(),
+        seconds: 30.0,
+        wake: true,
+        detail: Some("describe the blue button and the last line".into()),
+    }));
+    assert!(h.overlay().iter().any(|c| matches!(c, OverlayCmd::Confirm { id, more: true, .. } if id == "d3")));
 }
 
 #[test]
@@ -1236,7 +1257,8 @@ fn a_hidden_companion_still_gets_the_question() {
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
         id: "c1".into(),
         summary: "Send the email".into(),
-        seconds: 8.0
+        seconds: 8.0,
+        more: false,
     }));
     assert!(h.ctl.view().confirm.is_some());
 }
