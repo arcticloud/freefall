@@ -426,7 +426,7 @@ fn a_failed_brain_says_why_and_drops_waiting_requests() {
 fn hold_to_talk_streams_audio_then_ends_with_the_pointer() {
     let mut h = Harness::connected(accepted());
     h.act(UiAction::TalkDown);
-    assert_eq!(h.rec.borrow().speech_stops, 1, "the talk key silences Freefall");
+    assert_eq!(h.rec.borrow().speech_stops, 1, "the talk key silences Heffy");
     assert_eq!(h.rec.borrow().mic_starts, 1);
     assert!(h.ctl.view().listening);
     assert_eq!(h.sent(), vec![Inbound::Resume]);
@@ -557,7 +557,7 @@ fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     let mut h = Harness::connected(accepted());
     let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
     assert!(caps.contains(&"draw".to_string()) && hook, "{caps:?}");
-    assert!(!caps.contains(&"draw.visible".to_string()), "the model does not see Freefall by default");
+    assert!(!caps.contains(&"draw.visible".to_string()), "the model does not see Heffy by default");
     // A draw line of this session reaches the overlay; one of an old session does not.
     let serial = h.ctl.session_serial();
     let box_ = OverlayCmd::Draw { command: json!({"line": "box 1 2 3 4"}) };

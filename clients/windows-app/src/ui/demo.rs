@@ -1,4 +1,4 @@
-//! `freefall-app --ui-demo`: the panel with a canned AppView and no brain.
+//! `heffy --ui-demo`: the panel with a canned AppView and no brain.
 //! Logs every UiAction to the console it was started from, changes the view
 //! every 2 s (a task working, waiting for you, listening, the brain failing,
 //! an answer), and quits by itself after 60 s.
@@ -8,6 +8,9 @@
 //!   `history`, `onboarding:voice`... (comma-separated for several);
 //! - `FREEFALL_UI_DEMO_PHASE` = 0..5 holds one view instead of cycling;
 //! - `FREEFALL_UI_DEMO_SECONDS` = how long it runs (default 60).
+//!
+//! `--ui-demo --visible-to-capture` turns on "Let the model see Heffy" in
+//! the canned settings, so screenshots and recordings see the windows.
 
 use super::Shell;
 use super::page::PageKind;
@@ -208,6 +211,7 @@ pub fn demo() -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<UiAction>();
     let mut shell = Shell::new(tx)?;
     let mut base = base_view();
+    base.settings.see_freefall = std::env::args().any(|a| a == "--visible-to-capture");
     let (talk, note) = crate::hotkeys::platform_default_talk();
     base.settings.talk_shortcut = talk;
     if let Some(n) = note {
@@ -216,7 +220,7 @@ pub fn demo() -> Result<(), String> {
     if let Err(e) = shell.set_shortcuts(talk, base.settings.open_shortcut) {
         log(&format!("shortcuts: {e}"));
     }
-    log(&format!("freefall-app --ui-demo: {seconds} s, open {open}, phase {}", fixed.map(|p| p.to_string()).unwrap_or("cycling".into())));
+    log(&format!("heffy --ui-demo: {seconds} s, open {open}, phase {}", fixed.map(|p| p.to_string()).unwrap_or("cycling".into())));
 
     let start = Instant::now();
     let task_started = now() - 3.0;
@@ -283,7 +287,7 @@ pub fn demo() -> Result<(), String> {
             shell.render(&v);
         }
         if start.elapsed() >= deadline {
-            log("freefall-app --ui-demo: time is up");
+            log("heffy --ui-demo: time is up");
             shell.quit();
         }
     })

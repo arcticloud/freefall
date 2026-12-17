@@ -292,7 +292,7 @@ mod tests {
         }
         let voices = Speaker::voices();
         assert!(!voices.is_empty(), "no Windows voices installed");
-        let pcm = Speaker::synthesize("Freefall test.", None, 1.0).unwrap();
+        let pcm = Speaker::synthesize("Heffy test.", None, 1.0).unwrap();
         // About a second of speech at 24 kHz, with real signal in it.
         assert!(pcm.len() > 12_000, "{}", pcm.len());
         assert!(pcm.iter().any(|v| v.unsigned_abs() > 1000));

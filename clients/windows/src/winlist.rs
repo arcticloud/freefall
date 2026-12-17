@@ -283,7 +283,7 @@ const TERMINAL: &str = "WindowsTerminal";
 pub const OWN_WINDOW: &str = "off_target_window: Freefall's own window";
 
 /// Program files that are Freefall: `exe` (this process's own file), any
-/// freefall-app or freefall-brain, and anything under the install's brain
+/// heffy (the Windows app), freefall-app or freefall-brain, and anything under the install's brain
 /// folder (`<install>\bin\freefall-app.exe` next to
 /// `<install>\brain\python\python.exe`, the bundled brain). The agent never
 /// clicks, types into, opens or brings forward any of them.
@@ -293,7 +293,11 @@ pub fn is_own_image(image: &str, exe: &str) -> bool {
     if image.is_empty() {
         return false;
     }
-    if image == exe || exe_matches(&image, "freefall-app") || exe_matches(&image, "freefall-brain") {
+    if image == exe
+        || exe_matches(&image, "heffy")
+        || exe_matches(&image, "freefall-app")
+        || exe_matches(&image, "freefall-brain")
+    {
         return true;
     }
     let mut parts: Vec<&str> = exe.split('\\').collect();
@@ -329,9 +333,20 @@ mod tests {
             r"C:\Program Files\Freefall\brain\python\pythonw.exe",
             r"D:\elsewhere\freefall-app.exe",
             r"D:\dev\freefall-brain.exe",
+            r"D:\elsewhere\heffy.exe",
         ] {
             assert!(is_own_image(own, exe), "{own}");
         }
+        let heffy = r"C:\Program Files\Heffy\bin\heffy.exe";
+        for own in [
+            heffy,
+            r"c:\program files\heffy\bin\HEFFY.EXE",
+            r"C:\Program Files\Heffy\brain\python\python.exe",
+            r"C:\Program Files\Freefall\bin\freefall-app.exe",
+        ] {
+            assert!(is_own_image(own, heffy), "{own}");
+        }
+        assert!(!is_own_image(r"C:\Program Files\Heffy\brainy\x.exe", heffy));
         for other in [
             r"C:\Program Files\Freefall\bin\..\..\notepad.exe",
             r"C:\Windows\System32\notepad.exe",

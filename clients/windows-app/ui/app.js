@@ -1,4 +1,4 @@
-// Freefall for Windows: the panel, settings, history and onboarding pages.
+// Heffy (Freefall for Windows): the panel, settings, history and onboarding pages.
 // Plain modern JS, no build step. The shell posts {"type":"view", ...AppView,
 // "ui": {...}}; the page posts UiAction JSON (contracts.rs) and a few ui_*
 // messages of its own (src/ui/page.rs). Text from the view is only ever set
@@ -328,7 +328,7 @@
     const statusDot = h('span', { class: 'dot' });
     const statusText = h('span');
     const status = h('div', { class: 'p-status', role: 'status' }, statusDot, statusText);
-    const head = h('div', { class: 'p-head' }, drop(18), h('span', { class: 'name' }, 'Freefall'), status,
+    const head = h('div', { class: 'p-head' }, drop(18), h('span', { class: 'name' }, 'Heffy'), status,
       h('button', { class: 'iconbtn', type: 'button', title: 'Settings', 'aria-label': 'Settings', onclick: () => send({ type: 'open_settings' }) }, icon('gear')));
 
     const probIcon = h('span');
@@ -339,7 +339,7 @@
     const sendingText_ = h('span');
     const sending = h('div', { class: 'p-sending' }, h('span', { class: 'dot' }), sendingText_);
 
-    const input = h('input', { type: 'text', placeholder: 'Ask Freefall to do something', 'aria-label': 'Ask Freefall', spellcheck: 'false', autocomplete: 'off' });
+    const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && input.value.trim()) {
         send({ type: 'ask', text: input.value.trim() });
@@ -394,8 +394,8 @@
       });
       return b;
     };
-    const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Freefall asks first' },
-      h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Freefall asks first'), cSummary)),
+    const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
+      h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Heffy asks first'), cSummary)),
       h('div', { class: 'c-actions' }, h('span', { class: 'c-note' }, 'No answer counts as No.'),
         cBtn('No', false, 'no'), cBtn('Yes', true, 'yes')));
     let cState = { id: null, total: 1, deadline: 0 };
@@ -614,9 +614,9 @@
       const s = { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, win: e.metaKey, vk };
       const bare = !s.ctrl && !s.alt && !s.win;
       const fkey = vk >= 0x70 && vk <= 0x87;
-      if (vk === 27) problem = { t: 'Esc stops Freefall. Pick another key.', c: 'bad' };
+      if (vk === 27) problem = { t: 'Esc stops Heffy. Pick another key.', c: 'bad' };
       else if (bare && !(fkey && (s.shift || vk >= 0x7C))) problem = { t: fmtShortcut(s) + ' is a key you type with. Add Ctrl, Alt or Win.', c: 'bad' };
-      else if (sameShortcut(s, S()[other])) problem = { t: fmtShortcut(s) + ' is already a Freefall shortcut. Each one needs its own keys.', c: 'bad' };
+      else if (sameShortcut(s, S()[other])) problem = { t: fmtShortcut(s) + ' is already a Heffy shortcut. Each one needs its own keys.', c: 'bad' };
       else { problem = null; save({ [key]: s }); }
       stop();
     }
@@ -702,26 +702,26 @@
       row('Share', 'Whole screen sends every window on the display you use. Private mode sends one app.',
         segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m }))),
       appRow,
-      toggleRow('Let the model see Freefall', 'Off: the buddy, pills and panel are hidden from what the model sees.', 'see_freefall'),
+      toggleRow('Let the model see Heffy', 'Off: the buddy, pills and panel are hidden from what the model sees.', 'see_freefall'),
       sendLine);
 
     const cd = h('span');
     on(() => setText(cd, Math.round(S().countdown) + ' s'));
     const step = (d) => save({ countdown: Math.min(10, Math.max(1, Math.round(S().countdown) + d)) });
     const safety = group('Safety',
-      toggleRow('Ask before sending, deleting, paying or entering a password', 'Everything else runs without asking. Off: Freefall never asks.', 'confirm_risky'),
-      row('Countdown', 'How long a confirmation waits. If you don\u2019t choose, Freefall does not do it.',
+      toggleRow('Ask before sending, deleting, paying or entering a password', 'Everything else runs without asking. Off: Heffy never asks.', 'confirm_risky'),
+      row('Countdown', 'How long a confirmation waits. If you don\u2019t choose, Heffy does not do it.',
         h('div', { class: 'stepper' }, h('button', { type: 'button', 'aria-label': 'Shorter', onclick: () => step(-1) }, '\u2212'), cd,
           h('button', { type: 'button', 'aria-label': 'Longer', onclick: () => step(1) }, '+'))),
       toggleRow('Allow Drive mode', 'Drive uses your real mouse and keyboard. Press Esc twice to stop.', 'drive_consent'),
       row('Stop everything', 'Always on, in every app.', keycaps(['Esc', 'Esc'])));
 
     const buddy = group('Buddy',
-      toggleRow('Show the buddy', 'The orange drop that shows what Freefall is doing.', 'show_buddy'),
+      toggleRow('Show the buddy', 'The orange drop that shows what Heffy is doing.', 'show_buddy'),
       toggleRow('Follow my cursor when idle', null, 'follow_cursor', () => !S().show_buddy),
-      toggleRow('Let Freefall draw on my screen', 'Boxes, arrows, numbered steps and written answers. Esc clears them.', 'drawing_on'));
+      toggleRow('Let Heffy draw on my screen', 'Boxes, arrows, numbered steps and written answers. Esc clears them.', 'drawing_on'));
     const startup = group('Startup and memory',
-      toggleRow('Open Freefall when I sign in', null, 'launch_at_login'),
+      toggleRow('Open Heffy when I sign in', null, 'launch_at_login'),
       toggleRow('Remember my recent tasks and preferences', 'Kept on this PC. A short summary goes to your model with each request.', 'memory_enabled'));
     const setup = group('Setup',
       row('Onboarding', 'Runs the first-run setup again. Your settings and consent stay.', button('Run onboarding again', '', () => send({ type: 'open_onboarding' }))));
@@ -799,7 +799,7 @@
       row('Status', null, [bDot, bText, bRetry]),
       bDetail,
       row('Brain URL', 'Where the app talks to its brain. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
-      toggleRow('Start the brain automatically', 'When nothing answers at a local URL, Freefall starts one with your model and keys.', 'auto_start_brain'));
+      toggleRow('Start the brain automatically', 'When nothing answers at a local URL, Heffy starts one with your model and keys.', 'auto_start_brain'));
     return h('div', null, planner, checks, brain);
   }
 
@@ -847,7 +847,7 @@
       }
     });
     const note = h('div', { class: 'rows' }, h('div', { class: 'r note' },
-      'Keys are kept in Windows Credential Manager. Freefall never shows a saved key again, and hands the selected model\u2019s key (and the OpenAI key, for voice) only to the brain it starts on this PC, as that process\u2019s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
+      'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the selected model\u2019s key (and the OpenAI key, for voice) only to the brain it starts on this PC, as that process\u2019s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
     return h('div', null, h('div', { class: 'group' }, h('h3', null, 'API keys'), rowsBox), h('div', { class: 'group' }, note));
   }
 
@@ -946,8 +946,8 @@
     on(() => show(restore, !sameShortcut(S().talk_shortcut, { ctrl: true, vk: 0x20 })));
     return h('div', null,
       group('Keys',
-        row('Talk (hold)', 'Hold to talk from any app. Let go and Freefall acts.', shortcutRecorder('talk')),
-        row('Open Freefall', 'Opens this panel from any app, even when the tray icon is hidden.', shortcutRecorder('open')),
+        row('Talk (hold)', 'Hold to talk from any app. Let go and Heffy acts.', shortcutRecorder('talk')),
+        row('Open Heffy', 'Opens this panel from any app, even when the tray icon is hidden.', shortcutRecorder('open')),
         row('Stop everything', 'Always on and cannot be changed.', keycaps(['Esc', 'Esc'])),
         err),
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'r note' },
@@ -958,7 +958,8 @@
     const ver = h('div', { class: 'callout' });
     on((v) => setText(ver, 'Version ' + (v.version || '') + '. Open source, model-agnostic.'));
     return h('div', null,
-      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Freefall'), ver)))),
+      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver,
+        link('Built on Freefall by Walid Boulanouar (MIT)', () => openUrl('https://github.com/walidboulanouar/freefall'), 'accent credit'))))),
       group('Updates',
         toggleRow('Check for updates once a day', 'Asks GitHub for a newer signed release and only tells you. Nothing downloads without your OK.', 'update_daily_check'),
         row('Release notes', null, button('Open on GitHub', '', () => openUrl('https://github.com/walidboulanouar/freefall/releases'))),
@@ -996,7 +997,7 @@
           h('span', { class: 'mono' }, duration(t.seconds)))))) : [h('div', { class: 'empty', style: { padding: '12px 10px' } }, query ? 'No tasks match your search' : 'No tasks yet')]));
       const t = items.find((x) => x.id === selected);
       if (!t) {
-        detail.replaceChildren(h('div', { class: 'blank' }, icon('clock'), query ? 'No tasks match your search' : 'No tasks yet. Ask Freefall for something and it shows up here.'));
+        detail.replaceChildren(h('div', { class: 'blank' }, icon('clock'), query ? 'No tasks match your search' : 'No tasks yet. Ask Heffy for something and it shows up here.'));
         return;
       }
       const statusTag = t.status === 'done' ? h('span', { class: 'tag ok' }, icon('check'), 'Done')
@@ -1024,7 +1025,7 @@
     const TABS = ['Agent', 'Permissions', 'Voice'];
     let step = 'agent';
     const pills = h('div', { class: 'pills', role: 'img' });
-    const top = h('div', { class: 'ob-top' }, drop(22), h('span', { class: 'name' }, 'Freefall'), pills);
+    const top = h('div', { class: 'ob-top' }, drop(22), h('span', { class: 'name' }, 'Heffy'), pills);
     const hero = h('div', { class: 'ob-hero', 'aria-hidden': 'true' });
     const h1 = h('h1');
     const sub = h('div', { class: 'sub' });
@@ -1040,7 +1041,7 @@
     const COPY = {
       agent: ['Pick your agent', 'It plans every step. Any provider works, or a model on this PC.'],
       share: ['What is sent, and to whom', 'Nothing leaves your PC until you agree.'],
-      permissions: ['Let Freefall hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
+      permissions: ['Let Heffy hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
       voice: ['Talk to it', 'Pick a speech model to keep your voice on this PC. Answers appear written on screen.'],
       practice: ['Try it safely', 'Optional. A practice app, right here; nothing on your PC is touched.'],
     };
@@ -1156,7 +1157,7 @@
           k && k.set ? h('span', { class: 'tag ok' }, icon('check'), 'Saved in Credential Manager') : link('Get one at ' + pre.host, () => openUrl(pre.url), 'accent')));
         if (!(k && k.set)) kids.push(h('div', { class: 'row' }, keyInput, keySave));
       } else if (pre) {
-        kids.push(h('div', { class: 'callout', style: { 'margin-bottom': '10px', color: '#b4b9c4' } }, pre.t + ' on this PC. No key, no cloud. Install it and download the model once; Freefall never downloads it for you. ',
+        kids.push(h('div', { class: 'callout', style: { 'margin-bottom': '10px', color: '#b4b9c4' } }, pre.t + ' on this PC. No key, no cloud. Install it and download the model once; Heffy never downloads it for you. ',
           link('Get ' + pre.t, () => openUrl(pre.url), 'accent')));
       } else {
         kids.push(h('div', { class: 'callout', style: { color: '#b4b9c4' } }, 'Demo runs on this PC and never acts. It shows a plan and where it would act. Pick a real model to get work done.'));
@@ -1193,9 +1194,9 @@
       const s = S();
       const r = recipients(s, false);
       let t;
-      if (!r.length) t = 'Freefall reads your screen, your voice and the text of the app you are using on this PC only, while it is running.';
-      else if (s.voice_local) t = 'Freefall sends your screen and the text of the app you are using to ' + listWords(r) + ', while it is running. Your voice stays on this PC.';
-      else t = 'Freefall sends your screen, your voice and the text of the app you are using to ' + listWords(r) + ', while it is running.';
+      if (!r.length) t = 'Heffy reads your screen, your voice and the text of the app you are using on this PC only, while it is running.';
+      else if (s.voice_local) t = 'Heffy sends your screen and the text of the app you are using to ' + listWords(r) + ', while it is running. Your voice stays on this PC.';
+      else t = 'Heffy sends your screen, your voice and the text of the app you are using to ' + listWords(r) + ', while it is running.';
       if (s.memory_enabled) t += r.length ? ' A short summary of your recent tasks goes along with each request.' : ' Your recent tasks are remembered on this PC.';
       setText(text, t);
     });
@@ -1211,7 +1212,7 @@
     on(() => {
       const priv = S().capture_mode === 'private';
       show(appRow, priv);
-      setText(hint, priv ? 'Only that app\u2019s windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.'
+      setText(hint, priv ? 'Only that app\u2019s windows are sent; everything else is blacked out, and Heffy reads and acts in that app only.'
         : 'Private mode sends one app only and blacks out the rest. Turn it on here or later in Settings.');
     });
     return h('div', null, card,
@@ -1251,7 +1252,7 @@
         card('mic', 'Microphone', micOk ? 'Hears you while you hold the talk keys.' : 'Turn on \u201CLet desktop apps access your microphone\u201D in Windows Settings.', micOk,
           micOk ? null : button('Open Settings', 'primary', () => openUrl('ms-settings:privacy-microphone'))),
         card('monitor', 'See the screen', 'Sees your screen so it knows where to click. Windows needs no switch for this; you agreed to what is sent on the last page.', true),
-        card('hand', 'Press buttons and type', 'Works in your apps and stops the moment you touch the mouse. Apps running as administrator stay out of reach unless Freefall runs as administrator too.', true));
+        card('hand', 'Press buttons and type', 'Works in your apps and stops the moment you touch the mouse. Apps running as administrator stay out of reach unless Heffy runs as administrator too.', true));
     });
     return box;
   }
@@ -1345,10 +1346,10 @@
       const open = (v.ui && v.ui.open) || fmtShortcut(S().open_shortcut);
       if (openLine.dataset.k === open) return;
       openLine.dataset.k = open;
-      openLine.replaceChildren(h('span', { class: 'lead', style: { width: 'auto' } }, keycaps(partsOf(open))), h('span', null, 'opens Freefall from any app, even when the tray icon is hidden.'));
+      openLine.replaceChildren(h('span', { class: 'lead', style: { width: 'auto' } }, keycaps(partsOf(open))), h('span', null, 'opens Heffy from any app, even when the tray icon is hidden.'));
     });
     const switches = h('div', { class: 'ob-card' },
-      h('div', { class: 'sw-row' }, h('div', { class: 'grow' }, h('div', { class: 't' }, 'Open Freefall when I sign in')), switchEl('Open Freefall when I sign in', () => S().launch_at_login, (x) => save({ launch_at_login: x }))),
+      h('div', { class: 'sw-row' }, h('div', { class: 'grow' }, h('div', { class: 't' }, 'Open Heffy when I sign in')), switchEl('Open Heffy when I sign in', () => S().launch_at_login, (x) => save({ launch_at_login: x }))),
       h('div', { class: 'sw-row' }, h('div', { class: 'grow' }, h('div', { class: 't' }, 'Remember my recent tasks'), h('div', { class: 'd' }, 'Kept on this PC. A short summary goes with each request.')),
         switchEl('Remember my recent tasks', () => S().memory_enabled, (x) => save({ memory_enabled: x }))));
     return h('div', { style: { display: 'flex', 'flex-direction': 'column', gap: '14px' } },

@@ -1,28 +1,34 @@
-# Freefall desktop app for Windows
+# Heffy, the Freefall desktop app for Windows
 
-`freefall-app.exe` is Freefall for Windows as a desktop app: a tray icon, a
-panel to type a request and see the task, hold-to-talk voice, the companion
-overlay on every monitor, and Settings, History and Onboarding windows. It
-starts its own brain (the bundled Python in an install, `freefall` from PATH
-in a dev checkout) and talks to it over the loopback WebSocket, the same way
-the macOS app does. The command-line client `freefall-windows`
-(`clients/windows`) stays for scripts and tests; the app uses its backends
-(capture, UI Automation, input, the brain process helpers) as a library.
+Heffy (`heffy.exe`, [heffy.dev](https://heffy.dev)) is the Windows desktop
+app built on Freefall: a tray icon, a panel to type a request and see the
+task, hold-to-talk voice, the companion overlay on every monitor, and
+Settings, History and Onboarding windows. It starts its own brain (the
+bundled Python in an install, `freefall` from PATH in a dev checkout) and
+talks to it over the loopback WebSocket, the same way the macOS app does.
+WebView2 keeps its data in `%LOCALAPPDATA%\Heffy\WebView2`. The command-line
+client `freefall-windows` (`clients/windows`) stays for scripts and tests;
+the app uses its backends (capture, UI Automation, input, the brain process
+helpers) as a library.
 
 This is a preview. The MSI built by `clients/windows/packaging/build-msi.ps1`
-installs it in `Program Files\Freefall\bin\` with a Start menu entry.
+(`Heffy-<version>-x64.msi`) installs it in `Program Files\Heffy\bin\` with a
+Start menu entry, **Heffy**. Heffy is its own product with its own upgrade
+code, so its MSI neither upgrades nor removes a Freefall MSI. The Cargo
+package keeps the name `freefall-app` (`cargo -p freefall-app`); only the
+binary is called `heffy`.
 
 ## What each module does
 
 | Module | What it does |
 |---|---|
 | `contracts.rs` | The types the modules share: `Settings`, `AppView`, `UiAction`, `OverlayCmd`, `MicSource`, `Shortcut`. Each module only meets the others through these, so each builds and tests on its own. |
-| `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers. |
-| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD` (only with `FREEFALL_DEV=1`), or `freefall.exe` on an absolute PATH entry. No console window, a kill-on-close job object, inherited model keys removed from its environment, the app's keys and a fresh owner token added. Output goes to `%LOCALAPPDATA%\Freefall\logs\brain.log` with key values redacted. |
+| `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers (the `Local\HeffyApp` mutex; a second `heffy.exe` opens the first one's panel). |
+| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD` (only with `FREEFALL_DEV=1`), or `freefall.exe` on an absolute PATH entry. No console window, a kill-on-close job object, inherited model keys removed from its environment, the app's keys and a fresh owner token added. Output goes to `%LOCALAPPDATA%\Heffy\logs\brain.log` with key values redacted. |
 | `owner.rs` | The owner token handshake: the app proves to the brain that it started it, and the brain proves the same back, so a program that took the port gets no session and no keys. |
-| `keys.rs` | Provider API keys in Windows Credential Manager (`ai.freefall.app/<ENV_NAME>`, this user on this computer). Values only ever reach the brain's environment. |
-| `settings.rs`, `history.rs` | `%APPDATA%\Freefall\settings.json` and `history.json`, written atomically. A file that does not parse is kept aside as `.bad`. |
-| `autostart.rs` | "Open Freefall when I sign in": a value named `Freefall` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The installer never sets it and removes it on uninstall. |
+| `keys.rs` | Provider API keys in Windows Credential Manager (`dev.heffy.app/<ENV_NAME>`, this user on this computer; `FREEFALL_KEYCHAIN_SERVICE` overrides the service for tests). Values only ever reach the brain's environment. |
+| `settings.rs`, `history.rs` | `%APPDATA%\Heffy\settings.json` and `history.json`, written atomically. A file that does not parse is kept aside as `.bad`. |
+| `autostart.rs` | "Open Heffy when I sign in": a value named `Heffy` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The installer never sets it and removes it on uninstall. |
 | `hotkeys.rs` | The talk key (a low-level keyboard hook that sees press and release, default Ctrl+Space, or Ctrl+Shift+Space on first run when a Chinese, Japanese or Korean input method owns Ctrl+Space) and the open-panel key (`RegisterHotKey`, default Alt+Shift+Space). |
 | `audio/` | WASAPI microphone capture as 24 kHz mono PCM16 in 40 ms chunks with a level meter, device changes and stall detection; playback of the brain's voice; Windows voices for spoken replies; `--mic-test`. |
 | `overlay/` | The companion: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The buddy cursor, the status pill, mic rings, bubbles, drawings and the confirmation pill. |
@@ -55,7 +61,7 @@ hit the 260-character path limit when linking):
 $env:CARGO_TARGET_DIR = "C:\ft"
 cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
 cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app
-C:\ft\debug\freefall-app.exe
+C:\ft\debug\heffy.exe
 ```
 
 In a dev checkout the app starts `freefall serve` from PATH, so install the

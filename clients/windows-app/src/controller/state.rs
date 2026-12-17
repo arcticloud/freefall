@@ -173,16 +173,16 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
     match Mode::parse(s.mode.trim()) {
         Some(Mode::Drive) if !s.drive_consent => (
             Mode::DryRun,
-            Some("Drive needs your consent in Settings, so Freefall runs in Dry run.".into()),
+            Some("Drive needs your consent in Settings, so Heffy runs in Dry run.".into()),
         ),
         Some(Mode::Background) if private_app(s).is_none() => (
             Mode::DryRun,
-            Some("Background acts on one app: pick it in Settings (Private mode). Freefall runs in Dry run.".into()),
+            Some("Background acts on one app: pick it in Settings (Private mode). Heffy runs in Dry run.".into()),
         ),
         Some(m) => (m, None),
         None => (
             Mode::DryRun,
-            Some(format!("Unknown mode {:?}: Freefall runs in Dry run.", s.mode)),
+            Some(format!("Unknown mode {:?}: Heffy runs in Dry run.", s.mode)),
         ),
     }
 }
@@ -238,7 +238,7 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
     } else if !old.see_freefall && new.see_freefall {
         Some("what the model sees")
     } else if private(old) && (!private(new) || old.private_app != new.private_app) {
-        Some("what Freefall shares")
+        Some("what Heffy shares")
     } else if !old.disclosure_accepted && new.disclosure_accepted {
         Some("screen sharing")
     } else {
@@ -925,7 +925,7 @@ impl Controller {
         log(&format!("refused while busy: {what}"));
         self.trace(format!("refused:{what}"));
         self.notice(format!(
-            "Stop the task first: Freefall does not change {what} while a task runs or Live is on."
+            "Stop the task first: Heffy does not change {what} while a task runs or Live is on."
         ));
     }
 
@@ -1298,7 +1298,7 @@ impl Controller {
             }
             MicMsg::Opened { muted } => {
                 if muted {
-                    self.notice("Your microphone is muted in Windows. Unmute it to talk to Freefall.");
+                    self.notice("Your microphone is muted in Windows. Unmute it to talk to Heffy.");
                 }
             }
             MicMsg::Stalled => self.show_error("No sound from the microphone"),

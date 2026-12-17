@@ -1,14 +1,16 @@
 [package]
 name = "freefall-app"
-description = "Freefall desktop app for Windows: tray, hold-to-talk voice, companion overlay, settings"
+description = "Heffy, the Windows desktop app built on Freefall: tray, hold-to-talk voice, companion overlay, settings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The app ships as Heffy (heffy.exe); the package keeps its name so
+# workspace paths and `cargo -p freefall-app` stay the same.
 [[bin]]
-name = "freefall-app"
+name = "heffy"
 path = "src/main.rs"
 
 [dependencies]

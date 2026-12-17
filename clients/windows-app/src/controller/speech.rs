@@ -111,9 +111,9 @@ pub trait SpeechPort {
 }
 
 /// The line for the user when the status says this brain has no local speech.
-pub const UNAVAILABLE: &str = "On-device speech needs the brain's Python 3.12 or 3.13. Reinstall Freefall to get it back.";
+pub const UNAVAILABLE: &str = "On-device speech needs the brain's Python 3.12 or 3.13. Reinstall Heffy to get it back.";
 pub const NO_RUNTIME: &str =
-    "On-device speech is not part of this brain. The Freefall installer includes it; reinstall Freefall to use it.";
+    "On-device speech is not part of this brain. The Heffy installer includes it; reinstall Heffy to use it.";
 
 /// What one output line of `speech-model` means.
 #[derive(Clone, Debug, PartialEq)]
@@ -238,7 +238,7 @@ impl SpeechPort for SpeechWorker {
 fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
-        "The brain is missing, so speech models cannot be checked. Reinstall Freefall.",
+        "The brain is missing, so speech models cannot be checked. Reinstall Heffy.",
     )?;
     let mut cmd = Command::new(&launcher.program);
     cmd.args(&launcher.prefix)
@@ -357,7 +357,7 @@ fn remove(spec: &str, running: &Mutex<Option<Child>>) -> SpeechMsg {
         },
         (Ok(false), None) => SpeechMsg::Failed {
             spec: spec.into(),
-            why: "Could not remove the model. Close Freefall and try again.".into(),
+            why: "Could not remove the model. Close Heffy and try again.".into(),
         },
     }
 }

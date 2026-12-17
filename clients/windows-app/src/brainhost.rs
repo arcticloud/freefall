@@ -16,7 +16,7 @@
 //!   (`FREEFALL_OWNER_TOKEN`), `FREEFALL_EXIT_WITH_APP=1` (the brain exits
 //!   when its stdin closes), `PYTHONUNBUFFERED=1`, `PYTHONUTF8=1`;
 //! - no console window; stdout and stderr go to
-//!   `%LOCALAPPDATA%\Freefall\logs\brain.log` (key values scrubbed, rotated
+//!   `%LOCALAPPDATA%\Heffy\logs\brain.log` (key values scrubbed, rotated
 //!   at 5 MB to `brain.1.log`);
 //! - a kill-on-close job object, so a crashed app never leaves a brain behind;
 //! - a listener the app did not start is never used as the app's brain
@@ -95,7 +95,7 @@ impl Launcher {
 
     /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
     /// `FREEFALL_DEV=1`, then the bundled Python next to `exe`
-    /// (`<install>\bin\freefall-app.exe` -> `<install>\brain\python\python.exe`,
+    /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`,
     /// or `brain\` beside the exe), then `freefall.exe` on PATH (absolute
     /// entries only).
     pub fn find(exe: &Path) -> Option<Launcher> {
@@ -156,12 +156,12 @@ fn find_in(path: &OsStr, name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// `%LOCALAPPDATA%\Freefall\logs\brain.log`.
+/// `%LOCALAPPDATA%\Heffy\logs\brain.log`.
 pub fn default_log_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Freefall")
+        .join("Heffy")
         .join("logs")
         .join("brain.log")
 }
@@ -280,7 +280,7 @@ impl BrainHost {
             None => {
                 self.stop();
                 return failed(
-                    "Freefall's brain is missing from this install. Reinstall Freefall (or, in a dev checkout, pip install -e . so freefall is on PATH)."
+                    "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH)."
                         .into(),
                 );
             }
@@ -366,7 +366,7 @@ impl BrainHost {
             let mut l = lock(&log);
             let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
             l.line(&format!(
-                "--- freefall-app starts the brain: {} {} {} (keys: {})",
+                "--- heffy starts the brain: {} {} {} (keys: {})",
                 launcher.program.display(),
                 launcher.prefix.join(" "),
                 args.join(" "),
@@ -460,7 +460,7 @@ impl BrainHost {
             let secs = started.elapsed().as_secs();
             if secs >= self.start_wait.as_secs().max(1) {
                 let line = format!(
-                    "The brain did not start within {} s, so Freefall stopped it. Details: {}",
+                    "The brain did not start within {} s, so Heffy stopped it. Details: {}",
                     self.start_wait.as_secs(),
                     self.log_path.display()
                 );
@@ -581,7 +581,7 @@ fn starting(secs: u64) -> BrainView {
 /// program gets no session and no keys.
 pub fn foreign_line(port: u16) -> String {
     format!(
-        "Another program is using port {port}, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+        "Another program is using port {port}, so Heffy did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
     )
 }
 
@@ -1001,9 +1001,9 @@ pub fn explain(tail: &str, port: u16, bundled: bool, log: &Path) -> String {
     let has = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
     if has(&["No module named", "ModuleNotFoundError"]) {
         return if bundled {
-            "Freefall's built-in brain is damaged. Reinstall Freefall.".into()
+            "Heffy's built-in brain is damaged. Reinstall Heffy.".into()
         } else {
-            "The brain's Python setup is incomplete. In the Freefall folder, run: pip install -e .".into()
+            "The brain's Python setup is incomplete. In the source folder, run: pip install -e .".into()
         };
     }
     if has(&[
@@ -1173,13 +1173,13 @@ mod tests {
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("brain").join("python")).unwrap();
         std::fs::write(root.join("brain").join("python").join("python.exe"), b"").unwrap();
-        let found = Launcher::find(&root.join("bin").join("freefall-app.exe"));
+        let found = Launcher::find(&root.join("bin").join("heffy.exe"));
         if std::env::var_os("FREEFALL_BRAIN_CMD").is_none() {
             assert_eq!(
                 found,
                 Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
             );
-            let beside = Launcher::find(&root.join("freefall-app.exe"));
+            let beside = Launcher::find(&root.join("heffy.exe"));
             assert_eq!(
                 beside,
                 Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
@@ -1198,7 +1198,7 @@ mod tests {
                 true,
                 log
             ),
-            "Freefall's built-in brain is damaged. Reinstall Freefall."
+            "Heffy's built-in brain is damaged. Reinstall Heffy."
         );
         assert_eq!(
             explain(
@@ -1578,7 +1578,7 @@ sys.stdin.buffer.read()
         assert_eq!(v.state, BrainState::Failed);
         assert_eq!(
             v.detail.as_deref(),
-            Some("The brain's Python setup is incomplete. In the Freefall folder, run: pip install -e .")
+            Some("The brain's Python setup is incomplete. In the source folder, run: pip install -e .")
         );
         assert!(!host.is_ours());
         std::fs::remove_dir_all(&dir).unwrap();

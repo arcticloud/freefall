@@ -85,7 +85,7 @@ impl Shortcut {
 }
 
 /// Everything the user can set. Stored as JSON at
-/// `%APPDATA%\Freefall\settings.json` (owned by `settings.rs`). Field names
+/// `%APPDATA%\Heffy\settings.json` (owned by `settings.rs`). Field names
 /// follow the macOS UserDefaults keys so docs and support answers carry over.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

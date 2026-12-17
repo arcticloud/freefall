@@ -1543,7 +1543,7 @@ fn is_format_char(c: char) -> bool {
 pub const NOT_CONNECTED: &str = "not connected to the brain";
 
 /// What the app shows when another program answers on the brain's port.
-pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.";
+pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's port and could not prove it is the brain this app started. Nothing was sent to it.";
 
 /// Exit, an error or a panic: never leave a key or button down.
 impl<T: Transport> Drop for Client<T> {
