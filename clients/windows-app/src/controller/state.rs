@@ -1604,7 +1604,7 @@ impl Controller {
                 }
             }
             SessionEvent::Connected(created) => {
-                log(&format!("connected: brain {}", created.brain));
+                log(&format!("connected: brain {}", applog::token(&created.brain)));
                 self.trace("connected".into());
                 self.conn = Conn::Connected;
                 self.brain_failures = 0;
@@ -1648,7 +1648,7 @@ impl Controller {
                 }
             }
             SessionEvent::Disconnected { reason, retry_in } => {
-                log(&format!("disconnected: {reason}"));
+                log(&format!("disconnected: {}", applog::kind(&reason)));
                 self.view.brain_unverified = false;
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
@@ -1823,7 +1823,7 @@ impl Controller {
             }
             SessionEvent::Error { code, message } => {
                 self.trace(format!("error:{code}"));
-                log(&format!("error {code}: {}", applog::kind(&message)));
+                log(&format!("error {}: {}", applog::token(&code), applog::kind(&message)));
                 if code == "insert" || code == "bad_event" {
                     self.insert_pending = None;
                 }
@@ -1871,7 +1871,7 @@ impl Controller {
         };
         let key = format!("{}/{}", self.session_id.as_deref().unwrap_or_default(), task_id);
         self.trace(format!("task:{}:{}", t.state, t.title));
-        log(&format!("task {task_id}: {}", t.state));
+        log(&format!("task {}: {}", applog::token(&task_id), applog::token(&t.state)));
         let mode = self.session_mode.clone();
         let rec = self.tasks.entry(key.clone()).or_insert_with(|| TaskRec {
             id: key.clone(),

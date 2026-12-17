@@ -1019,7 +1019,8 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.note(format!("confirm {:?}: {}", approved, r.summary));
+                // The id and size only: the summary can hold typed text (U3-15).
+                self.note(format!("confirm {:?}: {} ({} characters)", approved, r.confirm_id, r.summary.chars().count()));
                 if self.events.is_some() {
                     self.emit(SessionEvent::ConfirmDone {
                         confirm_id: r.confirm_id.clone(),

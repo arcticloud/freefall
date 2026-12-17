@@ -30,11 +30,45 @@ pub fn set_secrets(secrets: Vec<String>) {
     *SECRETS.lock().unwrap_or_else(|e| e.into_inner()) = list;
 }
 
-/// `line` as app.log may hold it: secrets redacted, one line.
+/// The longest line app.log takes, in characters (U3-15): two long lines
+/// cannot rotate the record away.
+pub const MAX_LINE_CHARS: usize = 300;
+
+/// `line` as app.log may hold it: secrets redacted, one line, no control
+/// or format characters, at most [`MAX_LINE_CHARS`].
 pub fn clean(line: &str) -> String {
     let secrets = SECRETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    crate::brainhost::redact(&line.replace(['\r', '\n'], " "), &secrets)
+    let flat: String = line
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || freefall_client_core::session::is_format_char(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let red = crate::brainhost::redact(&flat, &secrets);
+    if red.chars().count() <= MAX_LINE_CHARS {
+        red
+    } else {
+        let mut cut: String = red.chars().take(MAX_LINE_CHARS - 1).collect();
+        cut.push('\u{2026}');
+        cut
+    }
 }
+
+/// A field the brain names (an error code, a task id or state, its
+/// version, U3-15): kept when it is a short ASCII token, else its length.
+pub fn token(s: &str) -> String {
+    let ok = !s.is_empty()
+        && s.len() <= 40
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if ok { s.to_string() } else { format!("({} characters)", s.chars().count()) }
+}
+
+/// Single-word codes the brain and the session send.
+const WORD_CODES: &[&str] = &["timeout", "cancelled", "canceled", "stopped", "busy", "denied", "refused", "unavailable"];
 
 /// The kind of an error message for the log: its first word when that is
 /// a code (`open_not_found: ...` -> `open_not_found`), and its length;
@@ -46,8 +80,15 @@ pub fn kind(message: &str) -> String {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
         .collect();
-    // A code is a word right before a colon (or the whole message), short.
-    let code = head.len() <= 40 && matches!(t[head.len()..].chars().next(), None | Some(':'));
+    // A code is a word right before a colon (or the whole message), short,
+    // and looks like one (U3-15): snake_case letters, or a known single
+    // word. `hunter2`, `Sk-live-...` and `my.secret-token` are not codes.
+    let shaped = WORD_CODES.contains(&head.as_str())
+        || (head.contains('_')
+            && head.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            && !head.starts_with('_')
+            && !head.ends_with('_'));
+    let code = shaped && head.len() <= 40 && matches!(t[head.len()..].chars().next(), None | Some(':'));
     if head.is_empty() || !code {
         format!("({n} characters)")
     } else {
@@ -149,6 +190,16 @@ mod tests {
         assert_eq!(super::kind("\"type hunter2\" refused"), "(22 characters)");
         assert_eq!(super::kind("hunter2 is not a command"), "(24 characters)");
         assert_eq!(super::kind("timeout"), "timeout (7 characters)");
+        // U3-15: only what looks like a code is kept.
+        assert_eq!(super::kind("hunter2"), "(7 characters)");
+        assert_eq!(super::kind("Sk-live-0123456789abcdefghij: bad"), "(33 characters)");
+        assert_eq!(super::kind("my.secret-token_value.1234567890abcdef"), "(38 characters)");
+        assert_eq!(super::kind("frames_held: x"), "frames_held (14 characters)");
+        assert_eq!(super::token("task-01.a_b"), "task-01.a_b");
+        assert_eq!(super::token("type \"hunter2\""), "(14 characters)");
+        let long = super::clean(&format!("a\u{1b}[2Jb\u{2028}c{}", "x".repeat(1000)));
+        assert_eq!(long.chars().count(), super::MAX_LINE_CHARS);
+        assert!(!long.contains('\u{1b}') && !long.contains('\u{2028}'), "{long}");
     }
 
     #[test]
