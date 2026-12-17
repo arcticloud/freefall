@@ -32,6 +32,52 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     python.is_file().then_some(python)
 }
 
+/// A developer's run: a debug build with `FREEFALL_DEV=1`. It keeps the
+/// old behaviour (no layout or owner checks); a release build never is one
+/// (S3, S4a).
+pub fn dev_run() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FREEFALL_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+/// The bundled brain's Python for the client at `exe`, accepted only from an
+/// install's layout that nobody else can change (S3): `exe` sits in a `bin`
+/// folder, and `python.exe`, its folder and that folder's parent
+/// (`<install>\brain`) pass `trusted` (owned by this user or the system,
+/// writable by nobody else: [`crate::trust::only_trusted_can_write`]).
+/// Otherwise another local user who made `C:\brain\python\python.exe`
+/// would run as the victim with the victim's keys when a copy of the app
+/// runs from `C:\Tools\`. `Ok(None)`: there is no bundled brain. `Err`:
+/// there is one, and it is not trusted. `dev`: [`dev_run`], no checks.
+pub fn trusted_bundled_python(exe: &Path, dev: bool, trusted: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
+    let Some(python) = bundled_python(exe) else {
+        return Ok(None);
+    };
+    if dev {
+        return Ok(Some(python));
+    }
+    let refuse = |why: &str| {
+        Err(format!(
+            "The brain at {} is not used: {why}. Reinstall Heffy (the installer puts it in Program Files).",
+            python.display()
+        ))
+    };
+    let in_bin = exe
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"));
+    if !in_bin {
+        return refuse("the program is not in an install's bin folder");
+    }
+    let folder = python.parent().unwrap_or(&python);
+    let brain = folder.parent().unwrap_or(folder);
+    for p in [python.as_path(), folder, brain] {
+        if !trusted(p) {
+            return refuse(&format!("other users can change {}", p.display()));
+        }
+    }
+    Ok(Some(python))
+}
+
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
 pub fn command(python: &Path, addr: SocketAddr) -> Command {
     let mut cmd = Command::new(python);
@@ -474,7 +520,7 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
     if listening(addr) {
         return Ok(None);
     }
-    let Some(python) = bundled_python(exe) else {
+    let Some(python) = trusted_bundled_python(exe, dev_run(), &crate::trust::only_trusted_can_write)? else {
         return Ok(None);
     };
     eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
@@ -507,6 +553,42 @@ mod tests {
         std::fs::write(python.join("python.exe"), b"").unwrap();
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
         assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// S3: another user's `C:\brain\python\python.exe` two folders above a
+    /// copied exe is never run; an install's layout is, when nobody else can
+    /// change it.
+    #[test]
+    fn the_bundled_brain_comes_only_from_a_trusted_bin_layout() {
+        let root = std::env::temp_dir().join(format!("freefall-brain-trust-{}", std::process::id()));
+        let python = root.join("brain").join("python").join("python.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("Tools")).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        let all = |_: &Path| true;
+        let in_bin = root.join("bin").join("heffy.exe");
+        assert_eq!(trusted_bundled_python(&in_bin, false, &all), Ok(Some(python.clone())));
+        // A copy in C:\Tools\ (any folder but bin): refused, with the reason.
+        let tools = root.join("Tools").join("heffy.exe");
+        let err = trusted_bundled_python(&tools, false, &all).unwrap_err();
+        assert!(err.contains("bin folder") && err.contains("Reinstall Heffy"), "{err}");
+        // Each of python.exe, brain\python and brain must be trusted.
+        for bad in [python.clone(), python.parent().unwrap().to_path_buf(), root.join("brain")] {
+            let check = |p: &Path| p != bad;
+            let err = trusted_bundled_python(&in_bin, false, &check).unwrap_err();
+            assert!(err.contains(&format!("other users can change {}", bad.display())), "{err}");
+        }
+        // The install root itself is not asked (C:\ lets users make folders).
+        let only_three = |p: &Path| p.starts_with(root.join("brain"));
+        assert!(trusted_bundled_python(&in_bin, false, &only_three).is_ok());
+        // A developer's debug run keeps the old behaviour.
+        assert_eq!(trusted_bundled_python(&tools, true, &|_| false), Ok(Some(python.clone())));
+        // No bundled brain at all: nothing to refuse.
+        assert_eq!(trusted_bundled_python(Path::new("heffy.exe"), false, &all), Ok(None));
+        #[cfg(not(debug_assertions))]
+        assert!(!dev_run(), "a release build is never a dev run");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

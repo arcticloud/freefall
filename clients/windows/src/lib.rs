@@ -27,6 +27,7 @@ pub mod hooks;
 pub mod keys;
 pub mod open;
 pub mod secure;
+pub mod trust;
 pub mod uia;
 pub mod winlist;
 

@@ -95,26 +95,50 @@ impl Launcher {
 
     /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
     /// `FREEFALL_DEV=1` in a debug build, then the bundled Python next to `exe`
-    /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`,
-    /// or `brain\` beside the exe), then `freefall.exe` on PATH (absolute
-    /// entries only).
+    /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`),
+    /// then `freefall.exe` on PATH (absolute entries only). Only what nobody
+    /// but this user and the system can change ([`Launcher::search`], S3).
     pub fn find(exe: &Path) -> Option<Launcher> {
+        Self::find_checked(exe).ok()
+    }
+
+    /// [`find`](Self::find), with why nothing usable was found.
+    pub fn find_checked(exe: &Path) -> Result<Launcher, String> {
         if let Some(cmd) = dev_brain_cmd(
             cfg!(debug_assertions),
             std::env::var_os("FREEFALL_DEV"),
             std::env::var_os("FREEFALL_BRAIN_CMD"),
         ) {
-            return Some(Self::from_path(cmd));
+            return Ok(Self::from_path(cmd));
         }
-        if let Some(python) = freefall_windows::brain::bundled_python(exe) {
-            return Some(Self::bundled(python));
+        Self::search(
+            exe,
+            freefall_windows::brain::dev_run(),
+            &freefall_windows::trust::only_trusted_can_write,
+            std::env::var_os("PATH").as_deref(),
+        )
+    }
+
+    /// The bundled brain from an install's trusted layout
+    /// ([`freefall_windows::brain::trusted_bundled_python`]): a brain that is
+    /// there but that others can change is refused, never passed over.
+    /// Then `freefall.exe` in the first absolute PATH folder where both the
+    /// folder and the file pass `trusted`. `dev` (a debug build with
+    /// `FREEFALL_DEV=1`): no checks, and `brain\` beside the exe counts too.
+    fn search(exe: &Path, dev: bool, trusted: &dyn Fn(&Path) -> bool, path: Option<&OsStr>) -> Result<Launcher, String> {
+        if let Some(python) = freefall_windows::brain::trusted_bundled_python(exe, dev, trusted)? {
+            return Ok(Self::bundled(python));
         }
-        if let Some(python) = exe.parent().map(|d| d.join("brain").join("python").join("python.exe"))
+        if dev
+            && let Some(python) = exe.parent().map(|d| d.join("brain").join("python").join("python.exe"))
             && python.is_file()
         {
-            return Some(Self::bundled(python));
+            return Ok(Self::bundled(python));
         }
-        on_path("freefall.exe").map(Self::cli)
+        let pass = |p: &Path| dev || trusted(p);
+        path.and_then(|p| find_in(p, "freefall.exe", &pass))
+            .map(Self::cli)
+            .ok_or_else(|| MISSING_BRAIN.to_string())
     }
 
     fn from_path(path: PathBuf) -> Launcher {
@@ -152,18 +176,18 @@ fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> O
     None
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    find_in(&std::env::var_os("PATH")?, name)
-}
+/// What the panel says when no brain can be used.
+const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH).";
 
-/// The first `dir\name` in a PATH value. Empty and relative entries (`a;;b`,
-/// `.`, `bin`) are skipped: they mean the current folder, which may be
-/// Downloads.
-fn find_in(path: &OsStr, name: &str) -> Option<PathBuf> {
+/// The first `dir\name` in a PATH value whose folder and file pass
+/// `trusted` (S3: a folder another user can write may hold anything).
+/// Empty and relative entries (`a;;b`, `.`, `bin`) are skipped: they mean
+/// the current folder, which may be Downloads.
+fn find_in(path: &OsStr, name: &str, trusted: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
         .map(|d| d.join(name))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && p.parent().is_some_and(trusted) && trusted(p))
 }
 
 /// `%LOCALAPPDATA%\Heffy\logs\brain.log`.
@@ -285,14 +309,15 @@ impl BrainHost {
         }
 
         let keys = usable_keys(keys);
-        let launcher = match self.launcher.clone().or_else(|| Launcher::find(&self.exe)) {
-            Some(l) => l,
-            None => {
+        let found = match self.launcher.clone() {
+            Some(l) => Ok(l),
+            None => Launcher::find_checked(&self.exe),
+        };
+        let launcher = match found {
+            Ok(l) => l,
+            Err(why) => {
                 self.stop();
-                return failed(
-                    "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH)."
-                        .into(),
-                );
+                return failed(why);
             }
         };
         let args = match serve_args(s, addr) {
@@ -1183,18 +1208,29 @@ mod tests {
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("brain").join("python")).unwrap();
         std::fs::write(root.join("brain").join("python").join("python.exe"), b"").unwrap();
-        let found = Launcher::find(&root.join("bin").join("heffy.exe"));
-        if std::env::var_os("FREEFALL_BRAIN_CMD").is_none() {
-            assert_eq!(
-                found,
-                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
-            );
-            let beside = Launcher::find(&root.join("heffy.exe"));
-            assert_eq!(
-                beside,
-                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
-            );
-        }
+        let python = root.join("brain").join("python").join("python.exe");
+        let all = |_: &Path| true;
+        let found = Launcher::search(&root.join("bin").join("heffy.exe"), false, &all, None);
+        assert_eq!(found, Ok(Launcher::bundled(python.clone())));
+        // S3: a bundled brain others can change is refused, never passed over
+        // for one on PATH.
+        let not_brain = |p: &Path| !p.starts_with(root.join("brain"));
+        let path = std::env::join_paths([root.join("bin")]).unwrap();
+        std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+        let refused = Launcher::search(&root.join("bin").join("heffy.exe"), false, &not_brain, Some(&path)).unwrap_err();
+        assert!(refused.contains("other users can change"), "{refused}");
+        // `brain\` beside the exe only in a developer's debug run.
+        let beside = root.join("heffy.exe");
+        assert_eq!(Launcher::search(&beside, true, &|_| false, None), Ok(Launcher::bundled(python.clone())));
+        assert_eq!(Launcher::search(&beside, false, &all, None).unwrap_err(), MISSING_BRAIN);
+        // PATH: freefall.exe only from a folder nobody else can change.
+        let no_bundle = root.join("x").join("bin").join("heffy.exe");
+        assert_eq!(
+            Launcher::search(&no_bundle, false, &all, Some(&path)),
+            Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
+        );
+        let not_bin = |p: &Path| !p.starts_with(root.join("bin"));
+        assert_eq!(Launcher::search(&no_bundle, false, &not_bin, Some(&path)).unwrap_err(), MISSING_BRAIN);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1447,15 +1483,17 @@ sys.stdin.buffer.read()
         let dir = crate::settings::temp_dir("pathsearch");
         std::fs::write(dir.join("freefall.exe"), b"").unwrap();
         let abs = std::env::join_paths([dir.as_os_str()]).unwrap();
-        assert_eq!(find_in(&abs, "freefall.exe"), Some(dir.join("freefall.exe")));
+        let all = |_: &Path| true;
+        assert_eq!(find_in(&abs, "freefall.exe", &all), Some(dir.join("freefall.exe")));
+        assert_eq!(find_in(&abs, "freefall.exe", &|p: &Path| p != dir.as_path()), None, "untrusted folder");
         // Empty and relative entries mean the current folder: skipped. The
         // relative one here names the folder from this test's own folder.
         let cwd = std::env::current_dir().unwrap();
         if let Ok(rel) = dir.strip_prefix(&cwd) {
-            assert_eq!(find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe"), None);
+            assert_eq!(find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe", &all), None);
         }
         assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
-        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe"), None);
+        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe", &all), None);
         // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1, and only in a debug
         // build: a release build never takes the brain from the environment (S4a).
         let cmd = Some(OsString::from("C:\\evil\\python.exe"));
