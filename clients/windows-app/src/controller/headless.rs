@@ -237,7 +237,7 @@ impl Runner {
         }
         if let Some(status) = w.get("history").and_then(Value::as_str) {
             self.ctl.flush_history();
-            let h = crate::history::History::load_from(&crate::settings::data_dir());
+            let h = crate::history::History::load_from(&crate::settings::local_dir());
             return Ok(h.items().iter().any(|i| i.status == status));
         }
         if let Some(state) = w.get("brain").and_then(Value::as_str) {
@@ -294,7 +294,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         mic,
         actions: atx,
     };
-    r.out.line(json!({"kind": "start", "script": script_path, "fake": opts.fake, "no_brain": opts.no_brain, "brain": opts.brain_url, "data_dir": crate::settings::data_dir()}));
+    r.out.line(json!({"kind": "start", "script": script_path, "fake": opts.fake, "no_brain": opts.no_brain, "brain": opts.brain_url, "data_dir": crate::settings::data_dir(), "local_dir": crate::settings::local_dir()}));
     r.ctl.start();
     r.pump_once(Duration::ZERO);
     let started = Instant::now();

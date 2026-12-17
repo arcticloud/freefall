@@ -1,4 +1,6 @@
-//! Task history at `%APPDATA%\Heffy\history.json`. Work package C.
+//! Task history at `%LOCALAPPDATA%\Heffy\history.json` (S10: on this PC
+//! only, moved once from `%APPDATA%`, items older than [`RETENTION_DAYS`]
+//! dropped, typed text never stored). Work package C.
 //!
 //! A JSON array of [`HistoryItem`]s, newest first, at most [`CAP`]. Saved
 //! atomically like the settings; an item with fields missing gets their
@@ -12,7 +14,7 @@
 #![allow(dead_code)]
 
 use crate::contracts::HistoryItem;
-use crate::settings::{data_dir, read_json, set_aside, write_json};
+use crate::settings::{local_dir, read_json, set_aside, write_json};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -27,6 +29,8 @@ pub const MAX_STEPS: usize = 300;
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_ANSWER_CHARS: usize = 4000;
 pub const MAX_STEP_CHARS: usize = 300;
+/// Items older than this are dropped (S10).
+pub const RETENTION_DAYS: f64 = 30.0;
 /// At most one save this often while a task runs.
 pub const SAVE_EVERY: Duration = Duration::from_secs(2);
 
@@ -46,7 +50,7 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        History::empty(data_dir().join(FILE))
+        History::empty(local_dir().join(FILE))
     }
 }
 
@@ -69,13 +73,35 @@ pub fn clamp_item(i: &mut HistoryItem) {
         i.steps.drain(..extra);
     }
     for s in &mut i.steps {
+        scrub_step(s);
         cut(s, MAX_STEP_CHARS);
+    }
+}
+
+/// A step an older version stored with the typed text in it
+/// (`Typed "hunter2"`) keeps only its length (S10).
+pub fn scrub_step(s: &mut String) {
+    let Some(rest) = s.strip_prefix("Typed \"") else { return };
+    let text = rest.strip_suffix('"').unwrap_or(rest);
+    let n = text.chars().count();
+    *s = if text.ends_with('\u{2026}') {
+        format!("Typed more than {} characters", n.saturating_sub(1))
+    } else {
+        crate::controller::book::typed_words(n)
+    };
+}
+
+/// History and memory used to roam in `%APPDATA%\Heffy`; they move to
+/// `local` once (S10).
+pub fn move_to_local(roaming: &Path, local: &Path) {
+    for name in [FILE, "history.json.bad", crate::controller::book::MEMORY_FILE] {
+        crate::settings::move_once(roaming, local, name);
     }
 }
 
 impl History {
     pub fn load() -> Self {
-        Self::load_from(&data_dir())
+        Self::load_from(&local_dir())
     }
 
     /// The history in `dir` (tests use a temp folder).
@@ -114,6 +140,19 @@ impl History {
         }
         sort(&mut self.items);
         self.items.truncate(CAP);
+    }
+
+    /// Drops items started more than [`RETENTION_DAYS`] before `now`
+    /// (Unix seconds). Returns how many went.
+    pub fn prune(&mut self, now: f64) -> usize {
+        let before = self.items.len();
+        let oldest = now - RETENTION_DAYS * 86_400.0;
+        self.items.retain(|i| i.started_at >= oldest);
+        let gone = before - self.items.len();
+        if gone > 0 {
+            self.dirty = true;
+        }
+        gone
     }
 
     pub fn get(&self, id: &str) -> Option<&HistoryItem> {
@@ -291,6 +330,38 @@ mod tests {
         assert_eq!(i.title.chars().count(), MAX_TITLE_CHARS);
         assert_eq!(i.answer.as_ref().unwrap().chars().count(), MAX_ANSWER_CHARS);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// S10: the typed text of an older file is gone once it loads, old
+    /// items go after the retention time, and the file moves out of the
+    /// roaming profile once.
+    #[test]
+    fn typed_text_is_scrubbed_old_items_pruned_and_the_file_moves_local() {
+        let roaming = temp_dir("history-roaming");
+        let local = temp_dir("history-local").join("Heffy");
+        let now = 2_000_000_000.0;
+        let mut old = task("old", now - 31.0 * 86_400.0);
+        old.steps.push("Typed \"hunter2\"".into());
+        let mut new = task("new", now - 3600.0);
+        new.steps = vec!["Typed \"my secret pin 1234\"".into(), format!("Typed \"{}\u{2026}\"", "z".repeat(298)), "Clicked".into()];
+        write_json(&roaming.join(FILE), &vec![new.clone(), old]).unwrap();
+        std::fs::write(roaming.join("memory.json"), b"{\"tasks\": [\"a\"]}").unwrap();
+        move_to_local(&roaming, &local);
+        assert!(!roaming.join(FILE).exists() && !roaming.join("memory.json").exists());
+        assert!(local.join("memory.json").exists());
+        let mut h = History::load_from(&local);
+        assert_eq!(h.prune(now), 1);
+        assert_eq!(h.items().len(), 1);
+        assert_eq!(h.items()[0].steps, ["Typed 18 characters", "Typed more than 298 characters", "Clicked"]);
+        h.save().unwrap();
+        let disk = std::fs::read_to_string(local.join(FILE)).unwrap();
+        assert!(!disk.contains("hunter2") && !disk.contains("secret pin"), "{disk}");
+        // A second start moves nothing back and does not overwrite.
+        std::fs::write(roaming.join(FILE), b"[]").unwrap();
+        move_to_local(&roaming, &local);
+        assert_eq!(History::load_from(&local).items().len(), 1);
+        std::fs::remove_dir_all(&roaming).unwrap();
+        std::fs::remove_dir_all(local.parent().unwrap()).unwrap();
     }
 
     #[test]

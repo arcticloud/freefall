@@ -138,6 +138,7 @@ pub fn real_ports(
         microphones: Box::new(crate::audio::list_inputs),
         speech_models: Box::new(speech_models),
         data_dir: crate::settings::data_dir(),
+        local_dir: crate::settings::local_dir(),
     })
 }
 

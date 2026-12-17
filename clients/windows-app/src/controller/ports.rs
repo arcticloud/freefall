@@ -173,8 +173,10 @@ pub struct Ports {
     pub microphones: Box<dyn Fn() -> Vec<(String, String)>>,
     /// The brain's `speech-model` command.
     pub speech_models: Box<dyn SpeechPort>,
-    /// settings.json, history.json, memory.json.
+    /// settings.json (`%APPDATA%\Heffy`).
     pub data_dir: PathBuf,
+    /// history.json, memory.json (`%LOCALAPPDATA%\Heffy`, S10).
+    pub local_dir: PathBuf,
 }
 
 /// Command-line overrides (never saved).

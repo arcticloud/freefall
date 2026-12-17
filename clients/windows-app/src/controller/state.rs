@@ -305,8 +305,14 @@ impl Controller {
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
         let settings = crate::settings::load_from(&ports.data_dir);
-        let history = History::load_from(&ports.data_dir);
-        let memory = Memory::load(&ports.data_dir);
+        // S10: history and memory stay on this PC; an older version kept
+        // them in the roaming profile.
+        crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
+        let mut history = History::load_from(&ports.local_dir);
+        if history.prune(now_unix()) > 0 {
+            let _ = history.save();
+        }
+        let memory = Memory::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),
             mode: settings.mode.clone(),

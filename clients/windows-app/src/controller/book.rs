@@ -99,7 +99,8 @@ pub fn words(line: &str) -> String {
         format!("\"{r}\"")
     };
     match verb {
-        "type" => format!("Typed {}", quoted()),
+        // S10: never the text, which can be a password the person approved.
+        "type" => typed_words(rest.trim_matches('"').chars().count()),
         "click" | "right" | "rightclick" => "Clicked".into(),
         "double" | "doubleclick" => "Double-clicked".into(),
         "press" | "key" | "hotkey" => format!("Pressed {}", rest.split_whitespace().collect::<Vec<_>>().join("+")),
@@ -124,6 +125,11 @@ pub fn words(line: &str) -> String {
     }
 }
 
+/// What History says about a `type` line: its length only (S10).
+pub fn typed_words(n: usize) -> String {
+    if n == 1 { "Typed 1 character".into() } else { format!("Typed {n} characters") }
+}
+
 /// `type ...` lines are what an Insert answer runs as.
 pub fn is_type_line(line: &str) -> bool {
     line.trim_start().starts_with("type ")
@@ -135,25 +141,55 @@ pub const MAX_TASKS: usize = 12;
 pub const MAX_PREFERENCES: usize = 12;
 pub const MAX_ENTRY_CHARS: usize = 200;
 pub const MAX_CONTEXT_CHARS: usize = 1500;
+pub const MEMORY_FILE: &str = "memory.json";
+/// Recent tasks not updated for this long are forgotten (S10).
+pub const MEMORY_RETENTION_DAYS: f64 = 30.0;
+
+fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
     pub tasks: Vec<String>,
     pub preferences: Vec<String>,
+    /// When `tasks` last changed (Unix seconds; 0 in an older file).
+    pub updated_at: f64,
     #[serde(skip)]
     path: PathBuf,
 }
 
 impl Memory {
     pub fn load(dir: &Path) -> Memory {
-        let path = dir.join("memory.json");
+        let path = dir.join(MEMORY_FILE);
         let mut m: Memory = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         m.path = path;
+        if m.prune(now_unix()) {
+            let _ = m.save();
+        }
         m
+    }
+
+    /// Forgets the recent tasks when they were last updated more than
+    /// `MEMORY_RETENTION_DAYS` before `now`; an older file without a time
+    /// starts the clock. True when something changed.
+    pub fn prune(&mut self, now: f64) -> bool {
+        if !(self.updated_at > 0.0) {
+            self.updated_at = now;
+            return !self.tasks.is_empty();
+        }
+        if now - self.updated_at > MEMORY_RETENTION_DAYS * 86_400.0 && !self.tasks.is_empty() {
+            self.tasks.clear();
+            return true;
+        }
+        false
     }
 
     pub fn record(&mut self, task: &str) {
@@ -161,6 +197,7 @@ impl Memory {
         self.tasks.retain(|x| !x.eq_ignore_ascii_case(&t));
         self.tasks.insert(0, t);
         self.tasks.truncate(MAX_TASKS);
+        self.updated_at = now_unix();
         if let Some(p) = stated_preference(task).and_then(|p| clean(&p)) {
             self.preferences.retain(|x| !x.eq_ignore_ascii_case(&p));
             self.preferences.insert(0, p);
@@ -248,7 +285,9 @@ mod tests {
     #[test]
     fn words_say_what_a_line_did() {
         assert_eq!(words("click 712 116"), "Clicked");
-        assert_eq!(words("type \"hello\""), "Typed \"hello\"");
+        assert_eq!(words("type \"hello\""), "Typed 5 characters", "S10: never the text");
+        assert_eq!(words("type \"x\""), "Typed 1 character");
+        assert!(!words("type \"hunter2\"").contains("hunter2"));
         assert_eq!(words("press ctrl s"), "Pressed ctrl+s");
         assert_eq!(words("scroll down 3"), "Scrolled");
         assert_eq!(words("done"), "Done");
@@ -270,6 +309,18 @@ mod tests {
             c.starts_with("Stated preferences: I prefer dark mode\nRecent tasks"),
             "{c}"
         );
+    }
+
+    /// S10: recent tasks do not stay in memory.json for ever.
+    #[test]
+    fn memory_forgets_old_recent_tasks() {
+        let mut m = Memory { tasks: vec!["open the bank".into()], preferences: vec!["I use Arc".into()], ..Default::default() };
+        assert!(m.prune(1_000.0), "an older file starts the clock");
+        assert!(!m.prune(1_000.0 + 29.0 * 86_400.0));
+        assert_eq!(m.tasks.len(), 1);
+        assert!(m.prune(1_000.0 + 31.0 * 86_400.0));
+        assert!(m.tasks.is_empty());
+        assert_eq!(m.preferences, ["I use Arc"], "what the person asked to remember stays");
     }
 
     #[test]

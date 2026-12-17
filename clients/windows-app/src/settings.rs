@@ -23,6 +23,32 @@ pub fn data_dir() -> PathBuf {
         .join("Heffy")
 }
 
+/// `%LOCALAPPDATA%\Heffy`: what stays on this PC and never roams with the
+/// profile (history.json, memory.json, logs, the WebView2 profile).
+pub fn local_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Heffy")
+}
+
+/// Moves `name` from `from` to `to` once: only when `to` has no such file
+/// yet and `from` has one. A rename where it can, else a copy and then the
+/// old file removed. True when the file moved.
+pub fn move_once(from: &Path, to: &Path, name: &str) -> bool {
+    let (src, dst) = (from.join(name), to.join(name));
+    if src == dst || dst.exists() || !src.is_file() {
+        return false;
+    }
+    if std::fs::create_dir_all(to).is_err() {
+        return false;
+    }
+    if std::fs::rename(&src, &dst).is_ok() {
+        return true;
+    }
+    std::fs::copy(&src, &dst).is_ok() && std::fs::remove_file(&src).is_ok()
+}
+
 pub fn load() -> Settings {
     load_from(&data_dir())
 }

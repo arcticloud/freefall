@@ -159,6 +159,8 @@ struct Harness {
     actions: Sender<UiAction>,
     internal: Sender<Internal>,
     dir: std::path::PathBuf,
+    /// history.json, memory.json.
+    local: std::path::PathBuf,
 }
 
 fn harness_with(settings: Settings) -> Harness {
@@ -198,6 +200,7 @@ fn harness_with(settings: Settings) -> Harness {
         microphones: Box::new(Vec::new),
         speech_models: Box::new(FakeModels(rec.clone())),
         data_dir: dir.clone(),
+        local_dir: dir.join("local"),
     };
     let (atx, arx) = channel();
     let (itx, irx) = channel();
@@ -217,6 +220,7 @@ fn harness_with(settings: Settings) -> Harness {
         mic,
         actions: atx,
         internal: itx,
+        local: dir.join("local"),
         dir,
     }
 }
@@ -736,7 +740,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert_eq!(h.ctl.view().buddy, BuddyState::Done);
     assert_eq!(h.ctl.view().answer.as_deref(), Some("Scrolled."));
     h.ctl.flush_history();
-    let hist = crate::history::History::load_from(&h.dir);
+    let hist = crate::history::History::load_from(&h.local);
     let item = &hist.items()[0];
     assert_eq!(item.id, "s1/1");
     assert_eq!(item.status, "done");
@@ -744,8 +748,39 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert_eq!(item.steps, ["Scrolled - see 10 ms, think 300 ms"]);
     assert_eq!(item.answer.as_deref(), Some("Scrolled."));
     // The user's task went to memory and to the brain.
-    let mem = super::book::Memory::load(&h.dir);
+    let mem = super::book::Memory::load(&h.local);
     assert_eq!(mem.tasks, ["scroll down"]);
+}
+
+/// S10: a typed line is in History by its length only, on this PC only.
+#[test]
+fn history_keeps_how_much_was_typed_never_the_text() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "log in"));
+    h.event(SessionEvent::Command {
+        cmd: WireCommand {
+            cmd_id: "k1".into(),
+            line: "type \"hunter2-secret\"".into(),
+            seq: None,
+            frame_seq: None,
+            mode: None,
+            target: None,
+            element: None,
+        },
+        at: None,
+        mapping: None,
+    });
+    h.event(SessionEvent::CommandDone {
+        cmd_id: "k1".into(),
+        ok: true,
+        error: None,
+    });
+    h.event(task(1, "done", "log in"));
+    h.ctl.flush_history();
+    assert!(!h.dir.join(crate::history::FILE).exists(), "not in the roaming folder");
+    let disk = std::fs::read_to_string(h.local.join(crate::history::FILE)).unwrap();
+    assert!(!disk.contains("hunter2"), "{disk}");
+    assert!(disk.contains("Typed 14 characters"), "{disk}");
 }
 
 #[test]
