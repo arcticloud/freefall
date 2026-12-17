@@ -324,6 +324,23 @@ def test_open_of_an_ordinary_app_or_page_runs(name):
     assert one(f'open "{name}"').action == "allow", name
 
 
+@pytest.mark.parametrize("keys", ["win", "win+x", "win+e"])
+def test_windows_launcher_shortcuts_ask_like_open(keys):
+    assert one(f"press {keys}").action == "confirm"
+    assert one(f"press {keys}", confirmations=False).action == "allow"
+
+
+def test_windows_launcher_floor_is_specific_to_the_shortcut_and_platform(monkeypatch):
+    assert one("hold win").action == "allow"
+    assert one("press win+left").action == "allow"
+    out = verdicts(gate(), [("hold win", {}), ("press x", {})])
+    assert out[-1].action == "confirm"
+    out = verdicts(gate(), [("hold win", {}), ('type "e"', {})])
+    assert out[-1].action == "confirm"
+    as_brain_host(monkeypatch, "macos")
+    assert one("press cmd+x", platform="macos").action == "allow"
+
+
 # ----------------------------------------------- through the server, as a Windows client reports
 def test_a_windows_terminal_report_asks_and_shows_the_typed_line(monkeypatch):
     from test_gate_focus_holds import run as replay
