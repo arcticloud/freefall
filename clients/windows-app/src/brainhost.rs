@@ -781,6 +781,7 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 pub(crate) fn stripped(name: &OsStr) -> bool {
     let upper = name.to_string_lossy().to_uppercase();
     upper.ends_with("_KEY")
+        || upper.ends_with("_PROXY")
         || upper.ends_with("_TOKEN")
         || upper.ends_with("_SECRET")
         || upper.contains("_SECRET_")
@@ -1134,6 +1135,7 @@ mod tests {
             ("AWS_SECRET_ACCESS_KEY", "aws-x"),
             ("OPENAI_KEY", "oa-x"),
             ("client_secret", "cs-x"),
+            ("Https_Proxy", "http://proxy:8080"),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
@@ -1157,6 +1159,7 @@ mod tests {
         assert_eq!(get("SystemRoot").as_deref(), Some("C:\\Windows"));
         assert_eq!(get("OPENROUTER_API_KEY").as_deref(), Some("from-store-1234"));
         assert_eq!(get("FOO_API_KEY"), None);
+        assert_eq!(get("HTTPS_PROXY"), None);
         for name in ["HF_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_KEY", "CLIENT_SECRET"] {
             assert_eq!(get(name), None, "{name} (N9)");
         }
