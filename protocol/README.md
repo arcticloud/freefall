@@ -67,10 +67,14 @@ on one side and not here fails the tests.
 - `client.state.ax_focus` (the focused element: role, name, dialog text, never a
   value; a password field by its name only) comes from the bound target only, or
   from the app in front without one. `after_cmd` names the last command run.
-  The Windows client adds `program`, the file name of the focused element's
-  program (`WindowsTerminal.exe`, never a path): the brain asks before Return,
-  Control+M or Control+J into a terminal. It only ever adds a confirmation, and
-  it is optional, so older clients and the macOS and Linux ones need not send it.
+  Windows can add `program`, a file name such as `WindowsTerminal.exe`
+  (at most 64 characters, never a path). If the element's program is unknown,
+  only an unbound session may fall back to the foreground window's program.
+  The brain uses this hint to recognize terminals and launchers, keep their
+  typed lines separate and ask before a paste or a command. It must never
+  cancel a confirmation. Older clients, macOS and Linux can omit this field.
+  A pre-S1 Python brain ignores the extra field. A validator using the
+  pre-S1 schema rejects it, so update strict receivers before senders.
 - `ax.query` with `at` (capability `ax.at`, the Windows client): before a pixel
   click, double click, drag, mouse press or release goes out in a session
   without an element table (or on no entry of its table), the brain asks the client to name the control

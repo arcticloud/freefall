@@ -942,10 +942,9 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
-        # The file name of the program the element belongs to (Windows:
-        # `WindowsTerminal.exe`). The gate reads it only to ask before a
-        # Return into a terminal: a lying client can add a confirmation with
-        # it, never remove one. Absent from older clients and other OSes.
+        # Windows can name the program (e.g. WindowsTerminal.exe) to help
+        # identify terminals and launchers and track each one's typed line.
+        # This optional hint must never cancel a confirmation.
         program = _clean_text(f.get("program"))
         if program:
             el["program"] = program[:64]

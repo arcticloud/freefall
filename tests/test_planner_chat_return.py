@@ -9,7 +9,7 @@ whatever the score, like unknown focus does, unless the field is a
 single-line search or address field.
 
 Offline: the fake planner, a fake or the local decider, no API key, no real
-app. Every confirmation is refused, so a line that asks never runs. The
+app. Confirmations are refused unless the test approves the first one. The
 replays are the reporter's repro (Sachin-dev001), turned around.
 """
 
@@ -41,7 +41,19 @@ SEARCH = el(5, "AXSearchField", "Search", 4, 40)
 ADDRESS = el(6, "AXTextField", "Address and search bar", 4, 10)
 
 
-async def replay(monkeypatch, elements, script, *, task, decider, risk=None, states=(), after=None, step_done=1.0):
+async def replay(
+    monkeypatch,
+    elements,
+    script,
+    *,
+    task,
+    decider,
+    risk=None,
+    states=(),
+    after=None,
+    step_done=1.0,
+    approve_first=False,
+):
     """`states`: client.state reports sent before the task, in order.
     `after`: {line: report or None}, sent once that line's result is in,
     with its focus read after it (`after_cmd`), then a new frame for the next
@@ -83,7 +95,8 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
                             await send(ws, "ax.elements", **payload(*elements, seq=seq[0]))
                 elif kind == "confirm.request":
                     asked.append((len(ran), data["summary"]))  # asked after len(ran) lines ran
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    approved = approve_first and len(asked) == 1
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=approved)
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 
@@ -423,6 +436,25 @@ def state(bundle=None, focus=FOCUS):
 
 
 NOTES_SCRIPT = ['click 20 78\ntype "milk"\npress return\ntype "eggs"\ndone "listed"\n']
+
+
+@pytest.mark.parametrize("bundle", ["com.apple.Terminal", "com.googlecode.iterm2"])
+def test_a_terminal_named_only_by_bundle_still_warns_about_paste(monkeypatch, bundle):
+    ran, asked = run(
+        monkeypatch,
+        [NOTE],
+        ['press cmd+v\npress return\ndone "ok"\n'],
+        task="Paste a line",
+        decider="fake",
+        risk=0.1,
+        states=[state(bundle)],
+        approve_first=True,
+    )
+    assert ran == ["press cmd+v"] and len(asked) == 2, (ran, asked)
+    for before, action in enumerate(("press cmd+v", "press return")):
+        count, summary = asked[before]
+        assert count == before
+        assert action in summary and bundle in summary and "pasted" in summary and "cannot read" in summary, summary
 
 
 def test_return_in_a_note_runs_when_the_client_names_notes(monkeypatch):

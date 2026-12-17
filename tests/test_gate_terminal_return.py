@@ -131,10 +131,17 @@ def test_macos_terminal_apps_and_linux_terminal_roles_count(monkeypatch):
     assert v.action == "confirm" and "the focused element, a terminal (" in v.reason, v
 
 
+@pytest.mark.parametrize("role", ["text", "group", "window"])
+def test_a_program_cannot_remove_the_terminal_warning_from_a_console_title(role):
+    # A generic unknown-control prompt alone would follow the switch.
+    focus = {**OLD_WT, "role": role}
+    for report in (focus, {**focus, "program": "msedge.exe"}):
+        for confirmations in (True, False):
+            v = one("press return", confirmations=confirmations, targets=[report])
+            assert v.action == "confirm" and "Windows PowerShell" in v.reason, v
+
+
 def test_a_client_report_only_adds_a_confirmation():
-    # A program name cannot make a terminal's text area pass: the role still asks.
-    v = one("press return", targets=[{"role": "text", "title": "Windows PowerShell", "program": "msedge.exe"}])
-    assert v.action == "confirm"
     # And one that claims a terminal makes even an address bar ask.
     v = one("press return", targets=[{**ADDRESS_BAR, "program": "cmd.exe"}])
     assert v.action == "confirm" and v.terminal == "cmd.exe"

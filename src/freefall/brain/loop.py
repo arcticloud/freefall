@@ -435,10 +435,8 @@ class Brain:
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
-        # The client's last fresh focus report, kept while only typing,
-        # pasting and Return-like keys follow (`_plan`): typing marks the report stale,
-        # yet the keys stay in the same terminal. The gate reads it only to
-        # ask before a Return into a terminal, never to allow anything.
+        # A terminal or launcher report can keep adding a warning during
+        # typing, pasting and Return-like keys (see _plan).
         self._focus_hint: dict | None = None
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
@@ -900,14 +898,13 @@ class Brain:
         (`_plan_app`, read by `front_bundle()`), until a line planned before
         this one may have sent keys elsewhere (`keeps_app`); then None for the
         rest of the turn.
-        recent: the client's last fresh focus report while only typing, pasting and
-        Return-like keys followed it (`_focus_hint`), for the gate's terminal
-        check only: a terminal stays one while the agent types into it."""
+        recent: the client's fresh focus report. Only a terminal or launcher
+        hint survives typing, pasting and Return-like keys."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
-        if not self._client_stale and (f := self.client_focus()):
-            self._focus_hint = f
+        if not self._client_stale:
+            self._focus_hint = self.client_focus()
         hint = [self._focus_hint] if self._focus_hint else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
@@ -948,15 +945,22 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
-        if moves_focus(cmd) and not (
-            (v == "type" and leaves_field_at(a["text"]) < 0)
-            or self.gate.enters_line(cmd, held)
-            or self.gate.pastes(cmd, held)
-        ):
-            # A possible paste keeps only the terminal warning. The actual
-            # focus report still goes stale below, even for a paste.
-            self._focus_hint = None
         if moves_focus(cmd):
+            # The gate remembers where keys went in command order. Only a
+            # command location may add a warning after the report goes stale.
+            # A generic text area must not replace a terminal identified by
+            # its macOS bundle when a paste invalidates the bundle.
+            spot = self.gate.spot_of(self._focus_hint) if self._focus_hint else None
+            if (
+                not spot
+                or not spot.runs
+                or not (
+                    (v == "type" and leaves_field_at(a["text"]) < 0)
+                    or self.gate.enters_line(cmd, held)
+                    or self.gate.pastes(cmd, held)
+                )
+            ):
+                self._focus_hint = None
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
