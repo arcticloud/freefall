@@ -81,7 +81,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1611,8 +1611,11 @@ def plain_role(el: object) -> str:
 
 
 def unnamed_control(el: object) -> bool:
-    """A button, link, menu item, tab, check box or radio with no name."""
-    return plain_role(el) in NAMED_PRESS_ROLES and not element_name(el)  # type: ignore[arg-type]
+    """A button, link, menu item, tab, check box or radio with no name, or
+    a name with no letters (an icon: N8)."""
+    if plain_role(el) not in NAMED_PRESS_ROLES:
+        return False
+    return not any(ch.isalpha() for ch in element_name(el))  # type: ignore[arg-type]
 
 
 # `open` of a shell or terminal, a script host, the Run box or a system tool
@@ -2360,7 +2363,7 @@ def fast_name_ok(text: str) -> bool:
         scripts.add(script)
     if "LATIN" in scripts and "CYRILLIC" in scripts:
         return False
-    if risky(text):
+    if risky_name(text):
         return False
     return not any(SENSITIVE_FIELD.search(r) for r in readings(text))
 
@@ -2955,7 +2958,7 @@ class SafetyGate:
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            if any(risky_name(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):

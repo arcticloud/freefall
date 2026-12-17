@@ -310,11 +310,11 @@ NAMED_ROLES = frozenset(
 
 def names_control(report) -> bool:
     """Does a client's `ax.result.at` report name the control itself: a role
-    in NAMED_ROLES, a non-empty name, and the name its own (`named_by`
-    absent or "self")?"""
+    in NAMED_ROLES, a name with a letter in it, and the name its own
+    (`named_by` absent or "self")?"""
     el = reported_element(report)
-    if el is None or not el.get("title") or el["role"] not in NAMED_ROLES:
-        return False
+    if el is None or el["role"] not in NAMED_ROLES or not any(ch.isalpha() for ch in el.get("title", "")):
+        return False  # no name, or one with no letters: an icon (N8)
     return (_clean_text(report.get("named_by")) or "") in ("", "self")
 
 

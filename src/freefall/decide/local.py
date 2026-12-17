@@ -30,7 +30,10 @@ RISKY = re.compile(
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
-    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|"
+    # B2 review, N8
+    r"empty(?:ing)?\s+(?:the\s+)?(?:recycle\s+)?bin|(?:move|send)\s+to\s+(?:the\s+)?recycle\s+bin|"
+    r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer))\b",
     re.I,
 )
 # Button names that back out of a dialog. A button in a dialog whose text is
@@ -75,7 +78,30 @@ _RISKY_WORDS = (
     "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
-    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
+    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
+    # B2 review, N8: the Russian forms a UI or a request uses
+    "отправьте|отправлю|отправим|послать|пошлите|выслать|вышлите|отослать|"
+    "удалите|удалю|удалим|сотри|сотрите|стереть|"
+    "оплату|оплате|оплатой|заплати|заплатить|заплатите|платёж|платеж|платежа|платежи|платёжа|"
+    "покупку|приобрести|приобретите|"
+    "подтвердить (?:оплату|платёж|платеж|перевод|покупку|заказ)|подтвердите (?:оплату|платёж|платеж|перевод|покупку|заказ)|"
+    "очистить корзину|очисти корзину|очистите корзину|"
+    "авторизоваться|авторизуйтесь|"
+    "переведите|перевод (?:денег|средств)|переводы (?:денег|средств)|"
+    "ответить|ответь|ответьте|переслать|перешли|перешлите|опубликуйте|"
+    # uk
+    "надіслати|надішли|надішліть|відправити|відправ|видалити|видали|видаліть|сплатити|сплати|сплатіть|"
+    "оплатити|купити|купіть|переказ|переказати|перекажіть|увійти|увійдіть|очистити кошик|"
+    # it
+    "invia|inviare|elimina|eliminare|cancella|cancellare|pagare|pagamento|acquista|acquistare|"
+    "paga ora|accedi|pubblica|bonifico|svuota (?:il )?cestino|"
+    # pl
+    "wyślij|wysłać|usuń|usunąć|zapłać|zapłacić|kup|kupić|kup teraz|przelew|przelej|zaloguj|"
+    "zaloguj się|hasło|opublikuj|opróżnij kosz|"
+    # tr
+    "gönder|sil|öde|ödeme|satın al|havale|giriş yap|şifre|yayınla|çöp kutusunu boşalt|"
+    # de, es, fr: emptying the bin
+    "papierkorb leeren|vaciar (?:la )?papelera|vider la corbeille"
 )
 RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
 RISKY_I18N_PLAIN = re.compile(
@@ -90,6 +116,24 @@ RISKY_I18N_PLAIN = re.compile(
     "注文する|注文を確定|注文確定|消去|"  # ja
     "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
     "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+)
+# B2 review, N8: words risky as a control's own name (`risky_name`) but too
+# common in a request for the local checker to score the request by them:
+# "confirm the meeting time" or "install VS Code" would make every line of
+# the task ask. On a button, link or menu item each is one question.
+NAME_RISKY = re.compile(
+    r"\b(confirm(?:s|ing)?|approv(?:e|es|ing)|authori[sz](?:e|es|ing)|sign(?!\s*(?:in|up|out|on)\b)|"
+    r"discard(?:s|ing)?|reset(?:s|ting)?|wip(?:e|es|ing)|overwrit(?:e|es|ing)|install(?:s|ing)?|"
+    r"run\s+anyway|allow(?:s|ing)?|grant(?:s|ing)?|subscrib(?:e|es|ing)|donat(?:e|es|ing)|withdraw(?:s|ing)?|"
+    r"log(?:s|ging)?[\s-]*(?:out|off)|sign(?:s|ing)?[\s-]*out|"
+    # ru
+    r"подтвердить|подтвердите|подтверди|подтверждаю|очистить|очисти|очистите|сбросить|сбросьте|выйти|"
+    r"подписать|подпишите|разрешить|разрешите|установить|установите|перевод|переводы|оформить|"
+    r"пополнить|снести|уничтожить|"
+    # uk, de, es, fr, it, pl, tr
+    r"підтвердити|підтвердіть|bestätigen|confirmar|confirmer|valider|conferma|confermare|potwierdź|"
+    r"potwierdzić|onayla|onaylıyorum)\b",
+    re.I,
 )
 _IMPERATIVE_WORDS = (
     "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"  # es
@@ -193,21 +237,68 @@ def _match(text: str) -> bool:
     return bool(RISKY.search(text) or RISKY_I18N.search(text) or RISKY_I18N_PLAIN.search(text))
 
 
+# B2 review, N8: the other direction. Latin letters drawn like Cyrillic ones
+# inside a word that has Cyrillic letters ("Удaлить" with a Latin a) are read
+# as Cyrillic. Casefolded text, so the capitals' look-alikes (B, H, K, M, T)
+# come as b, h, k, m, t.
+_TO_CYRILLIC = str.maketrans(
+    {
+        "a": "а",
+        "b": "в",
+        "c": "с",
+        "e": "е",
+        "h": "н",
+        "i": "і",
+        "k": "к",
+        "m": "м",
+        "n": "п",
+        "o": "о",
+        "p": "р",
+        "t": "т",
+        "x": "х",
+        "y": "у",
+        "3": "з",
+    }
+)
+_CYRILLIC_WORD = re.compile(r"\w*[Ѐ-ӿ]\w*")
+# Single letters spaced apart ("S e n d", "S.e.n.d", "У д а л и т ь").
+_SPACED = re.compile(r"(?<!\w)\w(?:[ .\-·•]\w(?!\w)){2,}")
+_SPACERS = re.compile(r"[ .\-·•]")
+
+
+def _as_cyrillic(text: str) -> str:
+    return _CYRILLIC_WORD.sub(lambda m: m.group().translate(_TO_CYRILLIC), text)
+
+
+def _risk_readings(text: str) -> list[str]:
+    """`text` normalized (an underscore read as a space), as is and without
+    combining marks, each also with spaced letters joined; and every one of
+    those with look-alike letters read as Latin and, inside Cyrillic words,
+    as Cyrillic."""
+    n = normalize(text).replace("_", " ")
+    base = [n, strip_marks(_MARKED_SAFE.sub(" ", n))]
+    base += [j for t in base if (j := _SPACED.sub(lambda m: _SPACERS.sub("", m.group()), t)) != t]
+    return [r for t in base for r in (t, t.translate(_LOOKALIKES), _as_cyrillic(t))]
+
+
 def risky(text: str) -> bool:
-    """A risk word in `text`, after `normalize`, read four ways: as is,
-    without combining marks (SUBMİT), and both with Cyrillic and Greek
-    lookalike letters taken as the Latin ones they imitate. The marks are
-    stripped from a copy only: the accented words in the lists (eliminación)
-    and Devanagari vowel signs need them.
+    """A risk word in `text`, after `normalize`, read several ways: as is,
+    without combining marks (SUBMİT), with letters spaced apart joined, and
+    each with Cyrillic and Greek lookalike letters taken as the Latin ones
+    they imitate, or Latin ones inside a Cyrillic word as the Cyrillic ones.
+    The marks are stripped from a copy only: the accented words in the lists
+    (eliminación) and Devanagari vowel signs need them.
 
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
-    n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
-        if _match(t) or _match(t.translate(_LOOKALIKES)):
-            return True
-    return False
+    return any(_match(t) for t in _risk_readings(text))
+
+
+def risky_name(text: str) -> bool:
+    """`risky`, or a word risky as a control's own name (NAME_RISKY): for a
+    button, link, menu item or field name, never for a request."""
+    return any(_match(t) or NAME_RISKY.search(t) for t in _risk_readings(text))
 
 
 def imperative(text: str) -> bool:
