@@ -142,9 +142,10 @@ pub trait KeyPort {
     fn status(&self) -> Vec<KeyStatus>;
     /// The keys handed to the brain for `s`.
     fn brain_keys(&self, s: &Settings) -> Vec<(String, String)>;
-    /// The settings seal's key, and whether it was just made (S14c).
-    /// None when Credential Manager cannot keep one.
-    fn seal_key(&self) -> Option<(String, bool)>;
+    /// The stored copy of the safety settings (U3-2, [`crate::seal`]).
+    fn safety_read(&self) -> crate::seal::Stored;
+    /// Stores the copy of `s`'s safety settings.
+    fn safety_write(&mut self, s: &Settings) -> Result<(), String>;
 }
 
 impl KeyPort for crate::keys::KeyStore {
@@ -160,8 +161,11 @@ impl KeyPort for crate::keys::KeyStore {
     fn brain_keys(&self, s: &Settings) -> Vec<(String, String)> {
         crate::brainhost::brain_keys(s, self)
     }
-    fn seal_key(&self) -> Option<(String, bool)> {
-        crate::keys::KeyStore::seal_key(self).ok()
+    fn safety_read(&self) -> crate::seal::Stored {
+        crate::seal::vault::read(self.service())
+    }
+    fn safety_write(&mut self, s: &Settings) -> Result<(), String> {
+        crate::seal::vault::write(self.service(), s)
     }
 }
 

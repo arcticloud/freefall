@@ -141,8 +141,9 @@ enum Timer {
 
 pub struct Controller {
     ports: Ports,
-    /// The settings seal's key (S14c); None when Credential Manager failed.
-    seal_key: Option<String>,
+    /// The file's settings while Heffy asks whether to keep them (U3-2):
+    /// until then it runs with the safer values and keeps the file's own.
+    settings_ask: Option<(Settings, crate::seal::Why)>,
     opts: Options,
     settings: Settings,
     history: History,
@@ -289,6 +290,14 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("speech recognition")
     } else if !old.memory_enabled && new.memory_enabled {
         Some("memory")
+    } else if (new.voice_on && new.voice_engine != "system") && (old.voice_engine != new.voice_engine || !old.voice_on) {
+        Some("where spoken replies go")
+    } else if old.show_buddy && !new.show_buddy {
+        Some("the companion")
+    } else if !old.drawing_on && new.drawing_on {
+        Some("drawings")
+    } else if old.microphone_id != new.microphone_id || old.talk_shortcut != new.talk_shortcut || old.open_shortcut != new.open_shortcut {
+        Some("the microphone and its shortcuts")
     } else {
         None
     }
@@ -331,25 +340,38 @@ impl Controller {
         wake: Wake,
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
-        // S14c: safety settings changed outside the app go back to safe values.
-        let (mut settings, seal, file) = crate::settings::load_sealed_from(&ports.data_dir);
-        let key = ports.keys.seal_key();
+        // S14c, U3-2: the safety fields' own copy is in Credential Manager;
+        // without a readable one Heffy runs safer and asks.
+        let (file_settings, exists) = crate::settings::load_present(&ports.data_dir);
+        let mut ports = ports;
         let mut seal_notice = None;
-        match crate::seal::check(&settings, seal.as_deref(), file, key.as_ref().map(|(k, made)| (k.as_str(), *made))) {
-            crate::seal::Check::Kept => {}
-            crate::seal::Check::Sealed => {
-                log("settings: sealed");
-                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
-                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
+        let mut settings_ask = None;
+        let settings = match crate::seal::start(&file_settings, exists, ports.keys.safety_read()) {
+            crate::seal::Start::Use { settings, write, notice } => {
+                if write {
+                    match ports.keys.safety_write(&settings) {
+                        Ok(()) => log("settings: protected copy written"),
+                        Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
+                    }
+                    if exists {
+                        let _ = crate::settings::save_to(&ports.data_dir, &settings);
+                    }
+                }
+                if let Some(n) = notice {
+                    log("settings: the file was changed outside the app; the stored values were kept");
+                    seal_notice = Some(n);
+                }
+                settings
             }
-            crate::seal::Check::Reset(safe, changed) => {
-                log(&format!("settings: changed outside the app, reset: {}", changed.join(", ")));
-                settings = safe;
-                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
-                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
-                seal_notice = Some(crate::seal::notice(&changed));
+            crate::seal::Start::Ask { running, file, why } => {
+                log(match why {
+                    crate::seal::Why::Missing => "settings: no protected copy; asking",
+                    crate::seal::Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
+                });
+                settings_ask = Some((file, why));
+                running
             }
-        }
+        };
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
@@ -372,8 +394,8 @@ impl Controller {
             detail: None,
         };
         view.notices.extend(seal_notice);
-        Controller {
-            seal_key: key.map(|(k, _)| k),
+        let mut ctl = Controller {
+            settings_ask,
             ports,
             opts,
             settings,
@@ -417,6 +439,45 @@ impl Controller {
             quit: false,
             confirm: None,
             models: Models::default(),
+        };
+        ctl.view.settings_ask = ctl.ask_view();
+        ctl
+    }
+
+    /// The start-up question as the panel shows it.
+    fn ask_view(&self) -> Option<crate::contracts::SettingsAsk> {
+        let (file, why) = self.settings_ask.as_ref()?;
+        Some(crate::contracts::SettingsAsk {
+            reason: crate::seal::reason(why),
+            changes: crate::seal::changes(file, &self.settings)
+                .into_iter()
+                .map(|c| (c.name.to_string(), c.file, c.now))
+                .collect(),
+        })
+    }
+
+    /// U3-2: the person's answer to "keep the values from your settings
+    /// file?". Only a real click in the panel counts, never while the agent
+    /// acts. Either way the answer is stored, and the question goes.
+    fn settings_answer(&mut self, keep: bool, injected: bool) {
+        if injected || self.settings_ask.is_none() {
+            log("settings answer ignored");
+            return;
+        }
+        if self.busy() {
+            self.refuse("the safety settings");
+            return;
+        }
+        let Some((file, _)) = self.settings_ask.take() else { return };
+        log(if keep { "settings: kept the file's values" } else { "settings: kept the safer values" });
+        let chosen = if keep {
+            crate::seal::Safety::of(&file).apply(&self.settings)
+        } else {
+            self.settings.clone()
+        };
+        self.save_settings(chosen);
+        if self.settings.disclosure_accepted && self.conn == Conn::Off {
+            self.connect();
         }
     }
 
@@ -473,6 +534,9 @@ impl Controller {
         }
         if !self.settings.onboarded || !self.settings.disclosure_accepted {
             self.effects.push(Effect::ShowOnboarding);
+        }
+        if self.settings_ask.is_some() {
+            self.effects.push(Effect::ShowPanel);
         }
         if self.settings.disclosure_accepted {
             self.connect();
@@ -583,6 +647,7 @@ impl Controller {
 
     fn refresh_view(&mut self) {
         self.view.settings = self.settings.clone();
+        self.view.settings_ask = self.ask_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
         self.view.mode = self.settings.mode.clone();
@@ -705,6 +770,10 @@ impl Controller {
         }
         if s.capture_mode.trim() == "private" && private_app(&s).is_none() {
             self.brain_failed("Private mode shares one app: pick it in Settings.".into());
+            return;
+        }
+        if s.provider.trim().is_empty() {
+            self.brain_failed("Pick a model in Settings.".into());
             return;
         }
         self.conn = Conn::Starting;
@@ -837,11 +906,7 @@ impl Controller {
         cfg.drive_consent = s.drive_consent;
         cfg.confirm = ConfirmPolicy::Ask;
         cfg.confirmations = Some(s.confirm_risky);
-        cfg.confirm_countdown = if s.countdown.is_finite() && s.countdown > 0.0 {
-            s.countdown
-        } else {
-            10.0
-        };
+        cfg.confirm_countdown = crate::seal::clamp_countdown(s.countdown);
         cfg.extra_capabilities = capabilities(&s);
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
@@ -896,6 +961,7 @@ impl Controller {
                 self.send(Inbound::Stop);
             }
             UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
+            UiAction::SettingsAnswer { keep, injected } => self.settings_answer(keep, injected),
             UiAction::SetMode { mode } => {
                 if mode.trim() == "drive" && self.settings.mode != "drive" && self.busy() {
                     self.refuse("Drive mode");
@@ -1210,9 +1276,19 @@ impl Controller {
         }
     }
 
+    /// Stores the settings: the safety fields' copy in Credential Manager,
+    /// then the file. While Heffy asks about the file's values (U3-2) the
+    /// file keeps its own safety values and nothing is stored in Credential
+    /// Manager, so a failed read there destroys nothing.
     fn persist(&mut self) {
-        let seal = self.seal_key.as_deref().and_then(|k| crate::seal::fingerprint(k, &self.settings).ok());
-        if let Err(e) = crate::settings::save_sealed_to(&self.ports.data_dir, &self.settings, seal.as_deref()) {
+        let mut file = self.settings.clone();
+        if let Some((asked, _)) = &self.settings_ask {
+            file = crate::seal::Safety::of(asked).apply(&file);
+        } else if let Err(e) = self.ports.keys.safety_write(&self.settings) {
+            self.notice(format!("Settings were not saved: {e}"));
+            return;
+        }
+        if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &file) {
             self.notice(format!("Settings were not saved: {e}"));
         }
     }

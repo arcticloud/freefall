@@ -13,6 +13,7 @@ mod hotkeys;
 mod keys;
 mod overlay;
 mod owner;
+mod protect;
 mod seal;
 mod settings;
 mod ui;

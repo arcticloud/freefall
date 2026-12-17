@@ -1207,6 +1207,19 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::SettingsAnswer { injected, .. } = &mut a {
+                    // U3-2: the same rule for "keep the file's settings?":
+                    // the panel shows it, and one real click answers.
+                    let shown = self.view.settings_ask.is_some();
+                    let area = window_area(self.hosts[i].hwnd);
+                    if kind != PageKind::Panel
+                        || !shown
+                        || area.is_none()
+                        || !super::clicks::take_real_click(super::clicks::Button::Left, area.as_ref())
+                    {
+                        *injected = true;
+                    }
+                }
                 self.local(&a);
                 let _ = self.actions.send(a);
             }

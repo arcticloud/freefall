@@ -405,7 +405,28 @@
       cArc.style.strokeDashoffset = (RING * (1 - Math.min(1, left / cState.total))).toFixed(2);
     }
 
-    const top = h('div', { class: 'p-top' }, head, problem, confirmCard, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
+    // U3-2: Heffy could not read its protected copy of the safety settings.
+    // It runs with the safer values and asks; only a click from the mouse
+    // answers, as on the confirmation card.
+    const aReason = h('div', { class: 'c-sum' });
+    const aList = h('div', { class: 'a-list' });
+    const aBtn = (label, keep, cls) => {
+      const b = h('button', { class: 'btn small ' + cls, type: 'button', tabindex: '-1' }, label);
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', (e) => {
+        if (!V || !V.settings_ask) return;
+        if (!e.isTrusted) { send({ type: 'settings_answer', keep, injected: true }); return; }
+        if (e.detail === 0) return;
+        send({ type: 'settings_answer', keep, injected: false });
+      });
+      return b;
+    };
+    const askCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Keep the settings from the file?' },
+      h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Keep the settings from your settings file?'), aReason,
+        h('div', { class: 'c-note' }, 'Until you choose, Heffy uses the safer values on the right. Keep them only if you set these values yourself.'), aList),
+      h('div', { class: 'c-actions' }, aBtn('Use the safer values', false, 'yes'), aBtn('Keep the file\u2019s values', true, 'no')));
+
+    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
 
     // Activity: the answer, the task, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -510,6 +531,17 @@
         probIcon.replaceChildren(starting ? '' : icon('warn'));
         setText(probText, b.detail || (starting ? 'Starting the brain on this PC' : 'The brain is not running.'));
         show(retry, !starting);
+      }
+      const sa = v.settings_ask;
+      show(askCard, !!sa);
+      if (sa) {
+        setText(aReason, sa.reason);
+        const sig = JSON.stringify(sa.changes);
+        if (aList.dataset.k !== sig) {
+          aList.dataset.k = sig;
+          aList.replaceChildren(...sa.changes.map(([n, f, w]) => h('div', { class: 'a-row' },
+            h('span', { class: 'a-name' }, n), h('span', { class: 'a-file' }, f), h('span', { class: 'a-now' }, '\u2192 ' + w))));
+        }
       }
       const c = v.confirm;
       show(confirmCard, !!c);

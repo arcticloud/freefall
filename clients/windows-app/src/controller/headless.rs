@@ -312,7 +312,7 @@ pub fn self_test_steps(port: u16) -> Vec<Value> {
 #[derive(Default)]
 pub struct MemKeys {
     keys: std::collections::HashMap<String, String>,
-    seal: std::cell::OnceCell<String>,
+    safety: Option<String>,
 }
 
 impl KeyPort for MemKeys {
@@ -339,10 +339,15 @@ impl KeyPort for MemKeys {
             .filter_map(|e| self.keys.get(*e).map(|v| ((*e).to_string(), v.clone())))
             .collect()
     }
-    fn seal_key(&self) -> Option<(String, bool)> {
-        let made = self.seal.get().is_none();
-        let k = self.seal.get_or_init(|| crate::owner::new_token().unwrap_or_else(|_| "0".repeat(64)));
-        Some((k.clone(), made))
+    fn safety_read(&self) -> crate::seal::Stored {
+        match &self.safety {
+            Some(json) => crate::seal::Stored::Found(json.clone()),
+            None => crate::seal::Stored::Missing,
+        }
+    }
+    fn safety_write(&mut self, s: &Settings) -> Result<(), String> {
+        self.safety = Some(crate::seal::Safety::of(s).to_json());
+        Ok(())
     }
 }
 
@@ -539,10 +544,10 @@ mod tests {
         let mut keys = MemKeys::default();
         keys.set("OPENROUTER_API_KEY", " sk-mem \n").unwrap();
         assert!(keys.status().iter().any(|k| k.env == "OPENROUTER_API_KEY" && k.set));
-        let (k1, made) = keys.seal_key().unwrap();
-        assert!(made && k1.len() == 64);
-        assert_eq!(keys.seal_key().unwrap(), (k1.clone(), false));
-        assert_ne!(MemKeys::default().seal_key().unwrap().0, k1, "a seal key of its own");
+        assert_eq!(keys.safety_read(), crate::seal::Stored::Missing, "a copy of its own, in memory");
+        keys.safety_write(&Settings::default()).unwrap();
+        assert!(matches!(keys.safety_read(), crate::seal::Stored::Found(_)));
+        assert_eq!(MemKeys::default().safety_read(), crate::seal::Stored::Missing);
         #[cfg(windows)]
         assert_eq!(crate::keys::KeyStore::with_service("dev.heffy.app.never-used").get("OPENROUTER_API_KEY"), None);
         std::fs::remove_dir_all(&base).unwrap();

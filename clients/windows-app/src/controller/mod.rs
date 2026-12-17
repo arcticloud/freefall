@@ -234,6 +234,14 @@ fn first_run_talk_key() -> Option<String> {
         talk_shortcut: talk,
         ..Settings::default()
     };
+    // The protected copy first (U3-2), so the first start asks nothing;
+    // never over one that is there (the file alone was removed).
+    let service = crate::keys::KeyStore::new().service().to_string();
+    if crate::seal::vault::read(&service) == crate::seal::Stored::Missing {
+        if let Err(e) = crate::seal::vault::write(&service, &s) {
+            log(&format!("first run: {}", applog::kind(&e)));
+        }
+    }
     if let Err(e) = crate::settings::save_to(&dir, &s) {
         log(&format!("first run: {e}"));
     }
