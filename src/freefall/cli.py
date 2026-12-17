@@ -371,9 +371,9 @@ PERM_PANES = {
     "Screen Recording": (
         "Privacy_ScreenCapture",
         "Screen & System Audio Recording",
-        "Freefall cannot see the screen, so the model gets no frames.",
+        "Heffy cannot see the screen, so the model gets no frames.",
     ),
-    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Freefall cannot press buttons or type in live mode."),
+    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Heffy cannot press buttons or type in live mode."),
     "Input Monitoring": (
         "Privacy_ListenEvent",
         "Input Monitoring",
@@ -485,7 +485,7 @@ def doctor_notes(cfg: Config) -> list[str]:
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(
-            f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
+            f"The safety checker {cfg.decider} has no key, so Heffy uses the offline 'local' checker. "
             "That works; set OPENAI_API_KEY for a smarter one."
         )
     return notes
@@ -582,10 +582,10 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     if not codex:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            fix = "Heffy cannot verify Codex CLI file ownership. Choose another provider."
             return line, fix if selected else None
         return (
-            "Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
+            "Codex CLI not found (optional: lets Heffy use your ChatGPT plan, provider chatgpt:)",
             chatgpt.INSTALL_HINT if selected else None,
         )
     state = (status or chatgpt.login_status)(codex)
@@ -895,7 +895,7 @@ async def _run_async(args, cfg: Config) -> int:
             except VoiceDecisionFailed:
                 out(
                     "voice decision failed. Speech was transcribed, but the model could not tell "
-                    "whether you were addressing Freefall. Check --decider and try again."
+                    "whether you were addressing Heffy. Check --decider and try again."
                 )
                 return 3
             except Exception as exc:
@@ -1021,7 +1021,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                 warned_stt = True
             if not warned_decision and pipe.had_final_decision_failure:
                 out(
-                    "voice decision failed. Freefall could not tell if you were addressing it. "
+                    "voice decision failed. Heffy could not tell if you were addressing it. "
                     "Check --decider. Still listening."
                 )
                 warned_decision = True
@@ -1246,11 +1246,11 @@ def cmd_models(args) -> int:
         f"(catalog from {cat.date}, {cat.source})"
     )
     for m in models:
-        mark = "  tested with Freefall" if m.tested else ""
+        mark = "  tested with Heffy" if m.tested else ""
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
         print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
-        print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
+        print(f"Heffy needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0
 
 
@@ -1669,6 +1669,13 @@ def cmd_serve(args):
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
+    if token:
+        # The app's brain, before it opens anything in its folder: what an
+        # older build kept in ~/.freefall moves to ~/.heffy (Windows, home.py).
+        from . import home
+
+        if moved := home.migrate_legacy():
+            print(f"note: moved {', '.join(moved)} from ~/{home.LEGACY_NAME} to ~/{home.NAME}", flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":

@@ -14,7 +14,7 @@
 //! The rest of this comment is the debug-only script runner. The microphone is a scripted one
 //! fed from WAV files or tones; speech is silent. Every AppView change,
 //! overlay command, UI effect and session event is one JSON line on stdout
-//! and in `--out` (default `%TEMP%\freefall-headless.jsonl`). Exits 0 when
+//! and in `--out` (default `%TEMP%\heffy-headless.jsonl`). Exits 0 when
 //! every step passed.
 //!
 //! The script is a JSON array of steps:
@@ -447,7 +447,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let out_path = get("--out").map(PathBuf::from).unwrap_or_else(|| match &home {
         Some(h) => h.join("self-test.jsonl"),
-        None => std::env::temp_dir().join("freefall-headless.jsonl"),
+        None => std::env::temp_dir().join("heffy-headless.jsonl"),
     });
     let (data_dir, local_dir) = (store.data_dir.clone(), store.local_dir.clone());
     applog::init(&local_dir.join("logs").join("app.log"));

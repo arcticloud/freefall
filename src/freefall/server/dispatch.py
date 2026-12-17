@@ -133,9 +133,9 @@ def frame_age(f, now: float) -> float:
 
 def frame_too_old_reason(age: float | None) -> str:
     if age is None:
-        return "stopped: the app has sent no screenshot, so Freefall could not see where the next step would act"
+        return "stopped: the app has sent no screenshot, so Heffy could not see where the next step would act"
     return (
-        f"stopped: the app has sent no new screenshot for {age:.0f} s, so Freefall could not see "
+        f"stopped: the app has sent no new screenshot for {age:.0f} s, so Heffy could not see "
         "where the next step would act (the app in front may be busy, or the screen could not be captured)"
     )
 
@@ -259,7 +259,7 @@ def confirm_summary(cmd, target: str, held, lead: bool = False) -> str:
     gate's reason comes first (it starts with the line that runs, S1 review,
     F3), then the line Freefall sends, without its text."""
     if lead:
-        out = plain(target) + "; Freefall's line: " + summary_action(cmd)
+        out = plain(target) + "; Heffy's line: " + summary_action(cmd)
         if cmd.verb in TEXT_VERBS:
             n = len(str(cmd.args.get("text") or ""))
             out += f", {n} character{'' if n == 1 else 's'}"
@@ -350,7 +350,7 @@ def _report_key(report) -> tuple | None:
 # does not see the screenshot, the line asks.
 POINTER_VERBS = frozenset({"click", "double", "drag"})
 UNKNOWN_UNDER_POINTER = "the target under the pointer is unknown"
-CUT_TABLE = "; the list of controls Freefall read was cut short"
+CUT_TABLE = "; the list of controls Heffy read was cut short"
 
 
 def pointer_point(cmd) -> tuple[int, int] | None:
@@ -542,8 +542,8 @@ class WireGate(SafetyGate):
         now = _report_key(await s.ax_at(pointing[1][0], pointing[1][1], frame_seq))
         if now == seen[1]:
             return True
-        was = describe_focus(seen[1]) if seen[1] else "nothing Freefall could name"
-        is_now = describe_focus(now) if now else "nothing Freefall can name"
+        was = describe_focus(seen[1]) if seen[1] else "nothing Heffy could name"
+        is_now = describe_focus(now) if now else "nothing Heffy can name"
         self._refocused = (
             f"what is under the pointer changed while you answered (from {was} to {is_now}), "
             "so the approved line was not sent"

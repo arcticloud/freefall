@@ -82,10 +82,10 @@ refused() {  # refused NAME WORDS: install must fail with WORDS and change nothi
 }
 
 # ------------------------------------------------------------- tamper cases
-cp "$REL/freefall-update.json.sig" "$W/good.sig"
-"$PY" -I -c 'import base64,sys; sys.stdout.write(base64.b64encode(bytes(64)).decode())' > "$REL/freefall-update.json.sig"
+cp "$REL/heffy-update.json.sig" "$W/good.sig"
+"$PY" -I -c 'import base64,sys; sys.stdout.write(base64.b64encode(bytes(64)).decode())' > "$REL/heffy-update.json.sig"
 refused "bad signature" "not signed by Freefall"
-cp "$W/good.sig" "$REL/freefall-update.json.sig"
+cp "$W/good.sig" "$REL/heffy-update.json.sig"
 
 cp "$REL/Freefall-macOS.dmg" "$W/good.dmg"
 printf 'X' | dd of="$REL/Freefall-macOS.dmg" bs=1 seek=2000 conv=notrunc 2>/dev/null

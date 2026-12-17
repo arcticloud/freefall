@@ -163,6 +163,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// settings.json names the overlay switch `see_heffy`; a file an older
+    /// build wrote (`see_freefall`) keeps its value, and the next save uses
+    /// the new name only.
+    #[test]
+    fn the_file_carries_the_heffy_name_and_an_older_file_still_loads() {
+        let dir = temp_dir("settings-renamed");
+        std::fs::write(dir.join(FILE), "{\"see_freefall\": true, \"mode\": \"guide\"}").unwrap();
+        let s = load_from(&dir);
+        assert!(s.see_freefall);
+        assert_eq!(s.mode, "guide");
+        save_to(&dir, &s).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains("\"see_heffy\": true"), "{text}");
+        assert!(!text.to_lowercase().contains("freefall"), "{text}");
+        assert!(load_from(&dir).see_freefall);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn unknown_and_missing_fields_are_tolerated() {
         let dir = temp_dir("settings-partial");

@@ -74,5 +74,5 @@ def get_pointer(spec: str, cfg: Config) -> Pointer | None:
         max_seconds=cfg.pointer_max_seconds,
         max_presses=cfg.pointer_max_presses,
         guard=guard_for(cfg),
-        package_version=f"freefall-{__version__}",
+        package_version=f"heffy-{__version__}",
     )

@@ -87,7 +87,7 @@ def test_a_paste_after_a_typed_line_shows_the_line_first():
 
 def test_a_paste_with_nothing_typed_says_so_first():
     v = verdicts(gate(confirmations=False), [("press ctrl+v", {"recent": [WT]})])[-1]
-    assert v.reason.startswith("runs pasted text Freefall cannot read"), v.reason
+    assert v.reason.startswith("runs pasted text Heffy cannot read"), v.reason
 
 
 def test_the_run_box_shows_the_line_first():

@@ -1,20 +1,20 @@
-# Heffy, the Freefall desktop app for Windows
+# Heffy, the desktop app for Windows
 
 Heffy (`heffy.exe`, [heffy.dev](https://heffy.dev)) is the Windows desktop
-app built on Freefall: a tray icon, a panel to type a request and see the
+app: a tray icon, a panel to type a request and see the
 task, hold-to-talk voice, the companion overlay on every monitor, and
 Settings, History and Onboarding windows. It starts its own brain (the
 bundled Python in an install, `freefall` from PATH in a dev checkout) and
 talks to it over the loopback WebSocket, the same way the macOS app does.
 WebView2 keeps its data in `%LOCALAPPDATA%\Heffy\WebView2`. The command-line
-client `freefall-windows` (`clients/windows`) stays for scripts and tests;
+client (`clients/windows`, installed as `heffy-cli`) stays for scripts and tests;
 the app uses its backends (capture, UI Automation, input, the brain process
 helpers) as a library.
 
 This is a preview. The MSI built by `clients/windows/packaging/build-msi.ps1`
 (`Heffy-<version>-x64.msi`) installs it in `Program Files\Heffy\bin\` with a
 Start menu entry, **Heffy**. Heffy is its own product with its own upgrade
-code, so its MSI neither upgrades nor removes a Freefall MSI. The Cargo
+code, so its MSI never upgrades or removes another product's MSI. The Cargo
 package keeps the name `freefall-app` (`cargo -p freefall-app`); only the
 binary is called `heffy`.
 

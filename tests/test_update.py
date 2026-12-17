@@ -96,7 +96,7 @@ def test_newest_of_several_picked_and_bad_tags_skipped(gh, feed_dir, key):
             "tag_name": "v9.0.0-beta",
             "draft": False,
             "prerelease": False,
-            "assets": [{"name": "freefall-update.json"}, {"name": "freefall-update.json.sig"}],
+            "assets": [{"name": "heffy-update.json"}, {"name": "heffy-update.json.sig"}],
         }
     )
     listing.append({"tag_name": "v8.0.0", "draft": False, "prerelease": False, "assets": []})  # no manifest
@@ -132,9 +132,9 @@ def test_invalid_signature_refused(gh, feed_dir, key):
 def test_tampered_manifest_refused(gh, feed_dir, key):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
-    m = (d / "freefall-update.json").read_bytes()
-    (d / "freefall-update.json").write_bytes(m.replace(hashlib.sha256(DMG).hexdigest().encode(), b"0" * 64))
-    with pytest.raises(UpdateError, match="not signed by Freefall"):
+    m = (d / "heffy-update.json").read_bytes()
+    (d / "heffy-update.json").write_bytes(m.replace(hashlib.sha256(DMG).hexdigest().encode(), b"0" * 64))
+    with pytest.raises(UpdateError, match="not signed by Heffy"):
         update.check("0.2.0", "macos-arm64", feed(gh, keys))
 
 
@@ -144,7 +144,7 @@ def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
     other = tmp_path / "other.json"
     other.write_text(keys_json(other_pub))
     release(feed_dir, "0.3.0", priv)
-    with pytest.raises(UpdateError, match="not signed by Freefall"):
+    with pytest.raises(UpdateError, match="not signed by Heffy"):
         update.check("0.2.0", "macos-arm64", feed(gh, other))
 
 
@@ -294,7 +294,7 @@ def test_requests_carry_no_cookies_auth_or_body(gh, feed_dir, key, tmp_path, mon
     for method, _path, headers, body in gh.requests:
         assert method == "GET" and body == 0
         assert {h.lower() for h in headers} == {"host", "accept", "user-agent"}, headers
-        assert headers["User-Agent"] == "Freefall-update-check"
+        assert headers["User-Agent"] == "Heffy-update-check"
     assert gh.requests[0][1] == f"/api/repos/{update.FEED_REPO}/releases?per_page=20"
 
 
@@ -344,6 +344,30 @@ def test_default_feed_is_github_and_test_env_needs_loopback():
     assert f.keys_file is None  # the test feed still uses the shipped keys unless a test key file is named
 
 
+def test_the_feed_is_heffys_own_never_upstreams():
+    """A Heffy install asks only arcticloud/heffy, under Heffy's names."""
+    f = update.default_feed({})
+    assert f.releases_api == "https://api.github.com/repos/arcticloud/heffy/releases?per_page=20"
+    assert f.asset_url("v1.0.0", "x") == "https://github.com/arcticloud/heffy/releases/download/v1.0.0/x"
+    assert update.MANIFEST_NAME == "heffy-update.json" and update.USER_AGENT == "Heffy-update-check"
+    assert "freefall" not in (update.FEED_REPO + update.MANIFEST_NAME + update.USER_AGENT).lower()
+
+
+def test_a_release_signed_the_upstream_way_is_not_offered(gh, feed_dir, key):
+    """A release that carries only upstream's freefall-update.json is not a
+    Heffy release: the check never fetches it and offers nothing."""
+    priv, keys = key
+    d = release(feed_dir, "0.3.0", priv)
+    for name in (update.MANIFEST_NAME, update.SIGNATURE_NAME):
+        (d / name).rename(d / name.replace("heffy-update", "freefall-update"))
+    listing = feed_dir / "releases.json"
+    rel = json.loads(listing.read_text())
+    rel[0]["assets"] = [{"name": p.name} for p in sorted(d.iterdir())]
+    listing.write_text(json.dumps(rel))
+    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["status"] == "up_to_date"
+    assert not any("freefall-update" in path for _, path, *_ in gh.requests)
+
+
 def test_versions():
     assert update.parse_version("1.2.3") == (1, 2, 3)
     for bad in ("1.2", "01.2.3", "1.2.3-rc1", "v1.2.3", ""):
@@ -359,7 +383,7 @@ def test_versions():
 @pytest.mark.parametrize("as_json", [False, True])
 def test_download_reports_a_unicode_path_once(monkeypatch, encoding, as_json):
     folder = r"D:\李\Téléchargements"
-    path = folder + r"\Freefall-0.3.0-x64.msi"
+    path = folder + r"\Heffy-windows-x64.msi"
     result = {"status": "downloaded", "version": "0.3.0", "path": path}
     download = Mock(return_value=result)
     monkeypatch.setattr(update, "download", download)
@@ -375,7 +399,7 @@ def test_download_reports_a_unicode_path_once(monkeypatch, encoding, as_json):
         assert json.loads(output) == result
     else:
         shown = path.replace("李", r"\u674e") if encoding == "cp1252" else path
-        assert output.splitlines() == [f"Freefall 0.3.0 downloaded and verified: {shown}"]
+        assert output.splitlines() == [f"Heffy 0.3.0 downloaded and verified: {shown}"]
 
 
 def test_update_failure_keeps_its_exit_code_on_a_windows_pipe(monkeypatch):

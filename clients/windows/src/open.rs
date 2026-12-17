@@ -462,7 +462,7 @@ pub fn is_browser(image_path: &str) -> bool {
 /// `open` never starts, switches to or brings forward Freefall itself or
 /// its brain: a page could tell the agent to open Freefall and change its
 /// settings.
-pub const OWN_APP: &str = "open_failed: Freefall does not open or bring forward itself or its brain";
+pub const OWN_APP: &str = "open_failed: Heffy does not open or bring forward itself or its brain";
 
 /// Whether `entry` is Freefall: the Start menu's "Freefall" (or "Heffy", the
 /// Windows app built on it), or its program

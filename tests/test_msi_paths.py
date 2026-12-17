@@ -51,5 +51,6 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         timeout=30,
     )
     assert not stale.exists()
-    for name in ("freefall-windows.exe", "heffy.exe"):
+    # The client is installed under Heffy's name, next to the app.
+    for name in ("heffy-cli.exe", "heffy.exe"):
         assert (stage / "bin" / name).read_bytes() == b"fixture"

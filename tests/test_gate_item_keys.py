@@ -134,7 +134,7 @@ def test_space_on_a_named_button_runs_and_a_sentence_into_an_unreadable_focus_ru
 
 def test_return_on_an_unnamed_button_asks():
     v = one("press return", targets=[UNNAMED_BTN])
-    assert v.action == "confirm" and "not a control Freefall can read" in v.reason, v
+    assert v.action == "confirm" and "not a control Heffy can read" in v.reason, v
     assert one("press return", targets=[NEXT]).action == "allow"
 
 

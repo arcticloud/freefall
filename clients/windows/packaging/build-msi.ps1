@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-  Build the Heffy MSI for Windows x64 (Heffy is the Windows desktop app built
-  on Freefall): the desktop app, the command-line client and the bundled brain.
+  Build the Heffy MSI for Windows x64: the desktop app, the command-line
+  client and the bundled brain.
 
 .DESCRIPTION
   1. cargo build --locked --release of freefall-app (the desktop app,
      heffy.exe, with its icon compiled in by the Windows SDK's rc.exe) and
-     freefall-windows.
+     freefall-windows (the command-line client, installed as heffy-cli.exe:
+     the crates keep their old names until the source rename).
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -116,7 +117,7 @@ try {
   # CARGO_ENCODED_RUSTFLAGS would win over RUSTFLAGS and silently drop CFG,
   # CET and the path remapping (U3 N5); the built exes are checked below.
   Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
-  $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
+  $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=heffy --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
     --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)
@@ -136,15 +137,18 @@ foreach ($Line in $CargoMessages) {
     if ($Msg.target.name -eq "heffy") { $AppPackage = $Msg.package_id }
   }
 }
-foreach ($Name in @("freefall-windows", "heffy")) {
+# Installed under Heffy's names: the client's cargo target keeps its crate
+# name, the file a person finds in bin\ and on PATH is heffy-cli.exe.
+$Installed = [ordered]@{ "freefall-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }
+foreach ($Name in $Installed.Keys) {
   if (-not $Built.ContainsKey($Name)) { throw "cargo did not report $Name.exe" }
-  Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin")
+  Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin\$($Installed[$Name])")
 }
 $AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
   Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
 if ($AppOut.Count -ne 1) { throw "cargo did not report freefall-app's build-script folder" }
 # The installer's icon (Apps and features), the same file build.rs put in the exe.
-$IconFile = Join-Path $Out "freefall.ico"
+$IconFile = Join-Path $Out "heffy.ico"
 Copy-Item -LiteralPath (Join-Path $AppOut[0] "freefall.ico") -Destination $IconFile -Force
 if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "freefall-app.res"))) { throw "heffy.exe was built without its icon resource" }
 
@@ -324,7 +328,7 @@ $Dumpbin = Join-Path $Vs "VC\Tools\MSVC\$VcTools\bin\Hostx64\x64\dumpbin.exe"
 $CrtDir = @(Get-ChildItem -LiteralPath (Join-Path $Vs "VC\Redist\MSVC\$VcRedistVersion\x64") -Directory -Filter "Microsoft.VC*.CRT")
 if (-not (Test-Path -LiteralPath $Dumpbin)) { throw "dumpbin.exe not found at $Dumpbin" }
 # U3 N5: the flags asked for CFG and CET; the staged exes must really have them.
-foreach ($Exe in @("heffy.exe", "freefall-windows.exe")) {
+foreach ($Exe in @("heffy.exe", "heffy-cli.exe")) {
   # Each header line trimmed and compared whole (no regex: the signer checks
   # below must stay the only matching, and they match exactly too).
   $Headers = @(& $Dumpbin /nologo /headers (Join-Path $Stage "bin\$Exe") | ForEach-Object { "$_".Trim() })
@@ -406,22 +410,29 @@ if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
 # machine happens to have in System32 (a user's PC may have none).
 & $Python -I -B (Join-Path $Here "speech-check.py")
 if ($LASTEXITCODE -ne 0) { throw "on-device speech (onnxruntime, onnx_asr, numpy, sherpa-onnx) does not load from the bundled brain" }
-# The launchers: freefall-brain.cmd starts the brain on loopback for the
-# command-line client; bin\freefall-brain.cmd runs it from PATH, which holds
+# The launchers: heffy-brain.cmd starts the brain on loopback for the
+# command-line client; bin\heffy-brain.cmd runs it from PATH, which holds
 # only bin\ (public #1105). cmd.exe runs them, so no new program ships for
 # them. Written with CRLF line ends: cmd can miss a `goto` label in a file
 # with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
-foreach ($Launcher in @("freefall-brain.cmd", "bin\freefall-brain.cmd")) {
+foreach ($Launcher in @("heffy-brain.cmd", "bin\heffy-brain.cmd")) {
   $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
-Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
-# The installer's license page needs RTF: the LICENSE text, escaped, one
+# Heffy's own licence (LICENSE.txt, also the installer's license page) and,
+# next to it, the licences of what Heffy includes (THIRD-PARTY-NOTICES.txt:
+# the project it started from, Python, the brain's packages), which
+# Settings > About > Open-source licences opens.
+foreach ($Text in @("LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
+  $Body = [IO.File]::ReadAllText((Join-Path $Here $Text))
+  if (-not (Test-Ascii $Body)) { throw "$Text must be ASCII" }
+  [IO.File]::WriteAllText((Join-Path $Stage $Text), ($Body -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
+}
+# The installer's license page needs RTF: the LICENSE.txt text, escaped, one
 # paragraph per line.
-$LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
-if (-not (Test-Ascii $LicenseText)) { throw "LICENSE must be ASCII for the RTF license page" }
+$LicenseText = [IO.File]::ReadAllText((Join-Path $Here "LICENSE.txt"))
 $LicenseRtf = Join-Path $Out "license.rtf"
 $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -replace "`r?`n", "\par`r`n"
 [IO.File]::WriteAllText($LicenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16 " + $Body + "}", [Text.Encoding]::ASCII)
@@ -439,13 +450,28 @@ $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Se
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
   @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
-  @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"))
+  @(Get-Item -LiteralPath (Join-Path $Stage "heffy-brain.cmd"))
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
 $Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +
   @($Own | Select-String -SimpleMatch -Pattern $CargoNeedles -List)
 if ($Hits) {
   $Hits | ForEach-Object { Write-Host "build path in: $($_.Path)" }
   throw "build-machine paths left in the package (see above)"
+}
+
+# What a person meets in the install folder carries Heffy's name: no file or
+# folder outside the brain's Python packages (whose module is still named
+# freefall until the source rename) is named after Freefall, and of the
+# texts in the install folder only the licences file names it (its MIT
+# notice must ship with Heffy).
+$OldNames = @(Get-ChildItem -LiteralPath $Stage -Recurse | Where-Object {
+  $_.Name.IndexOf("freefall", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+  -not $_.FullName.StartsWith($SitePackages + "\", [StringComparison]::OrdinalIgnoreCase) })
+$OldNames += @(Get-ChildItem -LiteralPath $Stage -File | Where-Object { $_.Name -ne "THIRD-PARTY-NOTICES.txt" } |
+  Select-String -CaseSensitive -SimpleMatch -Pattern "Freefall" -List | ForEach-Object { Get-Item -LiteralPath $_.Path })
+if ($OldNames) {
+  $OldNames | ForEach-Object { Write-Host "names Freefall: $($_.FullName.Substring($Stage.Length + 1))" }
+  throw "the package shows the old name (see above)"
 }
 
 # What still ships unsigned: the app and the client (until there is a

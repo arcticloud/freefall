@@ -191,7 +191,7 @@ fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> O
 }
 
 /// What the panel says when no brain can be used.
-const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinstall Heffy (or, in a dev checkout, pip install -e . so freefall is on PATH).";
+const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinstall Heffy (or, in a source checkout, run pip install -e . in a virtual environment that is on PATH).";
 
 /// The first `dir\name` in a PATH value whose folder and file pass
 /// `trusted` (S3: a folder another user can write may hold anything).

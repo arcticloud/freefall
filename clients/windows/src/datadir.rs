@@ -1,7 +1,8 @@
 //! Heffy's own data folders (S14c, U3-3): `%APPDATA%\Heffy` (settings.json),
 //! `%LOCALAPPDATA%\Heffy` (history, memory, logs, the WebView2 profile), the
 //! Freefall names an older version used, and the brain's
-//! `%USERPROFILE%\.freefall` and `%USERPROFILE%\.config\freefall`.
+//! `%USERPROFILE%\.heffy` and `%USERPROFILE%\.config\heffy` with the
+//! `.freefall` names a brain from before the rename used (`home.py`).
 //!
 //! The agent never opens them, anything inside them, or the folders that
 //! hold them (`%APPDATA%`, `%LOCALAPPDATA%`, `AppData`: from there a rename
@@ -54,6 +55,8 @@ fn dirs_for(appdata: Option<&str>, local: Option<&str>, profile: Option<&str>) -
         }
     }
     if let Some(p) = profile.map(norm).filter(|p| !p.is_empty()) {
+        out.push(format!("{p}\\.heffy"));
+        out.push(format!("{p}\\.config\\heffy"));
         out.push(format!("{p}\\.freefall"));
         out.push(format!("{p}\\.config\\freefall"));
     }
@@ -294,6 +297,9 @@ mod tests {
             r"C:\Users\Ann\AppData\Roaming",
             r"C:\Users\Ann\AppData\Local\",
             r"C:\Users\Ann\AppData",
+            r"C:\Users\Ann\.heffy\app-notes.json",
+            r"C:\Users\Ann\.heffy\models",
+            r"C:\Users\Ann\.config\heffy\config.toml",
             r"C:\Users\Ann\.freefall\app-notes.json",
             r"C:\Users\Ann\.config\freefall\config.toml",
             r"C:\Users\Ann\.config",

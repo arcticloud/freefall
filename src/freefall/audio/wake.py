@@ -239,7 +239,7 @@ def intact(key: str) -> bool:
 
 DAMAGED = (
     "The wake word model on this PC is not the one Heffy downloaded (changed or damaged), so it counts as not "
-    "downloaded. Download it again in Settings > Voice, or run: freefall wake-model install"
+    "downloaded. Download it again in Settings > Voice."
 )
 
 
@@ -258,8 +258,7 @@ def problem() -> str | None:
         return NO_RUNTIME
     if not installed():
         return (
-            f"The wake word model ({DOWNLOAD_BYTES / 1e6:.0f} MB) is not downloaded. Download it in "
-            "Settings > Voice, or run: freefall wake-model install"
+            f"The wake word model ({DOWNLOAD_BYTES / 1e6:.0f} MB) is not downloaded. Download it in Settings > Voice."
         )
     return None
 

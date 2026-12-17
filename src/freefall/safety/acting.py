@@ -4,7 +4,7 @@ A run that moves the pointer or types (CLI `run --live`, and any app or
 `connect` session outside Dry-run and Guide) holds an exclusive lock on a
 file at a fixed path in the user's home, whatever `data_dir` says. Another
 run that would act while it is held refuses to start: two agents typing into
-the same screen fight over it, and a model that types a Freefall command into
+the same screen fight over it, and a model that types a Heffy command into
 a terminal (public #63) cannot start a second agent behind the first one's
 back, however the command was typed (in pieces, from shell history, through
 an alias).
@@ -26,6 +26,8 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import AsyncIterator, Iterator
 
+from .. import home
+
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
@@ -39,9 +41,7 @@ FILE_NAME = "acting.lock"
 # Windows: how long a held lock is retried, for a holder that was just killed.
 WINDOWS_RELEASE_S = 0.5
 WINDOWS_RETRY_S = 0.01
-MESSAGE = (
-    "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
-)
+MESSAGE = "Another agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
 
 
 class AgentActing(ValueError):
@@ -59,14 +59,22 @@ class LockUnavailable(AgentActing):
     def __init__(self, exc: OSError):
         why = exc.strerror or type(exc).__name__
         super().__init__(
-            f"Freefall cannot create its acting lock ({why}), so it will not act. "
+            f"Heffy cannot create its acting lock ({why}), so it will not act. "
             "Check that your home folder is writable, then try again."
         )
 
 
 def lock_path() -> Path:
     """Fixed per user: a run cannot pick another lock with --data-dir."""
-    return Path.home() / ".freefall" / FILE_NAME
+    return home.home_dir() / FILE_NAME
+
+
+def legacy_lock_path() -> Path | None:
+    """Windows: the lock an agent from before the Heffy rename takes
+    (`~/.freefall`), while that folder exists. Held as well, so an older
+    agent and this one still exclude each other."""
+    old = home.legacy_dir()
+    return None if old is None else old / FILE_NAME
 
 
 def _try_once(fd: int) -> bool:
@@ -122,6 +130,29 @@ def _open_lock() -> int:
         raise LockUnavailable(exc) from None
 
 
+def _open_locks() -> list[int]:
+    """The lock, then the legacy one when its folder exists. A legacy file
+    that cannot be opened is skipped: an older agent could not lock it
+    either. The legacy folder is never created here."""
+    fds = [_open_lock()]
+    legacy = legacy_lock_path()
+    if legacy is not None:
+        try:
+            fds.append(os.open(legacy, os.O_CREAT | os.O_RDWR, 0o600))
+        except OSError:
+            pass
+    return fds
+
+
+def _let_go(fds: list[int], held: int) -> None:
+    """Release the first `held` locks and close every file."""
+    for i, fd in enumerate(fds):
+        if i < held:
+            _release(fd)
+        else:
+            os.close(fd)
+
+
 def _release(fd: int) -> None:
     try:
         if fcntl is None and msvcrt is not None:
@@ -137,30 +168,36 @@ def acting() -> Iterator[None]:
     holds it, LockUnavailable if the lock file cannot be opened. Blocks up to
     WINDOWS_RELEASE_S on Windows: inside the brain's event loop use
     `acting_async`."""
-    fd = _open_lock()
+    fds = _open_locks()
+    held = 0
     try:
-        if not _try_lock(fd):
-            raise AgentActing()
+        for fd in fds:
+            if not _try_lock(fd):
+                raise AgentActing()
+            held += 1
     except BaseException:
-        os.close(fd)
+        _let_go(fds, held)
         raise
     try:
         yield
     finally:
-        _release(fd)
+        _let_go(fds, held)
 
 
 @asynccontextmanager
 async def acting_async() -> AsyncIterator[None]:
     """`acting` for coroutines: the same lock, retried without blocking."""
-    fd = _open_lock()
+    fds = _open_locks()
+    held = 0
     try:
-        if not await _try_lock_async(fd):
-            raise AgentActing()
+        for fd in fds:
+            if not await _try_lock_async(fd):
+                raise AgentActing()
+            held += 1
     except BaseException:
-        os.close(fd)
+        _let_go(fds, held)
         raise
     try:
         yield
     finally:
-        _release(fd)
+        _let_go(fds, held)

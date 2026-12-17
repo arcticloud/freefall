@@ -3,9 +3,9 @@
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
-#   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (Heffy, the app
-#                                   built on Freefall, under the feed name; bundles the
-#                                   pinned python.org embeddable Python, signed by the PSF)
+#   Heffy-windows-x64.msi           clients/windows/packaging/build-msi.ps1 (Heffy, the
+#                                   Windows app; bundles the pinned python.org embeddable
+#                                   Python, signed by the PSF)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
 # environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
@@ -168,11 +168,11 @@ jobs:
           # Install it on this runner, check what a user sees, and remove it.
           clients/windows/packaging/check-msi.ps1 -Msi "clients/windows/packaging/out/Heffy-$version-x64.msi" -Version $version
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item "clients/windows/packaging/out/Heffy-$version-x64.msi" out/Freefall-windows-x64.msi
+          Copy-Item "clients/windows/packaging/out/Heffy-$version-x64.msi" out/Heffy-windows-x64.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-msi
-          path: out/Freefall-windows-x64.msi
+          path: out/Heffy-windows-x64.msi
           if-no-files-found: error
           retention-days: 7
 
@@ -212,7 +212,7 @@ jobs:
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > dist/freefall-sbom.spdx.json
+        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > dist/heffy-sbom.spdx.json
       - name: SHA256SUMS
         working-directory: dist
         run: |
@@ -242,6 +242,6 @@ jobs:
               gh release upload "$TAG" dist/* --clobber
               if [ -f "$notes" ]; then gh release edit "$TAG" --notes-file "$notes"; fi
               ;;
-            none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "Freefall $TAG" ;;
+            none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "Heffy $TAG" ;;
             *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
           esac

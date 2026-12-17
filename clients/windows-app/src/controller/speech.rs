@@ -178,8 +178,11 @@ pub fn parse_line(line: &str) -> Option<Line> {
     }
 }
 
-/// `~\.freefall\models`: where the brain and the `speech-model` process
-/// keep the models (`local_speech.models_root`). Both get no `FREEFALL_*`
+/// `~\.heffy\models`: where the brain and the `speech-model` process
+/// keep the models (`local_speech.models_root`, `home.py`; the app's brain
+/// moves an older `~\.freefall` there when it starts). Until `.heffy\models`
+/// exists, an older build's `~\.freefall\models` (a real folder, not a link)
+/// is the one, as for them. Both get no `FREEFALL_*`
 /// variable (brainhost's allow list), so `FREEFALL_MODELS_DIR` is not followed
 /// here either: the app cleans the folder they use (S24).
 pub fn models_root() -> PathBuf {
@@ -187,12 +190,15 @@ pub fn models_root() -> PathBuf {
 }
 
 fn models_root_with(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    env("USERPROFILE")
-        .or_else(|| env("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join(".freefall")
-        .join("models")
+    let home = env("USERPROFILE").or_else(|| env("HOME")).map(PathBuf::from).unwrap_or_default();
+    let root = home.join(".heffy").join("models");
+    let old = home.join(".freefall");
+    // symlink_metadata: a link or junction is not a directory here.
+    let real_dir = std::fs::symlink_metadata(&old).map(|m| m.is_dir()).unwrap_or(false);
+    if !root.exists() && real_dir && old.join("models").is_dir() {
+        return old.join("models");
+    }
+    root
 }
 
 /// Deletes what a stopped download left (`<file>.<random>.part`).
@@ -455,7 +461,7 @@ mod tests {
     /// S24: the app, the model-install process and the brain agree on the
     /// models folder. Both children get no `FREEFALL_*` variable, so the
     /// app's own cleanup must not follow `FREEFALL_MODELS_DIR` either: it is
-    /// always the profile's `.freefall\models`, as for them.
+    /// always the profile's `.heffy\models`, as for them.
     #[test]
     fn the_models_folder_is_the_one_the_children_use() {
         let env = |k: &str| match k {
@@ -463,12 +469,27 @@ mod tests {
             "USERPROFILE" => Some(OsString::from("C:\\Users\\me")),
             _ => None,
         };
-        assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".freefall").join("models"));
+        assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".heffy").join("models"));
         let child = speech_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
         assert!(!child.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
         assert!(child.iter().any(|(k, v)| k == "USERPROFILE" && v == "C:\\Users\\me"));
         let brain = crate::brainhost::child_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t", &freefall_windows::win::system_dirs());
         assert!(!brain.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
+    }
+
+    /// A brain started by hand never moves an older `.freefall`, and its
+    /// models are still found there (`local_speech.models_root`), so the
+    /// app cleans that folder too until `.heffy\models` exists.
+    #[test]
+    fn an_older_builds_models_folder_counts_until_the_new_one_exists() {
+        let home = std::env::temp_dir().join(format!("heffy-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".freefall").join("models")).unwrap();
+        let env = |k: &str| (k == "USERPROFILE").then(|| home.clone().into_os_string());
+        assert_eq!(models_root_with(env), home.join(".freefall").join("models"));
+        std::fs::create_dir_all(home.join(".heffy").join("models")).unwrap();
+        assert_eq!(models_root_with(env), home.join(".heffy").join("models"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

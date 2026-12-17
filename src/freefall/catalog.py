@@ -33,7 +33,7 @@ from .config import Config
 CATALOG_VENDORS = ("openrouter", "vercel")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
-USER_AGENT = "freefall-catalog/1"
+USER_AGENT = "heffy-catalog/1"
 TESTED_FILE = Path(__file__).with_name("tested_models.json")
 MAX_BYTES = 16 * 1024 * 1024  # a model list, not a download
 

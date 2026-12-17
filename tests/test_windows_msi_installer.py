@@ -102,7 +102,7 @@ def test_apps_and_features_lists_it_with_links_and_no_modify():
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
     assert props["ARPURLINFOABOUT"] == "https://heffy.dev"
     # S4d: help goes to the owner's repository, not upstream's.
-    assert props["ARPHELPLINK"] == "https://github.com/arcticloud/freefall/issues"
+    assert props["ARPHELPLINK"] == "https://github.com/arcticloud/heffy/issues"
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -196,7 +196,7 @@ def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_ic
     assert "Remove-Item Env:CARGO_ENCODED_RUSTFLAGS" in SCRIPT
     assert 'throw "$Exe was built without Control Flow Guard"' in SCRIPT
     assert 'throw "$Exe was built without CET compatibility"' in SCRIPT
-    assert 'foreach ($Exe in @("heffy.exe", "freefall-windows.exe"))' in SCRIPT
+    assert 'foreach ($Exe in @("heffy.exe", "heffy-cli.exe"))' in SCRIPT
     # U3 N4: wix.exe is installed afresh from the checked package every
     # build, and out\ is writable by this user, Administrators and SYSTEM only.
     assert "if (Test-Path -LiteralPath $Tools) { Remove-Item -LiteralPath $Tools -Recurse -Force }" in SCRIPT
@@ -210,47 +210,49 @@ def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_ic
 def test_the_programs_shipped_are_the_app_and_the_client():
     # Our programs are the two release binaries cargo reports (wherever
     # CARGO_TARGET_DIR puts them); cmd.exe runs the brain launchers.
-    assert re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin\"\)", SCRIPT) == [
+    assert re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin", SCRIPT) == [
         "$Built[$Name]"
     ]
-    assert 'foreach ($Name in @("freefall-windows", "heffy"))' in SCRIPT
+    # Installed under Heffy's names: the client's cargo target is freefall-windows.
+    assert '$Installed = [ordered]@{ "freefall-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }' in SCRIPT
+    assert '-Destination (Join-Path $Stage "bin\\$($Installed[$Name])")' in SCRIPT
     assert "-p freefall-windows --bin freefall-windows -p freefall-app --bin heffy" in SCRIPT
     assert '$Msi = Join-Path $Out "Heffy-$Version-x64.msi"' in SCRIPT
-    assert "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo" in SCRIPT
+    assert "--remap-path-prefix=$Root=heffy --remap-path-prefix=$CargoHome=cargo" in SCRIPT
     # The app's icon is compiled in; the build fails rather than ship it without.
     assert '$env:FREEFALL_REQUIRE_ICON = "1"' in SCRIPT
     assert "heffy.exe was built without its icon resource" in SCRIPT
-    assert 'foreach ($Launcher in @("freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
+    assert 'foreach ($Launcher in @("heffy-brain.cmd", "bin\\heffy-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
     # The old prompt-loop launcher is gone: the app is the Start menu entry.
     assert not (PKG / "freefall.cmd").exists()
     assert "freefall.cmd is still installed" in CHECK
 
 
-def test_freefall_brain_cmd_works_by_name_from_path():
-    """Public #1105: in a new CMD window, `freefall-brain.cmd` was "not
+def test_heffy_brain_cmd_works_by_name_from_path():
+    """Public #1105: in a new CMD window, the brain launcher was "not
     recognized". The installer puts only bin\\ on PATH, and the brain launcher
-    sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
+    sits one folder up. bin\\heffy-brain.cmd runs it, and the install check
     finds both commands on the new PATH and starts the brain by name."""
     envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
     assert [e.get("Value") for e in envs] == ["[InstallDir]bin"], "PATH gets bin\\ and nothing else"
     # The machine PATH, taken away on uninstall (public #1131).
     assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
-    shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
+    shim = (PKG / "bin" / "heffy-brain.cmd").read_text(encoding="utf-8")
     assert shim.isascii()
     code = [ln.strip() for ln in shim.splitlines() if ln.strip() and not ln.strip().lower().startswith("rem")]
     # The real launcher, one folder up, with every argument (--port and the like).
-    assert code == ["@echo off", '"%~dp0..\\freefall-brain.cmd" %*']
-    brain = (PKG / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert code == ["@echo off", '"%~dp0..\\heffy-brain.cmd" %*']
+    brain = (PKG / "heffy-brain.cmd").read_text(encoding="utf-8")
     assert '"%~dp0brain\\python\\python.exe" -I -B -m' in brain, (
         "resolves from its own folder, wherever it is called from"
     )
     for needle in (
-        '"bin\\freefall-brain.cmd"',
+        '"bin\\heffy-brain.cmd"',
         '[Environment]::GetEnvironmentVariable("Path", "Machine")',
         "& where.exe $Name",
-        '@("freefall-brain.cmd", "freefall-windows.exe")',
-        'cmd.exe /d /c "freefall-brain.cmd --help"',
+        '@("heffy-brain.cmd", "heffy-cli.exe")',
+        'cmd.exe /d /c "heffy-brain.cmd --help"',
         "$env:Path = $OldPath",
         # Public #1131: bin\ is on the machine PATH and gone after uninstall;
         # by name, from a folder with no launcher, the installed copy answers.
@@ -388,15 +390,15 @@ def test_the_readme_check_names_the_released_file_and_fails_closed():
     # and every failure (no file, no line, two lines, another hash) is STOP;
     # the attestation must come from the release workflow itself.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    released = re.search(r"out/(Freefall-windows-x64\.msi)", WORKFLOWS["release.yml"]).group(1)
+    released = re.search(r"out/(Heffy-windows-x64\.msi)", WORKFLOWS["release.yml"]).group(1)
     (snippet,) = re.findall(r"```powershell\n(\$f = .*?)```", readme, re.S)
     assert f'$f = "{released}"' in snippet
     assert "Test-Path -LiteralPath $f" in snippet and "$line.Count -eq 1" in snippet
     assert "if ($hash -and $line.Count -eq 1 -and" in snippet
     assert snippet.count('"OK: matches SHA256SUMS"') == 1
     assert (
-        f"gh attestation verify {released} --repo arcticloud/freefall "
-        "--signer-workflow arcticloud/freefall/.github/workflows/release.yml" in readme
+        f"gh attestation verify {released} --repo arcticloud/heffy "
+        "--signer-workflow arcticloud/heffy/.github/workflows/release.yml" in readme
     )
     # Windows readers are sent to this repository's releases, not upstream's.
     for line in readme.splitlines():

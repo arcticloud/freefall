@@ -1,13 +1,15 @@
-# Freefall for Windows
+# Heffy's command-line client for Windows
 
 The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+backends. One binary talks to the brain over the loopback WebSocket like the
+app does. The installer puts it on PATH as `heffy-cli`; a source build makes
+the same program as `freefall-windows.exe` (the Cargo name changes with the
+code rename).
 
 ```
-freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
-freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
+heffy-cli [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+          [--mode dry-run|background|guide] [--private APP] [--seconds N]
+heffy-cli --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
 Dry-run is the default. Full screen is the default capture scope; `--private
@@ -47,7 +49,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree). The focused element (`ax_focus`) and, for `ax.query` with `at` (capability `ax.at`), the control under a point (`ElementFromPoint` on the 0.3 s client) are reported the same way: role, name or else the nearest named ancestor (then `named_by: "ancestor"`), the dialog's title and text and the program's file name, never a value; text or an icon inside a button, link or menu item counts as that control; nothing for one of Freefall's own windows or, in Private mode, another process than the target | `uia.rs` (`to_ax`, `focus_report`, rect mapping, re-locating an element), `win/ax.rs` (`focused`, `at`) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
 | Password fields in frames | before JPEG, every window the frame shows that is not scanned where it is now is scanned first (up to 1.2 s); the focused element is read before and after the pixels: a password field is painted black (2 px padding); `IsPassword` unreadable or not supported counts as a password field unless the control never takes text; a focused element that may be one is blacked out by its bounds, and holds the frame only when they are unusable; each window has its own scan (front 1 s, others 5 s, UIA timeouts 800 ms and 300 ms), and a window whose scan failed or is not in yet is blacked out where it shows; an unreadable window list holds the frame | `secure.rs` (`verdict`, `black_out`), `win/secure.rs` |
-| Freefall's own windows | in drive, any capture mode: a point whose top-level window (`GA_ROOT`) is Freefall's or its brain's, or a key while one is in front, refuses the batch (`off_target_window: Freefall's own window`); `open` never starts or brings them forward; `ax_focus` never reports them | `keys.rs` (`require_not_own`), `winlist.rs` (`is_own_image`), `win/probe.rs` (`is_own_window`) |
+| Heffy's own windows | in drive, any capture mode: a point whose top-level window (`GA_ROOT`) is Heffy's or its brain's, or a key while one is in front, refuses the batch (`off_target_window: Heffy's own window`); `open` never starts or brings them forward; `ax_focus` never reports them | `keys.rs` (`require_not_own`), `winlist.rs` (`is_own_image`), `win/probe.rs` (`is_own_window`) |
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target, looking through Freefall's overlay windows, the confirmation pill included, to the window below in z-order and its deepest child; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window (seen through a click-through Freefall overlay, never through one that takes clicks, which a real click would hit) and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout; in Private mode no Win key, no key or click under a held Win, and no Alt+Tab, Alt+Esc, Ctrl+Esc or Ctrl+Shift+Esc, judged by the key a character becomes on that layout, and no control character as a key name | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`, `require_no_system_keys`), `winlist.rs` (`hit_top_level`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
@@ -58,13 +60,13 @@ the agent) applies while commands run or the agent holds a key or button,
 and not in background or guide mode, as in the macOS app: the rest of the
 batch never runs and held keys are let go.
 
-Esc twice may not reach Freefall while a window running as administrator
+Esc twice may not reach Heffy while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
-terminal running `freefall-windows`. The client says so before the first frame.
+terminal running `heffy-cli`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
+`heffy-cli` refuses `--mode drive` today (TODO in
 `clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
 any OS, on the Windows runner by `tests/e2e_windows.rs`, and on a real
 three-monitor Windows 11 desktop against a real brain and model by
@@ -109,7 +111,7 @@ twice into a stop while ignoring the agent's own tagged Esc. It also checks,
 on every monitor there is, that full-screen frames follow the pointer; that a
 fixture placed on the last monitor (`--at X Y`) is clicked where the frame
 shows it in Private background, full-screen drive and Private drive; that
-Freefall overlay windows never put the target off window; drive typing of
+Heffy's overlay windows never put the target off window; drive typing of
 Cyrillic, an emoji and layout punctuation, cut short by the user's Esc; and
 background typing into a window that is not in front, the pointer unmoved.
 Keys only ever go to the test's own window in front. `tests/multi_monitor.rs`
@@ -136,16 +138,16 @@ particular apps, Windows versions and display configurations.
 
 `packaging/build-msi.ps1` builds `Heffy-<version>-x64.msi` (WiX 5 with its
 UI and Util extensions, each the exact NuGet package pinned by SHA-256 in the
-script, from `packaging/Heffy.wxs`; `heffy.exe` and `freefall-windows.exe`
+script, from `packaging/Heffy.wxs`; `heffy.exe` and the client
 are linked with Control Flow Guard and as CET shadow-stack compatible): Heffy, the
-desktop app built on Freefall, as `heffy.exe` (`../windows-app`, the Start
-menu entry) and this client in `bin\` (added to
+desktop app, as `heffy.exe` (`../windows-app`, the Start
+menu entry) and this client as `bin\heffy-cli.exe` (added to
 PATH), the python.org Windows embeddable Python in `brain\python\` (version
 and SHA-256 pinned in the script), the brain and its dependencies next to it,
-on-device speech included, and `freefall-brain.cmd` to start a brain on
-loopback. Only `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the
-brain launcher one folder up: `freefall-brain.cmd` (arguments pass through,
-e.g. `--port 8799`) and `freefall-windows` both work by name in a new
+on-device speech included, and `heffy-brain.cmd` to start a brain on
+loopback. Only `bin\` goes on PATH, so `bin\heffy-brain.cmd` runs the
+brain launcher one folder up: `heffy-brain.cmd` (arguments pass through,
+e.g. `--port 8799`) and `heffy-cli` both work by name in a new
 terminal (public #1105).
 
 The build needs the Visual Studio C++ build tools (`dumpbin` and the
@@ -155,11 +157,11 @@ and the .NET SDK for the WiX tool. If the checkout is in a deep folder, pass
 `-OutDir C:\some\short\folder`: the deepest brain files (onnxruntime's
 byte-code) can otherwise pass Windows' 260-character path limit.
 
-- **Started by hand.** `freefall-windows` run from a terminal, without
+- **Started by hand.** `heffy-cli` run from a terminal, without
   `--fake`, starts the bundled brain itself when nothing listens at `--brain`
   (public #1213: it used to stop at "connection refused"). It finds the brain
   one folder above its own `bin\` (`brain\python\python.exe`), runs it the
-  way `freefall-brain.cmd` does on the `--brain` port, waits up to a minute
+  way `heffy-brain.cmd` does on the `--brain` port, waits up to a minute
   for it to listen, prints its notes (a missing model key, for one), and
   stops it when the run ends; the brain also exits when the client's pipe to
   it closes. If the brain exits before it listens, never listens, or dies
@@ -182,8 +184,8 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   features lists Heffy with the Drop icon (`ARPPRODUCTICON`, the same
   `.ico` the app's `build.rs` compiles into the exe) and links to heffy.dev and
   the project's issues, and removes it. Heffy has its own upgrade code and
-  component GUIDs, so its MSI never upgrades or removes a Freefall MSI. The old Start menu prompt loop
-  (`freefall.cmd`) is gone.
+  component GUIDs, so its MSI never upgrades or removes another product's MSI. The old Start
+  menu prompt loop is gone.
 - **A running app.** An install, upgrade or uninstall tries to close
   `heffy.exe` in the installer's session, matching the installed path (Windows PowerShell
   through `WixQuietExec`, before `InstallValidate`). It leaves portable
@@ -202,7 +204,7 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   publisher, uninstall command, icon), the Start menu entry and its target,
   the installed files, that the installed brain imports and that on-device
   speech loads with the bundled C++ runtime, and, with the PATH a new
-  terminal gets, that `freefall-brain.cmd` and `freefall-windows` are found
+  terminal gets, that `heffy-brain.cmd` and `heffy-cli` are found
   by name and the brain starts by name. It then runs the installed app
   (`heffy --self-test`: no windows, keys in memory, its files in a new
   folder under `%TEMP%`) and waits until it has started the bundled brain and connected
@@ -266,7 +268,7 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   pydantic-core, pywin32, rpds-py, websockets; onnxruntime's are signed by
   Microsoft). The build prints them; Smart App Control judges those by
   reputation.
-- **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
+- **Isolated brain:** `heffy-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.
 - **No build-machine paths:** the app and the client are built with `--remap-path-prefix`
   for the checkout and the cargo home, pip installs with `--no-compile`,

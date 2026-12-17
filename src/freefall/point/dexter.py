@@ -181,7 +181,7 @@ class DexterPointer:
         max_seconds: float = 20.0,
         guard: Callable[[bytes], None] | None = None,
         draw_cursor: bool = True,
-        package_version: str = "freefall",
+        package_version: str = "heffy",
         connect: Callable | None = None,
         max_presses: int = 2,
         max_scrolls: int = 10,

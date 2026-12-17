@@ -1,0 +1,58 @@
+Heffy: open-source licences
+
+Heffy is free and open-source software under the MIT licence. Its own
+licence is in LICENSE.txt, in the same folder as this file.
+
+Heffy includes software written by others. Their licences follow, and they
+apply to those parts.
+
+
+1. Freefall
+
+Heffy started as a fork of Freefall by Walid Boulanouar and contributors
+(https://github.com/walidboulanouar/freefall). Freefall's licence:
+
+MIT License
+
+Copyright (c) 2026 Freefall contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+2. Python
+
+The brain runs on the official Windows embeddable Python from python.org,
+in the folder brain\python. Its licence (the Python Software Foundation
+License and the licences of what Python includes) is in
+brain\python\LICENSE.txt.
+
+
+3. Python packages
+
+The brain uses open-source Python packages, installed in
+brain\python\Lib\site-packages. Each one keeps its licence in its own
+<name>.dist-info folder there, in a file named LICENSE, LICENCE, COPYING or
+NOTICE, or in its METADATA file.
+
+
+4. Microsoft Visual C++ runtime
+
+brain\python\msvcp140.dll and brain\python\msvcp140_1.dll are Microsoft's
+Visual C++ runtime, redistributed under the Microsoft Visual Studio license
+terms for redistributable code.

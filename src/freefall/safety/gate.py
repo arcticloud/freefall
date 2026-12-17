@@ -2062,7 +2062,7 @@ def return_may_send(el: object, app: str | None = None) -> bool:
 POINTER_VERBS = frozenset({"click", "double", "drag"})
 # A paste into a terminal (S1 review, F1): a line break in the clipboard runs
 # the line, and the clipboard is not shown to the gate.
-PASTE_NOTE = "Freefall cannot read the pasted text, and a line break in it runs the line"
+PASTE_NOTE = "Heffy cannot read the pasted text, and a line break in it runs the line"
 # Windows Terminal's warning before a multi-line or long paste, and the plain
 # Paste of a terminal's menu. Compared casefolded, NFKC.
 PASTE_ANYWAY = frozenset({"paste anyway", "всё равно вставить", "все равно вставить", "trotzdem einfügen"})
@@ -2663,7 +2663,7 @@ class SafetyGate:
         sub = self.launcher_submit(cmd, v)
         if sub is not None:
             line = self.lines.records[sub.key]
-            first = f'runs the line "{shown_line(line.text)}"' if line.text else "runs pasted text Freefall cannot read"
+            first = f'runs the line "{shown_line(line.text)}"' if line.text else "runs pasted text Heffy cannot read"
             what = element_describe(command_element(cmd) or {}) if command_element(cmd) else "there"
             if v.seen is not None and v.seen is not sub:
                 what = v.seen.where
@@ -2684,9 +2684,9 @@ class SafetyGate:
             if cmd.verb == "drag":
                 how = "drops text"
             first = (
-                f'runs the line "{shown_line(self.line.text)}" and pasted text Freefall cannot read'
+                f'runs the line "{shown_line(self.line.text)}" and pasted text Heffy cannot read'
                 if self.line.text
-                else "runs pasted text Freefall cannot read"
+                else "runs pasted text Heffy cannot read"
             )
             return f"{first}: {how} into {place} ({visible(spot.where)}), and a line break in the pasted text runs it"
         return ""
@@ -2862,7 +2862,7 @@ class SafetyGate:
         first = (
             f'runs the line "{shown_line(line)}"'
             if line
-            else "runs whatever is on the line (Freefall typed nothing since the last Return)"
+            else "runs whatever is on the line (Heffy typed nothing since the last Return)"
         )
         what = "a terminal" if kind == "terminal" else "a field that runs commands"
         place = (
@@ -2876,7 +2876,7 @@ class SafetyGate:
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:
-            reason += "; text was pasted on this line since the last Return, and Freefall cannot read it"
+            reason += "; text was pasted on this line since the last Return, and Heffy cannot read it"
         if self.line.edited:
             reason += "; keys that edit or recall the line were pressed since, so the line on screen may differ"
         return reason
@@ -2943,9 +2943,9 @@ class SafetyGate:
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
         if agent == "deny":
-            return Verdict("deny", "starts another Freefall agent with its checks off")
+            return Verdict("deny", "starts another Heffy agent with its checks off")
         if agent == "confirm":
-            return Verdict("confirm", "starts another Freefall agent")
+            return Verdict("confirm", "starts another Heffy agent")
         if self.platform == "windows" and windows_fetch_program(text):
             return Verdict("confirm", FETCH_PROGRAM_REASON)
         # A $'...' anywhere whose escape spells a letter or digit, as in
@@ -3282,7 +3282,7 @@ class SafetyGate:
                 if odd is not None:
                     floor = (
                         f"the focused element is {element_describe(odd)}, which is not a control"
-                        " Freefall can read; Return may run a command there"
+                        " Heffy can read; Return may run a command there"
                     )
         if not floor:
             floor = self.item_floor(cmd, under, targets, held)
@@ -3297,7 +3297,7 @@ class SafetyGate:
             if odd is not None:
                 floor = (
                     f"the focused element is {element_describe(odd)}, which is not a control"
-                    " Freefall can read; Space may press something there"
+                    " Heffy can read; Space may press something there"
                 )
         if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
             # Tab moves focus mid-text; the space or line break after it

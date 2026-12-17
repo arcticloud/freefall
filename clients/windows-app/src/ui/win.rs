@@ -1264,6 +1264,17 @@ impl Shell {
                     }
                 }
             }
+            PageMsg::OpenLicences => {
+                // The installed text file (Notepad), or the same file on
+                // GitHub for a build that is not installed.
+                let target = match std::env::current_exe().ok().and_then(|e| page::licences_file(&e)) {
+                    Some(file) => HSTRING::from(file.as_os_str()),
+                    None => HSTRING::from(page::LICENCES_URL),
+                };
+                unsafe {
+                    ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                }
+            }
             PageMsg::Close => {
                 if kind == PageKind::Panel {
                     self.hide_panel();

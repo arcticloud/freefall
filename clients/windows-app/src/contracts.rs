@@ -109,7 +109,9 @@ pub struct Settings {
     pub show_buddy: bool,
     pub follow_cursor: bool,
     pub drawing_on: bool,
-    /// Let the model see Freefall's own overlay in frames.
+    /// Let the model see Heffy's own overlay in frames. Named `see_heffy`
+    /// in settings.json; a file from before the rename still loads.
+    #[serde(rename = "see_heffy", alias = "see_freefall")]
     pub see_freefall: bool,
     /// `gemini-live:<model>` or `openai-realtime:<model>`.
     pub live_provider: String,
