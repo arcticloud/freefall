@@ -52,4 +52,4 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         timeout=30,
     )
     assert not stale.exists()
-    assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    assert (stage / "bin" / "heffy-cli.exe").read_bytes() == b"fixture"  # installed under Heffy's name

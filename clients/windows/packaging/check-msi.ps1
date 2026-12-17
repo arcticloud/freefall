@@ -11,8 +11,10 @@
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses and on-device speech (onnxruntime, onnx_asr,
     numpy, with the C++ runtime next to python.exe);
-  - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
+  - bin\ is on the machine PATH, and heffy-brain.cmd and heffy-cli.exe
     found by name there are the installed ones;
+  - no installed file outside the brain's Python packages is named after
+    Freefall, and the licences file Settings > About opens is there;
   - the installed app finds the bundled brain, starts it and connects to it
     (heffy --self-test: fixed steps, no windows, nothing captured, keys in
     memory, its settings and logs in a new folder under TEMP);
@@ -86,14 +88,19 @@ $IconPath = [string] $Installer.GetType().InvokeMember("ProductInfo", "GetProper
 if (-not $IconPath -or -not (Test-Path -LiteralPath $IconPath)) { throw "Apps and features: no icon ('$IconPath')" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion), icon $IconPath"
 
-foreach ($f in @("freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\heffy.exe", "bin\freefall-windows.exe",
-    "brain\python\python.exe", "brain\python\msvcp140.dll", "brain\python\msvcp140_1.dll", "LICENSE.txt")) {
+foreach ($f in @("heffy-brain.cmd", "bin\heffy-brain.cmd", "bin\heffy.exe", "bin\heffy-cli.exe",
+    "brain\python\python.exe", "brain\python\msvcp140.dll", "brain\python\msvcp140_1.dll", "brain\python\LICENSE.txt",
+    "LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 if (Test-Path -LiteralPath (Join-Path $InstallDir "freefall.cmd")) { throw "the old prompt-loop launcher freefall.cmd is still installed" }
+$SitePackages = Join-Path $InstallDir "brain\python\Lib\site-packages"
+$OldNames = @(Get-ChildItem -LiteralPath $InstallDir -Recurse | Where-Object {
+  $_.Name -match "freefall" -and -not $_.FullName.StartsWith($SitePackages + "\", [StringComparison]::OrdinalIgnoreCase) })
+if ($OldNames) { throw "installed under the old name: $(($OldNames | ForEach-Object { $_.FullName }) -join ', ')" }
 
 # What a user types in a new CMD window finds both commands on PATH (public
-# #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new
+# #1105: the brain launcher was only in the install folder, not on PATH). A new
 # terminal reads PATH from the registry; this process still has the old one.
 # The installer adds bin\ to the machine PATH (System="yes"), and the
 # uninstall takes it away again (public #1131).
@@ -109,7 +116,7 @@ Push-Location -LiteralPath $env:TEMP
 $OldPath = $env:Path
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 try {
-  foreach ($Name in @("freefall-brain.cmd", "freefall-windows.exe")) {
+  foreach ($Name in @("heffy-brain.cmd", "heffy-cli.exe")) {
     $Found = @(& where.exe $Name 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $Found) { throw "$Name is not on PATH after install" }
     $Want = Join-Path $BinDir $Name
@@ -117,16 +124,16 @@ try {
     Write-Host "on PATH: $Name -> $($Found[0])"
   }
   # By name, through the bin\ launcher, to the brain: it answers --help.
-  $Help = & cmd.exe /d /c "freefall-brain.cmd --help" | Out-String
-  if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "freefall-brain.cmd --help by name failed: $Help" }
-  Write-Host "freefall-brain.cmd by name: starts the brain"
+  $Help = & cmd.exe /d /c "heffy-brain.cmd --help" | Out-String
+  if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "heffy-brain.cmd --help by name failed: $Help" }
+  Write-Host "heffy-brain.cmd by name: starts the brain"
 } finally {
   $env:Path = $OldPath
   Pop-Location
 }
 # The launchers keep CRLF line ends (cmd can miss a goto label in LF-only files).
-$Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall-brain.cmd"))
-if ($Launcher -match "[^\r]`n") { throw "freefall-brain.cmd was installed with LF-only line ends" }
+$Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "heffy-brain.cmd"))
+if ($Launcher -match "[^\r]`n") { throw "heffy-brain.cmd was installed with LF-only line ends" }
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)

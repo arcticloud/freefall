@@ -1,6 +1,6 @@
 <!--
-  Heffy, the Windows desktop app built on Freefall: the desktop app
-  (heffy.exe), the command-line client (freefall-windows.exe) and the bundled
+  Heffy, the Windows voice and screen assistant: the desktop app
+  (heffy.exe), the command-line client (heffy-cli.exe) and the bundled
   brain (python.org's signed embeddable CPython with the brain and its pinned
   dependencies, on-device speech included). WiX Toolset 5 with its UI and Util
   extensions, built by build-msi.ps1, which stages the files and passes the
@@ -11,8 +11,11 @@
   Drop icon.
 
   Heffy is its own product: its UpgradeCode and component GUIDs are not
-  upstream Freefall's, so this MSI never upgrades or removes a Freefall MSI,
-  and the two can sit side by side.
+  those of the project it started from (Freefall), so this MSI never upgrades
+  or removes that project's MSI, and the two can sit side by side. Nothing
+  this MSI installs is named after it: the license page shows LICENSE.txt
+  (Heffy's), and THIRD-PARTY-NOTICES.txt next to it carries the notices of
+  what Heffy includes.
 
   The installer never turns on "Open Heffy when I sign in": that is the app's
   own setting (a value named Heffy under HKCU\...\Run). An uninstall removes
@@ -57,7 +60,7 @@
          one feature): WixUI_Minimal below sets ARPNOMODIFY itself, and setting
          it here too fails the build (WIX0091, duplicate property). -->
     <Property Id="ARPURLINFOABOUT" Value="https://heffy.dev" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/arcticloud/freefall/issues" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/arcticloud/heffy/issues" />
     <Icon Id="Heffy.ico" SourceFile="$(var.IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="Heffy.ico" />
 
@@ -67,9 +70,11 @@
       </Directory>
     </StandardDirectory>
 
-    <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe,
-         freefall-windows.exe, freefall-brain.cmd), brain\, freefall-brain.cmd,
-         LICENSE.txt. -->
+    <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe, heffy-cli.exe,
+         heffy-brain.cmd), brain\, heffy-brain.cmd, LICENSE.txt,
+         THIRD-PARTY-NOTICES.txt. An upgrade from a build that installed
+         freefall-windows.exe and freefall-brain.cmd removes them with the
+         old version (MajorUpgrade). -->
     <ComponentGroup Id="Staged" Directory="InstallDir">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
