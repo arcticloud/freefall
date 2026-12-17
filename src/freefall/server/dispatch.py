@@ -608,7 +608,7 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif error.startswith(FRAME_TOO_OLD):
+            elif error and error.startswith(FRAME_TOO_OLD):
                 # Waited FRAME_WAIT_S already: the run stops and says why.
                 self.print(f"  NOT SENT {cmd.raw}: the newest screenshot is too old")
                 self.killswitch.trigger(error.split(": ", 1)[1])
