@@ -813,7 +813,11 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = self.b.capture.grab(display, &plan);
+        if let Some(note) = self.b.capture.take_note() {
+            self.note(note);
+        }
+        let frame = frame?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             let why = format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard"));
             self.note(why);

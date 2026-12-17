@@ -105,12 +105,22 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
 
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
+    try_raw_windows().unwrap_or_default()
+}
+
+/// [`raw_windows`], or None when the list could not be read.
+pub fn try_raw_windows() -> Option<Vec<RawWindow>> {
     let mut hwnds: Vec<HWND> = Vec::new();
     // SAFETY: the callback only pushes into `hwnds`, which outlives the call.
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
-        return Vec::new();
+        return None;
     }
-    hwnds.into_iter().map(raw_window).collect()
+    Some(hwnds.into_iter().map(raw_window).collect())
+}
+
+/// The class name of a window (empty when it is gone).
+pub fn class_of(raw: isize) -> String {
+    class_name(hwnd(raw))
 }
 
 fn class_name(h: HWND) -> String {
