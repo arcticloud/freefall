@@ -28,7 +28,7 @@ from ..commands import (
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line
+from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line, visible
 from ..tasks.routines import Recording
 
 
@@ -228,6 +228,27 @@ def confirm_summary(cmd, target: str, held, lead: bool = False) -> str:
     return out
 
 
+# B2 review, N4: when the question shows a text clipped (head and tail, runs
+# of blanks collapsed), `confirm.request.detail` carries all of it so the
+# panel can show it, every control and format character written as its
+# escape (a line break and a tab stay). At most MAX_DETAIL_CHARS.
+MAX_DETAIL_CHARS = 20_000
+
+
+def confirm_detail(text: str | None) -> str | None:
+    """The whole text for `confirm.request.detail`, or None when the
+    question shows it whole."""
+    if not text:
+        return None
+    flat = plain(text)
+    if shown_line(flat) == visible(flat):
+        return None
+    out = "".join(ch if ch in "\n\t" else visible(ch) for ch in str(text).replace("\r\n", "\n"))
+    if len(out) > MAX_DETAIL_CHARS:
+        out = out[:MAX_DETAIL_CHARS] + f"\u2026 [{len(out) - MAX_DETAIL_CHARS} more characters]"
+    return out
+
+
 # S14e: a keyboard line the person approved acts on whatever has focus when
 # it goes out. If the client reported another focused control while the
 # question was open, the approval was for something else: the line is not
@@ -393,14 +414,21 @@ class WireGate(SafetyGate):
         if not target and (el := element_text(cmd)):
             target = el
         before, asked_t = focus_report(s.state), s.clock.now()
+        lead = target.startswith(("runs ", *URL_REASONS))
+        if verdict.terminal or target.startswith("runs "):
+            full = self.running_line(cmd)  # the whole line a Return runs
+        else:
+            full = str(cmd.args.get("text") or "") if cmd.verb in TEXT_VERBS else None
+        detail = confirm_detail(full)
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=confirm_summary(cmd, target, self.held, lead=target.startswith(("runs ", *URL_REASONS))),
+            summary=confirm_summary(cmd, target, self.held, lead=lead),
             countdown_s=60,
+            **({"detail": detail} if detail else {}),
         )
         await s.label("Working")
         if (

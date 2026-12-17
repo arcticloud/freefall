@@ -474,9 +474,11 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "detail": {"type": "string", "description": "Optional: the whole text when `summary` shows it clipped (a long `type` or `open`, the line a Return runs in a terminal), every control and format character written as its escape, line breaks and tabs kept; at most 20000 characters. A client with room shows it in a scrolling box under the question. Older clients ignore it."}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+                   {"confirm_id": "0005", "cmd_id": "0005", "summary": "type: 400 characters, \"Dear Anna \u2026 [240 characters] \u2026 Best, Bob\"", "countdown_s": 60, "detail": "Dear Anna, ..."}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",

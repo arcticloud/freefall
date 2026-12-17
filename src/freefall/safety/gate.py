@@ -1781,20 +1781,63 @@ def clip_middle(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_T
 # hosts, pipe targets and files written that it hides are listed after it.
 LONG_BLANKS = 8
 _BLANK_RUN = re.compile(r"[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]{2,}")
-_GAP_FINDS = (
-    ("hosts", re.compile(r"(?i)\b[a-z][a-z0-9+.-]*+://([^\s/\\\"'|;&<>`)]++)|\\\\([^\s\\\"'|;&<>`)]++)")),
-    ("pipes into", re.compile(r"(?<!\|)\|(?!\|)\s*+([^\s|;&<>]++)")),
+_GAP_FINDS: tuple = (
+    ("hosts", re.compile(r"(?i)\b[a-z][a-z0-9+.-]*+://([^\s/\\\"'|;&<>`)]++)|\\\\([^\s\\\"'|;&<>`)]++)"), None),
+    ("pipes into", re.compile(r"(?<!\|)\|(?!\|)\s*+([^\s|;&<>]++)"), None),
     (
         "writes to",
         re.compile(
             r"(?i)(?<![<>=-])[0-9]?>>?\s*+([^\s|;&<>]++)"
             r"|\b(?:out-file|set-content|add-content|tee(?:-object)?)\b(?:\s++-[\w-]++)*+\s++([^\s|;&<>-][^\s|;&<>]*+)"
         ),
+        None,
     ),
+)
+# B2 review, N4: the programs a command line runs to fetch, send or run
+# something, and the secret files it names, are listed too.
+_GAP_PROGRAMS = re.compile(
+    r"(?i)(?<![\w.-])((?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|invoke-expression|iex|"
+    r"start-bitstransfer|certutil|bitsadmin|scp|sftp|ssh|ftp|tftp|nc|ncat|netcat|telnet|rundll32|regsvr32|"
+    r"mshta|msiexec|wscript|cscript|powershell|pwsh|cmd|bash|python[0-9.]*|node|start-process|"
+    r"remove-item|send-mailmessage)(?:\.exe)?)(?![\w-])"
+)
+_GAP_TOKEN = re.compile(r"([^\s|;&<>\"'`,()]++)")
+_SECRET_MARKS = (
+    ".ssh",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".gnupg",
+    ".git-credentials",
+    "credentials",
+    ".env",
+    "cookies",
+    "wallet",
+    ".kdbx",
+    ".pem",
+    ".pfx",
+    ".p12",
+    "/etc/passwd",
+    "/etc/shadow",
+)
+
+
+def _secret_file(token: str) -> bool:
+    t = token.casefold()
+    return any(m in t for m in _SECRET_MARKS)
+
+
+_GAP_FINDS += (
+    ("runs", _GAP_PROGRAMS, None),
+    ("names files", _GAP_TOKEN, _secret_file),
 )
 GAP_ITEMS = 3
 GAP_ITEM_CHARS = 40
-GAP_NOTE_CHARS = 200
+GAP_NOTE_CHARS = 240
 
 
 def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TAIL) -> str:
@@ -1805,12 +1848,17 @@ def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TA
         return visible(text)
     lo, hi = head, len(text) - tail
     notes = []
-    for label, rx in _GAP_FINDS:
+    for label, rx, keep in _GAP_FINDS:
         items: list[str] = []
         for m in rx.finditer(text):
             if m.start() >= hi or m.end() <= lo:
                 continue
-            item = visible(next(g for g in m.groups() if g)[:GAP_ITEM_CHARS])
+            found = next(g for g in m.groups() if g)
+            if keep is not None and not keep(found):
+                continue
+            # A long token shows its end: a file's name, not its folders.
+            found = found if len(found) <= GAP_ITEM_CHARS else "\u2026" + found[-(GAP_ITEM_CHARS - 1) :]
+            item = visible(found)
             if item not in items:
                 items.append(item)
         if items:

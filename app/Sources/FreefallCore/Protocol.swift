@@ -586,11 +586,14 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
+    /// The whole text when `summary` shows it clipped (B2 review, N4).
+    public var detail: String?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, detail: String? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
+        self.detail = detail
     }
 }
 
