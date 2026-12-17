@@ -67,16 +67,25 @@ def owner_proof(token: str, role: bytes, nonce: str) -> str:
     return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
 
 
-# Connections that have not sent a good session.create yet (and, on the
-# app's brain, not proven the owner token). Any local user can open them, so
-# they get little: at most this many at once (the app needs one; a reconnect
-# overlaps the old one briefly), a small first message, and no Session
-# object until the proof passed. Past the limit a new one is closed at once.
+# Connections that have not sent their first message yet. Any local user can
+# open them, so they get little: at most this many at once (the app needs
+# one; a reconnect overlaps the old one briefly), a small first message, and
+# no Session object until the owner proof passed. Past the limit a new one
+# pushes out the oldest silent one (B2 review, N5): silent sockets cannot
+# keep out a client that speaks at once. A connection leaves the count when
+# its first message is in or it is refused, before any closing handshake.
 MAX_UNPROVEN = 4
 FIRST_MESSAGE_MAX = 64 << 10  # session.create is a few hundred bytes
 FIRST_MESSAGE_S = 10
 # After the proof the session gets the server's normal limit.
 MESSAGE_MAX = 8 << 20
+
+
+def _drop(ws) -> None:
+    """Cut a connection that has not spoken, with no closing handshake."""
+    transport = getattr(ws, "transport", None)
+    if transport is not None:
+        transport.abort()
 
 
 def _valid_nonce(nonce) -> bool:
@@ -98,7 +107,12 @@ class Hub:
         # before it gets "unknown task", not a newer task (public #1039).
         self.task_ids = functools.partial(next, itertools.count(1))
         self._nonces = set()  # owner nonces already used: a proof is good once
-        self.unproven = 0  # connections between the handshake and a good session.create
+        self._waiting: dict = {}  # connections that have not spoken yet, oldest first
+
+    @property
+    def unproven(self) -> int:
+        """Connections waiting for their first message."""
+        return len(self._waiting)
 
     @property
     def owner_only(self) -> bool:
@@ -125,16 +139,19 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        if self.unproven >= MAX_UNPROVEN:
-            await ws.close(1013, "too many connections waiting to start; try again")
-            return
-        self.unproven += 1
-        proven = False
+        while len(self._waiting) >= MAX_UNPROVEN:
+            oldest = next(iter(self._waiting))
+            del self._waiting[oldest]
+            _drop(oldest)
+        self._waiting[ws] = None
         s = None
         try:
             _limit_message_size(ws, FIRST_MESSAGE_MAX)
-            async with asyncio.timeout(FIRST_MESSAGE_S):
-                raw = await ws.recv()
+            try:
+                async with asyncio.timeout(FIRST_MESSAGE_S):
+                    raw = await ws.recv()
+            finally:
+                self._waiting.pop(ws, None)
             if not isinstance(raw, str):
                 raise ValueError
             first = json.loads(raw)
@@ -154,8 +171,6 @@ class Hub:
             s.owner = proof is not None
             s.owner_proof = proof
             await s.create(first["data"])
-            self.unproven -= 1
-            proven = True
             _limit_message_size(ws, MESSAGE_MAX)
             self.sessions.add(s)
             async for msg in ws:
@@ -186,8 +201,7 @@ class Hub:
         except ConnectionClosed:
             pass
         finally:
-            if not proven:
-                self.unproven -= 1
+            self._waiting.pop(ws, None)
             if s is not None:
                 self.sessions.discard(s)
                 await s.close()

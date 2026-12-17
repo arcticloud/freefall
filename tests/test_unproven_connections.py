@@ -2,7 +2,12 @@
 proof. Any local user can connect to the brain's port: each connection used
 to get a Session object at once, up to 10 s and an 8 MB first message, with
 no limit on how many. Now at most MAX_UNPROVEN wait at once, the first
-message is small, and no Session exists before the proof."""
+message is small, and no Session exists before the proof.
+
+B2 review, N5: the limit must not lock the app out. A connection leaves the
+count as soon as its first message is in (or it is refused) and before the
+closing handshake; when the count is full a new connection pushes out the
+oldest silent one, so a client that speaks at once always gets in."""
 
 from __future__ import annotations
 
@@ -88,6 +93,18 @@ def test_the_app_gets_its_session_after_the_proof(built):
     asyncio.run(run())
 
 
+async def gone(ws, within=3.0) -> bool:
+    """Did the brain drop this connection (a close frame or a cut)?"""
+    try:
+        async with asyncio.timeout(within):
+            while True:
+                await ws.recv()
+    except ConnectionClosed:
+        return True
+    except TimeoutError:
+        return False
+
+
 @pytest.mark.parametrize("owner_token", [APP_OWNER_TOKEN, None])
 def test_only_a_few_connections_may_wait_unproven(owner_token, built):
     async def run():
@@ -97,23 +114,71 @@ def test_only_a_few_connections_may_wait_unproven(owner_token, built):
                 waiting = [await connect_to(URI).__aenter__() for _ in range(MAX_UNPROVEN)]
                 await asyncio.sleep(0.1)
                 assert hub.unproven == MAX_UNPROVEN
-                async with connect_to(URI) as extra:
-                    rcvd = await closed(extra)
-                    assert rcvd.code == 1013
-                # One leaves: there is room again, and the app gets in.
-                await waiting.pop().close()
-                await asyncio.sleep(0.1)
-                assert hub.unproven == MAX_UNPROVEN - 1
-                async with connect_to(URI) as app:
-                    await app.send(create(**(owner_fields() if owner_token else {})))
-                    async with asyncio.timeout(3):
-                        assert json.loads(await app.recv())["type"] == "session.created"
-                for ws in waiting:
+                # One more: the oldest silent one goes, the count stays.
+                extra = await connect_to(URI).__aenter__()
+                assert await gone(waiting[0])
+                assert hub.unproven == MAX_UNPROVEN
+                assert not await gone(extra, within=0.3)
+                for ws in [*waiting[1:], extra]:
                     await ws.close()
                 await asyncio.sleep(0.1)
-        assert built and hub.unproven == 0
+        assert hub.unproven == 0
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("owner_token", [APP_OWNER_TOKEN, None])
+def test_silent_sockets_cannot_keep_a_proving_client_out(owner_token, built):
+    async def run():
+        hub = Hub(Config(provider="fake", decider="fake"), owner_token=owner_token)
+        with socket_dir() as tmp:
+            async with ws_endpoint(hub.websocket, tmp + "/ws") as connect_to:
+                silent = [await connect_to(URI).__aenter__() for _ in range(MAX_UNPROVEN)]
+                await asyncio.sleep(0.1)
+                for _ in range(2):  # and again, with the silent ones refilled
+                    async with connect_to(URI) as app:
+                        await app.send(create(**(owner_fields() if owner_token else {})))
+                        async with asyncio.timeout(3):
+                            assert json.loads(await app.recv())["type"] == "session.created"
+                    silent.append(await connect_to(URI).__aenter__())
+                    await asyncio.sleep(0.1)
+                    assert hub.unproven <= MAX_UNPROVEN
+                for ws in silent:
+                    await ws.close()
+                await asyncio.sleep(0.1)
+        assert len(built) == 2 and hub.unproven == 0
+
+    asyncio.run(run())
+
+
+def test_the_slot_is_free_before_the_closing_handshake(monkeypatch, built):
+    from websockets.asyncio.server import ServerConnection
+
+    hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
+    at_close = []
+    real = ServerConnection.close
+
+    async def close(self, *a, **kw):
+        at_close.append(hub.unproven)
+        return await real(self, *a, **kw)
+
+    monkeypatch.setattr(ServerConnection, "close", close)
+    monkeypatch.setattr(server, "FIRST_MESSAGE_S", 0.2)
+
+    async def run():
+        with socket_dir() as tmp:
+            async with ws_endpoint(hub.websocket, tmp + "/ws") as connect_to:
+                async with connect_to(URI) as ws:  # fails the proof
+                    await ws.send(create())
+                    assert (await closed(ws)).code == 1008
+                async with connect_to(URI) as ws:  # never speaks
+                    assert (await closed(ws)).code == 1008
+                async with connect_to(URI) as ws:  # not JSON
+                    await ws.send("{")
+                    assert (await closed(ws)).code == 1008
+
+    asyncio.run(run())
+    assert at_close and all(n == 0 for n in at_close), at_close
 
 
 def test_a_large_first_message_is_refused_before_anything_is_built(built):
