@@ -54,7 +54,11 @@ pub fn dev_run() -> bool {
 /// would run as the victim with the victim's keys when a copy of the app
 /// runs from `C:\Tools\`. `Ok(None)`: there is no bundled brain. `Err`:
 /// there is one, and it is not trusted. `dev`: [`dev_run`], no checks.
-pub fn trusted_bundled_python(exe: &Path, dev: bool, trusted: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
+pub fn trusted_bundled_python(
+    exe: &Path,
+    dev: bool,
+    trusted: &dyn Fn(&Path) -> bool,
+) -> Result<Option<PathBuf>, String> {
     let Some(python) = bundled_python(exe) else {
         return Ok(None);
     };
@@ -443,7 +447,10 @@ mod job_win {
                     let local = std::net::Ipv4Addr::from(u32::from_be(row[1]));
                     let lport = u16::from_be(row[2] as u16);
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        found.push(Listener { pid: row[5], wildcard: local.is_unspecified() });
+                        found.push(Listener {
+                            pid: row[5],
+                            wildcard: local.is_unspecified(),
+                        });
                     }
                 }
                 // A dual-stack [::] socket answers IPv4 too. Without an IPv6
@@ -460,7 +467,10 @@ mod job_win {
                 let t = table(AF_INET6)?;
                 for (local, lport, pid) in v6_rows(&t) {
                     if lport == port && (local == *a.ip() || local.is_unspecified()) {
-                        found.push(Listener { pid, wildcard: local.is_unspecified() });
+                        found.push(Listener {
+                            pid,
+                            wildcard: local.is_unspecified(),
+                        });
                     }
                 }
             }
@@ -479,11 +489,26 @@ mod job_win {
         let port = l.local_addr().unwrap().port();
         let me = std::process::id();
         let at = |ip: &str| super::listeners(format!("{ip}:{port}").parse().unwrap()).unwrap();
-        assert_eq!(at("127.0.0.1"), vec![super::Listener { pid: me, wildcard: true }]);
+        assert_eq!(
+            at("127.0.0.1"),
+            vec![super::Listener {
+                pid: me,
+                wildcard: true
+            }]
+        );
         if let Ok(exact) = std::net::TcpListener::bind(("127.0.0.1", port)) {
             assert_eq!(
                 at("127.0.0.1"),
-                vec![super::Listener { pid: me, wildcard: false }, super::Listener { pid: me, wildcard: true }]
+                vec![
+                    super::Listener {
+                        pid: me,
+                        wildcard: false
+                    },
+                    super::Listener {
+                        pid: me,
+                        wildcard: true
+                    }
+                ]
             );
             drop(exact);
         }
@@ -492,7 +517,13 @@ mod job_win {
         if let Ok(l6) = std::net::TcpListener::bind("[::]:0") {
             let port = l6.local_addr().unwrap().port();
             let v4 = super::listeners(format!("127.0.0.1:{port}").parse().unwrap()).unwrap();
-            assert_eq!(v4, vec![super::Listener { pid: me, wildcard: true }]);
+            assert_eq!(
+                v4,
+                vec![super::Listener {
+                    pid: me,
+                    wildcard: true
+                }]
+            );
         }
     }
 
@@ -506,7 +537,10 @@ mod job_win {
         assert!(super::listener_pids(addr).unwrap().is_empty());
         let l6 = std::net::TcpListener::bind("[::1]:0");
         if let Ok(l6) = l6 {
-            assert_eq!(super::listener_pids(l6.local_addr().unwrap()).unwrap(), vec![std::process::id()]);
+            assert_eq!(
+                super::listener_pids(l6.local_addr().unwrap()).unwrap(),
+                vec![std::process::id()]
+            );
         }
         // A job holds its process and nothing else.
         let job = super::Job::new().unwrap();
@@ -642,14 +676,20 @@ mod tests {
         let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging");
         let wxs = std::fs::read_to_string(pkg.join("Heffy.wxs")).unwrap();
         let msi = std::fs::read_to_string(pkg.join("build-msi.ps1")).unwrap();
-        assert!(wxs.contains(r#"<Directory Id="INSTALLFOLDER" Name="Heffy">"#), "install folder");
+        assert!(
+            wxs.contains(r#"<Directory Id="INSTALLFOLDER" Name="Heffy">"#),
+            "install folder"
+        );
         assert!(wxs.contains(r#"<Directory Id="BINFOLDER" Name="bin" />"#), "bin folder");
         assert!(wxs.contains("[BINFOLDER]heffy.exe"), "the app in bin");
         assert!(msi.contains(r#"Join-Path $Stage "brain\python""#), "the brain's Python");
         let exe = Path::new(r"C:\Program Files\Heffy\bin\heffy.exe");
         let python = bundled_python_path(exe).unwrap();
         assert_eq!(python, Path::new(r"C:\Program Files\Heffy\brain\python\python.exe"));
-        assert!(crate::winlist::is_own_image(&python.to_string_lossy(), &exe.to_string_lossy()));
+        assert!(crate::winlist::is_own_image(
+            &python.to_string_lossy(),
+            &exe.to_string_lossy()
+        ));
     }
 
     /// S3: another user's `C:\brain\python\python.exe` two folders above a
@@ -671,16 +711,26 @@ mod tests {
         let err = trusted_bundled_python(&tools, false, &all).unwrap_err();
         assert!(err.contains("bin folder") && err.contains("Reinstall Heffy"), "{err}");
         // Each of python.exe, brain\python and brain must be trusted.
-        for bad in [python.clone(), python.parent().unwrap().to_path_buf(), root.join("brain")] {
+        for bad in [
+            python.clone(),
+            python.parent().unwrap().to_path_buf(),
+            root.join("brain"),
+        ] {
             let check = |p: &Path| p != bad;
             let err = trusted_bundled_python(&in_bin, false, &check).unwrap_err();
-            assert!(err.contains(&format!("other users can change {}", bad.display())), "{err}");
+            assert!(
+                err.contains(&format!("other users can change {}", bad.display())),
+                "{err}"
+            );
         }
         // The install root itself is not asked (C:\ lets users make folders).
         let only_three = |p: &Path| p.starts_with(root.join("brain"));
         assert!(trusted_bundled_python(&in_bin, false, &only_three).is_ok());
         // A developer's debug run keeps the old behaviour.
-        assert_eq!(trusted_bundled_python(&tools, true, &|_| false), Ok(Some(python.clone())));
+        assert_eq!(
+            trusted_bundled_python(&tools, true, &|_| false),
+            Ok(Some(python.clone()))
+        );
         // No bundled brain at all: nothing to refuse.
         assert_eq!(trusted_bundled_python(Path::new("heffy.exe"), false, &all), Ok(None));
         #[cfg(not(debug_assertions))]

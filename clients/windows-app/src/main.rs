@@ -101,12 +101,31 @@ mod harden_tests {
         let cwd = std::path::Path::new(r"D:\work");
         assert_eq!(
             super::absolute_file_args(
-                s(&["--headless-test", "--script", "t.json", "--out", r"C:\o.json", "--brain", "x"]),
+                s(&[
+                    "--headless-test",
+                    "--script",
+                    "t.json",
+                    "--out",
+                    r"C:\o.json",
+                    "--brain",
+                    "x"
+                ]),
                 Some(cwd)
             ),
-            s(&["--headless-test", "--script", r"D:\work\t.json", "--out", r"C:\o.json", "--brain", "x"])
+            s(&[
+                "--headless-test",
+                "--script",
+                r"D:\work\t.json",
+                "--out",
+                r"C:\o.json",
+                "--brain",
+                "x"
+            ])
         );
-        assert_eq!(super::absolute_file_args(s(&["--script", "t.json"]), None), s(&["--script", "t.json"]));
+        assert_eq!(
+            super::absolute_file_args(s(&["--script", "t.json"]), None),
+            s(&["--script", "t.json"])
+        );
     }
 
     #[test]

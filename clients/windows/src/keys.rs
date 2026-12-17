@@ -1347,11 +1347,7 @@ mod tests {
         assert!(require_no_system_keys(&press(&["r"]), &held).is_err());
         assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "r".into() }], &held).is_err());
         assert!(
-            require_no_system_keys(
-                &[PlannedEvent::MouseDown { button: Button::Left }],
-                &held
-            )
-            .is_err(),
+            require_no_system_keys(&[PlannedEvent::MouseDown { button: Button::Left }], &held).is_err(),
             "Win+click"
         );
         // Letting go of Win is always allowed.
@@ -1374,7 +1370,15 @@ mod tests {
         ] {
             assert!(require_no_system_keys(&press(combo), &none).is_ok(), "{combo:?}");
         }
-        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "hi\tthere".into() }], &none).is_ok());
+        assert!(
+            require_no_system_keys(
+                &[PlannedEvent::Unicode {
+                    text: "hi\tthere".into()
+                }],
+                &none
+            )
+            .is_ok()
+        );
     }
 
     #[test]

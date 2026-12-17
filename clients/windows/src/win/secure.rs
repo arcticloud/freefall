@@ -18,9 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
 use windows::core::{IUnknown, Interface};
 
 use super::probe;
-use crate::secure::{
-    self, Candidate, Focus, PasswordProp, SCAN_BUDGET_MS, SCAN_EVERY_MS, ScanResult, ScanWindow,
-};
+use crate::secure::{self, Candidate, Focus, PasswordProp, SCAN_BUDGET_MS, SCAN_EVERY_MS, ScanResult, ScanWindow};
 use crate::winlist;
 
 /// At most this many fields from one scan; more fails the scan (and holds).
@@ -89,8 +87,13 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
             covers: !w.click_through,
         })
         .collect();
-    secure::screen_windows(&candidates, region)
-        .ok_or_else(|| format!("{} (more than {} windows)", secure::HOLD_SCAN_FAILED, secure::MAX_SCAN_WINDOWS))
+    secure::screen_windows(&candidates, region).ok_or_else(|| {
+        format!(
+            "{} (more than {} windows)",
+            secure::HOLD_SCAN_FAILED,
+            secure::MAX_SCAN_WINDOWS
+        )
+    })
 }
 
 /// IsPassword with ignoreDefault: a provider that does not implement it
@@ -308,7 +311,10 @@ mod tests {
         let ns = unsafe { uia.ReservedNotSupportedValue() }.unwrap();
         assert_eq!(classify(&VARIANT::from(true), Some(&ns)), PasswordProp::Yes);
         assert_eq!(classify(&VARIANT::from(false), Some(&ns)), PasswordProp::No);
-        assert_eq!(classify(&VARIANT::from(ns.clone()), Some(&ns)), PasswordProp::NotSupported);
+        assert_eq!(
+            classify(&VARIANT::from(ns.clone()), Some(&ns)),
+            PasswordProp::NotSupported
+        );
         assert_eq!(classify(&VARIANT::from(ns.clone()), None), PasswordProp::Unreadable);
         assert_eq!(classify(&VARIANT::default(), Some(&ns)), PasswordProp::Unreadable);
         assert_eq!(classify(&VARIANT::from(1i32), Some(&ns)), PasswordProp::Unreadable);

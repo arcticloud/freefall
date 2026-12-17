@@ -168,7 +168,11 @@ pub fn well_known(name: &str, dirs: &SystemDirs) -> Option<AppEntry> {
         "calculator" | "calc" => store("Calculator", CALCULATOR_ID, "CalculatorApp.exe"),
         "settings" | "windows settings" | "pc settings" => AppEntry {
             package: Some("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into()),
-            ..AppEntry::new("Settings", Launch::Shell("ms-settings:".into()), Some("SystemSettings.exe"))
+            ..AppEntry::new(
+                "Settings",
+                Launch::Shell("ms-settings:".into()),
+                Some("SystemSettings.exe"),
+            )
         },
         "file explorer" | "explorer" | "windows explorer" | "this pc" | "my computer" => AppEntry {
             fresh: true,
@@ -721,7 +725,10 @@ mod tests {
                     f.starts_with(r"C:\Windows\System32\") || f.starts_with(r"C:\Windows\"),
                     "{n}: {f}"
                 ),
-                Launch::AppsFolder(id) => assert!(id.contains('!') && e.package.as_deref() == Some(id.as_str()), "{n}: {id}"),
+                Launch::AppsFolder(id) => assert!(
+                    id.contains('!') && e.package.as_deref() == Some(id.as_str()),
+                    "{n}: {id}"
+                ),
             }
         }
         let shell = |n: &str| match well_known(n, &dirs()).unwrap().launch {
@@ -750,8 +757,14 @@ mod tests {
             Some(r"C:\Windows\System32\calc.exe".into())
         );
         let wt = well_known("windows terminal", &dirs()).unwrap();
-        assert_eq!(wt.launch, Launch::AppsFolder("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()));
-        assert_eq!(store_fallback("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", &dirs()), None);
+        assert_eq!(
+            wt.launch,
+            Launch::AppsFolder("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into())
+        );
+        assert_eq!(
+            store_fallback("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", &dirs()),
+            None
+        );
         assert_eq!(store_fallback("Evil.App_1234!App", &dirs()), None);
         // Without Windows' folders no well-known app resolves to a bare name.
         let none = SystemDirs {

@@ -245,7 +245,10 @@ mod win {
                 };
                 aces.push(Ace { kind, flags, mask, sid });
             }
-            Security { owner, dacl: Some(aces) }
+            Security {
+                owner,
+                dacl: Some(aces),
+            }
         }
     }
 }
@@ -313,10 +316,50 @@ mod tests {
         };
         assert!(decide(&sd(ME, vec![deny, allow(USERS, READ_RUN)]), ME));
         // What cannot be read or is not understood is not trusted.
-        assert!(!decide(&Security { owner: Some(ME.into()), dacl: None }, ME), "NULL DACL");
-        assert!(!decide(&Security { owner: None, dacl: Some(vec![]) }, ME));
-        assert!(!decide(&sd(ME, vec![Ace { kind: 0, flags: 0, mask: 0x2, sid: None }]), ME));
-        assert!(!decide(&sd(ME, vec![Ace { kind: 0x05, flags: 0, mask: 0, sid: None }]), ME), "object ACE");
+        assert!(
+            !decide(
+                &Security {
+                    owner: Some(ME.into()),
+                    dacl: None
+                },
+                ME
+            ),
+            "NULL DACL"
+        );
+        assert!(!decide(
+            &Security {
+                owner: None,
+                dacl: Some(vec![])
+            },
+            ME
+        ));
+        assert!(!decide(
+            &sd(
+                ME,
+                vec![Ace {
+                    kind: 0,
+                    flags: 0,
+                    mask: 0x2,
+                    sid: None
+                }]
+            ),
+            ME
+        ));
+        assert!(
+            !decide(
+                &sd(
+                    ME,
+                    vec![Ace {
+                        kind: 0x05,
+                        flags: 0,
+                        mask: 0,
+                        sid: None
+                    }]
+                ),
+                ME
+            ),
+            "object ACE"
+        );
         // Without our own SID only the system counts.
         assert!(!decide(&sd(ME, vec![]), ""));
         assert!(decide(&sd("S-1-5-18", vec![]), ""));
@@ -346,7 +389,10 @@ mod tests {
         // Only us and SYSTEM, nothing inherited from %TEMP% (which may grant
         // others, as sandbox accounts do on some machines).
         let mine = format!("*{me}:(OI)(CI)F");
-        icacls(&dir, &["/inheritance:r", "/grant:r", &mine, "*S-1-5-18:(OI)(CI)F", "/Q"]);
+        icacls(
+            &dir,
+            &["/inheritance:r", "/grant:r", &mine, "*S-1-5-18:(OI)(CI)F", "/Q"],
+        );
         assert!(only_trusted_can_write(&dir), "our own private folder");
         assert!(!only_trusted_can_write(&dir.join("missing")));
         let file = dir.join("python.exe");

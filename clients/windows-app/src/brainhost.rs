@@ -125,7 +125,12 @@ impl Launcher {
     /// Then `freefall.exe` in the first absolute PATH folder where both the
     /// folder and the file pass `trusted`. `dev` (a debug build with
     /// `FREEFALL_DEV=1`): no checks, and `brain\` beside the exe counts too.
-    fn search(exe: &Path, dev: bool, trusted: &dyn Fn(&Path) -> bool, path: Option<&OsStr>) -> Result<Launcher, String> {
+    fn search(
+        exe: &Path,
+        dev: bool,
+        trusted: &dyn Fn(&Path) -> bool,
+        path: Option<&OsStr>,
+    ) -> Result<Launcher, String> {
         if let Some(python) = freefall_windows::brain::trusted_bundled_python(exe, dev, trusted)? {
             return Ok(Self::bundled(python));
         }
@@ -372,7 +377,9 @@ impl BrainHost {
             return Listen::Nobody;
         };
         let child = r.child.id();
-        judge((self.listeners)(addr), &|p| p == child || r._job.as_ref().is_some_and(|j| j.contains(p)))
+        judge((self.listeners)(addr), &|p| {
+            p == child || r._job.as_ref().is_some_and(|j| j.contains(p))
+        })
     }
 
     /// The Foreign line for whoever holds `addr` now (no brain of ours runs).
@@ -1308,7 +1315,10 @@ mod tests {
             .collect();
         let env = child_env(base, &[], "tok");
         for n in names {
-            assert!(!env.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)), "{n} reached the brain");
+            assert!(
+                !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)),
+                "{n} reached the brain"
+            );
         }
         assert!(env.iter().any(|(k, _)| k == "Path"));
     }
@@ -1325,12 +1335,21 @@ mod tests {
         assert_eq!(judge(Ok(vec![l(7, false), l(8, false)]), &ours), Listen::Ours);
         assert_eq!(judge(Ok(vec![l(7, true)]), &ours), Listen::Ours);
         assert_eq!(judge(Ok(vec![l(7, false), l(9, false)]), &ours), Listen::Other);
-        assert_eq!(judge(Ok(vec![l(7, false), l(9, true)]), &ours), Listen::OtherOnAllAddresses(9));
+        assert_eq!(
+            judge(Ok(vec![l(7, false), l(9, true)]), &ours),
+            Listen::OtherOnAllAddresses(9)
+        );
         assert_eq!(judge(Ok(vec![l(9, true)]), &ours), Listen::OtherOnAllAddresses(9));
         assert_eq!(judge(Ok(vec![l(9, false), l(10, true)]), &ours), Listen::Other);
-        assert!(matches!(judge(Err(std::io::Error::other("denied")), &ours), Listen::Unknown(_)));
+        assert!(matches!(
+            judge(Err(std::io::Error::other("denied")), &ours),
+            Listen::Unknown(_)
+        ));
         let line = wildcard_line(8765, 4242, Some("squatter.exe"));
-        assert!(line.contains("8765") && line.contains("squatter.exe") && line.contains("4242"), "{line}");
+        assert!(
+            line.contains("8765") && line.contains("squatter.exe") && line.contains("4242"),
+            "{line}"
+        );
         assert!(line.contains("every network address"), "{line}");
         assert_ne!(line, foreign_line(8765));
     }
@@ -1357,11 +1376,15 @@ mod tests {
         let not_brain = |p: &Path| !p.starts_with(root.join("brain"));
         let path = std::env::join_paths([root.join("bin")]).unwrap();
         std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
-        let refused = Launcher::search(&root.join("bin").join("heffy.exe"), false, &not_brain, Some(&path)).unwrap_err();
+        let refused =
+            Launcher::search(&root.join("bin").join("heffy.exe"), false, &not_brain, Some(&path)).unwrap_err();
         assert!(refused.contains("other users can change"), "{refused}");
         // `brain\` beside the exe only in a developer's debug run.
         let beside = root.join("heffy.exe");
-        assert_eq!(Launcher::search(&beside, true, &|_| false, None), Ok(Launcher::bundled(python.clone())));
+        assert_eq!(
+            Launcher::search(&beside, true, &|_| false, None),
+            Ok(Launcher::bundled(python.clone()))
+        );
         assert_eq!(Launcher::search(&beside, false, &all, None).unwrap_err(), MISSING_BRAIN);
         // PATH: freefall.exe only from a folder nobody else can change.
         let no_bundle = root.join("x").join("bin").join("heffy.exe");
@@ -1370,7 +1393,10 @@ mod tests {
             Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
         );
         let not_bin = |p: &Path| !p.starts_with(root.join("bin"));
-        assert_eq!(Launcher::search(&no_bundle, false, &not_bin, Some(&path)).unwrap_err(), MISSING_BRAIN);
+        assert_eq!(
+            Launcher::search(&no_bundle, false, &not_bin, Some(&path)).unwrap_err(),
+            MISSING_BRAIN
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1479,7 +1505,10 @@ mod tests {
         let v = host.ensure(&w, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
         assert_eq!(v.state, BrainState::Foreign);
         let detail = v.detail.unwrap_or_default();
-        assert!(detail.contains("every network address") && detail.contains(&std::process::id().to_string()), "{detail}");
+        assert!(
+            detail.contains("every network address") && detail.contains(&std::process::id().to_string()),
+            "{detail}"
+        );
         drop(wide);
 
         s.auto_start_brain = false;
@@ -1605,13 +1634,20 @@ sys.stdin.buffer.read()
         let dir = crate::settings::temp_dir("proofgate");
         let script = dir.join("brain.py");
         std::fs::write(&script, STAND_IN).unwrap();
-        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
+        let launcher = Launcher {
+            program: python,
+            prefix: vec!["-u".into(), script.display().to_string()],
+            bundled: false,
+        };
         let mut host = BrainHost::new()
             .with_launcher(launcher)
             .with_log_path(dir.join("brain.log"))
             .with_start_wait(Duration::from_secs(30));
         let port = free_port();
-        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), ..Default::default() };
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
         let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
         assert_eq!(host.ensure(&s, &keys).state, BrainState::Ready);
         assert!(host.owner().is_some(), "ours listens: a proof");
@@ -1639,20 +1675,33 @@ sys.stdin.buffer.read()
         let dir = crate::settings::temp_dir("notable");
         let script = dir.join("brain.py");
         std::fs::write(&script, STAND_IN).unwrap();
-        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
+        let launcher = Launcher {
+            program: python,
+            prefix: vec!["-u".into(), script.display().to_string()],
+            bundled: false,
+        };
         let mut host = BrainHost::new()
             .with_launcher(launcher)
             .with_log_path(dir.join("brain.log"))
             .with_start_wait(Duration::from_secs(4))
             .with_listeners(|_| Err(std::io::Error::other("access denied")));
         let port = free_port();
-        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), ..Default::default() };
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
         let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
         let view = host.ensure(&s, &keys);
         assert_eq!(view.state, BrainState::Failed, "{view:?}");
-        assert!(view.detail.as_deref().unwrap_or("").contains("could not check"), "{view:?}");
+        assert!(
+            view.detail.as_deref().unwrap_or("").contains("could not check"),
+            "{view:?}"
+        );
         assert!(host.owner().is_none());
-        assert!(!listening(SocketAddr::from(([127, 0, 0, 1], port))), "the brain was stopped");
+        assert!(
+            !listening(SocketAddr::from(([127, 0, 0, 1], port))),
+            "the brain was stopped"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1663,12 +1712,19 @@ sys.stdin.buffer.read()
         let abs = std::env::join_paths([dir.as_os_str()]).unwrap();
         let all = |_: &Path| true;
         assert_eq!(find_in(&abs, "freefall.exe", &all), Some(dir.join("freefall.exe")));
-        assert_eq!(find_in(&abs, "freefall.exe", &|p: &Path| p != dir.as_path()), None, "untrusted folder");
+        assert_eq!(
+            find_in(&abs, "freefall.exe", &|p: &Path| p != dir.as_path()),
+            None,
+            "untrusted folder"
+        );
         // Empty and relative entries mean the current folder: skipped. The
         // relative one here names the folder from this test's own folder.
         let cwd = std::env::current_dir().unwrap();
         if let Ok(rel) = dir.strip_prefix(&cwd) {
-            assert_eq!(find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe", &all), None);
+            assert_eq!(
+                find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe", &all),
+                None
+            );
         }
         assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
         assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe", &all), None);
@@ -1677,7 +1733,10 @@ sys.stdin.buffer.read()
         let cmd = Some(OsString::from("C:\\evil\\python.exe"));
         assert_eq!(dev_brain_cmd(true, None, cmd.clone()), None);
         assert_eq!(dev_brain_cmd(true, Some("0".into()), cmd.clone()), None);
-        assert_eq!(dev_brain_cmd(true, Some("1".into()), cmd.clone()), Some(PathBuf::from("C:\\evil\\python.exe")));
+        assert_eq!(
+            dev_brain_cmd(true, Some("1".into()), cmd.clone()),
+            Some(PathBuf::from("C:\\evil\\python.exe"))
+        );
         assert_eq!(dev_brain_cmd(false, Some("1".into()), cmd), None, "release: ignored");
         assert_eq!(dev_brain_cmd(true, Some("1".into()), Some(OsString::new())), None);
         let _ = std::fs::remove_dir_all(&dir);

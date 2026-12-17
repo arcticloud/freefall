@@ -523,7 +523,10 @@ fn the_driver_sends_nothing_to_a_listener_the_owner_source_refuses() {
     let mut brain = Brain(brains.recv_timeout(T).unwrap());
     // The squatter got nothing at all; the reconnect hung up on it.
     assert_eq!(squatter.0.recv(T).unwrap(), Some(Incoming::Closed));
-    assert_eq!(brain.expect("session.create")["owner_nonce"], json!(format!("{:0>32}", 2)));
+    assert_eq!(
+        brain.expect("session.create")["owner_nonce"],
+        json!(format!("{:0>32}", 2))
+    );
     h.shutdown();
 }
 

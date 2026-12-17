@@ -104,9 +104,18 @@ mod tests {
         let d = super::system_dirs();
         assert!(d.system32.to_lowercase().ends_with(r"\system32"), "{d:?}");
         assert!(std::path::Path::new(&d.windows).join("explorer.exe").is_file(), "{d:?}");
-        for n in ["notepad", "cmd", "powershell", "task manager", "control panel", "explorer"] {
+        for n in [
+            "notepad",
+            "cmd",
+            "powershell",
+            "task manager",
+            "control panel",
+            "explorer",
+        ] {
             let e = crate::open::well_known(n, &d).unwrap();
-            let crate::open::Launch::Shell(f) = e.launch else { panic!("{n}") };
+            let crate::open::Launch::Shell(f) = e.launch else {
+                panic!("{n}")
+            };
             assert!(std::path::Path::new(&f).is_file(), "{n}: {f}");
         }
     }

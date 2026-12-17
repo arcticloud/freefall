@@ -62,8 +62,8 @@ pub enum PasswordProp {
 /// bar, tab, tab item, tool bar, tool tip, tree item, header item, split
 /// button, thumb, title bar, separator.
 const NEVER_TEXT: [i32; 25] = [
-    50000, 50001, 50002, 50005, 50006, 50007, 50009, 50010, 50011, 50012, 50013, 50014, 50015, 50016, 50017,
-    50018, 50019, 50021, 50022, 50024, 50035, 50031, 50027, 50037, 50038,
+    50000, 50001, 50002, 50005, 50006, 50007, 50009, 50010, 50011, 50012, 50013, 50014, 50015, 50016, 50017, 50018,
+    50019, 50021, 50022, 50024, 50035, 50031, 50027, 50037, 50038,
 ];
 
 /// Whether the focused element is a password field: None when it cannot be
@@ -265,13 +265,25 @@ mod tests {
             Ok(vec![field, other])
         );
         // Either read around the capture can hold it.
-        assert_eq!(verdict(&[Focus::Plain, Focus::Unknown], Ok(vec![other])), Err(HOLD_UNKNOWN));
-        assert_eq!(verdict(&[Focus::NoBounds, Focus::Plain], Ok(vec![])), Err(HOLD_NO_BOUNDS));
+        assert_eq!(
+            verdict(&[Focus::Plain, Focus::Unknown], Ok(vec![other])),
+            Err(HOLD_UNKNOWN)
+        );
+        assert_eq!(
+            verdict(&[Focus::NoBounds, Focus::Plain], Ok(vec![])),
+            Err(HOLD_NO_BOUNDS)
+        );
         // A scan's unusable rect is dropped, never painted wrong.
-        assert_eq!(verdict(&[Focus::Plain], Ok(vec![[f64::NAN; 4], other])), Ok(vec![other]));
+        assert_eq!(
+            verdict(&[Focus::Plain], Ok(vec![[f64::NAN; 4], other])),
+            Ok(vec![other])
+        );
         // A scan that is missing, stale or failed holds the frame (S9).
         assert_eq!(verdict(&[Focus::Plain], Err(HOLD_SCAN_PENDING)), Err(HOLD_SCAN_PENDING));
-        assert_eq!(verdict(&[Focus::Secure(field)], Err(HOLD_SCAN_FAILED)), Err(HOLD_SCAN_FAILED));
+        assert_eq!(
+            verdict(&[Focus::Secure(field)], Err(HOLD_SCAN_FAILED)),
+            Err(HOLD_SCAN_FAILED)
+        );
     }
 
     /// S9: a provider that does not implement IsPassword answers "not
@@ -285,13 +297,24 @@ mod tests {
         assert_eq!(is_password(PasswordProp::Yes, Some(BUTTON)), Some(true));
         assert_eq!(is_password(PasswordProp::No, Some(EDIT)), Some(false));
         assert_eq!(is_password(PasswordProp::NotSupported, Some(EDIT)), None);
-        assert_eq!(is_password(PasswordProp::NotSupported, Some(WINDOW)), None, "custom-drawn field");
+        assert_eq!(
+            is_password(PasswordProp::NotSupported, Some(WINDOW)),
+            None,
+            "custom-drawn field"
+        );
         assert_eq!(is_password(PasswordProp::NotSupported, Some(CUSTOM)), None);
         assert_eq!(is_password(PasswordProp::NotSupported, None), None);
-        assert_eq!(is_password(PasswordProp::NotSupported, Some(99999)), None, "a type we do not know");
+        assert_eq!(
+            is_password(PasswordProp::NotSupported, Some(99999)),
+            None,
+            "a type we do not know"
+        );
         assert_eq!(is_password(PasswordProp::NotSupported, Some(BUTTON)), Some(false));
         assert_eq!(is_password(PasswordProp::Unreadable, Some(BUTTON)), None);
-        assert_eq!(focus_of(is_password(PasswordProp::NotSupported, Some(EDIT)), None), Focus::Unknown);
+        assert_eq!(
+            focus_of(is_password(PasswordProp::NotSupported, Some(EDIT)), None),
+            Focus::Unknown
+        );
     }
 
     /// S9a: in Private mode the focus counts when it is in the target's
@@ -330,7 +353,11 @@ mod tests {
         };
         let done = scan(vec![a.clone(), b.clone()], true, 100);
         assert_eq!(scan_verdict(&[a.clone(), b.clone()], Some(&done)), Ok(vec![field]));
-        assert_eq!(scan_verdict(&[b.clone()], Some(&done)), Ok(vec![field]), "a window closed");
+        assert_eq!(
+            scan_verdict(&[b.clone()], Some(&done)),
+            Ok(vec![field]),
+            "a window closed"
+        );
         assert_eq!(scan_verdict(&[a.clone()], None), Err(HOLD_SCAN_PENDING), "no scan yet");
         assert_eq!(
             scan_verdict(&[a.clone(), w(3, [0.0; 4])], Some(&done)),
@@ -338,7 +365,11 @@ mod tests {
             "a window the scan did not see (another app came forward)"
         );
         let moved = w(1, [5.0, 0.0, 800.0, 600.0]);
-        assert_eq!(scan_verdict(&[moved], Some(&done)), Err(HOLD_SCAN_PENDING), "moved since");
+        assert_eq!(
+            scan_verdict(&[moved], Some(&done)),
+            Err(HOLD_SCAN_PENDING),
+            "moved since"
+        );
         assert_eq!(
             scan_verdict(&[a.clone()], Some(&scan(vec![a.clone()], true, SCAN_TTL_MS))),
             Err(HOLD_SCAN_PENDING),
@@ -362,12 +393,12 @@ mod tests {
         let c = |hwnd: isize, rect: [f64; 4], covers: bool| Candidate { hwnd, rect, covers };
         let picked = screen_windows(
             &[
-                c(1, [100.0, 100.0, 300.0, 200.0], true),     // a dialog in front
-                c(2, [0.0, 0.0, 1920.0, 1040.0], true),       // a maximized app
-                c(3, [50.0, 50.0, 600.0, 400.0], true),       // under the maximized one
-                c(4, [2000.0, 0.0, 800.0, 600.0], true),      // on the other monitor
-                c(5, [0.0, 1040.0, 1920.0, 40.0], true),      // the taskbar
-                c(6, [-10.0, -10.0, 1940.0, 1100.0], false),  // a see-through window
+                c(1, [100.0, 100.0, 300.0, 200.0], true),    // a dialog in front
+                c(2, [0.0, 0.0, 1920.0, 1040.0], true),      // a maximized app
+                c(3, [50.0, 50.0, 600.0, 400.0], true),      // under the maximized one
+                c(4, [2000.0, 0.0, 800.0, 600.0], true),     // on the other monitor
+                c(5, [0.0, 1040.0, 1920.0, 40.0], true),     // the taskbar
+                c(6, [-10.0, -10.0, 1940.0, 1100.0], false), // a see-through window
             ],
             monitor,
         )
@@ -376,7 +407,10 @@ mod tests {
         assert_eq!(hwnds, [1, 2, 5, 6]);
         // A see-through window covers nothing.
         let under_glass = screen_windows(
-            &[c(1, [0.0, 0.0, 1920.0, 1080.0], false), c(2, [10.0, 10.0, 100.0, 100.0], true)],
+            &[
+                c(1, [0.0, 0.0, 1920.0, 1080.0], false),
+                c(2, [10.0, 10.0, 100.0, 100.0], true),
+            ],
             monitor,
         )
         .unwrap();
@@ -385,7 +419,10 @@ mod tests {
             .map(|i| c(i + 1, [i as f64 * 10.0, 0.0, 5.0, 5.0], true))
             .collect();
         assert_eq!(screen_windows(&many, monitor), None);
-        assert_eq!(screen_windows(&many[..MAX_SCAN_WINDOWS], monitor).unwrap().len(), MAX_SCAN_WINDOWS);
+        assert_eq!(
+            screen_windows(&many[..MAX_SCAN_WINDOWS], monitor).unwrap().len(),
+            MAX_SCAN_WINDOWS
+        );
     }
 
     #[test]
