@@ -34,7 +34,9 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use super::secure::SecureMask;
 use crate::frame::{self, Bgra, Layer};
+use crate::secure;
 use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
@@ -251,6 +253,8 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Password fields blacked out of every frame (M3).
+    mask: SecureMask,
 }
 
 impl WinCapture {
@@ -268,6 +272,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            mask: SecureMask::new(),
         })
     }
 
@@ -416,11 +421,27 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        // Password fields: the focus is read before and after the pixels, so
+        // a field focused while the frame is read is masked or the frame held.
+        let scope = if plan.keep.is_some() { self.target } else { None };
+        let before = self.mask.focus(scope);
+        let (mut img, owner) = self.pixels(display, plan)?;
+        let after = self.mask.focus(scope);
+        let rects = self.mask.verdict(scope, before, after)?;
+        secure::black_out(&mut img, [plan.region[0], plan.region[1]], &rects);
+        self.encode(img, owner)
+    }
+}
+
+impl WinCapture {
+    /// The frame's pixels, one per global pixel of `plan.region`, before
+    /// any mask; and whose they are (Private mode).
+    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>), String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            return Ok((img, None));
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -471,6 +492,6 @@ impl Capture for WinCapture {
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        self.encode(img, Some(target))
+        Ok((img, Some(target)))
     }
 }

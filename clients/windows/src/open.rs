@@ -369,13 +369,14 @@ pub fn is_browser(image_path: &str) -> bool {
 /// settings.
 pub const OWN_APP: &str = "open_failed: Freefall does not open or bring forward itself or its brain";
 
-/// Whether `entry` is Freefall: its name starts with Freefall, or its
-/// program file is Freefall's (`is_own`, from
-/// [`crate::winlist::is_own_image`]).
+/// Whether `entry` is Freefall: the Start menu's "Freefall", or its program
+/// file is Freefall's (`is_own`, from [`crate::winlist::is_own_image`]).
+/// Anything else that turns out to be Freefall once found is refused by
+/// its window's process.
 pub fn is_freefall(entry: &AppEntry, is_own: &dyn Fn(&str) -> bool) -> bool {
-    normalize(&entry.name).starts_with("freefall")
-        || entry.exe.as_deref().is_some_and(|x| is_own(x) || exe_stem(x).starts_with("freefall"))
-        || matches!(&entry.launch, Launch::Shell(f) if is_own(f) || exe_stem(f).starts_with("freefall"))
+    normalize(&entry.name) == "freefall"
+        || entry.exe.as_deref().is_some_and(is_own)
+        || matches!(&entry.launch, Launch::Shell(f) if is_own(f))
 }
 
 /// Is a window of process `image` one of `entry`'s?
@@ -413,7 +414,6 @@ mod tests {
         for e in [
             entry("Freefall", Some(exe)),
             entry("freefall", None),
-            entry("Freefall Settings", Some(r"C:\x\other.exe")),
             entry("My helper", Some(r"C:\Program Files\Freefall\brain\python\python.exe")),
             entry("brain", Some("freefall-brain.exe")),
         ] {
@@ -423,6 +423,8 @@ mod tests {
             entry("Notepad", Some("notepad.exe")),
             entry("Python 3.12", Some(r"C:\Python312\python.exe")),
             entry("Free Fall game", Some("game.exe")),
+            // The test fixture is not Freefall.
+            entry("Freefall Fixture", Some(r"C:\ft\freefall-fixture.exe")),
         ] {
             assert!(!is_freefall(&e, &own), "{e:?}");
         }
