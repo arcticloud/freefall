@@ -430,6 +430,25 @@ foreach ($Text in @("LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
   if (-not (Test-Ascii $Body)) { throw "$Text must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Text), ($Body -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
+# The three open-licence faces a person can pick for the question pill and
+# the panel (Settings > Appearance > Font), each with its SIL Open Font
+# License: fonts\<family>\*.ttf and OFL.txt. heffy.exe carries the same
+# files compiled in (the overlay loads them from memory, nothing is installed
+# into Windows); these copies ship the faces with their licences, as the OFL
+# asks. The pages' web subsets (fonts\<family>\web) are inlined into the
+# pages and do not ship as files.
+$FontRoot = Join-Path $Root "clients\windows-app\fonts"
+foreach ($Family in @("atkinson-hyperlegible", "lexend", "source-sans-3")) {
+  $From = Join-Path $FontRoot $Family
+  $To = Join-Path $Stage "fonts\$Family"
+  $Faces = @(Get-ChildItem -LiteralPath $From -File -Filter "*.ttf")
+  if ($Faces.Count -lt 1 -or -not (Test-Path -LiteralPath (Join-Path $From "OFL.txt"))) { throw "fonts\$Family needs its .ttf and OFL.txt" }
+  New-Item -ItemType Directory -Force -Path $To | Out-Null
+  foreach ($File in @($Faces) + @(Get-Item -LiteralPath (Join-Path $From "OFL.txt"))) {
+    Copy-Item -LiteralPath $File.FullName -Destination $To
+  }
+}
+
 # The installer's license page needs RTF: the LICENSE.txt text, escaped, one
 # paragraph per line.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Here "LICENSE.txt"))

@@ -72,7 +72,7 @@
 
     <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe, heffy-cli.exe,
          heffy-brain.cmd), brain\, heffy-brain.cmd, LICENSE.txt,
-         THIRD-PARTY-NOTICES.txt. An upgrade from a build that installed
+         THIRD-PARTY-NOTICES.txt, fonts\ (three OFL faces with their licences). An upgrade from a build that installed
          freefall-windows.exe and freefall-brain.cmd removes them with the
          old version (MajorUpgrade). -->
     <ComponentGroup Id="Staged" Directory="InstallDir">
