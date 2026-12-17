@@ -1588,6 +1588,33 @@ def unreadable_on_windows(el: object) -> bool:
     return isinstance(el, dict) and str(el.get("role") or "") not in WINDOWS_CONTROL_ROLES
 
 
+# B2 review, N6: keys that act on the focused list item. Delete (any
+# spelling), Backspace and Control+D delete the selected file, mail or list
+# item when a row or cell has focus (Explorer, Outlook, Gmail, a sheet), and
+# one typed character there is a shortcut (`#` deletes and `e` archives in
+# Gmail). They ask on a row or cell, on a focus the gate cannot read on
+# Windows, and (the keys) with no known focus; never in a text field.
+ITEM_KEYS = ({"forwarddelete"}, {"delete"}, {"control", "d"})
+ITEM_ROLES = frozenset({"row", "cell"})
+ITEM_REASON = "deletes the selected item"
+# A control whose name says what Space or Return on it presses (N6): an
+# unnamed one asks on Windows.
+NAMED_PRESS_ROLES = frozenset({"button", "link", "menuitem", "tab", "checkbox", "radio"})
+
+
+def plain_role(el: object) -> str:
+    """The role, lowercase, without the macOS `AX` prefix (AXRow -> row)."""
+    if not isinstance(el, dict):
+        return ""
+    role = str(el.get("role") or "").strip().lower()
+    return role[2:] if role.startswith("ax") else role
+
+
+def unnamed_control(el: object) -> bool:
+    """A button, link, menu item, tab, check box or radio with no name."""
+    return plain_role(el) in NAMED_PRESS_ROLES and not element_name(el)  # type: ignore[arg-type]
+
+
 # `open` of a shell or terminal, a script host, the Run box or a system tool
 # that changes the system asks whatever the score (S1): from there one typed
 # line runs anything. Whole words of the name, file extension and folder
@@ -2463,6 +2490,53 @@ class SafetyGate:
         """Typed characters go down as chords (a held Cmd, Control or Option), not text."""
         return bool(self.held_keys() & CHORD_MODIFIERS)
 
+    def item_key(self, cmd: Command, held: Iterable[str] = ()) -> str:
+        """The key, as the person's keyboard labels it, of a press or hold
+        that deletes the selected list item (ITEM_KEYS, Shift allowed), or
+        "": the same for every spelling (del, delete, forwarddelete)."""
+        down = self.keys_down(cmd, held)
+        keys = down - {"shift"}
+        if keys not in ITEM_KEYS or self._combo(down) is not None:
+            return ""  # not an item key, or a shortcut that asks by itself (Shift+Delete)
+        if keys == {"control", "d"}:
+            return "Control+D"
+        if keys == {"delete"} and self.platform != "macos":
+            return "Backspace"
+        return "Delete"
+
+    def acts_on_item(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """An item key (`item_key`), or one typed character (not a blank)."""
+        if cmd.verb == "type":
+            text = cmd.args["text"]
+            return len(text) == 1 and not text.isspace()
+        return bool(self.item_key(cmd, held))
+
+    def item_floor(self, cmd: Command, under: str, targets: Sequence[dict], held: Iterable[str]) -> str:
+        """Why a line that acts on the focused list item asks (N6), or ""."""
+        if not self.acts_on_item(cmd, held):
+            return ""
+        typed = cmd.verb == "type"
+        what = "one typed character is a shortcut key that may delete or archive it" if typed else ""
+        what = what or f"{self.item_key(cmd, held)} there {ITEM_REASON}"
+        els = self._elements(cmd, targets)
+        if not els and not under:
+            return "" if typed else f"the focused element is unknown; {what}"
+        roles = ITEM_ROLES | {"document", "webarea", "group"} if typed else ITEM_ROLES
+        for el in els:
+            if (s := self.spot_of(el)) is not None and s.runs:
+                continue  # a terminal or command box: its Return asks
+            unreadable = not typed and self.platform == "windows" and unreadable_on_windows(el)
+            if plain_role(el) in roles or unreadable:
+                return f"the focused element is {element_describe(el)}; {what}"
+        return ""
+
+    def presses_space(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+        """Space goes down (Shift allowed), or typed text of blanks only."""
+        if cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            return bool(text) and set(text) == {" "}
+        return self.keys_down(cmd, held) - {"shift"} == {"space"}
+
     def enters_line(self, cmd: Command, held: Iterable[str] = ()) -> bool:
         """The line runs: Return goes down (`press` or `hold` of it, or typed
         text with a line break), or Control+M or Control+J, as a combo or as a
@@ -3120,12 +3194,27 @@ class SafetyGate:
                 # Worded so the confirmation names it (dispatch.ask).
                 floor = f"the focused element is {element_describe(field)}, where Return may send"
             elif self.platform == "windows":
-                odd = next((el for el in els if unreadable_on_windows(el)), None)
+                odd = next((el for el in els if unreadable_on_windows(el) or unnamed_control(el)), None)
                 if odd is not None:
                     floor = (
                         f"the focused element is {element_describe(odd)}, which is not a control"
                         " Freefall can read; Return may run a command there"
                     )
+        if not floor:
+            floor = self.item_floor(cmd, under, targets, held)
+        if not floor and self.platform == "windows" and self.presses_space(cmd, held):
+            # Space presses what has focus like Return (N6): a focus the gate
+            # cannot read, a whole page or an unnamed button asks.
+            els = self._elements(cmd, targets)
+            odd = next(
+                (el for el in els if unreadable_on_windows(el) or plain_role(el) == "document" or unnamed_control(el)),
+                None,
+            )
+            if odd is not None:
+                floor = (
+                    f"the focused element is {element_describe(odd)}, which is not a control"
+                    " Freefall can read; Space may press something there"
+                )
         if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
             # Tab moves focus mid-text; the space or line break after it
             # presses whatever took focus.

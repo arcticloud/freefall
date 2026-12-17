@@ -923,9 +923,11 @@ class Brain:
             out.append(self._hit(*self._pointer_at))
         elif focus_key or (v == "type" and any(c == " " or c in LINE_BREAKS for c in a["text"])):
             out += self._focused()
-        elif v in ("press", "hold", "type") and self.gate.enters_line(cmd, held):
+        elif v in ("press", "hold", "type") and (self.gate.enters_line(cmd, held) or self.gate.acts_on_item(cmd, held)):
             # Control+M and Control+J run the line like Return (S1): the gate
-            # needs the focused element to tell a terminal or a text box.
+            # needs the focused element to tell a terminal or a text box. So
+            # do Delete, Backspace, Control+D and one typed character, which
+            # act on a focused row (N6).
             out += self._focused()
         targets = [e for e in out if e]
         if v in ("hold", "release") and (
