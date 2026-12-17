@@ -64,9 +64,16 @@ def stt_failure_reason(exc: BaseException) -> str:
         return "no server answered"
     if isinstance(exc, httpx.TransportError):
         return "network error"
+    # A streaming service's WebSocket (audio/assemblyai.py).
+    if isinstance(exc, TimeoutError):
+        return "timed out"
+    if isinstance(exc, OSError):
+        return "no server answered"
     text = str(exc)
     if m := re.search(r"\bHTTP (\d{3})\b", text):
         return f"HTTP {m.group(1)}"
+    if m := re.search(r"\bclose code (\d{4})\b", text):
+        return f"code {m.group(1)}"
     if "no API key" in text:
         return "no API key"
     return type(exc).__name__
@@ -169,6 +176,9 @@ class VoicePipeline:
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials
+                    # A streaming service opens a billed session per call:
+                    # only the final is transcribed.
+                    and not getattr(self.stt, "streams", False)
                     and (pending is None or pending.done())
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )

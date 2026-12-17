@@ -35,6 +35,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
+    # Speech-to-text only (audio/stt.py, audio/assemblyai.py).
+    "groq": ["GROQ_API_KEY"],
+    "assemblyai": ["ASSEMBLYAI_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
@@ -47,6 +50,13 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    # Groq's OpenAI-compatible API: speech-to-text only (groq:whisper-large-v3-turbo).
+    "groq": "https://api.groq.com/openai/v1",
+    # AssemblyAI streaming speech-to-text (audio/assemblyai.py): the brain
+    # trades its key for a short-lived token at the token host, then streams
+    # the audio with that token. EU data zone: token.eu / streaming.eu.
+    "assemblyai": "https://streaming.assemblyai.com/v3",
+    "assemblyai-token": "https://token.assemblyai.com/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",

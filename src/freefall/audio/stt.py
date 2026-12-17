@@ -1,7 +1,11 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
-  groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
+  groq[:<model>]          Groq's OpenAI-compatible /audio/transcriptions, GROQ_API_KEY
+                          (default whisper-large-v3-turbo)
+  assemblyai[:<model>]    AssemblyAI's streaming WebSocket, ASSEMBLYAI_API_KEY
+                          (default assemblyai-stt-3-7-realtime-agent; audio/assemblyai.py):
+                          push to talk streams while the person talks
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
@@ -79,7 +83,17 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {
+    "openai": "OpenAI",
+    "groq": "Groq",
+    "assemblyai": "AssemblyAI",
+    "deepseek": "DeepSeek",
+    "gemini": "Gemini",
+}
+GROQ_DEFAULT_MODEL = "whisper-large-v3-turbo"
+# Speech-to-text whose push to talk streams while it is recorded (a stream()
+# method; server/session.py feed_early).
+STREAMING_VENDORS = frozenset({"assemblyai"})
 
 
 class MissingSTTKey(RuntimeError):
@@ -425,8 +439,20 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == "groq":
+        model = model or GROQ_DEFAULT_MODEL
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+    if vendor == "assemblyai":
+        from .assemblyai import AssemblyAITranscription
+
+        return AssemblyAITranscription(
+            model,
+            config.api_key("assemblyai"),
+            config.base_url("assemblyai"),
+            config.base_url("assemblyai-token"),
+            language,
+        )
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):

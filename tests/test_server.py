@@ -587,6 +587,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     [
         ("openai:gpt-4o-mini-transcribe", "OpenAI"),
         ("groq:whisper-large-v3-turbo", "Groq"),
+        ("assemblyai:assemblyai-stt-3-7-realtime-agent", "AssemblyAI"),
         ("gemini:gemini-3.5-flash-lite", "Gemini"),
         ("deepseek:asr", "DeepSeek"),
     ],

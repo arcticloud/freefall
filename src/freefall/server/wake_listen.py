@@ -22,6 +22,7 @@ import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..audio import wake
 from ..audio.vad import EnergyVAD
@@ -63,6 +64,14 @@ class WakeRequest:
     )
     heard: int = 0  # bytes since the name
     started_at: int | None = None  # bytes since the name when speech started
+    # Speech-to-text that streams (AssemblyAI) hears the request as it is
+    # said, from the first sound after the name; None otherwise.
+    stream: Any = None
+
+    def cancel(self) -> None:
+        if self.stream is not None:
+            self.stream.cancel()
+            self.stream = None
 
 
 class WakeListening:
@@ -91,6 +100,7 @@ class WakeListening:
         self._wake_t0 = 0.0  # last refill of the detector's input budget
         self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
         self._wake_dropped = 0  # chunks over the bounds since
+        self._wake_streams: set = set()  # streams of finished requests not yet handed to listen()
 
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
@@ -106,6 +116,7 @@ class WakeListening:
         if self.wake_request is not None:
             # GLM W5: a new name or sensitivity drops the request being said,
             # and says so, so the client does not stay "heard".
+            self.wake_request.cancel()
             self.wake_request = None
             self.audio.clear()
             await self.emit("wake.ended", heard=False)
@@ -141,7 +152,10 @@ class WakeListening:
         """Forget the detector and any unfinished request: nothing of it is kept."""
         while self._wake_out:
             self._wake_out.pop().close()
+        while self._wake_streams:
+            self._wake_streams.pop().cancel()  # its wake.ended was dropped unsent
         if self.wake_request is not None:
+            self.wake_request.cancel()
             self.wake_request = None
             self.audio.clear()
         self.wake = None
@@ -208,6 +222,8 @@ class WakeListening:
         req = self.wake_request
         req.heard += len(payload)
         self.audio.extend(payload)
+        if req.stream is not None:
+            req.stream.feed(payload)
         for ev in req.vad.feed(payload, emit_speech=False):
             if ev.kind == "start" and req.started_at is None:
                 req.started_at = req.heard
@@ -220,7 +236,9 @@ class WakeListening:
         return None
 
     def wake_heard(self, hit) -> None:
-        self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
+        self.wake_request = WakeRequest(hit.word, bytes(hit.prefix), stream=self.speech_stream())
+        if self.wake_request.stream is not None and hit.prefix:
+            self.wake_request.stream.feed(bytes(hit.prefix))
         self.audio.clear()
         self._wake_spawn(self.emit("wake.detected", word=hit.word, at=self.clock.now()))
 
@@ -228,6 +246,12 @@ class WakeListening:
         req, self.wake_request = self.wake_request, None
         self.audio.clear()
         heard = bool(pcm)
+        stream = req.stream if req else None
+        if not heard and stream is not None:
+            stream.cancel()
+            stream = None
+        if stream is not None:
+            self._wake_streams.add(stream)
         if heard:
             self.wake_sound = None
             self._wake_sound_seen.clear()
@@ -238,17 +262,25 @@ class WakeListening:
             # and the next detections wait (longer for each one in a row).
             self._wake_empty += 1
             self._wake_quiet_until = _monotonic() + COOLDOWN_S[min(self._wake_empty, len(COOLDOWN_S)) - 1]
-        self._wake_spawn(self._wake_ended(req.word if req else "", pcm if heard else b""))
+        self._wake_spawn(self._wake_ended(req.word if req else "", pcm if heard else b"", stream))
 
-    async def _wake_ended(self, word: str, pcm: bytes) -> None:
-        await self.emit("wake.ended", heard=bool(pcm))
+    async def _wake_ended(self, word: str, pcm: bytes, stream=None) -> None:
+        self._wake_streams.discard(stream)
+        try:
+            await self.emit("wake.ended", heard=bool(pcm))
+        except BaseException:
+            if stream is not None:
+                stream.cancel()
+            raise
         if not pcm:
             return
         if self.transcription and not self.transcription.done():
+            if stream is not None:
+                stream.cancel()
             await self.emit("error", code="audio_busy", message="Still transcribing, try again")
             return
         self.request_pointer = None
-        self.transcription = asyncio.create_task(self.listen(pcm, None, wake_word=word))
+        self.transcription = asyncio.create_task(self.listen(pcm, stream, wake_word=word))
 
     def wake_sound_reported(self, d: dict) -> None:
         """`wake.sound` from the client: was this computer playing sound

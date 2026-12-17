@@ -19,7 +19,15 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
+from ..audio.stt import (
+    STREAMING_VENDORS,
+    AudioTooLong,
+    MissingSTTKey,
+    SpeechOff,
+    make_stt,
+    missing_key,
+    voice_stays_local,
+)
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -149,7 +157,7 @@ def _transcription_error(spec: str, exc: Exception) -> str:
     if isinstance(exc.__cause__, httpx.TransportError):
         exc = exc.__cause__
     reason = stt_failure_reason(exc)
-    if reason.startswith("HTTP "):
+    if reason.startswith(("HTTP ", "code ")):
         return f"Transcription failed ({reason})."
     return {
         "timed out": "Speech service timed out. Try again.",
@@ -611,12 +619,26 @@ class Session(WakeListening):
             self.early.cancel()
             self.early = None
 
+    def speech_stream(self):
+        """A stream for one recording when speech-to-text streams while the
+        person talks (AssemblyAI), else None. It opens only once there is
+        sound; with no key it is None, and the end reports the missing key."""
+        if split_spec(self.cfg.stt)[0] not in STREAMING_VENDORS:
+            return None
+        try:
+            stt = make_stt(self.cfg.stt, self.cfg)
+            return None if missing_key(stt) else stt.stream(24000)
+        except Exception:
+            return None  # a bad setting: transcribe at release, which says what is wrong
+
     def feed_early(self, payload):
         if self.early is None:
             try:
-                if not early_enabled(self.cfg):
-                    return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = self.speech_stream()
+                if self.early is None:
+                    if not early_enabled(self.cfg):
+                        return
+                    self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -626,11 +648,13 @@ class Session(WakeListening):
             failure = None
             text = None
             if early is not None:
-                # Started in the pause before release; None when they spoke
-                # again after it, or it failed: then transcribe it all.
+                # Started in the pause before release, or streamed while the
+                # person talked; None when they spoke again after the pause,
+                # or it failed: then transcribe it all.
                 text = await early.take()
-                if text is not None and self.telemetry:
-                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+                stats = getattr(early, "stats", None)
+                if text is not None and self.telemetry and stats is not None:
+                    self.telemetry.event("stt_early", wait_ms=round(stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
@@ -1685,6 +1709,7 @@ class Session(WakeListening):
             if dropped_wake:
                 # Esc twice also drops a request being said after the name;
                 # the detector keeps listening for the name.
+                self.wake_request.cancel()
                 self.wake_request = None
                 detector = self.wake
             if self.live is not None:
