@@ -501,6 +501,26 @@ def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeyp
     assert not wake.installed()
 
 
+def test_the_model_download_takes_its_connection_from_net(monkeypatch, tmp_path):
+    """S7a after the merge: the wake model download is a connection like
+    the providers' (no proxy or roots from the environment, no key log)."""
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    made = []
+
+    def handler(request):
+        return httpx.Response(503)
+
+    def sync_client(url="", **kw):
+        made.append((url, kw.get("follow_redirects")))
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(wake.net, "sync_client", sync_client)
+    with pytest.raises(wake.WakeError):
+        wake.install()
+    assert made == [("https://huggingface.co", True)]
+
+
 # ------------------------------------------------------------------ S23: models and detector robustness
 def fake_models(monkeypatch, tmp_path, files):
     """Both models as files on disk (no download), pinned to `files`' hashes."""

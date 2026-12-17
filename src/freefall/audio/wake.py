@@ -56,6 +56,7 @@ from typing import Callable, Iterable
 
 import httpx
 
+from .. import net
 from .local_speech import CHUNK, LocalSpeechError, models_root, python_supported
 
 RATE = 24000  # what the clients stream (media kind 2)
@@ -301,7 +302,9 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
         done += n
         progress(min(1.0, done / total))
 
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    # Like every provider connection (S7a): no proxy or roots from the
+    # environment, certifi only, no key log.
+    client = http or net.sync_client("https://huggingface.co", follow_redirects=True, timeout=httpx.Timeout(30.0))
     try:
         for key, m in MODELS.items():
             folder = model_dir(key)
