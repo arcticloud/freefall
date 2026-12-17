@@ -1247,6 +1247,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                b.user_pointed = True  # its clicks land where the person pointed (S12)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")

@@ -223,6 +223,11 @@ def wire(cfg, body, monkeypatch):
                 )
                 await ws.send(HEADER.pack(1, 0.5, 1) + buf.getvalue())
                 created = await c.wait(lambda e: e["type"] == "session.created")
+                # Like the app in Private mode, the fixture's element table
+                # comes with its frame: the planned click lands on its field,
+                # so the `local` checker knows what it hits (S12).
+                field = dict(n=1, role="AXTextField", title="Name", x=60, y=40, w=120, h=20)
+                await c.send("ax.elements", table="t1", frame_seq=1, frame=[320, 200], elements=[field])
                 try:
                     return await body(c, created["data"], planner)
                 finally:

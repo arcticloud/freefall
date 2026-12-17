@@ -23,6 +23,7 @@ from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub, session as session_mod
+from freefall.server.session import NoModel
 from freefall.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, pointer_point, reported_element
 from freefall.safety.gate import SafetyGate
 from brain_host import as_brain_host
@@ -60,7 +61,7 @@ async def client(*, decider="local", capabilities=("ax.query", "ax.at"), mode="b
             yield ws, s
 
 
-async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None):
+async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None, brain=None):
     """Run one line: an owner line, or with `planner` (monkeypatch) a task
     whose scripted planner writes it (a turn with the element table). The
     client names `at` for any `ax.query` with a point (None: names nothing;
@@ -71,6 +72,8 @@ async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None):
         planner.setattr("freefall.server.session.get_provider", lambda *_: script)
         await send(ws, "input.text.append", text="do it")
         work = None
+    elif brain is not None:
+        work = asyncio.create_task(brain.raw([line]))
     else:
         work = asyncio.create_task(s.call("act", lines=[line]))
     sent, asked, queries = [], [], []
@@ -208,6 +211,24 @@ def test_a_report_never_takes_a_confirmation_away(monkeypatch):
             # client is not even asked.
             sent, asked, queries = await act(ws, s, "click 4 6", DOCS)
             assert asked == ["click 4 6"] and queries == []
+
+    run(go())
+
+
+def test_an_instant_click_lands_where_the_person_pointed():
+    """A spoken or typed "click" acts at the person's own pointer: an unnamed
+    control there does not ask, a named Send still does."""
+
+    async def go():
+        async with client() as (ws, s):
+            b = s.brain(model=NoModel())
+            b.user_pointed = True
+            sent, asked, queries = await act(ws, s, "click 4 6", None, brain=b)
+            assert len(queries) == 1 and asked == [] and sent == ["click 4 6"]
+            b = s.brain(model=NoModel())
+            b.user_pointed = True
+            _, asked, _ = await act(ws, s, "click 4 6", SEND, brain=b)
+            assert asked == ['click 4 6 (button "Send")'], asked
 
     run(go())
 

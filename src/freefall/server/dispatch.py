@@ -401,7 +401,7 @@ class WireGate(SafetyGate):
         if el is not None:
             floor = self.floor(cmd, "", [el])
             return replace(v, action="confirm", reason=floor) if floor else v
-        if self.sees_screen(v):
+        if seen == "pointed" or self.sees_screen(v):
             return v
         return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
 
@@ -659,6 +659,11 @@ class SessionBrain(Brain):
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
+    # An instant command ("click", "scroll down"): no model wrote its lines,
+    # and its click lands where the person pointed. A control the client
+    # names there still floors; an unnamed one does not ask (S12).
+    user_pointed = False
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if isinstance(self.executor, WireSink):
@@ -843,16 +848,20 @@ class SessionBrain(Brain):
         """(point, frame seq, what this turn's table saw there) for a pixel
         click, double click or drag: "hit" (an entry is under it), "miss" (a
         complete table has none), "cut" (a truncated table has none) or
-        "none" (no table). (None, seq, "") for any other line."""
+        "none" (no table); "pointed" instead of the last two for an instant
+        command, whose click lands where the person pointed. (None, seq, "")
+        for any other line."""
         point = pointer_point(cmd)
         if point is None:
             return None, frame.seq, ""
         table = self.table
-        if table is None:
-            return point, frame.seq, "none"
-        if self._hit(*point) is not None:
+        if table is not None and self._hit(*point) is not None:
             return point, frame.seq, "hit"
-        return point, frame.seq, "cut" if table.truncated else "miss"
+        if table is not None and not table.truncated:
+            return point, frame.seq, "miss"
+        if self.user_pointed:
+            return point, frame.seq, "pointed"
+        return point, frame.seq, "none" if table is None else "cut"
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
