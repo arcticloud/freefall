@@ -166,8 +166,8 @@ cloud service, nothing written to disk, and at most 1.5 s kept in memory for
 the words said right after the name. The brain refuses `wake.start` when its
 detector does not run on this computer or its model is not downloaded
 (`freefall wake-model install`, Settings > Voice), or when a model file's
-SHA-256 does not match its pin (checked before the first load in every
-brain run; the error says to download it again). Any failure of the
+SHA-256 does not match its pin (checked on each detector start,
+including retries). The error asks for another download. Any failure of the
 detector, starting or running, ends in `wake.state {on: false, error}`
 and the session goes on; the client does not send the same `wake.start`
 again by itself. The detector runs on a worker thread and takes no chunk

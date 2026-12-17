@@ -210,7 +210,7 @@ def runtime_available() -> bool:
 
 def installed(key: str | None = None) -> bool:
     """Sizes only, for a quick status: the hashes are checked when the files
-    are written and again before the first load in each brain run (verify)."""
+    are written and again when a detector starts (verify)."""
     keys = [key] if key else list(MODELS)
     return all(
         (model_dir(k) / n).is_file() and (model_dir(k) / n).stat().st_size == size
@@ -237,8 +237,6 @@ def intact(key: str) -> bool:
     return True
 
 
-_verified: set[str] = set()
-_verify_lock = threading.Lock()
 DAMAGED = (
     "The wake word model on this PC is not the one Heffy downloaded (changed or damaged), so it counts as not "
     "downloaded. Download it again in Settings > Voice, or run: freefall wake-model install"
@@ -246,16 +244,12 @@ DAMAGED = (
 
 
 def verify(keys: Iterable[str] | None = None) -> None:
-    """S23: before the first load in each brain run, every model file's
-    SHA-256 (not only its size); WakeError when one does not match, and
-    nothing of that model is read."""
-    with _verify_lock:
-        for key in keys or MODELS:
-            if key in _verified:
-                continue
-            if not intact(key):
-                raise WakeError(DAMAGED)
-            _verified.add(key)
+    """Recheck the pins on each detector start, including retries after
+    partial initialization. The dictionary can be reopened even when the
+    corresponding native spotter is already in memory."""
+    for key in keys or MODELS:
+        if not intact(key):
+            raise WakeError(DAMAGED)
 
 
 def problem() -> str | None:
@@ -331,8 +325,6 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
                 ) from exc
             except OSError as exc:
                 raise WakeError(f"Cannot save the wake word model: {exc.strerror or exc}") from exc
-            # sherpa-onnx wants a keywords file even when every keyword comes with the stream.
-            (folder / "keywords.txt").write_bytes(b"")
     finally:
         if http is None:
             client.close()
@@ -371,8 +363,6 @@ def remove() -> None:
 
     with _spotters_lock:
         _spotters.clear()
-    with _verify_lock:
-        _verified.clear()
     for key in MODELS:
         try:
             shutil.rmtree(model_dir(key))
@@ -718,25 +708,27 @@ def _spotter(key: str):
             import sherpa_onnx
 
             m, folder = MODELS[key], model_dir(key)
-            keywords = folder / "keywords.txt"
-            if not keywords.is_file():
-                keywords.write_bytes(b"")  # holds no audio: sherpa-onnx just needs the file
             # sherpa-onnx ends the process on a missing file instead of raising:
             # check every path here first.
             for name in (m.encoder, m.decoder, m.joiner, "tokens.txt"):
                 if not (folder / name).is_file():
                     raise WakeError("The wake word model is not downloaded. See Settings > Voice.")
-            _spotters[key] = sherpa_onnx.KeywordSpotter(
-                tokens=str(folder / "tokens.txt"),
-                encoder=str(folder / m.encoder),
-                decoder=str(folder / m.decoder),
-                joiner=str(folder / m.joiner),
-                keywords_file=str(keywords),
-                num_threads=1,
-                max_active_paths=4,
-                num_trailing_blanks=1,
-                provider="cpu",
-            )
+            # All keywords come from the validated stream. The native
+            # constructor also requires an empty file, opened by path.
+            with tempfile.TemporaryDirectory(prefix="wake-") as scratch:
+                keywords = Path(scratch) / "keywords.txt"
+                keywords.touch(exist_ok=False)
+                _spotters[key] = sherpa_onnx.KeywordSpotter(
+                    tokens=str(folder / "tokens.txt"),
+                    encoder=str(folder / m.encoder),
+                    decoder=str(folder / m.decoder),
+                    joiner=str(folder / m.joiner),
+                    keywords_file=str(keywords),
+                    num_threads=1,
+                    max_active_paths=4,
+                    num_trailing_blanks=1,
+                    provider="cpu",
+                )
         return _spotters[key]
 
 
@@ -783,7 +775,7 @@ class WakeDetector:
 
         self.np = np
         models = tuple(models)
-        verify(models)  # S23: the files' hashes, before anything of them is read
+        verify()  # spelling and segmentation use both languages even for a single spotter
         self.spelling = spell(word)
         self.word = self.spelling.word
         self.sensitivity = sensitivity

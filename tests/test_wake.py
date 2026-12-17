@@ -490,7 +490,7 @@ def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeyp
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         wake.install(http=http)
     assert wake.installed()
-    assert sorted(p.name for p in wake.model_dir("en").iterdir()) == sorted([*files, "keywords.txt"])
+    assert sorted(p.name for p in wake.model_dir("en").iterdir()) == sorted(files)
     assert not (tmp_path / "models" / "evil.txt").exists() and not (tmp_path / "evil.txt").exists()
     assert "https://huggingface.co/r/x/resolve/abc/tokens.txt" in seen
     # A file that does not match its hash is never saved under its name.
@@ -531,7 +531,6 @@ def fake_models(monkeypatch, tmp_path, files):
         for key in ("en", "ru")
     }
     monkeypatch.setattr(wake, "MODELS", models)
-    monkeypatch.setattr(wake, "_verified", set())
     for key in models:
         folder = wake.model_dir(key)
         folder.mkdir(parents=True)
@@ -544,15 +543,11 @@ def test_model_files_are_hashed_before_the_first_load_in_each_run(monkeypatch, t
     files = {"encoder.onnx": b"enc", "decoder.onnx": b"dec", "joiner.onnx": b"join", "tokens.txt": b"a 0\n"}
     fake_models(monkeypatch, tmp_path, files)
     wake.verify()
-    assert wake._verified == {"en", "ru"}
     # Same size, other bytes (a swapped or damaged file): sizes alone pass.
     (wake.model_dir("ru") / "decoder.onnx").write_bytes(b"DEC")
     assert wake.installed() and not wake.intact("ru")
-    wake.verify()  # checked once per run: this run already loaded what it checked
-    monkeypatch.setattr(wake, "_verified", set())  # the next brain run
     with pytest.raises(wake.WakeError, match="download"):
         wake.verify()
-    assert "ru" not in wake._verified
     # The detector checks before it reads anything (the dictionary, the models).
     monkeypatch.setattr(wake, "spell", lambda *_: pytest.fail("read before the check"))
     pytest.importorskip("numpy")
@@ -568,6 +563,30 @@ def test_model_files_are_hashed_before_the_first_load_in_each_run(monkeypatch, t
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         wake.install(http=http)
     assert wake.intact("ru") and any(p.endswith("decoder.onnx") for p in seen)
+
+
+def test_each_detector_rechecks_files_even_after_partial_initialization(monkeypatch, tmp_path):
+    fake_models(monkeypatch, tmp_path, {"en.phone": b"NOVA N OW1 V AH0\n"})
+    wake.verify()
+    (wake.model_dir("en") / "en.phone").write_bytes(b"NOVA N OW1 V AH1\n")
+    monkeypatch.setattr(wake, "spell", lambda *_: pytest.fail("dictionary read before verification"))
+    with pytest.raises(wake.WakeError, match="download"):
+        wake.WakeDetector("Nova")
+
+
+def test_native_spotter_gets_only_an_empty_temporary_keyword_file(monkeypatch, tmp_path):
+    files = {"encoder.onnx": b"e", "decoder.onnx": b"d", "joiner.onnx": b"j", "tokens.txt": b"a 0\n"}
+    fake_models(monkeypatch, tmp_path, files)
+    (wake.model_dir("en") / "keywords.txt").write_bytes(b"old contents")
+    monkeypatch.setattr(wake, "_spotters", {})
+
+    def load(**kwargs):
+        path = Path(kwargs["keywords_file"])
+        assert path.read_bytes() == b""
+        return path
+
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(KeywordSpotter=load))
+    assert not wake._spotter("en").exists()
 
 
 def test_dictionary_lines_are_checked_before_the_keyword_string(monkeypatch, tmp_path):
