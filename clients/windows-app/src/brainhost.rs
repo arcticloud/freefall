@@ -857,11 +857,15 @@ impl LogSink {
     }
 
     fn line(&mut self, raw: &str) {
-        let mut line = raw.to_string();
-        for s in &self.secrets {
-            if line.contains(s.as_str()) {
-                line = line.replace(s.as_str(), "[redacted]");
+        let mut line = redact(raw, &self.secrets);
+        if line.len() > MAX_LOG_LINE {
+            let mut cut = MAX_LOG_LINE;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
             }
+            let more = line.len() - cut;
+            line.truncate(cut);
+            line.push_str(&format!(" ... ({more} more bytes)"));
         }
         let bytes = line.len() as u64 + 2;
         if self.size + bytes > LOG_ROTATE_BYTES {
@@ -886,6 +890,72 @@ impl LogSink {
     fn tail_text(&self) -> String {
         self.tail.iter().cloned().collect::<Vec<_>>().join("\n")
     }
+}
+
+/// The longest line brain.log keeps.
+const MAX_LOG_LINE: usize = 8000;
+/// A run of this many characters of a key anywhere in a line counts as the
+/// key: a key the brain printed split over two lines (or cut, or quoted
+/// next to other text) is still redacted, both halves.
+const SECRET_PIECE: usize = 12;
+
+/// `raw` with every secret, and every piece of one of [`SECRET_PIECE`] or
+/// more characters, replaced by `[redacted]`.
+fn redact(raw: &str, secrets: &[String]) -> String {
+    let line = raw.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for s in secrets {
+        let key = s.as_bytes();
+        if !s.is_ascii() || key.len() < SECRET_PIECE {
+            // Whole matches only.
+            let mut from = 0;
+            while let Some(i) = raw[from..].find(s.as_str()) {
+                spans.push((from + i, from + i + s.len()));
+                from += i + s.len().max(1);
+            }
+            continue;
+        }
+        for k in 0..=key.len() - SECRET_PIECE {
+            let piece = &key[k..k + SECRET_PIECE];
+            let mut from = 0;
+            while from + SECRET_PIECE <= line.len() {
+                let Some(i) = line[from..].windows(SECRET_PIECE).position(|w| w == piece) else { break };
+                let at = from + i;
+                // Grow the match both ways while it follows the key.
+                let (mut l, mut kl) = (at, k);
+                while l > 0 && kl > 0 && line[l - 1] == key[kl - 1] {
+                    l -= 1;
+                    kl -= 1;
+                }
+                let (mut r, mut kr) = (at + SECRET_PIECE, k + SECRET_PIECE);
+                while r < line.len() && kr < key.len() && line[r] == key[kr] {
+                    r += 1;
+                    kr += 1;
+                }
+                spans.push((l, r));
+                from = r;
+            }
+        }
+    }
+    if spans.is_empty() {
+        return raw.to_string();
+    }
+    spans.sort_unstable();
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    for (l, r) in spans {
+        if r <= at {
+            continue;
+        }
+        let l = l.max(at);
+        out.push_str(&raw[at..l]);
+        if !out.ends_with("[redacted]") {
+            out.push_str("[redacted]");
+        }
+        at = r;
+    }
+    out.push_str(&raw[at..]);
+    out
 }
 
 fn rotated_name(path: &Path) -> String {
@@ -1139,6 +1209,29 @@ mod tests {
         );
     }
 
+    /// L7: a key split over two lines, cut, or glued to other text is still
+    /// redacted; short secrets only whole.
+    #[test]
+    fn redaction_catches_pieces_of_a_key() {
+        let key = "sk-or-v1-0123456789abcdefghijklmnopqrstuvwxyz".to_string();
+        let secrets = vec![key.clone(), "short-tok".to_string()];
+        let (a, b) = key.split_at(20);
+        for (line, leak) in [
+            (format!("key={key}!"), key.as_str()),
+            (format!("Traceback: ... {a}"), a),
+            (format!("{b} more text"), b),
+            (format!("\"{}\"", &key[3..30]), &key[3..30]),
+            (format!("x{}{}", &key[..15], &key[15..]), key.as_str()),
+        ] {
+            let r = redact(&line, &secrets);
+            assert!(!r.contains(leak) && r.contains("[redacted]"), "{line} -> {r}");
+        }
+        assert_eq!(redact("a short-tok b", &secrets), "a [redacted] b");
+        assert_eq!(redact("short-to", &secrets), "short-to", "a piece of a short secret is not one");
+        assert_eq!(redact("nothing here: sk-or-v1-", &secrets), "nothing here: sk-or-v1-");
+        assert_eq!(redact("ключ 0123456789abcdef и всё", &secrets), "ключ sk".replace("sk", "[redacted]") + " и всё");
+    }
+
     #[test]
     fn the_log_redacts_and_rotates() {
         let dir = crate::settings::temp_dir("brainlog");
@@ -1151,8 +1244,11 @@ mod tests {
         assert!(text.contains("[redacted]") && text.contains("short"));
         assert_eq!(sink.notes, ["note: key [redacted] is short"]);
         assert_eq!(sink.tail_text(), "note: key [redacted] is short");
-        let big = "x".repeat(1024 * 1024);
-        for _ in 0..6 {
+        // One huge line is cut; many long ones rotate the file.
+        sink.line(&"y".repeat(1024 * 1024));
+        assert!(sink.tail.back().unwrap().len() < MAX_LOG_LINE + 40);
+        let big = "x".repeat(7000);
+        for _ in 0..800 {
             sink.line(&big);
         }
         assert!(dir.join("brain.1.log").exists());

@@ -43,7 +43,7 @@ def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Ro
 async def replay(brain, routine: Routine) -> RunResult | None:
     """None means the planner can take over. Never retry a possibly posted action.
     A replay posts input like a run, so it holds the acting lock (safety/acting.py)."""
-    with brain.acting():
+    async with brain.acting():
         return await _replay(brain, routine)
 
 

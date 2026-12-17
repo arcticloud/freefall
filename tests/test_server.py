@@ -644,3 +644,40 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_a_web_page_retrying_does_not_fill_the_log(monkeypatch):
+    # L7: a refused Origin is one short line, at most once a minute, with a
+    # count; no traceback (5 MB rotation must not wash out what matters).
+    import logging
+
+    from websockets.exceptions import InvalidOrigin
+
+    from freefall import server
+
+    f = server._ProbeFilter()
+    now = [1000.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+
+    def record(origin):
+        try:
+            raise InvalidOrigin(origin)
+        except InvalidOrigin:
+            import sys as _sys
+
+            return logging.LogRecord("freefall.server.ws", logging.ERROR, __file__, 1, "opening handshake failed", (), _sys.exc_info())
+
+    first = record("https://evil.example/" + "x" * 500)
+    assert f.filter(first)
+    assert first.exc_info is None and "Traceback" not in first.getMessage()
+    assert first.getMessage().startswith("refused a connection from a web page (Origin 'https://evil.example/")
+    assert len(first.getMessage()) < 160
+    kept = [f.filter(record("null")) for _ in range(500)]
+    assert not any(kept)
+    now[0] += 61
+    again = record("null")
+    assert f.filter(again)
+    assert "500 more since the last line" in again.getMessage()
+    # Other failures keep their traceback.
+    other = logging.LogRecord("x", logging.ERROR, __file__, 1, "opening handshake failed", (), (ValueError, ValueError("x"), None))
+    assert f.filter(other) and other.exc_info is not None

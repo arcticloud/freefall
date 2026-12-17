@@ -636,7 +636,7 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
-        with self.acting():
+        async with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()

@@ -19,11 +19,12 @@ is tried again for up to WINDOWS_RELEASE_S before the run refuses.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import AsyncIterator, Iterator
 
 try:
     import fcntl
@@ -68,7 +69,8 @@ def lock_path() -> Path:
     return Path.home() / ".freefall" / FILE_NAME
 
 
-def _try_lock(fd: int) -> bool:
+def _try_once(fd: int) -> bool:
+    """One non-blocking try. Never sleeps."""
     if fcntl is not None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -76,38 +78,89 @@ def _try_lock(fd: int) -> bool:
             return False
         return True
     if msvcrt is not None:
-        deadline = time.monotonic() + WINDOWS_RELEASE_S
-        while True:
-            os.lseek(fd, 0, os.SEEK_SET)
-            try:
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            except OSError:
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(WINDOWS_RETRY_S)
-                continue
-            return True
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
     return True  # no lock call on this system
+
+
+def _try_lock(fd: int) -> bool:
+    """Blocking form, for threads with no event loop (the CLI)."""
+    if msvcrt is None or fcntl is not None:
+        return _try_once(fd)
+    deadline = time.monotonic() + WINDOWS_RELEASE_S
+    while not _try_once(fd):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(WINDOWS_RETRY_S)
+    return True
+
+
+async def _try_lock_async(fd: int) -> bool:
+    """The Windows retry without blocking the brain's event loop: a held
+    lock (a holder just killed, or another process holding it on purpose)
+    waits with asyncio.sleep, so every other session keeps running."""
+    if msvcrt is None or fcntl is not None:
+        return _try_once(fd)
+    deadline = time.monotonic() + WINDOWS_RELEASE_S
+    while not _try_once(fd):
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(WINDOWS_RETRY_S)
+    return True
+
+
+def _open_lock() -> int:
+    path = lock_path()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise LockUnavailable(exc) from None
+
+
+def _release(fd: int) -> None:
+    try:
+        if fcntl is None and msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)  # closing releases a flock
 
 
 @contextmanager
 def acting() -> Iterator[None]:
     """Hold the acting lock for the block; AgentActing at once if another run
-    holds it, LockUnavailable if the lock file cannot be opened."""
-    path = lock_path()
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    except OSError as exc:
-        raise LockUnavailable(exc) from None
+    holds it, LockUnavailable if the lock file cannot be opened. Blocks up to
+    WINDOWS_RELEASE_S on Windows: inside the brain's event loop use
+    `acting_async`."""
+    fd = _open_lock()
     try:
         if not _try_lock(fd):
             raise AgentActing()
-        try:
-            yield
-        finally:
-            if fcntl is None and msvcrt is not None:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        yield
     finally:
-        os.close(fd)  # closing releases a flock
+        _release(fd)
+
+
+@asynccontextmanager
+async def acting_async() -> AsyncIterator[None]:
+    """`acting` for coroutines: the same lock, retried without blocking."""
+    fd = _open_lock()
+    try:
+        if not await _try_lock_async(fd):
+            raise AgentActing()
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        yield
+    finally:
+        _release(fd)
