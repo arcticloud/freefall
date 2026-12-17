@@ -213,3 +213,23 @@ if __name__ == "__main__":
     for line in _sweep():
         print("slow " + line, flush=True)
     print("done", flush=True)
+
+
+# S1 review, F11: the old deny pattern grew four times per doubling on a
+# shell's name inside a switch (`-cmd -cmd ...`, 260 ms at 6,000 characters),
+# and the deobfuscated readings (windows_readings) run it up to four times.
+DENY_UNITS = ["-cmd ", "/cmd ", "cmd -c ", "-powershell ", "a`b '' -cmd ^", "%comspec% /a "]
+
+
+def _deny(text: str) -> bool:
+    return any(g.windows_deny(t) for t in g.windows_readings(text))
+
+
+def test_the_windows_deny_check_stays_linear_up_to_six_thousand_characters():
+    for unit in DENY_UNITS:
+        for prefix in ("", "powershell ", "cmd "):
+            small = prefix + (unit * (3000 // len(unit) + 1))[:3000]
+            big = prefix + (unit * (6000 // len(unit) + 1))[:6000]
+            s, b = _ms(_deny, small, 5), _ms(_deny, big, 5)
+            assert b < 4 * CAP_MS, (prefix, unit, b)
+            assert b <= MAX_RATIO * max(s, FLOOR_MS), (prefix, unit, s, b)

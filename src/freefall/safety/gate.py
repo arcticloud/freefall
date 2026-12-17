@@ -229,12 +229,14 @@ _PS_VALUED = (
     r"(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)"
     r"""\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)"""
 )
+# A shell's name right after - or / is a switch, not the shell (`-cmd -cmd
+# ...` started a scan of every later switch from each name, S1 review, F11).
 # Between a shell and its switches may stand what Start-Process passes on:
 # quotes, commas and @( (`Start-Process cmd -ArgumentList '/c del x'`,
 # `saps powershell @('-c', 'Remove-Item x')`).
 _ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
-    r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
+    r"(?:(?:(?<![-/])\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
     rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
     rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
 )
