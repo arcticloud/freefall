@@ -27,7 +27,7 @@
 use crate::contracts::{BrainState, BrainView, KEY_ENVS, Settings};
 use crate::keys::KeyStore;
 use crate::owner::{OwnerAuth, new_token};
-use freefall_windows::brain::{Job, listening, spawn_contained};
+use freefall_windows::brain::{Job, listener_pids, listening, spawn_contained};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -93,13 +93,14 @@ impl Launcher {
         }
     }
 
-    /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program), then the
-    /// bundled Python next to `exe` (`<install>\bin\freefall-app.exe` ->
-    /// `<install>\brain\python\python.exe`, or `brain\` beside the exe), then
-    /// `freefall.exe` on PATH.
+    /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
+    /// `FREEFALL_DEV=1`, then the bundled Python next to `exe`
+    /// (`<install>\bin\freefall-app.exe` -> `<install>\brain\python\python.exe`,
+    /// or `brain\` beside the exe), then `freefall.exe` on PATH (absolute
+    /// entries only).
     pub fn find(exe: &Path) -> Option<Launcher> {
-        if let Some(cmd) = std::env::var_os("FREEFALL_BRAIN_CMD").filter(|v| !v.is_empty()) {
-            return Some(Self::from_path(PathBuf::from(cmd)));
+        if let Some(cmd) = dev_brain_cmd(std::env::var_os("FREEFALL_DEV"), std::env::var_os("FREEFALL_BRAIN_CMD")) {
+            return Some(Self::from_path(cmd));
         }
         if let Some(python) = freefall_windows::brain::bundled_python(exe) {
             return Some(Self::bundled(python));
@@ -129,8 +130,28 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// `FREEFALL_BRAIN_CMD` gets the brain's keys, so it counts only in a dev
+/// setup (`FREEFALL_DEV=1`): any program the user's environment names
+/// would otherwise run with them. Ignored otherwise, with a log line.
+fn dev_brain_cmd(dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
+    let cmd = cmd.filter(|v| !v.is_empty())?;
+    if dev.as_deref() == Some(OsStr::new("1")) {
+        return Some(PathBuf::from(cmd));
+    }
+    crate::controller::applog::log("FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own");
+    None
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    find_in(&std::env::var_os("PATH")?, name)
+}
+
+/// The first `dir\name` in a PATH value. Empty and relative entries (`a;;b`,
+/// `.`, `bin`) are skipped: they mean the current folder, which may be
+/// Downloads.
+fn find_in(path: &OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
         .map(|d| d.join(name))
         .find(|p| p.is_file())
 }
@@ -274,9 +295,10 @@ impl BrainHost {
         let fingerprint = self.fingerprint(&launcher, &args, &keys);
 
         // Ours, still alive, same config: keep it.
+        let ours_listens = self.ours_listening(addr) == Some(true);
         if let Some(r) = &mut self.running {
             let alive = matches!(r.child.try_wait(), Ok(None));
-            if alive && r.fingerprint == fingerprint && r.addr == addr && listening(addr) {
+            if alive && r.fingerprint == fingerprint && r.addr == addr && ours_listens {
                 return BrainView {
                     state: BrainState::Ready,
                     detail: None,
@@ -296,6 +318,26 @@ impl BrainHost {
             return failed(line);
         }
         self.start(launcher, args, keys, addr, fingerprint, progress)
+    }
+
+    /// Who listens at `addr`: `Some(true)` when every listener there is our
+    /// brain or a process in its job, `Some(false)` when another process
+    /// does, `None` when nobody listens yet. A local program that takes the
+    /// port while our brain loads never gets `session.create`.
+    fn ours_listening(&self, addr: SocketAddr) -> Option<bool> {
+        let r = self.running.as_ref()?;
+        let pids = match listener_pids(addr) {
+            Ok(p) => p,
+            Err(e) => {
+                lock(&r.log).line(&format!("--- could not read the TCP table ({e}); trusting the port"));
+                return listening(addr).then_some(true);
+            }
+        };
+        if pids.is_empty() {
+            return None;
+        }
+        let child = r.child.id();
+        Some(pids.iter().all(|&p| p == child || r._job.as_ref().is_some_and(|j| j.contains(p))))
     }
 
     fn fingerprint(&self, launcher: &Launcher, args: &[String], keys: &[(String, String)]) -> u64 {
@@ -391,13 +433,27 @@ impl BrainHost {
                 self.stop();
                 return failed(why);
             }
-            if listening(addr) {
-                lock(&r.log).line("--- the brain listens");
-                return BrainView {
-                    state: BrainState::Ready,
-                    detail: None,
-                };
+            match self.ours_listening(addr) {
+                Some(true) => {
+                    let r = self.running.as_mut().expect("just started");
+                    lock(&r.log).line("--- the brain listens");
+                    return BrainView {
+                        state: BrainState::Ready,
+                        detail: None,
+                    };
+                }
+                Some(false) => {
+                    let r = self.running.as_mut().expect("just started");
+                    lock(&r.log).line("--- another program took the port; stopped");
+                    self.stop();
+                    return BrainView {
+                        state: BrainState::Foreign,
+                        detail: Some(foreign_line(addr.port())),
+                    };
+                }
+                None => {}
             }
+            let r = self.running.as_mut().expect("just started");
             let secs = started.elapsed().as_secs();
             if secs >= self.start_wait.as_secs().max(1) {
                 let line = format!(
@@ -1200,6 +1256,62 @@ s.listen()
 sys.stdin.buffer.read()
 "#;
 
+    /// L1, poc_port_hijack.py's race: a local program takes the port while
+    /// our brain still loads. The app sees the listener is not ours and never
+    /// reports Ready (so no session.create goes to it).
+    #[test]
+    fn a_listener_that_is_not_our_brain_is_foreign() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("hijack");
+        let script = dir.join("slow.py");
+        std::fs::write(&script, "import sys, time\ntime.sleep(4)\nsys.stdin.buffer.read()\n").unwrap();
+        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(10));
+        let port = free_port();
+        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), provider: "fake:demo".into(), ..Default::default() };
+        let squatter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(l);
+        });
+        let started = Instant::now();
+        let view = host.ensure(&s, &[]);
+        println!("squatted port: {view:?} after {:?}", started.elapsed());
+        assert_eq!(view.state, BrainState::Foreign);
+        assert!(host.owner().is_none(), "nothing to prove ourselves to");
+        squatter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_and_brain_cmd_are_not_taken_from_anywhere() {
+        let dir = crate::settings::temp_dir("pathsearch");
+        std::fs::write(dir.join("freefall.exe"), b"").unwrap();
+        let abs = std::env::join_paths([dir.as_os_str()]).unwrap();
+        assert_eq!(find_in(&abs, "freefall.exe"), Some(dir.join("freefall.exe")));
+        // Empty and relative entries mean the current folder: skipped. The
+        // relative one here names the folder from this test's own folder.
+        let cwd = std::env::current_dir().unwrap();
+        if let Ok(rel) = dir.strip_prefix(&cwd) {
+            assert_eq!(find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe"), None);
+        }
+        assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
+        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe"), None);
+        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1.
+        let cmd = Some(OsString::from("C:\\evil\\python.exe"));
+        assert_eq!(dev_brain_cmd(None, cmd.clone()), None);
+        assert_eq!(dev_brain_cmd(Some("0".into()), cmd.clone()), None);
+        assert_eq!(dev_brain_cmd(Some("1".into()), cmd), Some(PathBuf::from("C:\\evil\\python.exe")));
+        assert_eq!(dev_brain_cmd(Some("1".into()), Some(OsString::new())), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn the_stand_in_brain_gets_only_our_env_restarts_on_change_and_dies_with_the_host() {
         let Some(python) = python() else {
