@@ -10,7 +10,7 @@
 use super::anim::{Rect, Vec2};
 use super::model::Model;
 use super::render::{Gfx, Mat, build_scene, mat_mul, scale, translate};
-use super::theme::{Palette, Rgba};
+use super::theme::{Appearance, FontChoice, Palette, Rgba, TextSize};
 use crate::companion::{self, Companion};
 use crate::contracts::{BuddyState, OverlayCmd};
 use std::path::{Path, PathBuf};
@@ -47,7 +47,11 @@ fn sources(files: &[String]) -> Result<(Vec<&'static Companion>, &'static str), 
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let dir = PathBuf::from(args.first().ok_or("usage: heffy --companion-sheet DIR [ASSET.json ...]")?);
+    if args.iter().any(|a| a == "--pills") {
+        let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --pills")?;
+        return pills(Path::new(dir));
+    }
+    let dir = PathBuf::from(args.first().ok_or("usage: heffy --companion-sheet DIR [ASSET.json ...] | DIR --pills")?);
     let (list, mark) = sources(&args[1..])?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut g = Gfx::new().map_err(|e| e.to_string())?;
@@ -140,12 +144,13 @@ fn picker(g: &mut Gfx, c: &'static Companion, key: &str, back: Rgba, dark: bool,
 
 /// Whole overlay frames, drawn by the overlay's own model and scene code:
 /// (name, what happens before the frame is taken).
-const SCENES: [(&str, &str); 6] = [
+const SCENES: [(&str, &str); 7] = [
     ("flight", "flies to a point while working: lean, trail, label"),
     ("listening", "listening to a loud voice"),
     ("thinking", "thinking, with its label"),
     ("say", "says something in a bubble"),
     ("confirm", "asks before a risky step: the pill"),
+    ("handover", "asks a question too long for the pill: it hands over to the panel"),
     ("done", "has landed after the task"),
 ];
 
@@ -170,6 +175,8 @@ fn scene(g: &mut Gfx, c: &'static Companion, name: &str, s: f64, dark: bool, bac
     };
     // Set directly: an asset file from the command line is not built in.
     m.companion = c;
+    // The pill's random spot, fixed so the frames can be compared.
+    m.fixed_place = Some((0.55, 0.62));
     run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
     let state = |st: BuddyState, t: Option<&str>| Some(OverlayCmd::State { state: st, text: t.map(str::to_string) });
     match name {
@@ -188,13 +195,167 @@ fn scene(g: &mut Gfx, c: &'static Companion, name: &str, s: f64, dark: bool, bac
         }
         "confirm" => {
             run(&mut m, Some(OverlayCmd::Point { x: 150.0 * s, y: 90.0 * s }), 1.2, &mut now);
-            run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: "Press Send in Mail".into(), seconds: 8.0, more: false }), 0.6, &mut now);
+            run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: "Press Send in Mail".into(), seconds: 8.0, more: false }), 1.6, &mut now);
+        }
+        "handover" => {
+            run(&mut m, Some(OverlayCmd::Point { x: 150.0 * s, y: 90.0 * s }), 1.2, &mut now);
+            let ask = OverlayCmd::Confirm { id: "c1".into(), summary: LONG_Q.into(), seconds: 30.0, more: false };
+            run(&mut m, Some(ask), 1.6, &mut now);
         }
         _ => {
             run(&mut m, state(BuddyState::Working, None), 0.2, &mut now);
             run(&mut m, Some(OverlayCmd::Point { x: 200.0 * s, y: 110.0 * s }), 1.4, &mut now);
             run(&mut m, state(BuddyState::Done, None), 1.2, &mut now);
         }
+    }
+    let sc = build_scene(&m, &g.text, Palette::new(dark), vec![(mon, s)], ptr, None);
+    let px = g.offscreen(w, h, back, |g| g.scene(&sc, mon)).map_err(|e| e.to_string())?;
+    write_png(out, w, h, &px, false)
+}
+
+/// The question that fits and the one that does not (the prototype's).
+const SHORT_Q: &str = "Send this email to Anna Petrova?";
+const LONG_Q: &str = "Reply to Grace Lin that Tuesday at 10:00 works, and ask her for the draft contract and the list of people who will join?";
+const PILL_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// `heffy --companion-sheet DIR --pills`: the question pill as the overlay
+/// draws it, for Settings > Appearance. One sheet per theme, scale and
+/// font: the four text sizes in rows, the pill with a short question and
+/// the pill that hands a long one to the panel in columns. Then whole
+/// desktop scenes (1366 x 768 pt) with the plane asking, at 1x, 1.5x, 2x.
+fn pills(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut g = Gfx::new().map_err(|e| e.to_string())?;
+    let mut index = String::new();
+    for (bg, back) in DESKS {
+        let dark = bg == "dark";
+        let pal = Palette::new(dark);
+        for s in PILL_SCALES {
+            for font in FontChoice::ALL {
+                // Rows of 96 pt, a 210 pt caption column, two 640 pt columns.
+                let (cap_w, col_w, row_h) = (210.0, 640.0, 96.0);
+                let (w, h) = (((cap_w + 2.0 * col_w) * s).ceil() as u32, ((row_h * 4.0 + 44.0) * s).ceil() as u32);
+                let mut frames = Vec::new();
+                for (row, size) in TextSize::ALL.into_iter().enumerate() {
+                    let look = Appearance { size, font };
+                    for (col, q) in [SHORT_Q, LONG_Q].into_iter().enumerate() {
+                        let m = asking(look, q, s);
+                        frames.push((m, row, col));
+                    }
+                }
+                let ink = pal.ink;
+                let px = g
+                    .offscreen(w, h, back, |g| {
+                        g.caption(
+                            &format!("{} at {}x, {bg}: the question fits / hands over to the panel", font_name(font), s),
+                            Vec2::new(16.0 * s, 14.0 * s),
+                            s,
+                            ink,
+                        );
+                        for (m, row, col) in &frames {
+                            let mon = Rect::new(0.0, 0.0, 1920.0 * s, 1080.0 * s);
+                            let sc = build_scene(m, &g.text, pal, vec![(mon, s)], Vec2::new(5.0, 5.0), None);
+                            let Some((pill, _, _)) = sc.confirm_px() else { continue };
+                            let y = (44.0 + *row as f64 * row_h) * s;
+                            let x = (cap_w + *col as f64 * col_w + 16.0) * s;
+                            if *col == 0 {
+                                g.caption(size_name(m.look.size), Vec2::new(16.0 * s, y + (row_h / 2.0 - 9.0) * s), s, ink);
+                            }
+                            let top = y + ((row_h * s) - pill.h) / 2.0;
+                            g.scene(&sc, Rect::new(pill.x - x.round(), pill.y - top.round(), w as f64, h as f64));
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                let name = format!("pill_{}_{}_{}x.png", font.key(), bg, s);
+                write_png(&dir.join(&name), w, h, &px, false)?;
+                index.push_str(&format!("pills {} {bg} {s} {name}\n", font.key()));
+            }
+        }
+    }
+    // Whole desktops: the plane asking at the pointer with the pill in its
+    // place, both forms, and listening.
+    for (bg, back) in DESKS {
+        for s in [1.0, 1.5, 2.0] {
+            for (kind, look) in [
+                ("fits", Appearance::default()),
+                ("handover", Appearance::default()),
+                ("fits-xlarge-lexend", Appearance { size: TextSize::XLarge, font: FontChoice::Lexend }),
+                ("listening", Appearance::default()),
+            ] {
+                let name = format!("desk_{kind}_{bg}_{s}x.png");
+                desk(&mut g, kind, look, s, bg == "dark", back, &dir.join(&name))?;
+                index.push_str(&format!("desk {kind} {bg} {s} {name}\n"));
+            }
+        }
+    }
+    std::fs::write(dir.join("index.txt"), index).map_err(|e| e.to_string())?;
+    println!("wrote {}", dir.display());
+    Ok(())
+}
+
+/// Desktop colours behind the pill sheets: the prototype's light desk and a dark one.
+const DESKS: [(&str, Rgba); 2] = [
+    ("light", Rgba { r: 0.898, g: 0.910, b: 0.933, a: 1.0 }),
+    ("dark", Rgba { r: 0.114, g: 0.125, b: 0.153, a: 1.0 }),
+];
+
+fn font_name(f: FontChoice) -> &'static str {
+    f.family().unwrap_or("Segoe UI Variable")
+}
+
+fn size_name(t: TextSize) -> &'static str {
+    match t {
+        TextSize::Small => "Small",
+        TextSize::Default => "Default",
+        TextSize::Large => "Large",
+        TextSize::XLarge => "Extra large",
+    }
+}
+
+/// A model with the pill up, settled, 24 of 30 seconds left, the companion
+/// hidden (the pill sheets show the pill alone).
+fn asking(look: Appearance, q: &str, s: f64) -> Model {
+    let mut m = Model::new();
+    let ptr = Vec2::new(5.0, 5.0);
+    m.fixed_place = Some((0.5, 0.4));
+    m.apply(OverlayCmd::Show { visible: false }, 0.0, ptr, s);
+    m.apply(OverlayCmd::Appearance { text_size: look.size.key().into(), font: look.font.key().into() }, 0.0, ptr, s);
+    m.apply(OverlayCmd::Confirm { id: "c1".into(), summary: q.into(), seconds: 30.0, more: false }, 0.0, ptr, s);
+    m.advance(ptr, s, 5.5);
+    m
+}
+
+/// A 1366 x 768 pt desktop: the plane asking with its tip at the pointer
+/// over a Send button (or listening), the pill at its random place.
+#[allow(clippy::too_many_arguments)]
+fn desk(g: &mut Gfx, kind: &str, look: Appearance, s: f64, dark: bool, back: Rgba, out: &Path) -> Result<(), String> {
+    let (w, h) = ((1366.0 * s).round() as u32, (768.0 * s).round() as u32);
+    let mon = Rect::new(0.0, 0.0, w as f64, h as f64);
+    let ptr = Vec2::new(430.0 * s, 440.0 * s);
+    let mut m = Model::new();
+    m.fixed_place = Some((0.42, 0.63));
+    let mut now = 100.0;
+    let run = |m: &mut Model, cmd: Option<OverlayCmd>, secs: f64, now: &mut f64| {
+        if let Some(cmd) = cmd {
+            m.apply(cmd, *now, ptr, s);
+        }
+        let end = *now + secs;
+        while *now < end {
+            *now += 1.0 / 60.0;
+            m.advance(ptr, s, *now);
+        }
+    };
+    run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
+    let set = OverlayCmd::Appearance { text_size: look.size.key().into(), font: look.font.key().into() };
+    run(&mut m, Some(set), 0.1, &mut now);
+    if kind == "listening" {
+        run(&mut m, Some(OverlayCmd::State { state: BuddyState::Listening, text: None }), 0.3, &mut now);
+        run(&mut m, Some(OverlayCmd::MicLevel { level: 0.7 }), 0.4, &mut now);
+        run(&mut m, Some(OverlayCmd::Transcript { text: "forward the March invoice to Anna".into() }), 0.4, &mut now);
+    } else {
+        run(&mut m, Some(OverlayCmd::Point { x: 400.0 * s, y: 420.0 * s }), 1.4, &mut now);
+        let q = if kind == "handover" { LONG_Q } else { SHORT_Q };
+        run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: q.into(), seconds: 30.0, more: false }), 6.0, &mut now);
     }
     let sc = build_scene(&m, &g.text, Palette::new(dark), vec![(mon, s)], ptr, None);
     let px = g.offscreen(w, h, back, |g| g.scene(&sc, mon)).map_err(|e| e.to_string())?;

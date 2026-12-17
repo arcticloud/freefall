@@ -1224,6 +1224,36 @@ fn a_new_companion_applies_at_once_and_only_a_built_in_one() {
     assert!(!h.overlay().contains(&OverlayCmd::Companion { id: "../../evil".into() }));
 }
 
+/// Settings > Appearance: the text size and font reach the overlay at start
+/// and at once when they change, keep the session, are saved, and a value
+/// the app does not know keeps the current one.
+#[test]
+fn the_text_size_and_font_apply_at_once_and_only_known_ones() {
+    let mut big = harness_with(Settings { text_size: "large".into(), font: "atkinson".into(), ..accepted() });
+    big.ctl.start();
+    assert!(
+        big.overlay().contains(&OverlayCmd::Appearance { text_size: "large".into(), font: "atkinson".into() }),
+        "the overlay starts with the saved look"
+    );
+    let mut h = Harness::connected(accepted());
+    let n = h.rec.borrow().brain.len();
+    let mut s = h.ctl.settings().clone();
+    assert_eq!((s.text_size.as_str(), s.font.as_str()), ("default", "system"));
+    s.text_size = "xlarge".into();
+    s.font = "lexend".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.rec.borrow().brain.len(), n, "a cosmetic change keeps the session");
+    assert!(h.overlay().contains(&OverlayCmd::Appearance { text_size: "xlarge".into(), font: "lexend".into() }));
+    let saved = crate::settings::load_from(&h.dir);
+    assert_eq!((saved.text_size.as_str(), saved.font.as_str()), ("xlarge", "lexend"));
+    let mut s = h.ctl.settings().clone();
+    s.text_size = "huge".into();
+    s.font = "../../comic.ttf".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!((h.ctl.settings().text_size.as_str(), h.ctl.settings().font.as_str()), ("xlarge", "lexend"));
+    assert!(!h.overlay().iter().any(|c| matches!(c, OverlayCmd::Appearance { text_size, .. } if text_size == "huge")));
+}
+
 /// U3-15: text a peer sends into the view is bounded.
 #[test]
 fn brain_text_in_the_view_is_bounded() {

@@ -31,7 +31,7 @@ binary is called `heffy`.
 | `autostart.rs` | "Open Heffy when I sign in": a value named `Heffy` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The installer never sets it and removes it on uninstall. |
 | `hotkeys.rs` | The talk key (a low-level keyboard hook that sees press and release, default Ctrl+Space, or Ctrl+Shift+Space on first run when a Chinese, Japanese or Korean input method owns Ctrl+Space) and the open-panel key (`RegisterHotKey`, default Alt+Shift+Space). |
 | `audio/` | WASAPI microphone capture as 24 kHz mono PCM16 in 40 ms chunks with a level meter, device changes and stall detection; playback of the brain's voice; Windows voices for spoken replies; `--mic-test`. |
-| `overlay/` | The companion on screen: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The companion you picked, the status pill, mic rings, bubbles, drawings and the confirmation pill. |
+| `overlay/` | The companion on screen: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The companion you picked, the status pill, mic rings, bubbles, drawings and the question pill. The question pill uses the text size and font from Settings > Appearance and shows the whole question on one line with No and Yes, or none of it and "Open the panel": `layout.rs` measures it with DirectWrite at the monitor's DPI. The three extra faces (`fonts/`, see its README) are compiled in and loaded from memory by `fonts.rs` and `render.rs`. |
 | `ui/` | The tray icon, the panel and the Settings, History and Onboarding windows, each a WebView2 page from `ui/` (`index.html`, `style.css`, `app.js`, inlined at build time under a strict CSP). The panel's question card shows, under the question, the whole text a question clipped (`confirm.request.detail`: a long typed text, an address, the line a terminal runs), as text, every hidden character escaped. `icon.rs` draws the Heffy mark (the paper plane of `companions/mark.json`) at the exact pixel size Windows asks for. |
 | `companion/` | The companions you pick from (a paper plane, a paper arrow, or none): `companions/*.json`, embedded at build time (nothing is read from disk at run time), parsed and checked by `mod.rs`, drawn on screen by `overlay/render.rs` and as the tray and exe icon by `raster.rs`. The Settings and Onboarding pages get the same files inlined, so the picker shows exactly what the overlay draws. |
 | `build.rs` | Writes `freefall.ico` from the same drawing code (`companion/raster.rs`) and a version resource, compiles them with the Windows SDK's `rc.exe` and links them into the exe. Without `rc.exe` the exe builds without an icon and Cargo prints a warning; `FREEFALL_REQUIRE_ICON=1` (the MSI build) makes that an error. |
@@ -86,6 +86,12 @@ build refuses these, so nothing on a person's PC can start them):
   overlay state on every monitor. Esc twice ends it early.
 - `--mic-test`: 3 s from the default microphone, then the chunk count and
   level.
+- `--companion-sheet DIR [ASSET.json ...]`: every companion state, motion
+  strips and overlay scenes as PNG files, drawn by the overlay's own renderer
+  with no window (`companions/README.md`). `--companion-sheet DIR --pills`
+  draws the question pill instead: every text size and font, the pill with a
+  short question and the one that hands a long one to the panel, light and
+  dark, at 100, 125, 150 and 200 %, and whole 1366 x 768 desktops.
 - `--headless-test --script FILE [--out FILE] [--brain URL] [--no-brain]
   [--fake] [--timeout SECS]`: the controller with the real brain host and
   sessions but no windows, driven by a JSON script of steps (settings,

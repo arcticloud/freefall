@@ -5,7 +5,7 @@
 
 use super::anim::{self, Flight, Rect, Vec2, polyline, spring_step};
 use super::draw::{self, Board, Parsed};
-use super::theme::buddy;
+use super::theme::{Appearance, buddy};
 use crate::companion::{self, Companion};
 use crate::contracts::{BuddyState, OverlayCmd, UiAction};
 
@@ -204,6 +204,8 @@ pub struct Model {
     pub pose_scale: f64,
     /// The companion drawn (a built-in asset).
     pub companion: &'static Companion,
+    /// The question pill's text size and font (Settings > Appearance).
+    pub look: Appearance,
     /// Horizontal mirror of the drawing, -1..1: a companion flying against
     /// the way it points turns over (through 0, like a sheet of paper).
     pub flip: f64,
@@ -261,6 +263,7 @@ impl Model {
             tilt: 0.0,
             pose_scale: 1.0,
             companion: companion::by_id(companion::DEFAULT_ID),
+            look: Appearance::default(),
             flip: 1.0,
             shake: 0.0,
             trail: Vec::new(),
@@ -342,9 +345,13 @@ impl Model {
             OverlayCmd::Confirm { id, summary, seconds, more } => {
                 let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
                 let (fx, fy) = self.fixed_place.unwrap_or_else(random_place);
+                let shown = freefall_client_core::safety::shown_text(&summary);
+                // A summary cut to fit the overlay is not the whole question:
+                // the pill hands it to the panel (S14b).
+                let more = more || shown.chars().count() > MAX_SUMMARY_CHARS;
                 self.confirm = Some(Confirm {
                     id,
-                    summary: cap_text(&freefall_client_core::safety::shown_text(&summary), MAX_SUMMARY_CHARS, false),
+                    summary: cap_text(&shown, MAX_SUMMARY_CHARS, false),
                     total: seconds,
                     start: now,
                     paused_for: 0.0,
@@ -370,6 +377,7 @@ impl Model {
                 // that changes it shows its entrance at once).
                 self.last_state_change = now;
             }
+            OverlayCmd::Appearance { text_size, font } => self.look = Appearance::of(&text_size, &font),
             OverlayCmd::VisibleToCapture { .. } => {}
         }
     }
@@ -932,6 +940,26 @@ mod tests {
     }
 
     /// S14d: nothing the model wrote is shown beside a waiting question.
+    /// Settings > Appearance reaches the pill (an unknown value draws the
+    /// default), and a summary too long for the overlay, cut to fit it, is
+    /// not the whole question: the pill hands it to the panel.
+    #[test]
+    fn the_look_applies_and_a_cut_summary_goes_to_the_panel() {
+        use super::super::theme::{FontChoice, TextSize};
+        let mut m = Model::new();
+        let p = Vec2::new(10.0, 10.0);
+        m.apply(OverlayCmd::Appearance { text_size: "large".into(), font: "source-sans".into() }, 0.0, p, 1.0);
+        assert_eq!(m.look, Appearance { size: TextSize::Large, font: FontChoice::SourceSans });
+        m.apply(OverlayCmd::Appearance { text_size: "giant".into(), font: "papyrus".into() }, 0.0, p, 1.0);
+        assert_eq!(m.look, Appearance::default());
+        let ask = |summary: String| OverlayCmd::Confirm { id: "c1".into(), summary, seconds: 8.0, more: false };
+        m.apply(ask("Send it?".into()), 1.0, p, 1.0);
+        assert!(!m.confirm.as_ref().unwrap().more);
+        m.apply(ask("word ".repeat(200)), 2.0, p, 1.0);
+        let c = m.confirm.as_ref().unwrap();
+        assert!(c.more && c.summary.chars().count() <= MAX_SUMMARY_CHARS, "{}", c.summary.len());
+    }
+
     #[test]
     fn model_text_is_hidden_while_a_question_waits() {
         let mut m = Model::new();

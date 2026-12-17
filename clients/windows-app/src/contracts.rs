@@ -111,6 +111,17 @@ pub struct Settings {
     /// assets in `companions/`). Hiding it is `show_buddy`, a safety setting;
     /// which one shows is not: every companion shows every state.
     pub companion: String,
+    /// Settings > Appearance: the type of the question pill and the panel,
+    /// `small`, `default`, `large` or `xlarge`. Not a safety setting, but
+    /// the pill shows the whole question or hands over to the panel at
+    /// every size. An unknown value (an older or edited file) is `default`.
+    #[serde(deserialize_with = "text_size_or_default")]
+    pub text_size: String,
+    /// Settings > Appearance: `system` (Segoe UI Variable), `atkinson`,
+    /// `lexend` or `source-sans` (the open-licence faces in `fonts/`). An
+    /// unknown value is `system`.
+    #[serde(deserialize_with = "font_or_default")]
+    pub font: String,
     pub follow_cursor: bool,
     pub drawing_on: bool,
     /// Let the model see Heffy's own overlay in frames. Named `see_heffy`
@@ -165,6 +176,29 @@ pub struct Settings {
     pub custom_providers: Vec<CustomProvider>,
 }
 
+pub const TEXT_SIZE_DEFAULT: &str = "default";
+pub const FONT_DEFAULT: &str = "system";
+
+/// A known `text_size`, or the default for anything else (a value a newer
+/// build or a hand edit wrote, a wrong type): never a reason to set the
+/// whole settings file aside.
+fn text_size_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str()
+        .and_then(crate::overlay::theme::TextSize::parse)
+        .map_or(TEXT_SIZE_DEFAULT, |t| t.key())
+        .to_string())
+}
+
+/// A known `font`, or the system face for anything else.
+fn font_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str()
+        .and_then(crate::overlay::theme::FontChoice::parse)
+        .map_or(FONT_DEFAULT, |f| f.key())
+        .to_string())
+}
+
 /// A custom OpenAI-compatible endpoint (Settings > Models, "Custom").
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -189,6 +223,8 @@ impl Default for Settings {
             countdown: 8.0,
             show_buddy: true,
             companion: crate::companion::DEFAULT_ID.into(),
+            text_size: TEXT_SIZE_DEFAULT.into(),
+            font: FONT_DEFAULT.into(),
             follow_cursor: true,
             drawing_on: true,
             see_freefall: false,
@@ -726,6 +762,10 @@ pub enum OverlayCmd {
     /// Draw this companion (an id from `companion::all()`; an unknown one
     /// draws the default).
     Companion { id: String },
+    /// Settings > Appearance changed (or at start): the question pill's
+    /// text size and font (`Settings::text_size`, `Settings::font`; an
+    /// unknown value draws the default).
+    Appearance { text_size: String, font: String },
 }
 
 /// The microphone. Implemented with WASAPI in `audio/`.

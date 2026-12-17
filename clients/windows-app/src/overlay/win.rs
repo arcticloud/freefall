@@ -216,7 +216,7 @@ struct Overlay {
     press: Option<(ConfirmButton, bool, f64)>,
     hover: Option<ConfirmButton>,
     /// Global px rects of the pill and its buttons, from the last frame.
-    pill_px: Option<(Rect, Rect, Rect)>,
+    pill_px: Option<(Rect, Option<Rect>, Rect)>,
     /// The summary fits the pill: its third button is Yes, not "Open panel".
     pill_fits: bool,
     /// Submitted a full-opacity frame for this question on its monitor.
@@ -393,7 +393,7 @@ impl Overlay {
     /// Which confirmation button is under `p`.
     fn button_at(&self, p: Vec2) -> Option<ConfirmButton> {
         let (_, no, yes) = self.pill_px?;
-        if no.inset(-2.0, -2.0).contains(p) {
+        if no.is_some_and(|no| no.inset(-2.0, -2.0).contains(p)) {
             Some(ConfirmButton::No)
         } else if yes.inset(-2.0, -2.0).contains(p) {
             Some(if self.pill_fits { ConfirmButton::Yes } else { ConfirmButton::Panel })
@@ -513,7 +513,8 @@ impl Overlay {
             self.pill_logged = self.pill_px.is_some();
             if let Some((r, no, yes)) = self.pill_px {
                 let c = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.w, r.h);
-                println!("overlay: confirm pill at {} no {} yes {}", c(r), c(no), c(yes));
+                let no = no.map_or_else(|| "none".to_string(), c);
+                println!("overlay: confirm pill at {} no {} yes {}", c(r), no, c(yes));
             }
         }
         let mut failed = None;

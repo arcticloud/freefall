@@ -11,6 +11,7 @@
 
 mod anim;
 pub mod draw;
+pub(crate) mod fonts;
 mod layout;
 pub(crate) mod model;
 pub(crate) mod theme;
