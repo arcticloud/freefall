@@ -1375,6 +1375,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
+    serve.add_argument(
+        "--base-url",
+        help="the address of an openai-compatible --provider (a custom endpoint the app was given): "
+        "https, or http on this computer only",
+    )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
@@ -1397,6 +1402,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
+    from .connect import add_parser as add_connect_parser
+
+    add_connect_parser(sub)  # freefall connect check|accounts|local|login (the app's model step)
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
@@ -1648,6 +1656,26 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def _serve_base_url(cfg: Config, url: str) -> str | None:
+    """`serve --base-url`: the address of a custom OpenAI-compatible planner,
+    chosen in the app (a command-line choice, like --provider). Only for that
+    vendor, checked like every base URL (no credentials, https unless on this
+    computer), and no FREEFALL_* variable may move it afterwards."""
+    vendor, _ = split_spec(cfg.provider)
+    if vendor != "openai-compatible":
+        return f"--base-url is only for an openai-compatible provider, not {vendor!r}"
+    url = url.strip().rstrip("/")
+    try:
+        from .connect import ConnectError, check_custom_url
+
+        check_custom_url(url)
+    except ConnectError as exc:
+        return exc.message
+    os.environ.pop("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", None)
+    cfg.base_urls["openai-compatible"] = url
+    return None
+
+
 def cmd_serve(args):
     from .server import OWNER_TOKEN_ENV, OWNER_TOKEN_MIN, serve
 
@@ -1666,6 +1694,10 @@ def cmd_serve(args):
         )
         sys.exit(2)
     cfg = _config_from_args(args, app_owned=bool(token))
+    if getattr(args, "base_url", None):
+        if (why := _serve_base_url(cfg, args.base_url)) is not None:
+            print(f"error: {why}", file=sys.stderr, flush=True)
+            return 2
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
