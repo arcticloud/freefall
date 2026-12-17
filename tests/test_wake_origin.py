@@ -107,6 +107,39 @@ def test_long_heard_question_keeps_the_end_and_the_full_text(monkeypatch):
     assert question["detail"] == request
 
 
+def test_wake_recording_is_separate_from_the_talk_key(monkeypatch):
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        await s.wake_start({"words": ["Heffy"]})
+        await s.receive(mic(ScriptedDetector.NAME))
+        await s.receive(mic(SPEECH))
+        assert s.wake_request.heard == len(SPEECH)
+        assert not s.audio and s.transcription is None
+        await s.wake_stop()
+        await s.receive(mic(QUIET))
+        assert bytes(s.audio) == QUIET
+
+    asyncio.run(run())
+
+
+def test_only_one_stream_can_own_the_microphone(monkeypatch):
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        s.live = object()
+        await s.wake_start({"words": ["Heffy"]})
+        assert s.wake is None and not s.wake_asked
+        assert ws.kinds()[-1][0] == "wake.state" and ws.kinds()[-1][1]["on"] is False
+        s.live = None
+        await s.wake_start({"words": ["Heffy"]})
+        with pytest.raises(session_mod.LiveStartError):
+            await s.live_start(provider="fake")
+        assert s.live is None and s.wake is not None
+        ((kind, state),) = ws.kinds("live.")
+        assert kind == "live.state" and state["on"] is False
+
+    asyncio.run(run())
+
+
 def test_sound_belongs_to_one_pending_transcription(monkeypatch):
     async def run():
         s, _ = await new_session(monkeypatch)

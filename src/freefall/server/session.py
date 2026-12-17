@@ -1474,6 +1474,10 @@ class Session(WakeListening):
 
         if self.live is not None or self.guard_tripped():
             return
+        if self.wake_asked:
+            reason = "Stop wake listening before starting Live."
+            await self.emit("live.state", on=False, provider=redact(self.cfg.live_provider), error=reason)
+            raise LiveStartError(reason)
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
