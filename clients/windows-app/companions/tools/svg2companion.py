@@ -631,14 +631,15 @@ def check_motion(tracks, where):
     return tracks
 
 
-def make_layers(path, spec, where, loose=False):
+def make_layers(path, spec, where, loose=False, eps=0.1):
     """(layers, bounds of the body layer) of one drawing: each layer with its
-    pivot and the motion `spec` gives it."""
+    pivot and the motion `spec` gives it. A loose (traced) drawing's curves
+    become polylines within `eps` canvas units."""
     layers = []
     body = None
     for lid, shapes in Reader(path).layers(loose):
         if loose:
-            shapes = simplify(shapes)
+            shapes = simplify(shapes, eps)
         b = bounds(shapes)
         layer = {"id": lid, "shapes": shapes, "pivot": [round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)]}
         if lid == "keyline":
@@ -772,6 +773,13 @@ def _build_from_set(manifest_path, key, art_dir, light):
         with open(os.path.join(art_dir, "companion.json"), encoding="utf-8") as f:
             desc = json.load(f)
     pick = {"full": ("svg", "svg_dark"), "small": ("svg_small", "svg_small_dark")}
+    # How far a traced curve may move, in canvas units, per drawing: about a
+    # third of a pixel at the largest size each is drawn. The full drawing
+    # is at most about 1.7 px a unit (the big preview in Settings, 296 px
+    # for the 352-unit canvas, on a 200 % display); the cursor-size one
+    # only below `small_below` (72 px), about 0.3 px a unit. Both pages carry every companion inline, so the data that
+    # changes nothing on screen is left out.
+    eps = {"full": 0.2, "small": 0.4}
     states = {}
     idle = None
     dropped = []
@@ -785,7 +793,7 @@ def _build_from_set(manifest_path, key, art_dir, light):
         st = {}
         for variant, (lit, dark) in pick.items():
             p = set_file(base, entry, (lit, dark) if light else (dark, lit), f"{key}.{skey}.{variant}")
-            st[variant], body = make_layers(p, spec, akey, loose=True)
+            st[variant], body = make_layers(p, spec, akey, loose=True, eps=eps[variant])
             if akey == "idle" and variant == "full":
                 idle = body
         have = {lay["id"] for v in ("full", "small") for lay in st[v]}
@@ -833,9 +841,8 @@ def rdp(pts, eps):
 
 
 def simplify(shapes, eps=0.1):
-    """A traced drawing's curves as polylines within `eps` canvas units (a
-    tenth of a pixel at the largest size the app draws): a third of the data,
-    the same picture."""
+    """A traced drawing's curves as polylines within `eps` canvas units: a
+    fraction of the data, the same picture."""
     out = []
     for s in shapes:
         segs = []

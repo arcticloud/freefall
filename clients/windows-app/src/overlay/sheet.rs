@@ -110,7 +110,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[allow(clippy::too_many_arguments)]
 fn tile(g: &mut Gfx, c: &'static Companion, key: &str, age: f64, mic: f64, s: f64, back: Rgba, out: &Path) -> Result<(), String> {
     let k = c.pt_per_unit();
-    let (w, h) = ((c.box_size.0 * k * s * 1.15).ceil() as u32 + 8, (c.box_size.1 * k * s * 1.2).ceil() as u32 + 8);
+    // The margin grows with the scale like the offset below, so a figure
+    // that fills its box is not cut at 4x.
+    let (w, h) = ((c.box_size.0 * k * s * 1.15 + 8.0 * s).ceil() as u32, (c.box_size.1 * k * s * 1.2 + 8.0 * s).ceil() as u32);
     let place: Mat = mat_mul(
         mat_mul(translate(-c.hotspot.0, -c.hotspot.1), scale(k * s)),
         translate(c.hotspot.0 * k * s + 6.0 * s, c.hotspot.1 * k * s + 10.0 * s),
