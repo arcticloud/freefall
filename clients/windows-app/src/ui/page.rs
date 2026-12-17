@@ -134,6 +134,8 @@ pub enum PageMsg {
     Record(bool),
     Copy(String),
     OpenUrl(String),
+    /// Open the licences of Heffy and what it includes ([`licences_file`]).
+    OpenLicences,
     /// Close this window (onboarding finished, a Done button).
     Close,
     /// Refresh the running apps for the Private mode picker.
@@ -156,6 +158,7 @@ pub fn parse_message(json: &str) -> PageMsg {
         "ui_record" => PageMsg::Record(v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)),
         "ui_copy" => PageMsg::Copy(s("text")),
         "ui_open_url" => PageMsg::OpenUrl(s("url")),
+        "ui_open_licences" => PageMsg::OpenLicences,
         "ui_close" => PageMsg::Close,
         "ui_apps" => PageMsg::RefreshApps,
         "ui_error" => PageMsg::Error(s("message")),
@@ -212,11 +215,11 @@ pub fn allowed_url(url: &str) -> bool {
         "lmstudio.ai",
         "github.com",
     ];
-    // S4d: on GitHub only the owner's repository (releases, source) and the
-    // credit to upstream Freefall's front page, never another release page.
+    // S4d: on GitHub only the owner's repository (releases, source,
+    // licences), never another repository's release page.
     let path = &rest[host.len()..];
     // U3-9 (N6): no dot segments, escapes or backslashes, which a browser
-    // folds into another path (`/arcticloud/freefall/../../x/y`).
+    // folds into another path (`/arcticloud/heffy/../../x/y`).
     let lower = path.to_ascii_lowercase();
     if path.contains('\\') || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
         return false;
@@ -224,11 +227,24 @@ pub fn allowed_url(url: &str) -> bool {
     if path.split(['/', '?', '#']).any(|seg| seg == "." || seg == "..") {
         return false;
     }
-    let github_ok = host != "github.com"
-        || path == "/walidboulanouar/freefall"
-        || path == "/arcticloud/freefall"
-        || path.starts_with("/arcticloud/freefall/");
+    let github_ok = host != "github.com" || path == "/arcticloud/heffy" || path.starts_with("/arcticloud/heffy/");
     HOSTS.contains(&host) && github_ok && url.chars().all(|c| !c.is_control() && c != ' ')
+}
+
+/// The licences of Heffy's parts that come from others (the project it
+/// started from, Python, the brain's packages), next to Heffy's own
+/// LICENSE.txt in the install folder. build-msi.ps1 stages it from
+/// `clients/windows/packaging/THIRD-PARTY-NOTICES.txt`.
+pub const LICENCES_NAME: &str = "THIRD-PARTY-NOTICES.txt";
+/// The same file in the repository, for a build that is not installed.
+pub const LICENCES_URL: &str = "https://github.com/arcticloud/heffy/blob/main/clients/windows/packaging/THIRD-PARTY-NOTICES.txt";
+
+/// `<install>\THIRD-PARTY-NOTICES.txt` for the app at
+/// `<install>\bin\heffy.exe`, when it is there as a file. The page only asks
+/// for "the licences"; it never names a path.
+pub fn licences_file(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let file = exe.parent()?.parent()?.join(LICENCES_NAME);
+    std::fs::metadata(&file).ok().filter(|m| m.is_file()).map(|_| file)
 }
 
 #[cfg(test)]
@@ -250,6 +266,24 @@ mod tests {
         }
         assert_ne!(nonce(), nonce());
         assert_eq!(nonce().len(), 32);
+    }
+
+    #[test]
+    fn the_licences_are_the_installed_file_next_to_bin() {
+        let root = std::env::temp_dir().join(format!("heffy-licences-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("heffy.exe");
+        assert_eq!(licences_file(&exe), None, "a build that is not installed has no file");
+        std::fs::create_dir_all(root.join(LICENCES_NAME)).unwrap();
+        assert_eq!(licences_file(&exe), None, "a folder of that name is not the file");
+        std::fs::remove_dir(root.join(LICENCES_NAME)).unwrap();
+        std::fs::write(root.join(LICENCES_NAME), "notices").unwrap();
+        assert_eq!(licences_file(&exe), Some(root.join(LICENCES_NAME)));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(allowed_url(LICENCES_URL));
+        assert_eq!(parse_message(r#"{"type":"ui_open_licences"}"#), PageMsg::OpenLicences);
+        assert_eq!(parse_message(r#"{"type":"ui_open_licences","path":"C:\\Windows\\x.exe"}"#), PageMsg::OpenLicences);
     }
 
     #[test]
@@ -358,21 +392,25 @@ mod tests {
         assert!(!allowed_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!allowed_url("ms-settings:"));
         assert!(!allowed_url("https://github.com/a b"));
-        // S4d: GitHub links go to the owner's repository (and the credit to
-        // upstream Freefall's), never to someone else's releases.
-        assert!(allowed_url("https://github.com/arcticloud/freefall/releases"));
-        assert!(allowed_url("https://github.com/arcticloud/freefall"));
-        assert!(allowed_url("https://github.com/walidboulanouar/freefall"));
+        // S4d: GitHub links go to the owner's repository, never to someone
+        // else's releases, and never to the repository's name before the
+        // rename or to upstream's.
+        assert!(allowed_url("https://github.com/arcticloud/heffy/releases"));
+        assert!(allowed_url("https://github.com/arcticloud/heffy"));
+        assert!(allowed_url(LICENCES_URL));
+        assert!(!allowed_url("https://github.com/arcticloud/freefall"));
+        assert!(!allowed_url("https://github.com/arcticloud/freefall/releases"));
+        assert!(!allowed_url("https://github.com/walidboulanouar/freefall"));
         assert!(!allowed_url("https://github.com/walidboulanouar/freefall/releases"));
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
-        assert!(!allowed_url("https://github.com/arcticloud/freefall-evil"));
+        assert!(!allowed_url("https://github.com/arcticloud/heffy-evil"));
         assert!(!allowed_url("https://github.com/"));
         for url in [
-            "https://github.com/arcticloud/freefall/../../anyone/repo/releases",
-            "https://github.com/arcticloud/freefall/./../x",
-            "https://github.com/arcticloud/freefall/%2e%2e/%2E%2E/x/releases",
-            "https://github.com/arcticloud/freefall/..%2fx",
-            "https://github.com/arcticloud/freefall/\\..\\x",
+            "https://github.com/arcticloud/heffy/../../anyone/repo/releases",
+            "https://github.com/arcticloud/heffy/./../x",
+            "https://github.com/arcticloud/heffy/%2e%2e/%2E%2E/x/releases",
+            "https://github.com/arcticloud/heffy/..%2fx",
+            "https://github.com/arcticloud/heffy/\\..\\x",
             "https://freefall.ai/download",
         ] {
             assert!(!allowed_url(url), "{url}");

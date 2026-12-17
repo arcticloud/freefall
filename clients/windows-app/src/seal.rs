@@ -50,6 +50,7 @@ pub struct Safety {
     pub live_provider: String,
     pub brain_url: String,
     pub auto_start_brain: bool,
+    #[serde(rename = "see_heffy", alias = "see_freefall")]
     pub see_freefall: bool,
     pub capture_mode: String,
     pub private_app: Option<String>,
@@ -587,6 +588,23 @@ mod tests {
         assert!(notice.unwrap().contains("sign in"));
         assert!(!restrictive(&s).launch_at_login);
         assert_eq!(Safety::of(&s).apply(&Settings::default()).launch_at_login, s.launch_at_login);
+    }
+
+    /// The protected copy an older build wrote names the overlay switch
+    /// `see_freefall`: it still loads (no "Keep the values?" question after
+    /// an upgrade), and the copy written now says `see_heffy`.
+    #[test]
+    fn a_protected_copy_from_before_the_rename_still_loads() {
+        let s = Settings { see_freefall: true, ..mine() };
+        let mut old = serde_json::to_value(Safety::of(&s)).unwrap();
+        let o = old.as_object_mut().unwrap();
+        let v = o.remove("see_heffy").expect("the copy names it see_heffy");
+        o.insert("see_freefall".into(), v);
+        let Start::Use { settings, notice, .. } = start(&s, true, Stored::Found(old.to_string())) else {
+            panic!("the older protected copy must still load")
+        };
+        assert!(settings.see_freefall);
+        assert_eq!(notice, None);
     }
 
     #[test]

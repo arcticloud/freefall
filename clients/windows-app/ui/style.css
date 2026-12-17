@@ -1,5 +1,5 @@
-/* Heffy (Freefall for Windows): panel, settings, history, onboarding. Dark only.
-   Tokens are the macOS dark palette (app/Sources/FreefallClient/UI/Theme.swift)
+/* Heffy: panel, settings, history, onboarding. Dark only.
+   Tokens are the macOS dark palette (the Theme.swift of the macOS app)
    set in Segoe UI Variable at Windows sizes. */
 
 :root {
@@ -436,7 +436,6 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 .about-hero { display: flex; align-items: center; gap: 16px; padding: 18px 16px; }
 .about-hero .nm { font: 600 20px var(--font-display); }
-.about-hero .credit { display: inline-block; margin-top: 6px; }
 
 /* Recorder */
 .recorder { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }

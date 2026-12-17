@@ -1,4 +1,4 @@
-// Heffy (Freefall for Windows): the panel, settings, history and onboarding pages.
+// Heffy: the panel, settings, history and onboarding pages.
 // Plain modern JS, no build step. The shell posts {"type":"view", ...AppView,
 // "ui": {...}}; the page posts UiAction JSON (contracts.rs) and a few ui_*
 // messages of its own (src/ui/page.rs). Text from the view is only ever set
@@ -806,7 +806,7 @@
       row('Share', 'Whole screen sends every window on the display you use. Private mode sends one app.',
         segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m }))),
       appRow,
-      toggleRow('Let the model see Heffy', 'Off: the buddy, pills and panel are hidden from what the model sees.', 'see_freefall'),
+      toggleRow('Let the model see Heffy', 'Off: the buddy, pills and panel are hidden from what the model sees.', 'see_heffy'),
       sendLine);
 
     const cd = h('span');
@@ -1146,14 +1146,15 @@
 
   function About() {
     const ver = h('div', { class: 'callout' });
-    on((v) => setText(ver, 'Version ' + (v.version || '') + '. Open source, model-agnostic.'));
+    on((v) => setText(ver, 'Version ' + (v.version || '') + '. A voice and screen assistant for Windows.'));
     return h('div', null,
-      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver,
-        link('Built on Freefall by Walid Boulanouar (MIT)', () => openUrl('https://github.com/walidboulanouar/freefall'), 'accent credit'))))),
+      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver)))),
       group('Updates',
         h('div', { class: 'r note' }, 'Heffy does not check for updates by itself yet. New versions, with their SHA256SUMS, are on the releases page.'),
-        row('Releases', null, button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/freefall/releases'))),
-        row('Source code', 'MIT licence.', button('github.com/arcticloud/freefall', '', () => openUrl('https://github.com/arcticloud/freefall')))));
+        row('Releases', null, button('Open releases', '', () => openUrl('https://github.com/arcticloud/heffy/releases')))),
+      group('Open source',
+        row('Source code', 'Heffy is free and open source under the MIT licence.', button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/heffy'))),
+        row('Open-source licences', 'The licences of Heffy and of the software it includes.', button('Show licences', '', () => send({ type: 'ui_open_licences' })))));
   }
 
   // ---------------------------------------------------------------- History

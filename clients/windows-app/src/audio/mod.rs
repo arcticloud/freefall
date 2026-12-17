@@ -113,13 +113,13 @@ pub fn mic_test() -> Result<(), String> {
 /// Where `--mic-test` writes its report besides the console.
 #[cfg(windows)]
 pub fn mic_test_log_path() -> std::path::PathBuf {
-    std::env::temp_dir().join("freefall-mic-test.log")
+    std::env::temp_dir().join("heffy-mic-test.log")
 }
 
 /// `heffy --mic-test`: 3 s from the default microphone, then a quiet
 /// 0.5 s 440 Hz tone. The app is a GUI-subsystem binary, so the report goes
 /// to the parent console (`AttachConsole`) or the pipe it was started with,
-/// and always to `%TEMP%\freefall-mic-test.log`.
+/// and always to `%TEMP%\heffy-mic-test.log`.
 #[cfg(windows)]
 pub fn mic_test() -> Result<(), String> {
     use std::collections::BTreeMap;

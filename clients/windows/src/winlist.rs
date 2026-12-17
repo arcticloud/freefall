@@ -313,7 +313,7 @@ pub fn find_target(
 const TERMINAL: &str = "WindowsTerminal";
 
 /// The error for a point, key or `open` that lands on Freefall itself.
-pub const OWN_WINDOW: &str = "off_target_window: Freefall's own window";
+pub const OWN_WINDOW: &str = "off_target_window: Heffy's own window";
 
 /// Program files that are Freefall: `exe` (this process's own file), any
 /// heffy (the Windows app), freefall-app or freefall-brain, and anything under the install's brain

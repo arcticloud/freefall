@@ -130,11 +130,11 @@ pub(crate) fn python_code(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The brain command `freefall-brain.cmd` runs, on `addr`.
+/// The brain command `heffy-brain.cmd` runs, on `addr`.
 pub fn command(python: &Path, addr: SocketAddr) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
-    // cannot load code into the brain (as freefall-brain.cmd).
+    // cannot load code into the brain (as heffy-brain.cmd).
     cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
@@ -721,9 +721,9 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
 
 /// The hint added to "cannot reach the brain" when this client did not
 /// start one (no bundled brain next to it, or a brain that stopped).
-pub const START_HINT: &str = "Start the brain first: run freefall-brain.cmd in another terminal and leave it open, \
-     or start Freefall from the Start menu. If you pass --brain with another port, give the brain the same port \
-     (freefall-brain.cmd --port N).";
+pub const START_HINT: &str = "Start the brain first: run heffy-brain.cmd in another terminal and leave it open, \
+     or start Heffy from the Start menu. If you pass --brain with another port, give the brain the same port \
+     (heffy-brain.cmd --port N).";
 
 #[cfg(test)]
 mod tests {
