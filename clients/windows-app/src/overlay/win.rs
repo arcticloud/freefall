@@ -222,6 +222,8 @@ struct Overlay {
     dirty: bool,
     last_pointer: Vec2,
     frames: u64,
+    /// The click witness's count of moves programs made, at the last look.
+    moves_seen: u64,
 }
 
 impl Overlay {
@@ -399,9 +401,20 @@ impl Overlay {
         let over =
             self.model.confirm.is_some() && self.pill_px.is_some_and(|(r, _, _)| r.inset(-2.0, -2.0).contains(p));
         let now = self.now();
-        self.model.hover_confirm(over, now);
+        // U3-4: only the mouse arms Yes. `real`: the hook saw the mouse
+        // itself end its last move here (SetCursorPos and SendInput do
+        // not count); `tainted`: a program moved the pointer since the last
+        // look, which disarms Yes until the pointer goes away again.
+        let real = crate::ui::clicks::real_point_at((p.x.round() as i32, p.y.round() as i32), 3);
+        let moves = crate::ui::clicks::injected_moves();
+        let tainted = moves != self.moves_seen;
+        self.moves_seen = moves;
+        let away = super::model::AWAY_PT * self.scale_at(p);
+        let far = self.pill_px.is_some_and(|(r, _, _)| !r.inset(-away, -away).contains(p));
+        // Hovering pauses the countdown only for the mouse.
+        self.model.hover_confirm(over && real, now);
         let hover = if over { self.button_at(p) } else { None };
-        self.model.hover_button(hover, now);
+        self.model.pointer(hover, far, real, tainted, now);
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
@@ -479,6 +492,11 @@ impl Overlay {
         let pal = self.pal;
         let scene = build_scene(&self.model, &self.gfx.text, pal, mons, p, self.hover);
         self.pill_px = scene.confirm_px();
+        // U3-4: the engine keeps the pointer this far from a waiting pill.
+        freefall_windows::pillguard::set(self.pill_px.map(|(r, _, _)| {
+            let m = super::model::PILL_GUARD_PT * self.scale_at(Vec2::new(r.x, r.y));
+            [r.x - m, r.y - m, r.x + r.w + m, r.y + r.h + m]
+        }));
         self.pill_fits = scene.confirm.as_ref().is_some_and(|c| c.fits);
         if self.opts.log && self.pill_px.is_some() != self.pill_logged {
             self.pill_logged = self.pill_px.is_some();
@@ -598,6 +616,7 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
             clock: compositor_clock(),
             dirty: true,
             last_pointer: cursor(),
+            moves_seen: crate::ui::clicks::injected_moves(),
             frames: 0,
         };
         ov.rebuild();
@@ -663,6 +682,7 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
 
 impl Overlay {
     fn finish(&mut self, started: Instant) {
+        freefall_windows::pillguard::set(None);
         let secs = started.elapsed().as_secs_f64();
         self.log(&format!("{} frames in {:.1} s", self.frames, secs));
         for s in self.surfaces.drain(..) {

@@ -14,7 +14,7 @@ pub mod page;
 pub mod shield;
 
 #[cfg(windows)]
-mod clicks;
+pub(crate) mod clicks;
 #[cfg(windows)]
 mod demo;
 #[cfg(windows)]

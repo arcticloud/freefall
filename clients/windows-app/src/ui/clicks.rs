@@ -109,6 +109,48 @@ fn witness() -> std::sync::MutexGuard<'static, Witness> {
 /// A click answers a page or the tray only this soon after its release.
 pub const MAX_AGE: f64 = 1.5;
 
+/// U3-4: pointer moves, as the hook saw them. A program's move (the
+/// agent's SendInput) counts up `INJECTED_MOVES`; the mouse's last point
+/// is kept, so a pointer put somewhere without a real move (SetCursorPos,
+/// which no hook sees) is not at that point.
+static INJECTED_MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The mouse's last point, `x` in the high 32 bits and `y` in the low;
+/// `NO_POINT` before the first.
+static REAL_POINT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NO_POINT);
+const NO_POINT: u64 = u64::MAX;
+
+fn pack((x, y): (i32, i32)) -> u64 {
+    (u64::from(x as u32) << 32) | u64::from(y as u32)
+}
+
+fn unpack(v: u64) -> Option<(i32, i32)> {
+    (v != NO_POINT).then(|| ((v >> 32) as u32 as i32, v as u32 as i32))
+}
+
+/// A move the hook saw (also the point of a button edge).
+fn on_move(injected: bool, pt: (i32, i32)) {
+    use std::sync::atomic::Ordering;
+    if injected {
+        INJECTED_MOVES.fetch_add(1, Ordering::SeqCst);
+    } else {
+        REAL_POINT.store(pack(pt), Ordering::SeqCst);
+    }
+}
+
+/// How many pointer moves programs made so far; a change means one moved
+/// the pointer.
+pub fn injected_moves() -> u64 {
+    INJECTED_MOVES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The pointer at `pt` got there by the mouse: the hook runs and its last
+/// real move ended within `tol` pixels of `pt`.
+pub fn real_point_at(pt: (i32, i32), tol: i32) -> bool {
+    imp::running()
+        && unpack(REAL_POINT.load(std::sync::atomic::Ordering::SeqCst))
+            .is_some_and(|(x, y)| (x - pt.0).abs() <= tol && (y - pt.1).abs() <= tol)
+}
+
 /// Forget the clicks so far (a new confirmation is shown).
 pub fn reset() {
     witness().reset();
@@ -145,7 +187,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT,
         PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
 
     static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -162,6 +204,11 @@ mod imp {
     }
 
     unsafe extern "system" fn proc_(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code >= 0 && wp.0 as u32 == WM_MOUSEMOVE {
+            // SAFETY: for WH_MOUSE_LL, lParam points at an MSLLHOOKSTRUCT.
+            let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+            super::on_move(info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0, (info.pt.x, info.pt.y));
+        }
         if code >= 0 {
             let edge = match wp.0 as u32 {
                 WM_LBUTTONDOWN => Some((Button::Left, true)),
@@ -174,6 +221,7 @@ mod imp {
                 // SAFETY: for WH_MOUSE_LL, lParam points at an MSLLHOOKSTRUCT.
                 let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
                 let injected = info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
+                super::on_move(injected, (info.pt.x, info.pt.y));
                 // Never block the system's mouse: a contended lock (the UI
                 // thread reading for a moment) records nothing, which can
                 // only make a click not count.
@@ -257,6 +305,18 @@ mod tests {
         click(&mut w, Button::Left, (false, false), (1200, 900), 10.0);
         assert!(w.take(Button::Left, Some(&PANEL), 10.2, MAX_AGE));
         assert!(!w.take(Button::Left, Some(&PANEL), 10.3, MAX_AGE), "one click, one answer");
+    }
+
+    /// U3-4: the mouse's last point and a program's moves.
+    #[test]
+    fn moves_tell_the_mouse_from_a_program() {
+        assert_eq!(unpack(pack((-1920, 1079))), Some((-1920, 1079)));
+        assert_eq!(unpack(NO_POINT), None);
+        let before = injected_moves();
+        on_move(true, (5, 5));
+        assert_eq!(injected_moves(), before + 1, "a program moved the pointer");
+        on_move(false, (300, -20));
+        assert_eq!(unpack(REAL_POINT.load(std::sync::atomic::Ordering::SeqCst)), Some((300, -20)));
     }
 
     #[test]

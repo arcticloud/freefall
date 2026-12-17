@@ -1112,9 +1112,12 @@ impl Controller {
             return;
         }
         if ok
-            && let Some(c) = self.confirm.as_ref().filter(|c| c.id == id)
+            && let Some(c) = self.confirm.as_mut().filter(|c| c.id == id)
             && c.shown.elapsed() < CONFIRM_SETTLE
         {
+            // U3-4: an early Yes starts the wait again (a double click's
+            // second press, a burst timed to the settle).
+            c.shown = Instant::now();
             log("confirm: a click right after the request appeared was ignored");
             self.trace("confirm_settle".into());
             return;

@@ -1485,7 +1485,7 @@ pub fn build_scene<'a>(
         s: 1.0,
         pill: None,
         confirm: None,
-        home: layout::confirm_home(&monitors),
+        home: layout::confirm_home(&monitors, model.confirm.as_ref().map(|c| c.place)),
         bubble: None,
         hover,
         pointer,

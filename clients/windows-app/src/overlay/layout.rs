@@ -110,15 +110,19 @@ pub fn near_pill(item: &Rect, pill: &Rect, s: f64) -> bool {
     item.intersects(&pill.inset(-PILL_CLEAR * s, -PILL_CLEAR * s))
 }
 
-/// Points from the top of the primary monitor to the top of the
-/// confirmation pill.
-pub const CONFIRM_TOP: f64 = 64.0;
+/// Where the pill stands when no question names a place (between
+/// questions): the primary monitor's middle.
+pub const CONFIRM_DEFAULT: (f64, f64) = (0.5, 0.4);
 
-/// Where the confirmation pill sits (S14a): centred near the top of the
-/// primary monitor. Nothing the model sends (a `point`, a click target, the
-/// companion's flight) and nothing the pointer does moves it, and it never
-/// flips at a screen edge, so a page cannot compute where Yes will appear
-/// from coordinates it chose.
+/// Where the confirmation pill sits (S14a, U3-4): on the monitor where the
+/// pointer was when the question came (the person is looking there), at a
+/// random spot in that monitor's middle chosen once per question. Nothing
+/// the model sends (a `point`, a click target, the companion's flight) moves
+/// it, it never flips at an edge, and no page can know in advance where
+/// Yes will be: a page that tells the person "click here" cannot put Yes
+/// under that click. Not the top centre: that is a maximised browser's tab
+/// strip and address bar, the strip a page can most plausibly ask a person
+/// to click.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConfirmHome {
     /// The pill's top centre, global px.
@@ -143,15 +147,17 @@ impl ConfirmHome {
 
 /// `monitors` = (px rect, px per pt). The primary monitor is the one whose
 /// top-left corner is the origin of the virtual screen.
-pub fn confirm_home(monitors: &[(Rect, f64)]) -> ConfirmHome {
-    let (mon, s) = monitors
-        .iter()
-        .find(|(r, _)| r.x == 0.0 && r.y == 0.0)
+pub fn confirm_home(monitors: &[(Rect, f64)], place: Option<(Vec2, f64, f64)>) -> ConfirmHome {
+    let usable = |(r, s): &(Rect, f64)| r.w > 0.0 && r.h > 0.0 && s.is_finite() && *s > 0.0;
+    let (mon, s) = place
+        .and_then(|(at, _, _)| monitors.iter().find(|m| m.0.contains(at) && usable(m)))
+        .or_else(|| monitors.iter().find(|(r, _)| r.x == 0.0 && r.y == 0.0))
         .or_else(|| monitors.first())
         .copied()
-        .filter(|(r, s)| r.w > 0.0 && r.h > 0.0 && s.is_finite() && *s > 0.0)
+        .filter(usable)
         .unwrap_or((Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0));
-    let origin = Vec2::new(mon.center().x, mon.y + CONFIRM_TOP * s);
+    let (fx, fy) = place.map_or(CONFIRM_DEFAULT, |(_, fx, fy)| (fx.clamp(0.0, 1.0), fy.clamp(0.0, 0.8)));
+    let origin = Vec2::new(mon.x + fx * mon.w, mon.y + fy * mon.h);
     ConfirmHome {
         origin,
         s,
@@ -298,35 +304,42 @@ pub mod tests {
         assert!(p.rect.x >= -12.0 - 1e-9);
     }
 
-    /// S14a: the pill's place depends on the monitors only. The companion
-    /// near the bottom-right corner (where the old pill flipped under the
-    /// pointer), a model `point`, the pointer: none of them is an input.
+    /// S14a, U3-4: the pill's place is the question's random spot on the
+    /// monitor the pointer was on. The companion, a model `point`, the
+    /// pointer later on: none of them moves it.
     #[test]
-    fn the_confirmation_pill_has_one_fixed_place() {
+    fn the_confirmation_pill_stands_where_the_question_put_it() {
         let desk = [
             (Rect::new(-2560.0, 0.0, 2560.0, 1440.0), 1.0),
             (Rect::new(0.0, 0.0, 2560.0, 1440.0), 1.5),
             (Rect::new(-1265.0, 1440.0, 1920.0, 1080.0), 1.0),
         ];
-        let home = confirm_home(&desk);
-        assert_eq!(home.s, 1.5, "the primary monitor, not the first listed");
-        assert_eq!(home.origin, Vec2::new(1280.0, CONFIRM_TOP * 1.5));
+        // The pointer on the left monitor: the pill is there.
+        let home = confirm_home(&desk, Some((Vec2::new(-100.0, 700.0), 0.5, 0.4)));
+        assert_eq!(home.s, 1.0);
+        assert_eq!(home.origin, Vec2::new(-1280.0, 576.0));
         let a = confirm_pill(&Fake, "Press Return in Mail", &home.bounds);
         let px = home.to_px(a.rect);
-        assert!((px.center().x - 1280.0).abs() < 1e-9, "centred: {px:?}");
-        assert!((px.y - CONFIRM_TOP * 1.5).abs() < 1e-9, "near the top: {px:?}");
-        // The same desk always gives the same place, and a monitor list in
-        // another order changes nothing.
+        assert!((px.center().x + 1280.0).abs() < 1e-9, "centred on the spot: {px:?}");
+        // Not the top strip of the monitor (a browser's tabs and address bar).
+        assert!(px.y >= 0.25 * 1440.0, "{px:?}");
+        // A monitor list in another order changes nothing.
         let mut other = desk;
         other.swap(0, 2);
-        assert_eq!(confirm_home(&other), home);
+        assert_eq!(confirm_home(&other, Some((Vec2::new(-100.0, 700.0), 0.5, 0.4))), home);
+        // Another spot for another question.
+        assert_ne!(confirm_home(&desk, Some((Vec2::new(-100.0, 700.0), 0.3, 0.5))), home);
+        // The pointer off every monitor: the primary one.
+        assert_eq!(confirm_home(&desk, Some((Vec2::new(9e9, 9e9), 0.5, 0.4))).s, 1.5);
         // Never off the screen and never flipped at an edge.
         let narrow = [(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0)];
-        let n = confirm_home(&narrow);
-        let p = n.to_px(confirm_pill(&Fake, &"x".repeat(200), &n.bounds).rect);
-        assert!(p.x >= 0.0 && p.right() <= 800.0 && p.y >= 0.0, "{p:?}");
+        for fx in [0.0, 0.3, 0.7, 1.0] {
+            let n = confirm_home(&narrow, Some((Vec2::new(1.0, 1.0), fx, 0.55)));
+            let p = n.to_px(confirm_pill(&Fake, &"x".repeat(200), &n.bounds).rect);
+            assert!(p.x >= 0.0 && p.right() <= 800.0 && p.y >= 0.0 && p.bottom() <= 600.0, "{p:?}");
+        }
         // No monitors at all (between display changes): still a place.
-        assert!(confirm_home(&[]).origin.x.is_finite());
+        assert!(confirm_home(&[], None).origin.x.is_finite());
     }
 
     #[test]

@@ -557,6 +557,15 @@ fn only_a_real_click_answers_a_confirmation() {
         injected: false,
     });
     assert!(h.confirms().is_empty(), "a yes 0.5 s after the request does not count");
+    // U3-4: an early Yes starts the wait again, so a page cannot time a
+    // burst of clicks to land just after the settle.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    });
+    assert!(h.confirms().is_empty(), "1.3 s after the request but 0.8 s after an early Yes does not count");
     assert!(super::state::CONFIRM_SETTLE >= std::time::Duration::from_millis(1240));
     std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
     h.act(UiAction::ConfirmReply {
