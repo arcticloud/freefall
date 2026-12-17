@@ -335,13 +335,17 @@ def test_a_windows_terminal_report_asks_and_shows_the_typed_line(monkeypatch):
     assert "terminal (WindowsTerminal.exe)" in asked[0] and '"whoami"' in asked[0], asked
 
 
-def test_a_click_after_the_report_drops_it(monkeypatch):
+def test_a_click_on_nothing_named_keeps_the_terminal(monkeypatch):
+    # The click lands on nothing the brain can name, so keys still go to the
+    # terminal as far as the gate knows (S1 review, F4): before, it asked
+    # "the focused element is unknown", which confirmations off let run.
     from test_gate_focus_holds import run as replay
 
     ran, asked, _ = replay(
         monkeypatch, [], 'type "x"\nclick 10 10\npress return\ndone "ok"\n', focus=WT, platform="windows"
     )
-    assert asked == ["press return (the focused element is unknown)"], asked
+    assert len(asked) == 1 and asked[0].startswith("press return (keys last went to a terminal"), asked
+    assert 'runs the line "x"' in asked[0]
 
 
 def test_a_fresh_address_bar_report_still_runs_return_on_windows(monkeypatch):
@@ -356,4 +360,5 @@ def test_a_terminal_return_asks_with_the_risk_check_off_too():
     # close shortcuts, a command in a terminal still asks.
     g_ = SafetyGate(None, platform="windows", mode="off")
     assert verdicts(g_, [("press return", {"targets": [WT]})])[0].action == "confirm"
+    g_ = SafetyGate(None, platform="windows", mode="off")  # a new session: no terminal remembered
     assert verdicts(g_, [("press return", {"targets": [OK_BUTTON]})])[0].action == "allow"

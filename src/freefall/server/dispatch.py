@@ -308,7 +308,7 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
-        self.line = session.typed_line
+        self.lines = session.typed_lines
         self._refocused = ""  # set by ask: the focus changed while the question was open
 
     def reported_held(self) -> set[str]:
@@ -345,7 +345,7 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        if verdict.reason.startswith(UNKNOWN_UNDER_POINTER):
+        if verdict.reason.startswith(UNKNOWN_UNDER_POINTER) or verdict.terminal:
             target = verdict.reason
         if not target and (el := element_text(cmd)):
             target = el

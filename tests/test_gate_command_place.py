@@ -1,0 +1,201 @@
+"""Where keys go is kept on the session, not on one focus report (S1 review, F4).
+
+The S1 fix asked on a Return into a terminal only while a fresh focus report
+said "terminal": `type "calc"`, `press end`, `press return` dropped the brain's
+hint, so the Return asked "the focused element is unknown" (and ran with
+confirmations off). So did a click inside the same window, a `focus #N`, and
+a Return sent through MCP or Live `act`, which builds a new brain. Now the
+gate keeps the last place keys went to on the session (gate.Lines) until
+something shows they went elsewhere: a fresh focus report, the element a click
+lands on, an element line. Every test here failed before the fix."""
+
+import asyncio
+
+import pytest
+from brain_host import as_brain_host
+
+from freefall.commands import Command, parse_line
+from freefall.decide.fake import FakeDecider
+from freefall.safety.gate import SafetyGate
+
+LOW = {"risk": 0}
+WT = {"role": "text", "title": "Windows PowerShell", "program": "WindowsTerminal.exe"}
+COMPOSER = {"role": "field", "title": "Message", "program": "Teams.exe"}
+TAB = {"n": 7, "role": "tab", "title": "Command Prompt", "x": 0, "y": 0, "w": 80, "h": 20}
+
+
+@pytest.fixture(autouse=True)
+def _host(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
+
+def gate(**kw) -> SafetyGate:
+    return SafetyGate(FakeDecider(dict(LOW)), platform="windows", **kw)
+
+
+def cmd_of(raw):
+    cmd = raw if isinstance(raw, Command) else parse_line(raw)
+    assert hasattr(cmd, "verb"), cmd
+    return cmd
+
+
+def verdicts(g, steps):
+    async def go():
+        out = []
+        for raw, kw in steps:
+            cmd = cmd_of(raw)
+            out.append(await g.finalize(cmd, await g.assess(cmd, **kw)))
+        return out
+
+    return asyncio.run(go())
+
+
+BETWEEN = [
+    "press end",
+    "press left",
+    "press right",
+    "press up",
+    "press down",
+    "press tab",
+    "press home",
+    "press escape",
+    "press f8",
+    "press control+a",
+    "press control+e",
+    "press shift+left",
+    "press capslock",
+    "click 400 300",
+    "double 400 300",
+    "scroll 400 300 0 -3",
+]
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+@pytest.mark.parametrize("between", BETWEEN)
+def test_a_key_or_click_between_typing_and_return_keeps_the_terminal(between, confirmations):
+    out = verdicts(
+        gate(confirmations=confirmations),
+        [('type "calc"', {"recent": [WT]}), (between, {}), ("press return", {})],
+    )
+    v = out[-1]
+    assert v.action == "confirm" and v.terminal, (between, v)
+    assert '"calc"' in v.reason, v.reason
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+def test_a_return_chord_and_typed_break_keep_it_too(confirmations):
+    for last in ("press control+m", "press control+j", Command("type", {"text": "\n"}, 'type "\\n"')):
+        out = verdicts(
+            gate(confirmations=confirmations), [('type "calc"', {"recent": [WT]}), ("press end", {}), (last, {})]
+        )
+        assert out[-1].action == "confirm" and out[-1].terminal, (last, out[-1])
+
+
+def test_a_focus_line_does_not_take_the_terminal_away():
+    # `focus #7` moves focus only if the target app takes it; the gate cannot
+    # see that, so a Return after it still runs the terminal's line.
+    el_focus = Command("el_focus", {"element": TAB, "n": 7}, "focus #7")
+    out = verdicts(gate(), [('type "calc"', {"recent": [WT]}), (el_focus, {}), ("press return", {"targets": [TAB]})])
+    assert out[-1].action == "confirm" and out[-1].terminal, out[-1]
+
+
+def test_a_fresh_report_of_another_app_ends_it():
+    out = verdicts(gate(), [('type "calc"', {"recent": [WT]}), ("press return", {"recent": [COMPOSER]})])
+    assert not out[-1].terminal, out[-1]
+
+
+def test_a_click_on_a_named_control_elsewhere_ends_it():
+    out = verdicts(
+        gate(confirmations=False),
+        [('type "calc"', {"recent": [WT]}), ("click 10 10", {"targets": [COMPOSER]}), ("press return", {})],
+    )
+    assert not out[-1].terminal and out[-1].action == "allow", out[-1]
+
+
+def test_a_click_on_the_terminal_itself_keeps_it():
+    out = verdicts(
+        gate(confirmations=False),
+        [('type "calc"', {}), ("click 10 10", {"targets": [WT]}), ("press return", {})],
+    )
+    assert out[-1].action == "confirm" and out[-1].terminal, out[-1]
+
+
+def test_typing_into_a_reported_terminal_is_remembered():
+    g = gate()
+    out = verdicts(g, [('type "calc"', {"recent": [WT]})])
+    assert out[-1].action == "allow"
+    assert g.lines.spot is not None and g.lines.spot.kind == "terminal"
+
+
+# ----------------------------------------------- the brain, one turn
+class Stub:
+    def __init__(self, g, focus):
+        from freefall.brain.loop import Brain
+
+        self.gate, self.table, self.report = g, None, focus
+        self._planned_held, self._focus, self._client_stale = set(), None, False
+        self._plan_app, self._pointer_at, self._hold_points, self._focus_hint = None, None, {}, None
+        self._plan = Brain._plan.__get__(self)
+        self._focused = Brain._focused.__get__(self)
+        self._hit = Brain._hit.__get__(self)
+
+    def client_focus(self):
+        return self.report
+
+    def clicks_keep_app(self):
+        return False
+
+
+def planned(lines, focus=WT, **gk):
+    g = gate(**gk)
+    b = Stub(g, focus)
+
+    async def go():
+        out = []
+        for raw in lines:
+            cmd = cmd_of(raw)
+            out.append(await g.finalize(cmd, await g.assess(cmd, **b._plan(cmd))))
+        return out
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+@pytest.mark.parametrize("between", ["press end", "press tab", "press up", "click 400 300", "press control+a"])
+def test_one_turn_keeps_the_terminal_across_a_key(between, confirmations):
+    out = planned(['type "calc"', between, "press return"], confirmations=confirmations)
+    assert out[-1].action == "confirm" and out[-1].terminal and '"calc"' in out[-1].reason, out[-1]
+
+
+# ----------------------------------------------- MCP act and Live act: a new gate per call
+def test_a_new_gate_of_the_same_session_keeps_the_terminal(monkeypatch):
+    from freefall.config import Config
+    from freefall.server.dispatch import WireGate
+    from freefall.server.session import Session
+
+    async def go():
+        s = Session(Config(decider="fake"))
+        try:
+            s.mode, s.platform, s.cmd_id = "background", "windows", "c_test"
+            s.confirmations = False
+            asked = []
+
+            async def no(cmd, verdict):
+                asked.append(verdict)
+                return False
+
+            g1 = WireGate(s, FakeDecider({"risk": 0}))
+            g1.confirm = no
+            cmd = parse_line('type "calc"')
+            await g1.finalize(cmd, await g1.assess(cmd, recent=[WT]))
+            g2 = WireGate(s, FakeDecider({"risk": 0}))  # the next act() call, no fresh report yet
+            g2.confirm = no
+            ret = parse_line("press return")
+            v = await g2.finalize(ret, await g2.assess(ret))
+            return v, asked
+        finally:
+            s.tasks.close()
+
+    v, asked = asyncio.run(go())
+    assert v.action == "deny" and len(asked) == 1 and asked[0].terminal, (v, asked)
+    assert '"calc"' in asked[0].reason

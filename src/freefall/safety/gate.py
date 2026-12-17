@@ -65,7 +65,7 @@ import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -1172,6 +1172,12 @@ def program_name(el: object) -> str:
     return re.split(r"[\\/]", v.strip())[-1].strip()[:64]
 
 
+def place_key(el: object) -> str:
+    """Whose typed line an element's text joins: its program, lowercase
+    (Lines). "" when the client names none."""
+    return program_name(el).lower()
+
+
 def terminal_of(el: object) -> str:
     """How the focused element shows it is a terminal, or "": its program
     (TERMINAL_PROGRAMS), its role (TERMINAL_ROLES), or a terminal word in
@@ -1269,6 +1275,19 @@ def return_may_send(el: object, app: str | None = None) -> bool:
     return not editor_text_area(el, app)
 
 
+# Lines that act where the pointer is, not where keyboard focus is.
+POINTER_VERBS = frozenset({"click", "double", "drag"})
+
+
+def mouse_line(cmd: Command, held: Iterable[str] = ()) -> bool:
+    """A mouse button goes down or up: `hold mouse`, `release mouse`, or
+    `release all` while it is held."""
+    if cmd.verb not in ("hold", "release"):
+        return False
+    key = cmd.args.get("key")
+    return key == "mouse" or (key == "all" and "mouse" in set(held))
+
+
 def is_focus_key(cmd: Command) -> bool:
     """`press` or `hold` of Space or Return: it presses whatever has focus."""
     if cmd.verb == "press":
@@ -1335,6 +1354,35 @@ class TypedLine:
     # Cmd+V, a right or middle click, which paste in terminals): the line
     # holds text the gate never read.
     pasted: bool = False
+
+
+@dataclass(frozen=True)
+class Spot:
+    """Where keys go, as far as the gate knows (S1 review, F4). `kind`:
+    "terminal" (a typed line runs as a command), or "other". `where`: what
+    shows it, for the question. `key`: whose line typed text joins."""
+
+    kind: str
+    where: str = ""
+    key: str = ""
+
+    @property
+    def runs(self) -> bool:
+        return self.kind == "terminal"
+
+
+class Lines:
+    """The session's typing state, shared by reference like its held keys:
+    every task, MCP act and Live act gets a fresh gate, and a line typed in
+    one and run by a Return in the next is still checked and shown. `spot`:
+    the last place keys went to (None: unknown), kept until a fresh focus
+    report, the element a click lands on or an element line shows another;
+    a key, a click on nothing named or a `focus #N` does not end it, so a
+    terminal stays one while the agent edits its line."""
+
+    def __init__(self) -> None:
+        self.spot: Spot | None = None
+        self.line = TypedLine()
 
 
 def line_after(text: str) -> str | None:
@@ -1522,6 +1570,11 @@ class Verdict:
     # confirm also asks with confirmations off, and its reason shows the line
     # (set again in command order, when the line typed before it is known).
     terminal: str = ""
+    # Where this line acts, as assess saw it (SafetyGate.evidence), and
+    # whether that is sure: a fresh focus report, the element a click lands
+    # on, an element line. Not sure: the brain's own idea of the focus.
+    seen: Spot | None = None
+    sure: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1581,15 +1634,20 @@ class SafetyGate:
         self.live = live
         self.confirmations = confirmations
         self.held: set[str] = set()
-        # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
-        # The server gives every gate of a session the session's record.
-        self.line = TypedLine()
+        # Where keys go and what was typed there since the last Return
+        # (TYPED_LINE_CAP); updated in finalize. The server gives every gate
+        # of a session the session's record.
+        self.lines = Lines()
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+
+    @property
+    def line(self) -> TypedLine:
+        return self.lines.line
 
     @property
     def typed_line(self) -> str:
@@ -1644,16 +1702,56 @@ class SafetyGate:
         keys = self.keys_down(cmd)
         return {"control", "v"} <= keys or {"cmd", "v"} <= keys or {"shift", "insert"} <= keys
 
-    def terminal_focus(self, cmd: Command, targets: Sequence[dict] = (), app: str | None = None) -> str:
-        """What shows that keys go to a terminal (the app keys go to, or the
-        focused element: terminal_of), or "" when nothing does."""
+    def spot_of(self, el: object) -> Spot | None:
+        """The place an element is: a terminal (terminal_of) or other; None
+        for no element."""
+        if not isinstance(el, dict) or not el:
+            return None
+        where = terminal_of(el)
+        if where:
+            return Spot("terminal", where, place_key(el))
+        return Spot("other", element_describe(el), place_key(el))
+
+    def evidence(
+        self, cmd: Command, targets: Sequence[dict] = (), recent: Sequence[dict] = (), app: str | None = None
+    ) -> tuple[Spot | None, bool]:
+        """Where this line acts, as the brain's keywords show it, and whether
+        that is sure (Verdict.seen, Verdict.sure). A pointer line acts where it
+        lands: the element under it, sure. Any other line: a terminal anywhere
+        in what the brain knows (the element of an element line, the fresh
+        focus report in `recent`, the macOS app, the focused element) wins,
+        since it only adds a question; else the first of them. Sure: the
+        element of `press #N` or `type #N`, a fresh report, the app; not the
+        element of `focus #N` (the target app may not take focus) or the
+        brain's own idea of the focused element."""
+        el = command_element(cmd)
+        if cmd.verb in POINTER_VERBS or mouse_line(cmd, self.held):
+            for t in targets:
+                s = self.spot_of(t)
+                if s is not None:
+                    return s, True
+        found: list[tuple[Spot, bool]] = []
+        if el is not None and (s := self.spot_of(el)) is not None:
+            found.append((s, cmd.verb != "el_focus"))
+        found += [(s, True) for r in recent if (s := self.spot_of(r)) is not None]
         if isinstance(app, str) and app.strip().lower() in TERMINAL_APPS:
-            return f"app {app.strip()[:80]}"
-        for el in self._elements(cmd, targets):
-            where = terminal_of(el)
-            if where:
-                return where
-        return ""
+            found.append((Spot("terminal", f"app {app.strip()[:80]}", app.strip().lower()), True))
+        if cmd.verb not in POINTER_VERBS and el is None:
+            found += [(s, False) for t in targets if (s := self.spot_of(t)) is not None]
+        for s, sure in found:
+            if s.runs:
+                return s, sure
+        return found[0] if found else (None, False)
+
+    def spot_at(self, v: Verdict) -> Spot | None:
+        """Where the line acts in command order: what assess saw, unless that
+        is unsure and would end a command place the session remembers."""
+        mem, s = self.lines.spot, v.seen
+        if s is None:
+            return mem
+        if v.sure or s.runs or mem is None or not mem.runs:
+            return s
+        return mem
 
     def running_line(self, cmd: Command) -> str:
         """The line a Return now runs: the text typed since the last Return,
@@ -1670,13 +1768,16 @@ class SafetyGate:
             line = text[:end]
         return line
 
-    def terminal_reason(self, where: str, cmd: Command) -> str:
+    def terminal_reason(self, where: str, cmd: Command, remembered: bool = False) -> str:
         """The confirmation of a Return into a terminal: where, and the line
         it runs (clip_middle), or that Freefall typed nothing; and when a paste
-        since the last Return put text there that Freefall cannot read."""
+        since the last Return put text there that Freefall cannot read.
+        `remembered`: nothing in this line shows the terminal, keys went there
+        earlier (Lines.spot)."""
         line = self.running_line(cmd)
         shown = f'"{clip_middle(line)}"' if line else "whatever is on it (Freefall typed nothing since the last Return)"
-        reason = f"the focused element is a terminal ({visible(where)}), and Return runs the line {shown}"
+        place = "keys last went to a terminal" if remembered else "the focused element is a terminal"
+        reason = f"{place} ({visible(where)}), and Return runs the line {shown}"
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:
@@ -1923,6 +2024,24 @@ class SafetyGate:
         app: str | None = None,
         recent: Sequence[dict] = (),
     ) -> Verdict:
+        """`_assess`, with where the line acts (evidence) on the verdict."""
+        seen, sure = self.evidence(cmd, targets, recent, app)
+        v = await self._assess(cmd, frame, context, under, targets, held, allow_fast, app, seen)
+        v.seen, v.sure = seen, sure
+        return v
+
+    async def _assess(
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str,
+        targets: Sequence[dict],
+        held: Iterable[str],
+        allow_fast: bool,
+        app: str | None,
+        seen: Spot | None,
+    ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
         `allow_fast=False`: skip the fast path (a fast line whose AX focus
@@ -1936,20 +2055,19 @@ class SafetyGate:
         the gate cannot tell a search field from a Send button. `app`: the
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
-        lets Return in a text area run without asking. `recent`: what had
-        focus before only typing and Return-like keys followed; read only to
-        tell a terminal (terminal_focus), so it can only add a confirmation."""
+        lets Return in a text area run without asking. `recent`: the client's
+        last fresh focus report while only typing and Return-like keys
+        followed it; read only to tell where keys go (evidence), so it can
+        only add a confirmation."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
         enters = self.enters_line(cmd, held)
-        if enters:
-            where = self.terminal_focus(cmd, [*targets, *recent], app)
-            if where:
-                # A Return into a terminal runs a command: it asks whatever
-                # the score (S1), also with the risk check off (a rule, like
-                # the close shortcuts), and ordered_verdict shows the line.
-                return Verdict("confirm", self.terminal_reason(where, cmd), terminal=where)
+        if enters and seen is not None and seen.runs:
+            # A Return into a terminal runs a command: it asks whatever the
+            # score (S1), also with the risk check off (a rule, like the close
+            # shortcuts), and ordered_verdict shows the line.
+            return Verdict("confirm", self.terminal_reason(seen.where, cmd), terminal=seen.where)
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
@@ -2014,33 +2132,36 @@ class SafetyGate:
         # Holding a key does not ask by itself. With confirmations off,
         # nothing asks but a Return into a terminal and the quit and close
         # shortcuts; deny rules still hold.
+        # Every verdict built here keeps `seen` and `sure` (replace): the
+        # server runs this twice, and finalize reads them.
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+                v = replace(v, action=again.action, reason=again.reason, terminal="")
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+            v = replace(v, action=line.action, reason=line.reason, terminal="")
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
-            v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
-            )
-        if v.action == "confirm" and v.terminal:
+            v = replace(v, action="confirm", reason="a key or mouse button is held (fast path withdrawn)", risk=None)
+        spot = self.spot_at(v)
+        if v.action != "deny" and spot is not None and spot.runs and self.enters_line(cmd):
             # Shown in command order: the line typed before it is known now.
-            reason = self.terminal_reason(v.terminal, cmd)
-            v = Verdict("confirm", reason, v.risk, v.decision_ms, v.backend, terminal=v.terminal)
+            # Where keys go is the session's (Lines.spot) when this line shows
+            # nothing: a key, a click on nothing named or another act() call
+            # since the last report does not make a terminal an unknown focus.
+            reason = self.terminal_reason(spot.where, cmd, remembered=spot is not v.seen)
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
-            return v
+            return replace(v, action="confirm", reason=reason, terminal=spot.where)
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                return replace(v, reason=closes, terminal="")
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:
@@ -2123,6 +2244,7 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
             self.track_line(cmd)
+            self.lines.spot = self.spot_at(v)
         return v
 
 

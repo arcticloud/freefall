@@ -34,7 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import TypedLine
+from ..safety.gate import Lines
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -273,11 +273,12 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
-        # Text typed since the last Return, for the whole session: every task,
-        # MCP act and Live act gets a fresh gate, and a command typed in one
-        # and run by a Return in the next is still checked (gate.TypedLine).
-        # Unlike held, Paused and Listening keep it: the terminal keeps the line.
-        self.typed_line = TypedLine()
+        # Where keys went and the text typed there since the last Return, for
+        # the whole session: every task, MCP act and Live act gets a fresh
+        # gate, and a command typed in one and run by a Return in the next is
+        # still checked and shown (gate.Lines). Unlike held, Paused and
+        # Listening keep it: the terminal keeps the line.
+        self.typed_lines = Lines()
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None

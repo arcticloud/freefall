@@ -96,7 +96,12 @@ def test_a_refused_shortcut_in_the_last_turn_does_not_block_the_let_go(monkeypat
 def test_a_click_on_a_document_or_terminal_leaves_the_focus_unknown(monkeypatch, role):
     page = el(3, role, "Page", 2, 50, w=60)
     ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'])
-    assert asked == [f"press return {UNKNOWN}"], asked
+    if role == "document":
+        assert asked == [f"press return {UNKNOWN}"], asked
+    else:
+        # The click landed on a terminal, so the Return runs its line (S1
+        # review, F4): the question says so instead of "unknown".
+        assert len(asked) == 1 and asked[0].startswith('press return (keys last went to a terminal (terminal "Page")')
 
 
 # ------------------------------------------------ Pagó
