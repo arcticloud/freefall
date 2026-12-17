@@ -455,6 +455,140 @@ def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeyp
     assert not wake.installed()
 
 
+# ------------------------------------------------------------------ S23: models and detector robustness
+def fake_models(monkeypatch, tmp_path, files):
+    """Both models as files on disk (no download), pinned to `files`' hashes."""
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    pins = {k: (k, len(v), hashlib.sha256(v).hexdigest()) for k, v in files.items()}
+    models = {
+        key: wake.WakeModel(f"fake-{key}", dict(pins), "encoder.onnx", "decoder.onnx", "joiner.onnx", repo="r/x", revision="a")
+        for key in ("en", "ru")
+    }
+    monkeypatch.setattr(wake, "MODELS", models)
+    monkeypatch.setattr(wake, "_verified", set())
+    for key in models:
+        folder = wake.model_dir(key)
+        folder.mkdir(parents=True)
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+    return models
+
+
+def test_model_files_are_hashed_before_the_first_load_in_each_run(monkeypatch, tmp_path):
+    files = {"encoder.onnx": b"enc", "decoder.onnx": b"dec", "joiner.onnx": b"join", "tokens.txt": b"a 0\n"}
+    fake_models(monkeypatch, tmp_path, files)
+    wake.verify()
+    assert wake._verified == {"en", "ru"}
+    # Same size, other bytes (a swapped or damaged file): sizes alone pass.
+    (wake.model_dir("ru") / "decoder.onnx").write_bytes(b"DEC")
+    assert wake.installed() and not wake.intact("ru")
+    wake.verify()  # checked once per run: this run already loaded what it checked
+    monkeypatch.setattr(wake, "_verified", set())  # the next brain run
+    with pytest.raises(wake.WakeError, match="download"):
+        wake.verify()
+    assert "ru" not in wake._verified
+    # The detector checks before it reads anything (the dictionary, the models).
+    monkeypatch.setattr(wake, "spell", lambda *_: pytest.fail("read before the check"))
+    pytest.importorskip("numpy")
+    with pytest.raises(wake.WakeError, match="download"):
+        wake.WakeDetector("Heffy")
+    # Install downloads a file whose hash does not match, not only a missing one.
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, content=files[request.url.path.rsplit("/", 1)[1]])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        wake.install(http=http)
+    assert wake.intact("ru") and any(p.endswith("decoder.onnx") for p in seen)
+
+
+def test_dictionary_lines_are_checked_before_the_keyword_string(monkeypatch, tmp_path):
+    files = {"en.phone": b"HEFFY HH EH1 F IY0 :9 #0 @X\nNOVA N OW1 V AH0\n"}
+    fake_models(monkeypatch, tmp_path, files)
+    assert wake._lexicon("Heffy") is None, "a line that is not ARPAbet phones is not used"
+    assert wake._lexicon("Nova") == "N OW1 V AH0"
+    # Whatever the source, a keyword line with sherpa-onnx's separators is dropped.
+    monkeypatch.setitem(wake._pieces, "ru", {})
+    bad = wake.Spelling("Heffy", ("HH EH1 F IY0", "HH :9 #0 @X/EH1"), (), "HEH-fee", "")
+    lines = wake.keywords(bad, "normal")
+    assert lines["en"].count("@W") == 1 and ":9" not in lines["en"]
+
+
+class Broken(ScriptedDetector):
+    def feed(self, pcm):
+        raise RuntimeError("onnx went away")
+
+
+def test_a_detector_that_fails_turns_listening_off_with_the_reason(monkeypatch):
+    async def run():
+        s, ws = await new_session(monkeypatch, Broken)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(SPEECH))  # the session lives on
+        await settle()
+        kind, data = ws.kinds()[-1]
+        assert kind == "wake.state" and data["on"] is False and "RuntimeError" in data["error"]
+        assert s.wake is None
+        await s.receive(mic(SPEECH))
+        assert not s.audio, "dropped until wake.stop, never kept as push to talk"
+
+        def explodes(word, sensitivity):
+            raise RuntimeError("cannot load")
+
+        s2, ws2 = await new_session(monkeypatch, explodes)
+        await s2.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        ((kind, data),) = ws2.kinds()
+        assert kind == "wake.state" and data["on"] is False and "RuntimeError" in data["error"]
+
+    asyncio.run(run())
+
+
+def test_the_detector_runs_off_the_event_loop_and_its_input_is_bounded(monkeypatch):
+    import threading
+
+    threads = []
+
+    class Where(ScriptedDetector):
+        def feed(self, pcm):
+            threads.append(threading.get_ident())
+            return super().feed(pcm)
+
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: 500.0)  # no time passes
+
+    async def run():
+        s, _ = await new_session(monkeypatch, Where)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(b"\x00\x00" * (RATE * 2)))  # one chunk of 2 s: too big
+        assert not s.wake.fed
+        for _ in range(500):  # 10 s of audio at once
+            await s.receive(mic(SPEECH))
+        fed = sum(map(len, s.wake.fed)) / 2 / RATE
+        assert 4.0 <= fed <= wake_listen.WAKE_BURST_S * wake_listen.WAKE_RATE + 0.05, fed
+        assert threads and threading.get_ident() not in threads
+
+    asyncio.run(run())
+
+
+def test_a_new_start_while_a_request_is_said_ends_it(monkeypatch):
+    """GLM W5: a live name or sensitivity change drops the request being
+    said, and says so, so the app does not stay in "heard"."""
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await s.receive(mic(ScriptedDetector.NAME))
+        await s.receive(mic(SPEECH))
+        await settle()
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"], "sensitivity": "high"}}))
+        await settle()
+        kinds = ws.kinds()
+        assert kinds[-2:] == [("wake.ended", {"heard": False}), ("wake.state", {"on": True, "word": "Heffy", "heard_as": ["HEH-fee", "хеффи"]})]
+        assert s.wake_request is None and not s.audio and s.transcription is None
+
+    asyncio.run(run())
+
+
 # ------------------------------------------------------------------ real audio (Windows SAPI, model downloaded)
 def sapi_wav(text, voice, rate=0):
     """PCM16 24 kHz mono spoken by a SAPI voice, or skip."""

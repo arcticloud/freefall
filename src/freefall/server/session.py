@@ -510,7 +510,7 @@ class Session(WakeListening):
             # Before the name: the local detector only (wake_listen.py). Asked
             # for but not listening (refused, failed): dropped, never kept.
             if self.wake is not None:
-                self.wake_media(payload)
+                self._wake_in = payload  # receive() feeds it off the event loop (S23)
             return
         if kind == 2:
             if len(payload) % 2:
@@ -698,6 +698,9 @@ class Session(WakeListening):
     async def receive(self, msg):
         if isinstance(msg, bytes):
             self.media(msg)
+            if self._wake_in is not None:
+                payload, self._wake_in = self._wake_in, None
+                await self.wake_audio(payload)
             if self._wake_out:
                 await self.wake_flush()
             return

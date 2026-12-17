@@ -114,7 +114,15 @@ detector and nowhere else: no speech-to-text, no early transcription, no
 cloud service, nothing written to disk, and at most 1.5 s kept in memory for
 the words said right after the name. The brain refuses `wake.start` when its
 detector does not run on this computer or its model is not downloaded
-(`freefall wake-model install`, Settings > Voice).
+(`freefall wake-model install`, Settings > Voice), or when a model file's
+SHA-256 does not match its pin (checked before the first load in every
+brain run; the error says to download it again). Any failure of the
+detector, starting or running, ends in `wake.state {on: false, error}`
+and the session goes on; the client does not send the same `wake.start`
+again by itself. The detector runs on a worker thread and takes no chunk
+over a second and no more than 1.25 x real time after a 5 s head start;
+what is over is dropped. A `wake.start` while a request is being said ends
+that request with `wake.ended {heard: false}` first.
 
 When it hears the name the brain sends `wake.detected {word, at}`. What
 follows is recorded like push to talk until the speaker pauses (at most

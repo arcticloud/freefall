@@ -193,13 +193,53 @@ def runtime_available() -> bool:
 
 
 def installed(key: str | None = None) -> bool:
-    """Sizes only: the hashes were checked when the files were written."""
+    """Sizes only, for a quick status: the hashes are checked when the files
+    are written and again before the first load in each brain run (verify)."""
     keys = [key] if key else list(MODELS)
     return all(
         (model_dir(k) / n).is_file() and (model_dir(k) / n).stat().st_size == size
         for k in keys
         for n, (_, size, _) in MODELS[k].files.items()
     )
+
+
+def intact(key: str) -> bool:
+    """Every file of model `key` is on disk with its pinned SHA-256."""
+    for name, (_, size, sha) in MODELS[key].files.items():
+        path = model_dir(key) / name
+        try:
+            if path.stat().st_size != size:
+                return False
+            digest = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(partial(f.read, 1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        if digest.hexdigest() != sha:
+            return False
+    return True
+
+
+_verified: set[str] = set()
+_verify_lock = threading.Lock()
+DAMAGED = (
+    "The wake word model on this PC is not the one Heffy downloaded (changed or damaged), so it counts as not "
+    "downloaded. Download it again in Settings > Voice, or run: freefall wake-model install"
+)
+
+
+def verify(keys: Iterable[str] | None = None) -> None:
+    """S23: before the first load in each brain run, every model file's
+    SHA-256 (not only its size); WakeError when one does not match, and
+    nothing of that model is read."""
+    with _verify_lock:
+        for key in keys or MODELS:
+            if key in _verified:
+                continue
+            if not intact(key):
+                raise WakeError(DAMAGED)
+            _verified.add(key)
 
 
 def problem() -> str | None:
@@ -254,7 +294,7 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
                 folder.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise WakeError(f"Cannot create the wake word folder: {exc.strerror or exc}") from exc
-            if installed(key):
+            if intact(key):  # S23: a file with the wrong bytes is fetched again
                 step(m.archive[1] if m.archive else sum(s for _, s, _ in m.files.values()))
                 continue
             try:
@@ -313,6 +353,8 @@ def remove() -> None:
 
     with _spotters_lock:
         _spotters.clear()
+    with _verify_lock:
+        _verified.clear()
     for key in MODELS:
         try:
             shutil.rmtree(model_dir(key))
@@ -430,6 +472,13 @@ def _stress(phones: list[str], final_stress: int = 0) -> str:
     return " ".join(out)
 
 
+# ARPAbet phones with an optional stress digit, one space apart (S23): what a
+# dictionary line must be before it reaches the keyword string.
+_PHONES = re.compile(r"^[A-Z]+[0-2]?( [A-Z]+[0-2]?)*$")
+# A keyword line never holds sherpa-onnx's own separators.
+_TOKENS = re.compile(r"^[^:#@/\r\n]+$")
+
+
 def _lexicon(word: str) -> str | None:
     path = model_dir("en") / "en.phone"
     key = word.upper() + " "
@@ -437,7 +486,8 @@ def _lexicon(word: str) -> str | None:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.startswith(key):
-                    return line[len(key) :].strip()
+                    phones = line[len(key) :].strip()
+                    return phones if _PHONES.match(phones) else None
     except OSError:
         return None
     return None
@@ -678,8 +728,8 @@ def keywords(spelling: Spelling, sensitivity: str) -> dict[str, str]:
             # A bare "▁" piece is a worse spelling of the same word: skip it.
             token_lines = [t for f in forms for t in segment(f, _pieces["ru"], 3) if not t.startswith("▁ ")]
         else:
-            token_lines = list(forms)
-        token_lines = list(dict.fromkeys(token_lines))
+            token_lines = [t for t in forms if _PHONES.match(t)]
+        token_lines = list(dict.fromkeys(t for t in token_lines if _TOKENS.match(t)))
         if token_lines:
             out[key] = "/".join(f"{t} :{boost} #{thr} @W" for t in token_lines)
     return out
@@ -706,6 +756,8 @@ class WakeDetector:
         import numpy as np
 
         self.np = np
+        models = tuple(models)
+        verify(models)  # S23: the files' hashes, before anything of them is read
         self.spelling = spell(word)
         self.word = self.spelling.word
         self.sensitivity = sensitivity
