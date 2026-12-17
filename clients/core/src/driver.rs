@@ -378,7 +378,7 @@ impl HoldWatch {
     pub fn grab(&mut self, outcome: Result<(), String>, now: Instant, t: f64) -> HoldStep {
         let ok = outcome.is_ok();
         if let Err(why) = outcome {
-            self.why = why.chars().take(MAX_HOLD_REASON).collect();
+            self.why = hold_reason(&why);
         }
         self.grabs.push_back((now, ok));
         while self.grabs.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= FLAP_WINDOW) {
@@ -438,6 +438,27 @@ impl HoldWatch {
         }
         if was { HoldStep::Cleared } else { HoldStep::Nothing }
     }
+}
+
+/// A capture error as a `frames_held` reason the brain accepts: one line
+/// of printable text (control, format, blank and whitespace characters
+/// become one space), at most [`MAX_HOLD_REASON`] characters, never empty.
+fn hold_reason(why: &str) -> String {
+    let spaced: String = why
+        .chars()
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() || crate::session::is_format_char(c) || crate::safety::is_blank_char(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return "no frame could be taken safely".into();
+    }
+    line.chars().take(MAX_HOLD_REASON).collect::<String>().trim_end().to_string()
 }
 
 /// Act on a hold step: tell the brain (client.state), the app, and stop
@@ -1080,6 +1101,29 @@ mod tests {
         assert_eq!(w.reset(), HoldStep::Cleared);
         assert_eq!(w.reset(), HoldStep::Nothing);
         assert!(HOLD_AFTER <= Duration::from_secs(2) && HOLD_STOP_AFTER >= Duration::from_secs(120));
+    }
+
+    /// The brain refuses a `frames_held` that is empty, over 200 characters
+    /// or not printable (`str.isprintable`), and with it the whole
+    /// `client.state`, so it would never hear of the hold. A capture error
+    /// is OS text ("...\r\n", a no-break space): the reason is cleaned.
+    #[test]
+    fn a_hold_reason_is_always_one_the_brain_accepts() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        for (raw, want) in [
+            ("The device is not ready.\r\n", "The device is not ready."),
+            ("", "no frame could be taken safely"),
+            (" \u{a0}\t\u{202E}\u{200B} ", "no frame could be taken safely"),
+            ("Zugriff\u{a0}verweigert\u{2028}(0x80070005)\u{1b}[0m", "Zugriff verweigert (0x80070005) [0m"),
+        ] {
+            let mut w = HoldWatch::default();
+            w.grab(Err(raw.into()), at(0.0), 1.0);
+            w.grab(Err(raw.into()), at(1.0), 2.0);
+            let HoldStep::Held(why, _) = w.grab(Err(raw.into()), at(2.0), 3.0) else { panic!("{raw:?}") };
+            assert_eq!(why, want, "{raw:?}");
+            assert!(why.chars().all(|c| c == ' ' || !(c.is_control() || c.is_whitespace() || crate::session::is_format_char(c))));
+        }
     }
 
     /// U3-7: a page that lets one frame through now and then does not reset
