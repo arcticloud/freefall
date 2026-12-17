@@ -48,11 +48,18 @@ def test_a_long_type_shows_its_length_head_and_tail():
     assert len(s) < 260
 
 
-@pytest.mark.parametrize("hidden", ["\u202e", "\u2066", "\u200b", "\u200f", "\x1b", "\x07", "\u2028", "\ufeff"])
-def test_control_and_format_characters_are_stripped(hidden):
+@pytest.mark.parametrize("hidden", ["\u202e", "\u2066", "\u200b", "\u200f", "\ufeff"])
+def test_format_characters_are_stripped(hidden):
     s = confirm_summary(line(f'type "pay{hidden}ment"'), f'button "Se{hidden}nd"', set())
     assert hidden not in s
     assert "payment" in s and 'button "Send"' in s
+
+
+@pytest.mark.parametrize("ctl, shown", [("\x1b", "\\x1b"), ("\x19", "\\x19"), ("\x07", "\\x07"), ("\u2028", "\\u2028")])
+def test_control_characters_are_shown_as_escapes(ctl, shown):
+    # Escape and Shift+Tab act (they move the focus), so the person sees them.
+    s = confirm_summary(line(f'type "Jev{ctl} Bob"'), "", set())
+    assert ctl not in s and f"Jev{shown} Bob" in s
 
 
 def test_a_line_break_in_typed_text_is_shown():

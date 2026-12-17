@@ -142,24 +142,30 @@ def stale(cmd, frame, latest, now):
 # or a three-line card, so it says what matters first: the action, where it
 # lands, the keys held with it, and only then the text, which for `type` is
 # its length with its head and tail (a long text cannot hide what matters
-# behind a harmless start). Control and format characters (bidi overrides,
-# zero-width marks, escapes) are stripped; a line break or tab is shown,
-# since it acts (a line break is Return).
+# behind a harmless start). Format characters (bidi overrides, zero-width
+# marks) are stripped, so none can reorder or hide what is shown; another
+# control character is written as its escape (\x1b, \x19), since it acts
+# (Escape and Shift+Tab move the focus); a line break or tab is shown as a
+# symbol (a line break is Return).
 TEXT_VERBS = {"type", "el_type", "open"}
 SUMMARY_ACTION_CHARS = 120
 
 
 def plain(text: str) -> str:
-    """`text` with control and format characters stripped, and line breaks
-    and tabs shown as ⏎ and ⇥."""
+    """`text` with format characters stripped, other control characters and
+    line or paragraph separators written as escapes, and line breaks and
+    tabs shown as ⏎ and ⇥."""
     out = []
     for ch in str(text).replace("\r\n", "\n"):
+        cat = unicodedata.category(ch)
         if ch in "\r\n":
             out.append(" \u23ce ")
         elif ch == "\t":
             out.append(" \u21e5 ")
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs"):
+        elif cat in ("Cf", "Co", "Cs"):
             continue
+        elif cat in ("Cc", "Zl", "Zp"):
+            out.append(ch.encode("unicode_escape").decode("ascii"))
         else:
             out.append(ch)
     return "".join(out)
