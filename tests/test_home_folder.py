@@ -134,3 +134,40 @@ def test_the_app_brain_moves_the_old_folder_and_a_hand_started_one_does_not(monk
     monkeypatch.setenv("FREEFALL_OWNER_TOKEN", "a" * 64)
     cli.main(argv)
     assert calls == [1]
+
+
+@pytest.mark.skipif(not WINDOWS, reason="the old folder name only differs on Windows")
+def test_an_older_builds_parakeet_still_counts_after_the_move_and_gigaam_goes_where_it_is(tmp_path, monkeypatch):
+    # Merge 3, brand x voice: a set an earlier catalogue pinned (voice's
+    # LocalModel.legacy) in an older build's ~/.freefall/models is installed
+    # before the app's brain moves it and after (brand's migrate_legacy), and
+    # a new model (GigaAM v4) lands in whichever models folder is in use.
+    import hashlib
+    from pathlib import Path
+
+    from freefall.audio import local_speech
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("FREEFALL_MODELS_DIR", raising=False)
+    spec = "parakeet:v3"
+    old_files = {"a.onnx": b"o" * 4000, "vocab.txt": b"b" * 10}
+    legacy = {n: (n, len(d), hashlib.sha256(d).hexdigest()) for n, d in old_files.items()}
+    m = local_speech.MODELS[spec]
+    monkeypatch.setitem(
+        local_speech.MODELS,
+        spec,
+        local_speech.LocalModel(m.folder, m.repo, m.revision, m.files, m.kind, m.variant, legacy=(legacy,)),
+    )
+    folder = tmp_path / ".freefall" / "models" / m.folder
+    folder.mkdir(parents=True)
+    for n, d in old_files.items():
+        (folder / n).write_bytes(d)
+    assert local_speech.model_dir(spec) == folder and local_speech.installed(spec)
+    assert local_speech.model_dir("gigaam:v4").parent == tmp_path / ".freefall" / "models"
+
+    # migrate_legacy on this tmp home (conftest keeps the real one from moving).
+    assert "models" in home._migrate(tmp_path, home.LEGACY_NAME, home.NAME)
+    moved = tmp_path / ".heffy" / "models" / m.folder
+    assert local_speech.model_dir(spec) == moved and local_speech.installed(spec)
+    assert local_speech.model_dir("gigaam:v4").parent == tmp_path / ".heffy" / "models"
+    assert not (tmp_path / ".freefall").exists()
