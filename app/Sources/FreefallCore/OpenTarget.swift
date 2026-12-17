@@ -50,6 +50,62 @@ public enum OpenTarget: Equatable, Sendable {
         "applications": "/Applications",
     ]
 
+    // MARK: - Heffy itself (as the Windows app: open.rs OWN_APP, datadir.rs)
+
+    /// `open` of this app, upstream Freefall, or the brain inside either.
+    public static let ownAppRefused = "open_failed: Heffy does not open or bring forward itself or its brain"
+    /// `open` of one of the data folders, anything inside one, or a folder that holds one.
+    public static let ownDataRefused = "open_failed: Heffy does not open its own data folder"
+
+    /// An app bundle that is Heffy (this copy or another), or upstream
+    /// Freefall: the running bundle itself, a bundle with one of their
+    /// identifiers, or one named Heffy.app or Freefall.app.
+    public static func isOwnApp(path: String, bundleID: String?, running: String) -> Bool {
+        let p = (path as NSString).standardizingPath.lowercased()
+        let me = (running as NSString).standardizingPath.lowercased()
+        if !me.isEmpty, p == me || p.hasPrefix(me + "/") { return true }
+        if let id = bundleID?.lowercased(), Brand.ownBundleIDs.contains(id) { return true }
+        let name = ((p as NSString).lastPathComponent as NSString).deletingPathExtension
+        return (p as NSString).pathExtension == "app" && Brand.ownAppNames.contains(name)
+    }
+
+    /// The folders that hold Heffy's data, upstream Freefall's and the
+    /// brain's (`~/.freefall`, `~/.config/freefall`): never opened, nor
+    /// anything inside them.
+    public static func ownDataFolders(home: String) -> [String] {
+        let lib = home + "/Library"
+        var out: [String] = []
+        for base in ["Application Support", "Logs", "Caches"] {
+            for name in [Brand.folder, "Freefall", Brand.bundleID, "ai.freefall.app"] { out.append("\(lib)/\(base)/\(name)") }
+        }
+        out += ["\(lib)/Preferences/\(Brand.bundleID).plist", "\(lib)/Preferences/ai.freefall.app.plist",
+                home + "/.freefall", home + "/.config/freefall"]
+        return out
+    }
+
+    /// The folders that hold them: refused themselves (from there a rename
+    /// would take a data folder out of the list), not what else is inside.
+    public static func ownDataParents(home: String) -> [String] {
+        let lib = home + "/Library"
+        return [lib, lib + "/Application Support", lib + "/Logs", lib + "/Caches", lib + "/Preferences", home + "/.config"]
+    }
+
+    /// `path` (already standardized, links resolved by the caller) is a data
+    /// folder, inside one, or a folder that holds one. Case-insensitive, as
+    /// the Mac's usual file system.
+    public static func isOwnData(_ path: String, home: String) -> Bool {
+        let p = norm(path)
+        guard !p.isEmpty else { return false }
+        if ownDataParents(home: home).map(norm).contains(p) { return true }
+        return ownDataFolders(home: home).map(norm).contains { p == $0 || p.hasPrefix($0 + "/") }
+    }
+
+    static func norm(_ path: String) -> String {
+        var p = (path as NSString).standardizingPath.lowercased()
+        while p.count > 1, p.hasSuffix("/") { p.removeLast() }
+        return p
+    }
+
     public static func appDirectories(home: String) -> [String] {
         ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
          home + "/Applications"]

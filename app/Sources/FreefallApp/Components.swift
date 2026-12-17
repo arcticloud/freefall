@@ -5,12 +5,17 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
-/// The Drop as a brand mark.
-struct DropMark: View {
+/// Heffy's brand mark, as on the Heffy site and its icon (site/favicon.svg):
+/// a near-black rounded square with a pink dot. The Drop stays the companion
+/// on screen; it is not the brand.
+struct HeffyMark: View {
     var size: CGFloat = 16
+    static let square = Color(red: 0x19 / 255, green: 0x19 / 255, blue: 0x19 / 255)
+    static let dot = Color(red: 0xFF / 255, green: 0x8F / 255, blue: 0xAB / 255)
     var body: some View {
-        DropShape().fill(Theme.Gradient.body(for: .idle))
-            .overlay(DropShape().stroke(.white.opacity(0.9), lineWidth: 1))
+        RoundedRectangle(cornerRadius: size * 18 / 64, style: .continuous).fill(Self.square)
+            .overlay(Circle().fill(Self.dot).frame(width: size * 22 / 64, height: size * 22 / 64))
+            .overlay(RoundedRectangle(cornerRadius: size * 18 / 64, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 0.5))
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }

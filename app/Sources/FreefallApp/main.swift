@@ -5,15 +5,17 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: menu-bar app. The Drop lives on screen; this shell is the quiet
+// Heffy (built on Freefall): menu-bar app. The Drop lives on screen; this shell is the quiet
 // utility around it (popover, onboarding, settings, history).
 //
-//   Freefall.app                      normal launch
+//   Heffy.app                         normal launch
 //   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
-//   Freefall --self-test DIR          onboarding to the Demo model and a dry run with the
+//   Heffy --self-test DIR             onboarding to the Demo model and a dry run with the
 //                                     app's own brain, settings isolated (see SelfTest.swift)
+//   FreefallApp --render-shots DIR    popover, settings panes, history, disclosure to PNG
+//                                     (drawn by the app itself, light and dark)
 //   FreefallApp --render-onboarding DIR
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
@@ -41,11 +43,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        updateItem.target = updates
-        updateItem.action = #selector(UpdateController.menuAction)
-        appMenu.addItem(updateItem)
+        if updates != nil {
+            updateItem.target = updates
+            updateItem.action = #selector(UpdateController.menuAction)
+            appMenu.addItem(updateItem)
+        } else {
+            let releases = NSMenuItem(title: "Heffy Releases…", action: #selector(openReleases), keyEquivalent: "")
+            releases.target = self
+            appMenu.addItem(releases)
+        }
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Heffy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
         let editItem = NSMenuItem()
@@ -67,21 +75,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
         SecureFieldMask.restoreAfterCrash()
-        let u = UpdateController(state: state)
-        u.changed = { [weak self] in self?.refreshUpdateItem() }
-        state.openUpdate = { [weak self, weak u] in
-            self?.popover.performClose(nil)
-            u?.menuAction()
+        if Brand.selfUpdates {
+            let u = UpdateController(state: state)
+            u.changed = { [weak self] in self?.refreshUpdateItem() }
+            state.openUpdate = { [weak self, weak u] in
+                self?.popover.performClose(nil)
+                u?.menuAction()
+            }
+            updates = u
+            installMenu()
+            u.start()
+        } else {
+            installMenu()
         }
-        updates = u
-        installMenu()
-        u.start()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.setAccessibilityLabel("Freefall")
+        item.button?.setAccessibilityLabel("Heffy")
         statusItem = item
 
         popover.behavior = .transient
@@ -232,14 +244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
         p.styleMask = [.titled, .closable, .fullSizeContentView]
-        p.title = "Freefall"
+        p.title = "Heffy"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
         p.level = .floating
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        p.setAccessibilityLabel("Freefall command box")
+        p.setAccessibilityLabel("Heffy command box")
         p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
         stopPanelWatch()
         let center = NotificationCenter.default
@@ -327,13 +339,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.setAccessibilityLabel("Heffy\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+            b.toolTip = "Heffy: hold \(state.companion.talk.display) to talk. Not sending anything."
+            b.setAccessibilityLabel("Heffy\(word)")
         }
     }
 
@@ -363,21 +375,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             check.isEnabled = u.menuEnabled
             m.addItem(check)
             if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to Freefall \(old)…", action: #selector(UpdateController.rollbackAction),
+                let back = NSMenuItem(title: "Go back to Heffy \(old)…", action: #selector(UpdateController.rollbackAction),
                                       keyEquivalent: "")
                 back.target = u
                 m.addItem(back)
             }
             m.addItem(.separator())
+        } else {
+            let releases = NSMenuItem(title: "Heffy Releases…", action: #selector(openReleases), keyEquivalent: "")
+            releases.target = self
+            m.addItem(releases)
+            let about = NSMenuItem(title: "About Heffy", action: #selector(openAbout), keyEquivalent: "")
+            about.target = self
+            m.addItem(about)
+            m.addItem(.separator())
         }
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
-        m.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: "Quit Heffy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
     @objc func openSettingsWindow() { show("settings") }
+
+    /// Heffy does not update itself (Brand.selfUpdates): its releases page.
+    @objc func openReleases() {
+        if let url = URL(string: Brand.releasesURL) { NSWorkspace.shared.open(url) }
+    }
+
+    @objc func openAbout() {
+        state.settingsPane = "About"
+        show("settings")
+    }
 
     /// The app menu's update item follows the update phase (title, progress, enabled).
     func refreshUpdateItem() {
@@ -409,7 +439,7 @@ enum AppWindows {
     static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var title = "Freefall"
+        var title = "Heffy"
         switch name {
         case "onboarding":
             // A first run picks up where it left off (a relaunch for Screen
@@ -430,7 +460,7 @@ enum AppWindows {
             style.insert(.fullSizeContentView)
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
-            title = "What Freefall sends"
+            title = "What Heffy sends"
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
@@ -453,27 +483,32 @@ enum AppWindows {
 
 /// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
 enum StatusIcon {
-    static func image(running: Bool) -> NSImage {
+    /// The Heffy mark as a menu-bar image: a rounded square with a dot. As a
+    /// template it follows the menu bar's appearance; while Heffy sends
+    /// something the dot turns Heffy pink. `wake`: the microphone is open for
+    /// the wake word, a red dot in the corner (the Windows tray's red dot).
+    static func image(running: Bool, wake: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { _ in
-            let k: CGFloat = 14 / 28
-            let p = NSBezierPath()
-            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: 2 + x * k, y: 2 + y * k) }
-            p.move(to: pt(3, 3))
-            p.line(to: pt(18.43, 7.34))
-            p.appendArc(withCenter: pt(16, 16), radius: 9 * k, startAngle: atan2(7.34 - 16, 18.43 - 16) * 180 / .pi,
-                        endAngle: atan2(18.43 - 16, 7.34 - 16) * 180 / .pi, clockwise: false)
-            p.close()
-            p.lineWidth = 1.4
+            let box = NSRect(x: 2.5, y: 2.5, width: 13, height: 13)
+            let square = NSBezierPath(roundedRect: box, xRadius: 3.7, yRadius: 3.7)
+            square.lineWidth = 1.4
             NSColor.black.setStroke()
-            p.stroke()
+            square.stroke()
+            let dot = NSBezierPath(ovalIn: NSRect(x: 9 - 2.3, y: 9 - 2.3, width: 4.6, height: 4.6))
             if running {
-                NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
+                NSColor(srgbRed: 1, green: 0x8F / 255, blue: 0xAB / 255, alpha: 1).setFill()
+            } else {
+                NSColor.black.setFill()
+            }
+            dot.fill()
+            if wake {
+                NSColor(srgbRed: 0.93, green: 0.2, blue: 0.22, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 12.5, y: 12.5, width: 5, height: 5)).fill()
             }
             return true
         }
-        img.isTemplate = !running
+        img.isTemplate = !running && !wake
         return img
     }
 }
@@ -523,6 +558,8 @@ let argv = CommandLine.arguments
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
     exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
+} else if let i = argv.firstIndex(of: "--render-shots"), i + 1 < argv.count {
+    MainActor.assumeIsolated { RenderShots.run(to: argv[i + 1]) }
 } else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {

@@ -386,7 +386,7 @@ public final class ClientSession {
         return true
     }
 
-    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Heffy started. Nothing was sent to it."
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the

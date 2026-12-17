@@ -7,7 +7,7 @@ import SwiftUI
 /// design can be checked against the mock. No brain, no microphone, no prompts.
 enum Shots {
     static var keep: [AnyObject] = []
-    static let suite = "ai.freefall.app.shots"
+    static let suite = "dev.heffy.app.shots"
 
     /// Sample settings go to a throwaway suite. They used to go to the user's
     /// own settings: a shot of the dry-run page left the real install on the
@@ -74,6 +74,14 @@ enum Shots {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
         app.run()
+    }
+
+    /// Between two pictures of `--render-shots`: what one shot changed on the
+    /// shared sample state goes back.
+    static func resetSample(_ s: AppState) {
+        s.settingsPane = nil
+        s.updateNote = nil
+        s.answer = nil
     }
 
     /// Sample tasks shaped like the design mock. Never saved to disk.

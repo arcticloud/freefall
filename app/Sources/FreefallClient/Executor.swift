@@ -104,7 +104,7 @@ public final class Executor {
     static func clickStack(_ info: [[String: Any]], target pid: pid_t, own: pid_t,
                            ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> [StackedWindow] {
         var out = ownTakingClicks.map {
-            StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Freefall")
+            StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Heffy")
         }
         for w in info {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
@@ -739,6 +739,31 @@ public final class Executor {
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
+    /// Heffy's own bundle path (the running app). Replaceable in tests.
+    public var ownBundlePath = Bundle.main.bundlePath
+    public var home = FileManager.default.homeDirectoryForCurrentUser.path
+
+    /// An app that is Heffy or upstream Freefall: by path, bundle id or
+    /// name, or a running app with our own pid.
+    func isOwnApp(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        let own = URL(fileURLWithPath: ownBundlePath).standardizedFileURL.resolvingSymlinksInPath().path
+        // Only a real app bundle: a bare executable (`swift test`) is not one.
+        let running = own.hasSuffix(".app") ? own : ""
+        if OpenTarget.isOwnApp(path: url.path, bundleID: Bundle(url: url)?.bundleIdentifier, running: running) { return true }
+        return NSWorkspace.shared.runningApplications.contains {
+            $0.processIdentifier == ownPID && $0.bundleURL?.standardizedFileURL.resolvingSymlinksInPath() == url
+        }
+    }
+
+    /// A data folder of Heffy or the brain, as written and with links resolved.
+    func isOwnData(_ path: String) -> Bool {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let realHome = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
+        return OpenTarget.isOwnData(path, home: home) || OpenTarget.isOwnData(real, home: realHome)
+            || OpenTarget.isOwnData(real, home: home)
+    }
+
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
@@ -782,9 +807,13 @@ public final class Executor {
             kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
         case .app(let path):
             kind = "app"
+            // Never Heffy itself, another copy of it, upstream Freefall, or
+            // the app whose window is ours (in any mode, dry run included).
+            if isOwnApp(path) { return fail(OpenTarget.ownAppRefused) }
             if !isTargetApp(path) { return fail("off_target_app") }
-        case .folder:
+        case .folder(let path):
             kind = "folder"
+            if isOwnData(path) { return fail(OpenTarget.ownDataRefused) }
             if targetApp != nil { return fail("off_target_app") }
         }
         if mode == .dryRun {

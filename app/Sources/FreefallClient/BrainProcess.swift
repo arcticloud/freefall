@@ -38,7 +38,7 @@ public final class BrainProcess {
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Freefall")
+            .appendingPathComponent("Logs/Heffy")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("brain.log")
     }
@@ -46,7 +46,7 @@ public final class BrainProcess {
     /// ~/Library/Application Support/Freefall/brain.json, written by `make app`.
     public static var installURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall/brain.json")
+            .appendingPathComponent("Heffy/brain.json")
     }
 
     public static func readInstall() -> BrainLaunch.Install? {

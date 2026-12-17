@@ -1,7 +1,8 @@
 # On a v* tag: build the downloads whose build scripts are in the tree, then
 # a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
-#   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
+#   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh (Heffy.app,
+#                                   built on Freefall, under the feed name)
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (Heffy, the app
 #                                   built on Freefall, under the feed name; bundles the
@@ -73,7 +74,7 @@ jobs:
           umask 077
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
           echo "FREEFALL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-      - name: Build Freefall.dmg (ad-hoc unless signing secrets exist)
+      - name: Build the Heffy DMG (ad-hoc unless signing secrets exist)
         if: steps.has.outputs.dmg == 'true'
         env:
           FREEFALL_SIGN_ID: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_SIGN_ID || '' }}
@@ -87,7 +88,7 @@ jobs:
         if: steps.has.outputs.dmg == 'true'
         run: |
           mkdir -p out
-          cp dist/Freefall.dmg out/Freefall-macOS.dmg
+          cp dist/Heffy-*-macOS.dmg out/Freefall-macOS.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: steps.has.outputs.dmg == 'true'
         with:

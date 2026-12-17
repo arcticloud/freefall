@@ -714,9 +714,37 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     }
 }
 
+/// Heffy, the product this app ships as: built on Freefall (MIT). Names,
+/// identifiers and links a user sees or the system keys things by, so Heffy
+/// never shares macOS permissions, Keychain items, settings or folders with
+/// an upstream Freefall.app on the same Mac.
+public enum Brand {
+    public static let name = "Heffy"
+    /// CFBundleIdentifier, the Keychain service and the settings domain.
+    public static let bundleID = "dev.heffy.app"
+    /// ~/Library/Application Support/<folder>, ~/Library/Logs/<folder>, ~/Library/Caches/<folder>.
+    public static let folder = "Heffy"
+    /// The About credit and where it leads.
+    public static let credit = "Built on Freefall by Walid Boulanouar (MIT)"
+    public static let upstreamURL = "https://github.com/walidboulanouar/freefall"
+    /// Where Heffy for macOS is published. Updates are never pulled from
+    /// upstream Freefall's feed (that would replace Heffy with Freefall).
+    public static let releasesURL = "https://github.com/arcticloud/heffy/releases"
+    /// The built-in updater (UpdateController, src/freefall/update.py) reads
+    /// upstream Freefall's signed feed and installs a Freefall.app. Heffy has
+    /// no signed feed of its own yet, so it never runs: no check, no daily
+    /// timer, no download. "Heffy Releases..." opens the releases page instead.
+    public static let selfUpdates = false
+    /// Bundle identifiers of this app and of upstream Freefall: the agent never
+    /// opens or drives either (an upstream copy shares the same brain folder).
+    public static let ownBundleIDs: Set<String> = [bundleID, "ai.freefall.app"]
+    /// App names that are this app or upstream Freefall.
+    public static let ownAppNames: Set<String> = ["heffy", "freefall"]
+}
+
 public enum Freefall {
     public static let version = "0.2.0"
-    public static let clientName = "Freefall.app/0.2"
+    public static let clientName = "Heffy.app/0.2"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
