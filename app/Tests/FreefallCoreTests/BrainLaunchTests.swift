@@ -40,6 +40,9 @@ import Testing
         #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")
         #expect(env["FREEFALL_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
+        // The brain's messages say Heffy, whatever the inherited environment said.
+        #expect(env[BrainLaunch.productNameEnv] == "Heffy")
+        #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.productNameEnv: "Other"], keys: [:])[BrainLaunch.productNameEnv] == "Heffy")
         // Every Keychain account is a key name that is stripped when inherited.
         #expect(BrainLaunch.keyAccounts.allSatisfy { BrainLaunch.isInheritedAPIKeyEnv($0) })
     }

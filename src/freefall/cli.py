@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from .product import MAC_APP, name as product_name
 from .config import Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
@@ -352,19 +353,19 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     if app_provider:
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
         if account is None:
-            lines.append(f"Heffy.app uses {app_provider}, which needs no key.")
+            lines.append(f"{MAC_APP}.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
-                f"Heffy.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
+                f"{MAC_APP}.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
                 "only to the brain the app starts. A brain you start here reads this terminal instead."
             )
         elif app_key_saved is False:
             lines.append(
-                f"FAIL: Heffy.app uses {app_provider}, but no {account} is saved in the app yet, so every "
-                "request in the app fails. Paste it in Freefall > Settings > Models."
+                f"FAIL: {MAC_APP}.app uses {app_provider}, but no {account} is saved in the app yet, so every "
+                f"request in the app fails. Paste it in {MAC_APP} > Settings > Models."
             )
         else:
-            lines.append(f"Heffy.app uses {app_provider}; could not check the Keychain for {account}.")
+            lines.append(f"{MAC_APP}.app uses {app_provider}; could not check the Keychain for {account}.")
     return lines
 
 
@@ -372,9 +373,13 @@ PERM_PANES = {
     "Screen Recording": (
         "Privacy_ScreenCapture",
         "Screen & System Audio Recording",
-        "Freefall cannot see the screen, so the model gets no frames.",
+        f"{product_name()} cannot see the screen, so the model gets no frames.",
     ),
-    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Freefall cannot press buttons or type in live mode."),
+    "Accessibility": (
+        "Privacy_Accessibility",
+        "Accessibility",
+        f"{product_name()} cannot press buttons or type in live mode.",
+    ),
     "Input Monitoring": (
         "Privacy_ListenEvent",
         "Input Monitoring",
@@ -439,7 +444,7 @@ def doctor_fixes(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
             "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in Heffy.app > Settings > Models; the app hands it "
+            f"Using the app instead? Paste the key in {MAC_APP}.app > Settings > Models; the app hands it "
             "only to the brain it starts, not to this terminal. To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
         )
@@ -453,7 +458,7 @@ def doctor_fixes(
         fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
         app_name = app[0]
         if app_name and APP_PROVIDERS.get(app_name.lower()) != key_vendor:
-            fix += f" This is only for a brain you start in this terminal: Heffy.app uses {app_name}."
+            fix += f" This is only for a brain you start in this terminal: {MAC_APP}.app uses {app_name}."
         fixes.append(fix)
     elif vendor in LOCAL_SERVERS and vendor not in local_up:
         name, start = LOCAL_SERVERS[vendor]
@@ -474,8 +479,8 @@ def doctor_fixes(
     app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
     if app_name and app_account and app_key_saved is False:
         fixes.append(
-            f"Heffy.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
-            f"every request in the app fails. Paste the key in Freefall > Settings > Models, or pick "
+            f"{MAC_APP}.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
+            f"every request in the app fails. Paste the key in {MAC_APP} > Settings > Models, or pick "
             "Local there to use Ollama on this Mac with no key."
         )
     return fixes
@@ -486,7 +491,7 @@ def doctor_notes(cfg: Config) -> list[str]:
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(
-            f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
+            f"The safety checker {cfg.decider} has no key, so {product_name()} uses the offline 'local' checker. "
             "That works; set OPENAI_API_KEY for a smarter one."
         )
     return notes
@@ -583,10 +588,10 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     if not codex:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            fix = f"{product_name()} cannot verify Codex CLI file ownership. Choose another provider."
             return line, fix if selected else None
         return (
-            "Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
+            f"Codex CLI not found (optional: lets {product_name()} use your ChatGPT plan, provider chatgpt:)",
             chatgpt.INSTALL_HINT if selected else None,
         )
     state = (status or chatgpt.login_status)(codex)
@@ -667,7 +672,7 @@ def cmd_doctor(args) -> int:
     if sys.platform == "win32":
         how = "start with freefall serve"
     else:
-        how = "Heffy.app starts one by itself; by hand: freefall serve"
+        how = f"{MAC_APP}.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
     failed_pings = []
     if args.ping:
@@ -1539,19 +1544,19 @@ def serve_notes(cfg: Config) -> list[str]:
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
         if from_app is not None:
             notes.append(
-                f"model {cfg.provider} needs {env}, which is not saved in Heffy.app: tasks will fail "
+                f"model {cfg.provider} needs {env}, which is not saved in {MAC_APP}.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
             )
         else:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
                 f"{env}=... before starting this brain, or pick another model. Keys saved in "
-                "Heffy.app reach only the brain the app starts"
+                f"{MAC_APP}.app reach only the brain the app starts"
             )
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Heffy.app (Keychain)" if src in supplied else "from this environment"
+        where = f"from {MAC_APP}.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
@@ -1578,7 +1583,7 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     base_prefix = base_prefix or sys.base_prefix
     p = Path(prefix)
     if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
-        origin = "bundled in Heffy.app"
+        origin = f"bundled in {MAC_APP}.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
     else:

@@ -28,6 +28,7 @@ from ..commands import (
 )
 from ..elements import _clean_text
 from ..platforms import resolve_platform
+from ..product import name as product_name
 from ..act.keys import normalize_key
 from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line, visible
 from ..tasks.routines import Recording
@@ -133,9 +134,11 @@ def frame_age(f, now: float) -> float:
 
 def frame_too_old_reason(age: float | None) -> str:
     if age is None:
-        return "stopped: the app has sent no screenshot, so Freefall could not see where the next step would act"
+        return (
+            f"stopped: the app has sent no screenshot, so {product_name()} could not see where the next step would act"
+        )
     return (
-        f"stopped: the app has sent no new screenshot for {age:.0f} s, so Freefall could not see "
+        f"stopped: the app has sent no new screenshot for {age:.0f} s, so {product_name()} could not see "
         "where the next step would act (the app in front may be busy, or the screen could not be captured)"
     )
 
@@ -259,7 +262,7 @@ def confirm_summary(cmd, target: str, held, lead: bool = False) -> str:
     gate's reason comes first (it starts with the line that runs, S1 review,
     F3), then the line Freefall sends, without its text."""
     if lead:
-        out = plain(target) + "; Freefall's line: " + summary_action(cmd)
+        out = plain(target) + f"; {product_name()}'s line: " + summary_action(cmd)
         if cmd.verb in TEXT_VERBS:
             n = len(str(cmd.args.get("text") or ""))
             out += f", {n} character{'' if n == 1 else 's'}"
@@ -542,8 +545,8 @@ class WireGate(SafetyGate):
         now = _report_key(await s.ax_at(pointing[1][0], pointing[1][1], frame_seq))
         if now == seen[1]:
             return True
-        was = describe_focus(seen[1]) if seen[1] else "nothing Freefall could name"
-        is_now = describe_focus(now) if now else "nothing Freefall can name"
+        was = describe_focus(seen[1]) if seen[1] else f"nothing {product_name()} could name"
+        is_now = describe_focus(now) if now else f"nothing {product_name()} can name"
         self._refocused = (
             f"what is under the pointer changed while you answered (from {was} to {is_now}), "
             "so the approved line was not sent"

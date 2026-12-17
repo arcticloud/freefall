@@ -35,6 +35,7 @@ from dataclasses import dataclass
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
+from .product import name as product_name
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
@@ -405,7 +406,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if pointer is None:
             raise InstantError(
                 "Point at what to click, then hold the talk keys and say “click”: "
-                "the pointer is not over the screen Freefall sees."
+                f"the pointer is not over the screen {product_name()} sees."
             )
         if intent.count == 2:
             return [f"double {x} {y}"]

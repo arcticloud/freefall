@@ -84,6 +84,7 @@ from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
 from ..platforms import resolve_platform
+from ..product import name as product_name
 from ..types import Frame
 from .terminal import ask_line
 
@@ -2062,7 +2063,7 @@ def return_may_send(el: object, app: str | None = None) -> bool:
 POINTER_VERBS = frozenset({"click", "double", "drag"})
 # A paste into a terminal (S1 review, F1): a line break in the clipboard runs
 # the line, and the clipboard is not shown to the gate.
-PASTE_NOTE = "Freefall cannot read the pasted text, and a line break in it runs the line"
+PASTE_NOTE = f"{product_name()} cannot read the pasted text, and a line break in it runs the line"
 # Windows Terminal's warning before a multi-line or long paste, and the plain
 # Paste of a terminal's menu. Compared casefolded, NFKC.
 PASTE_ANYWAY = frozenset({"paste anyway", "всё равно вставить", "все равно вставить", "trotzdem einfügen"})
@@ -2663,7 +2664,11 @@ class SafetyGate:
         sub = self.launcher_submit(cmd, v)
         if sub is not None:
             line = self.lines.records[sub.key]
-            first = f'runs the line "{shown_line(line.text)}"' if line.text else "runs pasted text Freefall cannot read"
+            first = (
+                f'runs the line "{shown_line(line.text)}"'
+                if line.text
+                else f"runs pasted text {product_name()} cannot read"
+            )
             what = element_describe(command_element(cmd) or {}) if command_element(cmd) else "there"
             if v.seen is not None and v.seen is not sub:
                 what = v.seen.where
@@ -2684,9 +2689,9 @@ class SafetyGate:
             if cmd.verb == "drag":
                 how = "drops text"
             first = (
-                f'runs the line "{shown_line(self.line.text)}" and pasted text Freefall cannot read'
+                f'runs the line "{shown_line(self.line.text)}" and pasted text {product_name()} cannot read'
                 if self.line.text
-                else "runs pasted text Freefall cannot read"
+                else f"runs pasted text {product_name()} cannot read"
             )
             return f"{first}: {how} into {place} ({visible(spot.where)}), and a line break in the pasted text runs it"
         return ""
@@ -2862,7 +2867,7 @@ class SafetyGate:
         first = (
             f'runs the line "{shown_line(line)}"'
             if line
-            else "runs whatever is on the line (Freefall typed nothing since the last Return)"
+            else f"runs whatever is on the line ({product_name()} typed nothing since the last Return)"
         )
         what = "a terminal" if kind == "terminal" else "a field that runs commands"
         place = (
@@ -2876,7 +2881,7 @@ class SafetyGate:
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:
-            reason += "; text was pasted on this line since the last Return, and Freefall cannot read it"
+            reason += f"; text was pasted on this line since the last Return, and {product_name()} cannot read it"
         if self.line.edited:
             reason += "; keys that edit or recall the line were pressed since, so the line on screen may differ"
         return reason
@@ -3282,7 +3287,7 @@ class SafetyGate:
                 if odd is not None:
                     floor = (
                         f"the focused element is {element_describe(odd)}, which is not a control"
-                        " Freefall can read; Return may run a command there"
+                        f" {product_name()} can read; Return may run a command there"
                     )
         if not floor:
             floor = self.item_floor(cmd, under, targets, held)
@@ -3297,7 +3302,7 @@ class SafetyGate:
             if odd is not None:
                 floor = (
                     f"the focused element is {element_describe(odd)}, which is not a control"
-                    " Freefall can read; Space may press something there"
+                    f" {product_name()} can read; Space may press something there"
                 )
         if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
             # Tab moves focus mid-text; the space or line break after it

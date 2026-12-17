@@ -177,6 +177,8 @@ APP_ENV_KEPT = frozenset(
         "FREEFALL_OWNER_TOKEN",
         "FREEFALL_APP_KEYS",
         "FREEFALL_EXIT_WITH_APP",
+        # The app's name for the brain's messages (product.py): plain words only.
+        "FREEFALL_PRODUCT_NAME",
         "FREEFALL_DEXTER_KEY",
         "FREEFALL_KEYCHAIN_SERVICE",
         "FREEFALL_MODELS_DIR",

@@ -1047,8 +1047,14 @@ pub fn child_env(
     env.push(("FREEFALL_APP_KEYS".into(), names.join(",").into()));
     env.push(("FREEFALL_OWNER_TOKEN".into(), owner_token.into()));
     env.push(("FREEFALL_EXIT_WITH_APP".into(), "1".into()));
+    // The brain's messages (a confirmation's detail, an error) say Heffy
+    // (src/freefall/product.py).
+    env.push(("FREEFALL_PRODUCT_NAME".into(), PRODUCT_NAME.into()));
     env
 }
+
+/// The name the brain uses in the messages people read.
+pub const PRODUCT_NAME: &str = "Heffy";
 
 // ------------------------------------------------------------------ log
 
@@ -1406,6 +1412,7 @@ mod tests {
         assert_eq!(get("FREEFALL_OWNER_TOKEN").as_deref(), Some("tok"));
         assert_eq!(get("FREEFALL_APP_KEYS").as_deref(), Some("OPENROUTER_API_KEY"));
         assert_eq!(get("FREEFALL_EXIT_WITH_APP").as_deref(), Some("1"));
+        assert_eq!(get("FREEFALL_PRODUCT_NAME").as_deref(), Some("Heffy"));
         assert_eq!(get("PYTHONUNBUFFERED").as_deref(), Some("1"));
         assert_eq!(get("PYTHONUTF8").as_deref(), Some("1"));
     }
