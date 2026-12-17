@@ -68,6 +68,9 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
+    // The current folder is System32 before anything else runs (S2).
+    #[cfg(windows)]
+    win::harden_process();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match runner::parse_args(&args) {
         Ok(a) => a,

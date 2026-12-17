@@ -15,7 +15,39 @@ use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
+use crate::open::SystemDirs;
 use crate::winlist;
+
+/// Windows' own folders as the system reports them (GetSystemDirectoryW,
+/// GetSystemWindowsDirectoryW), never from the environment. Empty when a
+/// read fails.
+pub fn system_dirs() -> SystemDirs {
+    fn read(f: unsafe fn(Option<&mut [u16]>) -> u32) -> String {
+        let mut buf = [0u16; 520];
+        // SAFETY: a sized buffer; the call writes at most its length.
+        let n = unsafe { f(Some(&mut buf)) } as usize;
+        if n == 0 || n >= buf.len() {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n])
+    }
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
+    SystemDirs {
+        system32: read(GetSystemDirectoryW),
+        windows: read(GetSystemWindowsDirectoryW),
+    }
+}
+
+/// First thing in `main` of both executables, before any other thread:
+/// the current folder becomes System32 (S2), so nothing started or loaded
+/// by a bare name can come from the folder the user ran Heffy in (a cloned
+/// repository, an unpacked archive, Downloads).
+pub fn harden_process() {
+    let dirs = system_dirs();
+    if !dirs.system32.is_empty() {
+        let _ = std::env::set_current_dir(&dirs.system32);
+    }
+}
 
 /// Once per process, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
@@ -51,4 +83,19 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::with_open(open::OpenConfig::system())),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_folders_come_from_the_system_and_hold_the_well_known_programs() {
+        let d = super::system_dirs();
+        assert!(d.system32.to_lowercase().ends_with(r"\system32"), "{d:?}");
+        assert!(std::path::Path::new(&d.windows).join("explorer.exe").is_file(), "{d:?}");
+        for n in ["notepad", "cmd", "powershell", "task manager", "control panel", "explorer"] {
+            let e = crate::open::well_known(n, &d).unwrap();
+            let crate::open::Launch::Shell(f) = e.launch else { panic!("{n}") };
+            assert!(std::path::Path::new(&f).is_file(), "{n}: {f}");
+        }
+    }
 }

@@ -128,37 +128,83 @@ pub fn home_folder(name: &str) -> Option<HomeFolder> {
     })
 }
 
+/// Windows' own folders, from GetSystemDirectoryW and
+/// GetSystemWindowsDirectoryW: `C:\Windows\System32` and `C:\Windows`.
+/// Empty when they could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemDirs {
+    pub system32: String,
+    pub windows: String,
+}
+
+const CALCULATOR_ID: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+const PAINT_ID: &str = "Microsoft.Paint_8wekyb3d8bbwe!App";
+const SNIPPING_ID: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
+const TERMINAL_ID: &str = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+
+/// `dir\file` when `dir` is a real drive path, else None.
+fn under(dir: &str, file: &str) -> Option<String> {
+    let b = dir.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+        .then(|| format!("{}\\{file}", dir.trim_end_matches('\\')))
+}
+
 /// Windows' own apps by their English names, whatever the system language
 /// (the Start menu shows "Проводник" for File Explorer on a Russian
-/// Windows).
-pub fn well_known(name: &str) -> Option<AppEntry> {
-    let shell = |file: &str| Launch::Shell(file.to_string());
+/// Windows). Never a bare file name (S2): ShellExecuteEx looks for one in
+/// the current folder first, where a cloned repository or an unpacked
+/// archive may hold a planted `notepad.exe`. Programs by their full path in
+/// Windows' own folders, Store apps (Calculator, Paint, Snipping Tool,
+/// Terminal) by their app id, Settings by its URI. An app whose folder is
+/// unknown is not offered.
+pub fn well_known(name: &str, dirs: &SystemDirs) -> Option<AppEntry> {
+    let sys = |file: &str| under(&dirs.system32, file).map(Launch::Shell);
+    let store = |name: &str, id: &str, exe: &str| AppEntry {
+        package: Some(id.to_string()),
+        ..AppEntry::new(name, Launch::AppsFolder(id.to_string()), Some(exe))
+    };
     let e = match normalize(name).as_str() {
-        "notepad" => AppEntry::new("Notepad", shell("notepad.exe"), Some("notepad.exe")),
-        "calculator" | "calc" => AppEntry {
-            package: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
-            ..AppEntry::new("Calculator", shell("calc.exe"), Some("CalculatorApp.exe"))
-        },
+        "notepad" => AppEntry::new("Notepad", sys("notepad.exe")?, Some("notepad.exe")),
+        "calculator" | "calc" => store("Calculator", CALCULATOR_ID, "CalculatorApp.exe"),
         "settings" | "windows settings" | "pc settings" => AppEntry {
             package: Some("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into()),
-            ..AppEntry::new("Settings", shell("ms-settings:"), Some("SystemSettings.exe"))
+            ..AppEntry::new("Settings", Launch::Shell("ms-settings:".into()), Some("SystemSettings.exe"))
         },
         "file explorer" | "explorer" | "windows explorer" | "this pc" | "my computer" => AppEntry {
             fresh: true,
-            ..AppEntry::new("File Explorer", shell("explorer.exe"), Some("explorer.exe"))
+            ..AppEntry::new(
+                "File Explorer",
+                Launch::Shell(under(&dirs.windows, "explorer.exe")?),
+                Some("explorer.exe"),
+            )
         },
-        "paint" | "mspaint" | "microsoft paint" => AppEntry::new("Paint", shell("mspaint.exe"), Some("mspaint.exe")),
-        "task manager" | "taskmgr" => AppEntry::new("Task Manager", shell("taskmgr.exe"), Some("Taskmgr.exe")),
-        "command prompt" | "cmd" => AppEntry::new("Command Prompt", shell("cmd.exe"), Some("cmd.exe")),
-        "powershell" | "windows powershell" => {
-            AppEntry::new("Windows PowerShell", shell("powershell.exe"), Some("powershell.exe"))
-        }
-        "terminal" | "windows terminal" => AppEntry::new("Terminal", shell("wt.exe"), Some("WindowsTerminal.exe")),
-        "control panel" => AppEntry::new("Control Panel", shell("control.exe"), Some("control.exe")),
-        "snipping tool" => AppEntry::new("Snipping Tool", shell("SnippingTool.exe"), Some("SnippingTool.exe")),
+        "paint" | "mspaint" | "microsoft paint" => store("Paint", PAINT_ID, "mspaint.exe"),
+        "task manager" | "taskmgr" => AppEntry::new("Task Manager", sys("Taskmgr.exe")?, Some("Taskmgr.exe")),
+        "command prompt" | "cmd" => AppEntry::new("Command Prompt", sys("cmd.exe")?, Some("cmd.exe")),
+        "powershell" | "windows powershell" => AppEntry::new(
+            "Windows PowerShell",
+            sys(r"WindowsPowerShell\v1.0\powershell.exe")?,
+            Some("powershell.exe"),
+        ),
+        "terminal" | "windows terminal" => store("Terminal", TERMINAL_ID, "WindowsTerminal.exe"),
+        "control panel" => AppEntry::new("Control Panel", sys("control.exe")?, Some("control.exe")),
+        "snipping tool" => store("Snipping Tool", SNIPPING_ID, "SnippingTool.exe"),
         _ => return None,
     };
     Some(e)
+}
+
+/// The System32 program that stands in for a well-known Store app Windows
+/// cannot activate (Windows 10, LTSC): Calculator, Paint, Snipping Tool.
+/// None for any other id.
+pub fn store_fallback(app_id: &str, dirs: &SystemDirs) -> Option<String> {
+    let file = match app_id {
+        CALCULATOR_ID => "calc.exe",
+        PAINT_ID => "mspaint.exe",
+        SNIPPING_ID => "SnippingTool.exe",
+        _ => return None,
+    };
+    under(&dirs.system32, file)
 }
 
 /// A path the user typed: `C:\...` (or with `/`) or `~` and `~\...` under
@@ -292,7 +338,8 @@ pub fn apps_folder_entry(name: &str, parsing: &str, known: &dyn Fn(&str) -> Opti
             }
             None => parsing.to_string(),
         };
-        if !path.to_lowercase().ends_with(".exe") {
+        // A relative program path would be looked up from the current folder.
+        if !path.to_lowercase().ends_with(".exe") || under(&path, "").is_none() {
             return None;
         }
         return Some(AppEntry::new(name, Launch::Shell(path.clone()), Some(&path)));
@@ -459,20 +506,20 @@ mod tests {
         assert_eq!(home_folder("movies"), Some(HomeFolder::Videos));
         assert_eq!(home_folder("Notepad"), None);
         assert_eq!(
-            well_known("notepad").unwrap().launch,
-            Launch::Shell("notepad.exe".into())
+            well_known("notepad", &dirs()).unwrap().launch,
+            Launch::Shell(r"C:\Windows\System32\notepad.exe".into())
         );
-        let calc = well_known("Calculator").unwrap();
+        let calc = well_known("Calculator", &dirs()).unwrap();
         assert!(calc.package.is_some() && calc.exe.as_deref() == Some("CalculatorApp.exe"));
         assert_eq!(
-            well_known("Settings").unwrap().launch,
+            well_known("Settings", &dirs()).unwrap().launch,
             Launch::Shell("ms-settings:".into())
         );
         assert!(
-            well_known("File Explorer").unwrap().fresh,
+            well_known("File Explorer", &dirs()).unwrap().fresh,
             "explorer always opens a window"
         );
-        assert_eq!(well_known("Slack"), None);
+        assert_eq!(well_known("Slack", &dirs()), None);
     }
 
     #[test]
@@ -570,7 +617,7 @@ mod tests {
     #[test]
     fn the_target_is_known_by_name_program_and_package() {
         let image = r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe\CalculatorApp.exe";
-        let calc = well_known("calculator").unwrap();
+        let calc = well_known("calculator", &dirs()).unwrap();
         assert!(package_matches(calc.package.as_deref().unwrap(), image));
         assert!(!package_matches("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", image));
         assert!(is_target("Calculator", Some(&calc), "CalculatorApp", Some(image), None));
@@ -578,7 +625,7 @@ mod tests {
             is_target("calculatorapp", None, "CalculatorApp", Some(image), None),
             "its own name"
         );
-        let notepad = well_known("notepad").unwrap();
+        let notepad = well_known("notepad", &dirs()).unwrap();
         assert!(!is_target(
             "Notepad",
             Some(&notepad),
@@ -607,6 +654,95 @@ mod tests {
             Some("\"https://example.com/?q=1\"".into())
         );
         assert_eq!(quoted_arg("--evil"), None);
+    }
+
+    fn dirs() -> SystemDirs {
+        SystemDirs {
+            system32: r"C:\Windows\System32".into(),
+            windows: r"C:\Windows".into(),
+        }
+    }
+
+    /// S2: a bare name through ShellExecuteEx is looked for in the current
+    /// folder first (a cloned repository with a planted notepad.exe). Every
+    /// well-known app is a full path under Windows' own folders or a Store
+    /// app id; the only other launch is the `ms-settings:` URI.
+    #[test]
+    fn well_known_apps_launch_by_full_path_or_app_id_never_a_bare_name() {
+        let names = [
+            "notepad",
+            "calculator",
+            "settings",
+            "file explorer",
+            "paint",
+            "task manager",
+            "cmd",
+            "powershell",
+            "terminal",
+            "control panel",
+            "snipping tool",
+        ];
+        for n in names {
+            let e = well_known(n, &dirs()).unwrap_or_else(|| panic!("{n}"));
+            match &e.launch {
+                Launch::Shell(f) if f == "ms-settings:" => {}
+                Launch::Shell(f) => assert!(
+                    f.starts_with(r"C:\Windows\System32\") || f.starts_with(r"C:\Windows\"),
+                    "{n}: {f}"
+                ),
+                Launch::AppsFolder(id) => assert!(id.contains('!') && e.package.as_deref() == Some(id.as_str()), "{n}: {id}"),
+            }
+        }
+        let shell = |n: &str| match well_known(n, &dirs()).unwrap().launch {
+            Launch::Shell(f) => f,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shell("notepad"), r"C:\Windows\System32\notepad.exe");
+        assert_eq!(shell("explorer"), r"C:\Windows\explorer.exe");
+        assert_eq!(shell("cmd"), r"C:\Windows\System32\cmd.exe");
+        assert_eq!(
+            shell("powershell"),
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        );
+        assert_eq!(shell("task manager"), r"C:\Windows\System32\Taskmgr.exe");
+        assert_eq!(shell("control panel"), r"C:\Windows\System32\control.exe");
+        // Calculator and Terminal by their app ids; Calculator, Paint and the
+        // Snipping Tool fall back to their System32 programs (Windows 10,
+        // LTSC) when the Store app cannot be activated; Terminal has none.
+        let calc = well_known("calc", &dirs()).unwrap();
+        assert_eq!(
+            calc.launch,
+            Launch::AppsFolder("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into())
+        );
+        assert_eq!(
+            store_fallback("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", &dirs()),
+            Some(r"C:\Windows\System32\calc.exe".into())
+        );
+        let wt = well_known("windows terminal", &dirs()).unwrap();
+        assert_eq!(wt.launch, Launch::AppsFolder("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()));
+        assert_eq!(store_fallback("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", &dirs()), None);
+        assert_eq!(store_fallback("Evil.App_1234!App", &dirs()), None);
+        // Without Windows' folders no well-known app resolves to a bare name.
+        let none = SystemDirs {
+            system32: String::new(),
+            windows: String::new(),
+        };
+        for n in names {
+            if let Some(e) = well_known(n, &none) {
+                assert!(
+                    matches!(&e.launch, Launch::AppsFolder(_)) || e.launch == Launch::Shell("ms-settings:".into()),
+                    "{n}: {e:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn start_menu_programs_are_absolute_paths() {
+        let known = |_: &str| None;
+        assert_eq!(apps_folder_entry("Tool", r"tools\evil.exe", &known), None);
+        assert_eq!(apps_folder_entry("Tool", r"..\evil.exe", &known), None);
+        assert!(apps_folder_entry("Tool", r"D:\Tools\tool.exe", &known).is_some());
     }
 
     #[test]

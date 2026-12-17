@@ -22,6 +22,10 @@ mod ui;
 /// could open a debugging port that drives the panel,
 /// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` could load another browser).
 fn harden() {
+    // The current folder is System32 (S2): ShellExecuteEx and a bare program
+    // name look there first, never in the folder Heffy was started from.
+    #[cfg(windows)]
+    freefall_windows::win::harden_process();
     #[cfg(windows)]
     {
         use windows::Win32::System::LibraryLoader::{
@@ -47,9 +51,31 @@ fn is_webview2_env(name: &str) -> bool {
     n.starts_with("WEBVIEW2_") || n.starts_with("COREWEBVIEW2_")
 }
 
+/// `--script FILE` and `--out FILE` made absolute against the folder the
+/// app was started in, before [`harden`] moves the current folder to
+/// System32.
+fn absolute_file_args(args: Vec<String>, cwd: Option<&std::path::Path>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut file_next = false;
+    for a in args {
+        let path = std::path::Path::new(&a);
+        if file_next
+            && let Some(cwd) = cwd
+            && path.is_relative()
+        {
+            out.push(cwd.join(path).to_string_lossy().into_owned());
+        } else {
+            out.push(a.clone());
+        }
+        file_next = matches!(a.as_str(), "--script" | "--out");
+    }
+    out
+}
+
 fn main() {
+    let started_in = std::env::current_dir().ok();
     harden();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = absolute_file_args(std::env::args().skip(1).collect(), started_in.as_deref());
     let result = match args.first().map(String::as_str) {
         // Cycles every overlay state on every monitor; Esc twice or 30 s ends it.
         Some("--overlay-demo") => overlay::demo(),
@@ -67,6 +93,20 @@ fn main() {
 
 #[cfg(test)]
 mod harden_tests {
+    #[test]
+    fn file_arguments_keep_pointing_where_they_did() {
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let cwd = std::path::Path::new(r"D:\work");
+        assert_eq!(
+            super::absolute_file_args(
+                s(&["--headless-test", "--script", "t.json", "--out", r"C:\o.json", "--brain", "x"]),
+                Some(cwd)
+            ),
+            s(&["--headless-test", "--script", r"D:\work\t.json", "--out", r"C:\o.json", "--brain", "x"])
+        );
+        assert_eq!(super::absolute_file_args(s(&["--script", "t.json"]), None), s(&["--script", "t.json"]));
+    }
+
     #[test]
     fn webview2_variables_are_dropped() {
         for n in [

@@ -259,7 +259,7 @@ fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
     {
         return Some(Resolved::Folder(path));
     }
-    if let Some(e) = rules::well_known(text) {
+    if let Some(e) = rules::well_known(text, &super::system_dirs()) {
         return Some(Resolved::App(e));
     }
     let mut entries = Vec::new();
@@ -472,7 +472,8 @@ fn app_path(key: &str) -> Option<String> {
         if ok {
             let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
             let path = String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"').to_string();
-            if path.to_lowercase().ends_with(".exe") && Path::new(&path).is_file() {
+            // A relative value would be found from the current folder (S2).
+            if path.to_lowercase().ends_with(".exe") && Path::new(&path).is_absolute() && Path::new(&path).is_file() {
                 return Some(path);
             }
         }
@@ -574,7 +575,15 @@ fn target_window(t: TargetBinding) -> Option<HWND> {
 fn launch(entry: &AppEntry, wait: Duration) -> Result<(isize, u32), String> {
     let before: HashSet<isize> = app_windows().into_iter().map(|(h, _)| h).collect();
     let pid = match &entry.launch {
-        Launch::AppsFolder(id) if id.contains('!') => Some(activate_store(id)?),
+        Launch::AppsFolder(id) if id.contains('!') => match activate_store(id) {
+            Ok(pid) => Some(pid),
+            // A well-known Store app Windows cannot activate (Windows 10,
+            // LTSC): its System32 program, by full path.
+            Err(e) => match rules::store_fallback(id, &super::system_dirs()) {
+                Some(file) if Path::new(&file).is_file() => shell_execute(&file, None, false)?,
+                _ => return Err(e),
+            },
+        },
         Launch::AppsFolder(id) => shell_execute(&format!(r"shell:AppsFolder\{id}"), None, false)?,
         Launch::Shell(file) => shell_execute(file, None, false)?,
     };
