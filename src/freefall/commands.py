@@ -114,6 +114,12 @@ MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
+# say, done and note: the panel clamps the answer it shows to 4000 characters
+# (history.rs MAX_ANSWER_CHARS, overlay MAX_ANSWER). Longer model text is cut
+# here, marked, so megabytes of it never reach the panel.
+MAX_REPLY_CHARS = 4_000
+CUT_MARK = " \u2026 [cut]"
+REPLY_VERBS = {"say", "done", "note"}
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
@@ -434,6 +440,8 @@ def parse_line(
                 return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")
             if error := link_error(text):
                 return bad(error)
+        if verb in REPLY_VERBS and len(text) > MAX_REPLY_CHARS:
+            text = text[: MAX_REPLY_CHARS - len(CUT_MARK)] + CUT_MARK
         return Command(verb, {"text": text}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
