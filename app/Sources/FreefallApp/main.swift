@@ -387,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Why a press of the menu bar icon does not count, or nil.
-    static func statusClickRefusal(_ v: RealPress.Verdict, voiceOver: Bool) -> String? {
+    nonisolated static func statusClickRefusal(_ v: RealPress.Verdict, voiceOver: Bool) -> String? {
         switch v {
         case .person: return nil
         case .posted(let why): return why
