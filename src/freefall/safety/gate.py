@@ -26,7 +26,8 @@ Order of checks:
    anything else, and its confirmation shows the line it runs. On Windows a
    Return on a focused element that is not a control the gate can read
    ("text", "group", "window") asks too, and so does `open` of a shell,
-   script host or system tool (opens_shell).
+   script host or system tool (opens_shell). Windows shortcuts that open
+   Start, the Quick Link menu or File Explorer get the same floor.
 A low risk score never overrides rules 1-2 or the floor.
 
 Fast path (`fast_path=True`, the default): a first tier that answers in
@@ -518,6 +519,14 @@ WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # user is watching. Both ask, like a send.
 WINDOWS_SYSTEM_COMBOS = [{"cmd", "r"}, {"cmd", "l"}]
 SYSTEM_REASON = "opens Run or locks the PC"
+# These open places to launch programs. Like `open`, they get a floor
+# on the risk score. Match exact shortcuts so Win alone doesn't turn
+# every window management shortcut into a question.
+WINDOWS_LAUNCHERS = {
+    frozenset({"cmd"}): "opens Start",
+    frozenset({"cmd", "x"}): "opens the Quick Link menu",
+    frozenset({"cmd", "e"}): "opens File Explorer",
+}
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
 # at any risk score, like deleting, and also with confirmations off (the
@@ -2609,16 +2618,16 @@ class SafetyGate:
         keys |= self.held_keys(held) & {"control"}
         return any(c <= keys for c in RETURN_CHORDS)
 
-    def pastes(self, cmd: Command) -> bool:
+    def pastes(self, cmd: Command, held: Iterable[str] = ()) -> bool:
         """The line may paste: Control+V (also with Shift, as terminals
         take it), Shift+Insert, Cmd+V, a v typed under a held Control or Cmd,
         or a right or middle click (a terminal pastes on it)."""
         if cmd.verb == "click":
             return cmd.args.get("button") in ("right", "middle")
         if cmd.verb in TEXT_VERBS:
-            mods = self.held_keys() & {"control", "cmd"}
+            mods = self.held_keys(held) & {"control", "cmd"}
             return bool(mods) and any(typed_key(ch) == "v" for ch in cmd.args["text"])
-        keys = self.keys_down(cmd)
+        keys = self.keys_down(cmd, held)
         return {"control", "v"} <= keys or {"cmd", "v"} <= keys or {"shift", "insert"} <= keys
 
     def spot_of(self, el: object) -> Spot | None:
@@ -2883,6 +2892,20 @@ class SafetyGate:
 
     def mouse_held(self, held: Iterable[str] = ()) -> bool:
         return "mouse" in set(held) | self.held
+
+    def launcher_floor(self, cmd: Command, held: Iterable[str]) -> str:
+        if self.platform != "windows":
+            return ""
+        if cmd.verb in TEXT_VERBS:
+            down = self.held_keys(held)
+            if "cmd" in down:
+                for ch in cmd.args["text"]:
+                    if why := WINDOWS_LAUNCHERS.get(frozenset(down | {typed_key(ch)})):
+                        return why
+            return ""
+        if cmd.verb == "hold" and cmd.args.get("modifier"):
+            return ""  # holding Win prepares a shortcut
+        return WINDOWS_LAUNCHERS.get(frozenset(self.keys_down(cmd, held)), "")
 
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
@@ -3227,6 +3250,9 @@ class SafetyGate:
         floor = self.floor(cmd, under, targets)
         if not floor and cmd.verb == "open":
             floor = opens_shell(cmd.args["text"])
+        if not floor:
+            # Start, Quick Link and Explorer by shortcut (rev-s1, S1c).
+            floor = self.launcher_floor(cmd, held)
         if not floor and (presses_focus(cmd) or enters) and not command_element(cmd) and not targets and not under:
             floor = "the focused element is unknown"
         if not floor and enters:

@@ -435,8 +435,8 @@ class Brain:
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
-        # The client's last fresh focus report, kept while only typing and
-        # Return-like keys follow (`_plan`): typing marks the report stale,
+        # The client's last fresh focus report, kept while only typing,
+        # pasting and Return-like keys follow (`_plan`): typing marks the report stale,
         # yet the keys stay in the same terminal. The gate reads it only to
         # ask before a Return into a terminal, never to allow anything.
         self._focus_hint: dict | None = None
@@ -900,7 +900,7 @@ class Brain:
         (`_plan_app`, read by `front_bundle()`), until a line planned before
         this one may have sent keys elsewhere (`keeps_app`); then None for the
         rest of the turn.
-        recent: the client's last fresh focus report while only typing and
+        recent: the client's last fresh focus report while only typing, pasting and
         Return-like keys followed it (`_focus_hint`), for the gate's terminal
         check only: a terminal stays one while the agent types into it."""
         v, a = cmd.verb, cmd.args
@@ -949,9 +949,12 @@ class Brain:
         elif v == "release":
             self._planned_held.discard(a["key"])
         if moves_focus(cmd) and not (
-            (v == "type" and leaves_field_at(a["text"]) < 0) or self.gate.enters_line(cmd, held)
+            (v == "type" and leaves_field_at(a["text"]) < 0)
+            or self.gate.enters_line(cmd, held)
+            or self.gate.pastes(cmd, held)
         ):
-            # Anything but plain typing and a Return may leave the terminal.
+            # A possible paste keeps only the terminal warning. The actual
+            # focus report still goes stale below, even for a paste.
             self._focus_hint = None
         if moves_focus(cmd):
             self._client_stale = True
