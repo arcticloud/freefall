@@ -13,7 +13,16 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, element_text, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    element_text,
+    parse_line,
+    wire_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -179,7 +188,8 @@ def summary_action(cmd) -> str:
         return f"type #{cmd.args.get('el')}"
     if cmd.verb == "open":
         return "open"
-    line = plain(cmd.raw).strip()
+    # A key line as the client will press it (S13): canonical key names.
+    line = plain(wire_line(cmd)).strip()
     return line if len(line) <= SUMMARY_ACTION_CHARS else line[: SUMMARY_ACTION_CHARS - 1] + "\u2026"
 
 
@@ -454,7 +464,7 @@ class WireSink(Executor):
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=wire_line(cmd),  # canonical key names (S13)
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Union
 
 from . import draw
-from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .act.keys import MODIFIERS, normalize_key, parse_combo, wire_name
 from .open_links import link_error
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
@@ -189,6 +189,18 @@ def element_text(cmd: "Command") -> str:
     target app, so callers treat this as untrusted app text."""
     el = command_element(cmd)
     return element_describe(el) if el else ""
+
+
+def wire_line(cmd: "Command") -> str:
+    """The line as it goes to the client (S13): a key line names each key by
+    its canonical wire name (`press shift+forwarddelete` for the model's
+    `press shift+del`), so the client presses the key the gate judged.
+    Every other line goes as written."""
+    if cmd.verb == "press":
+        return "press " + "+".join(wire_name(k) for k in cmd.args["keys"])
+    if cmd.verb in ("hold", "release") and cmd.args.get("key") not in ("mouse", "all"):
+        return f"{cmd.verb} {wire_name(cmd.args['key'])}"
+    return cmd.raw
 
 
 def describe_command(cmd: "Command") -> str:

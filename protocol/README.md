@@ -6,6 +6,12 @@ Each text frame is one JSON envelope `{type, id, session, ts, data}` and
 validates against the schema; binary frames carry media with a 13-byte header
 (`x-media`).
 
+`keys.v1.json` is the key-name table (generated from `src/freefall/act/keys.py`). The brain resolves
+every alias the model may write once and sends each key in `press`, `hold` and `release` lines by its
+wire name: the canonical name, except `backspace` for the Backspace key (canonical `delete`) and `=`
+for `+`, so no line from the brain says `delete`. Clients accept the same aliases;
+`tests/test_key_names.py` and `clients/windows/src/keys.rs` both walk the table.
+
 ## What the file holds
 
 - `$defs/Envelope`: the envelope, the list of event types, and which `data`

@@ -163,6 +163,46 @@ MODIFIER_FLAGS: dict[str, int] = {
 
 MODIFIERS = frozenset(MODIFIER_FLAGS)
 
+# S13: one name per key between the brain and its clients. The parser
+# resolves every alias once (normalize_key), and the brain sends the
+# canonical line to the client (commands.wire_line), never the model's
+# spelling. On the wire each key goes by its canonical name, except two a
+# client could read as another key: the Backspace key (canonical "delete",
+# the Mac's label for it) goes as "backspace", and "+" (the = key, Mac code
+# 24, as "=") goes as "=". Every client reads these names: Keys.swift (the
+# Mac) has both, keys.rs (Windows) too. The whole table is in
+# protocol/keys.v1.json, which the Python and the Rust tests both read.
+WIRE_NAMES: dict[str, str] = {"delete": "backspace", "+": "="}
+# The word the model may write for a key, read by the brain's OS: on Windows
+# "Delete" is the Del key (forward delete); on a Mac it is the key labelled
+# delete, which is Backspace. Never sent to a client as "delete".
+WINDOWS_WORDS: dict[str, str] = {"delete": "forwarddelete"}
+# Keys a Windows client has no virtual key for.
+NOT_ON_WINDOWS = frozenset({"fn"})
+KEYS_FIXTURE = "protocol/keys.v1.json"
+
+
+def wire_name(key: str) -> str:
+    """The name `key` (canonical) goes by in a line sent to a client."""
+    return WIRE_NAMES.get(key, key)
+
+
+def key_table() -> dict:
+    """protocol/keys.v1.json: every canonical key with its wire name, every
+    alias with the canonical key it names, and the Windows-only words."""
+    return {
+        "about": (
+            "Key names between the Freefall brain and its clients (S13). The brain resolves "
+            "every alias once and sends each key by its wire name. Generated from "
+            "src/freefall/act/keys.py; tests/test_key_names.py and clients/windows/src/keys.rs "
+            "both read it."
+        ),
+        "keys": {k: wire_name(k) for k in sorted(KEY_CODES)},
+        "aliases": dict(sorted(ALIASES.items())),
+        "windows_words": dict(sorted(WINDOWS_WORDS.items())),
+        "not_on_windows": sorted(NOT_ON_WINDOWS),
+    }
+
 
 def normalize_key(name: str) -> str | None:
     """Return the canonical key name, or None if unknown."""
@@ -173,8 +213,8 @@ def normalize_key(name: str) -> str | None:
         return k
     # Keep the internal Quartz names stable across platforms. On Windows
     # the literal Delete key is forward delete, while Backspace remains 0x08.
-    if sys.platform == "win32" and k == "delete":
-        return "forwarddelete"
+    if sys.platform == "win32" and k in WINDOWS_WORDS:
+        return WINDOWS_WORDS[k]
     k = ALIASES.get(k, k)
     return k if k in KEY_CODES else None
 

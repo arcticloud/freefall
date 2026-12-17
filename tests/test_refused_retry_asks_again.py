@@ -58,7 +58,7 @@ def run_task(monkeypatch, turns, step_done, script):
 async def approve_then_refuse(ws):
     await answer(ws, True)
     first = (await until(ws, "computer.commands"))["cmds"][0]
-    assert first["line"] == DELETE
+    assert first["line"] == "press cmd+backspace"  # DELETE as the client gets it (S13)
     await refuse(ws, first, "element_disabled")
 
 
@@ -87,7 +87,8 @@ def test_a_yes_on_the_retry_runs_it(monkeypatch):
         return await to_the_end(ws)
 
     (state, posted, asked), seen = run_task(monkeypatch, [[DELETE], [DELETE], ['done "deleted"']], 0.95, script)
-    assert state == "done" and posted[0] == DELETE and DELETE not in posted[1:] and asked == 0
+    sent = "press cmd+backspace"  # DELETE as the client gets it (S13)
+    assert state == "done" and posted[0] == sent and sent not in posted[1:] and asked == 0
 
 
 def test_a_third_identical_attempt_is_neither_asked_nor_posted(monkeypatch):

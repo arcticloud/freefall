@@ -19,7 +19,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
-from freefall.commands import parse_line
+from freefall.commands import parse_line, wire_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 # A Mac delete shortcut the gate always asks about; the tests using it run as a
@@ -167,7 +167,7 @@ def test_confirmations_off_never_asks():
             assert s.confirmations is False and s.capture_mode == "screen"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
             command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == DELETE
+            assert command["line"] == wire_line(parse_line(DELETE))  # canonical key names (S13)
             await ack(ws, command)
             assert (await work) == [f"{DELETE} (ok)"]
 
@@ -665,7 +665,9 @@ def test_a_web_page_retrying_does_not_fill_the_log(monkeypatch):
         except InvalidOrigin:
             import sys as _sys
 
-            return logging.LogRecord("freefall.server.ws", logging.ERROR, __file__, 1, "opening handshake failed", (), _sys.exc_info())
+            return logging.LogRecord(
+                "freefall.server.ws", logging.ERROR, __file__, 1, "opening handshake failed", (), _sys.exc_info()
+            )
 
     first = record("https://evil.example/" + "x" * 500)
     assert f.filter(first)
@@ -679,5 +681,7 @@ def test_a_web_page_retrying_does_not_fill_the_log(monkeypatch):
     assert f.filter(again)
     assert "500 more since the last line" in again.getMessage()
     # Other failures keep their traceback.
-    other = logging.LogRecord("x", logging.ERROR, __file__, 1, "opening handshake failed", (), (ValueError, ValueError("x"), None))
+    other = logging.LogRecord(
+        "x", logging.ERROR, __file__, 1, "opening handshake failed", (), (ValueError, ValueError("x"), None)
+    )
     assert f.filter(other) and other.exc_info is not None
