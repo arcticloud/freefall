@@ -68,9 +68,10 @@ In a dev checkout the app starts `freefall serve` from PATH, so install the
 brain into the active environment first (`pip install -e ".[local-stt]"`), or
 set `FREEFALL_DEV=1` and point `FREEFALL_BRAIN_CMD` at a Python or a `freefall`
 program (without `FREEFALL_DEV=1` it is ignored with a warning). Options:
-`--brain ws://127.0.0.1:PORT/v1/session` uses another port, `--no-brain`
-never starts one, and `--fake` runs sessions on fake backends (nothing
-captured or touched).
+`--brain ws://127.0.0.1:PORT/v1/session` uses another port and `--no-brain`
+never starts one (debug builds only: a release build refuses both, since a
+shortcut or the sign-in entry could carry them past the sealed settings),
+and `--fake` runs sessions on fake backends (nothing captured or touched).
 
 For one part at a time, without the brain (debug builds only; a release
 build refuses these, so nothing on a person's PC can start them):

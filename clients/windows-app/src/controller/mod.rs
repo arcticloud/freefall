@@ -39,10 +39,20 @@ use state::{Controller, Effect};
 
 use crate::contracts::{MicSource, Settings};
 
-pub const USAGE: &str = "usage: heffy [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       heffy --self-test [--out FILE] [--timeout SECS]\n       heffy --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]   (debug builds)";
+pub const USAGE: &str = "usage: heffy [--fake]\n       heffy [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]   (debug builds)\n       heffy --self-test [--out FILE] [--timeout SECS]\n       heffy --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]   (debug builds)";
 
 /// `--brain`, `--no-brain`, `--fake` (and the headless flags, returned apart).
 pub fn parse_options(args: &[String]) -> Result<(Options, Vec<(String, String)>), String> {
+    parse_options_in(args, cfg!(debug_assertions))
+}
+
+/// U3-13: `--brain` and `--no-brain` replace the brain the settings name
+/// and its owner proof, from a shortcut or the sign-in entry that anything
+/// running as the person can edit: debug builds only.
+fn parse_options_in(args: &[String], debug: bool) -> Result<(Options, Vec<(String, String)>), String> {
+    if !debug && let Some(a) = args.iter().find(|a| matches!(a.as_str(), "--brain" | "--no-brain")) {
+        return Err(format!("{a} is in debug builds only; set the brain in Settings\n{USAGE}"));
+    }
     let mut o = Options::default();
     let mut extra = Vec::new();
     let mut it = args.iter();
@@ -350,3 +360,25 @@ fn apply(shell: &mut crate::ui::Shell, overlay: Option<&crate::overlay::OverlayH
 
 /// Kept so the type is nameable in tests without Windows.
 pub type ActionRx = Receiver<crate::contracts::UiAction>;
+
+#[cfg(test)]
+mod option_tests {
+    use super::parse_options_in;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// U3-13: a release build takes no brain from its command line.
+    #[test]
+    fn a_release_build_takes_no_brain_from_its_command_line() {
+        for a in [&["--brain", "ws://127.0.0.1:8799/v1/session"][..], &["--no-brain"], &["--fake", "--no-brain"]] {
+            let e = parse_options_in(&args(a), false).err().expect("refused");
+            assert!(e.contains("debug builds only"), "{e}");
+        }
+        assert!(parse_options_in(&args(&["--fake"]), false).is_ok());
+        assert!(parse_options_in(&args(&[]), false).is_ok());
+        let (o, _) = parse_options_in(&args(&["--brain", "ws://127.0.0.1:8799/v1/session", "--no-brain"]), true).unwrap();
+        assert!(o.no_brain && o.brain_url.is_some(), "a developer's build still takes them");
+    }
+}
