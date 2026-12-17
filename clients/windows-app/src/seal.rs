@@ -154,7 +154,7 @@ pub fn on_this_pc(spec: &str) -> bool {
 /// that sends more than `s` did.
 pub fn restrictive(s: &Settings) -> Settings {
     let d = Settings::default();
-    let local_speech = s.voice_local && s.speech_model.as_deref().is_some_and(|m| on_this_pc_speech(m));
+    let local_speech = s.voice_local && s.speech_model.as_deref().is_some_and(on_this_pc_speech);
     Settings {
         confirm_risky: true,
         drive_consent: false,
@@ -225,8 +225,10 @@ pub struct Change {
     pub now: String,
 }
 
-/// What the start-up check decided.
+/// What the start-up check decided (made once at start: its size does
+/// not matter).
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Start {
     /// Run with `settings`. `write`: store them (copy and file) now.
     /// `notice`: the file was changed outside Heffy and these fields were

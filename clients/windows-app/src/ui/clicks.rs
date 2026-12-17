@@ -124,7 +124,7 @@ fn pack((x, y): (i32, i32)) -> u64 {
 }
 
 fn unpack(v: u64) -> Option<(i32, i32)> {
-    (v != NO_POINT).then(|| ((v >> 32) as u32 as i32, v as u32 as i32))
+    (v != NO_POINT).then_some(((v >> 32) as u32 as i32, v as u32 as i32))
 }
 
 /// A move the hook saw (also the point of a button edge).

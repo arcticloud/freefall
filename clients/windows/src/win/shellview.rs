@@ -94,7 +94,7 @@ fn list_folders() -> Folders {
                 let Ok(app) = item.cast::<IWebBrowserApp>() else { continue };
                 let Ok(hwnd) = app.HWND() else { continue };
                 let top = GetAncestor(HWND(hwnd.0 as _), GA_ROOT);
-                let top = if top.0.is_null() { hwnd.0 as isize } else { top.0 as isize };
+                let top = if top.0.is_null() { hwnd.0 } else { top.0 as isize };
                 let path = folder_of(&app).unwrap_or_default();
                 out.entry(top).or_default().push(path);
             }

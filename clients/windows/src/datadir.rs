@@ -15,6 +15,7 @@
 //!   in its file-name box (typed with `%LOCALAPPDATA%`, a relative name or a
 //!   short 8.3 name, all resolved here);
 //! - any window whose caption holds a folder's full path (a terminal).
+//!
 //! Paths go through links and 8.3 names to the real folder.
 //!
 //! The safety settings and memory are protected by DPAPI as well, so an
@@ -88,7 +89,7 @@ impl Guard {
     /// `path` as written: a data folder, inside one, or a parent itself.
     pub fn covers(&self, path: &str) -> bool {
         let p = norm(path);
-        !p.is_empty() && (is_within(&p, &self.dirs) || self.parents.iter().any(|d| p == *d))
+        !p.is_empty() && (is_within(&p, &self.dirs) || self.parents.contains(&p))
     }
 
     /// `path`, also with links and 8.3 names resolved (as far as the path

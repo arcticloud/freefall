@@ -373,7 +373,7 @@ mod option_tests {
     #[test]
     fn a_release_build_takes_no_brain_from_its_command_line() {
         for a in [&["--brain", "ws://127.0.0.1:8799/v1/session"][..], &["--no-brain"], &["--fake", "--no-brain"]] {
-            let e = parse_options_in(&args(a), false).err().expect("refused");
+            let e = parse_options_in(&args(a), false).expect_err("refused");
             assert!(e.contains("debug builds only"), "{e}");
         }
         assert!(parse_options_in(&args(&["--fake"]), false).is_ok());
