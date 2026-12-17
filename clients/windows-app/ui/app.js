@@ -415,7 +415,8 @@
     { v: 'lmstudio', t: 'LM Studio', model: 'qwen2.5-vl-7b-instruct', key: null, url: 'https://lmstudio.ai', host: 'lmstudio.ai', co: null, d: 'On this PC, no key',
       about: 'A free app that runs open models on this PC. Load a model in LM Studio and turn on its local server.' },
   ];
-  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq' };
+  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq',
+    ASSEMBLYAI_API_KEY: 'AssemblyAI', DEEPGRAM_API_KEY: 'Deepgram', CUSTOM_STT_API_KEY: 'Your speech server' };
   const LANGUAGES = [
     ['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],
     ['pt', 'Portuguese (Brazil)'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['ru', 'Russian'],
@@ -1200,7 +1201,10 @@
       const cancel = link('Cancel', () => { replacing[env] = false; input.value = ''; render(); });
       const ctl = h('div', { class: 'ctl' });
       const desc = h('div', { class: 'd' }, h('div', { class: 'mono' }, env));
+      const sv = !p && STT_SERVICES.find((x) => x.key === env);
       if (p) desc.append(h('div', { style: { 'margin-top': '3px' } }, link('Get a key at ' + p.host, () => openUrl(p.url), 'accent')));
+      else if (sv) desc.append(h('div', { style: { 'margin-top': '3px' } }, link('Get a key at ' + sv.keyHost, () => openUrl(sv.keyUrl), 'accent')));
+      else if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '3px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
       const el = h('div', { class: 'r' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc), ctl);
       return {
         el,
@@ -1218,7 +1222,7 @@
       }
     });
     const note = h('div', { class: 'rows' }, h('div', { class: 'r note' },
-      'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the selected model\u2019s key (and the OpenAI key, for voice) only to the brain it starts on this PC, as that process\u2019s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
+      'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the keys of the model and the speech to text you picked (and the OpenAI key, if saved) only to the brain it starts on this PC, as that process\u2019s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
     return h('div', null, h('div', { class: 'group' }, h('h3', null, 'API keys'), rowsBox), h('div', { class: 'group' }, note));
   }
 

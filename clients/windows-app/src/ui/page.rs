@@ -318,6 +318,21 @@ mod tests {
         assert!(seen.contains_key("checkLine") && seen.contains_key("sttCheckLine"), "{:?}", seen.len());
     }
 
+    /// Merge 3: voice added three keys to the controller's list, and the API
+    /// keys tab showed them by their variable names with no place to get one.
+    /// Every key the app can store has a plain name there, and the note no
+    /// longer says only the OpenAI key goes along for voice.
+    #[test]
+    fn every_stored_key_has_a_name_in_the_api_keys_tab() {
+        let at = JS.find("const KEY_NAMES = {").expect("KEY_NAMES");
+        let names = &JS[at..at + JS[at..].find("};").unwrap()];
+        for env in crate::contracts::KEY_ENVS {
+            assert!(names.contains(&format!("{env}: '")), "{env} has no name in the API keys tab");
+        }
+        assert!(!JS.contains("(and the OpenAI key, for voice)"));
+        assert!(JS.contains("STT_SERVICES.find((x) => x.key === env)"), "speech keys link to where to get one");
+    }
+
     /// Merge 3, the onboarding of four branches: Connect a brain first
     /// (connect), then the disclosure, permissions, voice with the wake word
     /// box (voice), Choose your companion (companion) and practice. Every
