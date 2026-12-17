@@ -256,7 +256,7 @@ If short push-to-talk clips are transcribed in the wrong language, add an ISO 63
 stt_language = "fr"
 ```
 
-Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
+Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, AssemblyAI, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
 The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
 
@@ -406,7 +406,24 @@ With `run --voice`, Freefall keeps listening if speech-to-text fails or the deci
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Speech-to-text (`--stt`) for push to talk and the request after the wake word: `openai:gpt-4o-mini-transcribe` by default, `groq:whisper-large-v3-turbo`, `assemblyai:assemblyai-stt-3-7-realtime-agent`, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set. In the app, pick the service in Settings > Voice (Heffy for Mac) or in Settings (Windows), and paste its key there; it is kept in the Keychain or in Windows Credential Manager like the other keys.
+
+- **Groq** (`GROQ_API_KEY`) runs Whisper Large v3 Turbo on Groq's servers: the recording goes to Groq when you let go of the keys and the text comes back in a moment. `groq:whisper-large-v3` is the slower, more accurate model. Groq bills at least 10 seconds per request.
+- **AssemblyAI** (`ASSEMBLYAI_API_KEY`) streams: while you hold the keys, or speak after the wake word, the audio already goes to AssemblyAI's real-time API, so the words are transcribed while you are still talking and only the last ones wait for the release. Streaming starts with the first sound, so holding the keys in a quiet room sends nothing. The key stays in the brain: it is traded for a token that lives one minute, and only that token opens the stream. With a language set in Settings, AssemblyAI is told it when its streaming models take that language (32 of them, Polish and Ukrainian not among them); otherwise it detects the language itself.
+
+The spoken language setting reaches both. Live mode does not use either of them: it streams your voice to its own model (Gemini Live or OpenAI Realtime).
+
+Where to get a key (the apps link to the same pages):
+
+| Service | Key page |
+|---|---|
+| OpenRouter | https://openrouter.ai/keys |
+| OpenAI | https://platform.openai.com/api-keys |
+| Anthropic | https://console.anthropic.com/settings/keys |
+| Gemini | https://aistudio.google.com/apikey |
+| DeepSeek | https://platform.deepseek.com/api_keys |
+| Groq | https://console.groq.com/keys |
+| AssemblyAI | https://www.assemblyai.com/dashboard/signup <!-- OWNER: AssemblyAI referral link (assemblyai.com/referral, $100 in credits for the new account) goes here, in app/Sources/FreefallCore/KeyLinks.swift and in KEY_LINKS of clients/windows-app/src/contracts.rs --> |
 
 | Model | Download | Notes |
 |---|---|---|
@@ -419,7 +436,7 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `ASSEMBLYAI_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 A brain the app starts takes the model, keys, endpoints, safety settings and turn limits from the app only. From any config file, `~/.config/freefall/config.toml` included, and from `FREEFALL_*` variables it takes only capture quality (`max_edge`, `fps`, `jpeg_quality`, `change_threshold`, `heartbeat_s`, `ring_size`), more `exclude_bundle_ids`, `stt_language`, `partial_every_s`, `live_silence_ms`, `[ollama] think` and a `base_urls` entry for a keyless server on this computer (`ollama`, `lmstudio`, `vllm`, `openai-compatible` or `whisper-local` at `localhost` or `127.0.0.1`). Its log names everything it ignored, and the other `FREEFALL_*` variables leave its environment. It refuses to start with a `FREEFALL_OWNER_TOKEN` shorter than 32 characters. A brain you start yourself with `freefall serve` keeps reading the whole user config and every variable.
 
