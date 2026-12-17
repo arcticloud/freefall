@@ -168,8 +168,9 @@ byte-code) can otherwise pass Windows' 260-character path limit.
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Heffy was installed and that it is in the
   Start menu (WiX's UI extension, pinned by hash). It installs only under
-  Program Files: a launch condition refuses any other `INSTALLFOLDER`, so
-  the folder keeps Program Files' permissions and only administrators can
+  Program Files: the install and bin folders have private ids, which
+  msiexec does not take from a command line, and a launch condition refuses
+  a per-user install, so the folder keeps Program Files' permissions and only administrators can
   change the files the app and its brain run. The Start menu
   entry "Heffy" (all users) opens `bin\heffy.exe`, which starts its
   own brain from `brain\python\` (see `../windows-app/README.md`). Apps and

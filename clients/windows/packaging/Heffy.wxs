@@ -20,9 +20,12 @@
   heffy.exe of this install, found by its full path (its brain ends with it). Both use the Util extension's
   WixQuietExec, so no console window opens.
 
-  The install folder stays under Program Files (a launch condition refuses
-  any other INSTALLFOLDER), so it keeps Program Files' permissions: only
-  administrators can change the files the app and its brain run.
+  The install folder is always Program Files\Heffy: its directory ids are
+  private properties (InstallDir, BinDir), which msiexec does not take from
+  a command line, and a launch condition refuses a per-user install, whose
+  "Program Files" is a folder in the profile. So the folder keeps Program
+  Files' permissions: only administrators can change the files the app and
+  its brain run.
 
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
@@ -38,13 +41,16 @@
       Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Heffy is already installed." />
 
-    <!-- S4c: a folder outside Program Files may be writable by ordinary
-         users, and whoever can write there can replace heffy.exe or the
-         brain's Python. INSTALLFOLDER given on the command line must be
-         under Program Files, without ".." and without a quote (the end-app
-         action below quotes the path). -->
-    <Launch Condition="Installed OR NOT INSTALLFOLDER OR (INSTALLFOLDER ~&lt;&lt; ProgramFiles64Folder AND NOT INSTALLFOLDER &gt;&lt; &quot;..&quot; AND NOT INSTALLFOLDER &gt;&lt; &quot;'&quot;)"
-            Message="Heffy installs only under Program Files, so that only administrators can change its files." />
+    <!-- S4c, U3 N3: a folder outside Program Files may be writable by
+         ordinary users, and whoever can write there can replace heffy.exe or
+         the brain's Python. The install and bin folders have private ids
+         (InstallDir, BinDir): Windows Installer ignores them on a command
+         line, also in maintenance mode, so they are always
+         [ProgramFiles64Folder]Heffy\. A per-user install (ALLUSERS=2 with
+         MSIINSTALLPERUSER=1) would turn ProgramFiles64Folder into a folder in
+         the profile: refused, as is any ALLUSERS other than 1. -->
+    <Launch Condition="Installed OR (ALLUSERS = 1 AND NOT MSIINSTALLPERUSER)"
+            Message="Heffy installs only for all users, under Program Files, so that only administrators can change its files." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Apps and features: links and the icon. No Modify button (there is
@@ -56,20 +62,20 @@
     <Property Id="ARPPRODUCTICON" Value="Heffy.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Heffy">
-        <Directory Id="BINFOLDER" Name="bin" />
+      <Directory Id="InstallDir" Name="Heffy">
+        <Directory Id="BinDir" Name="bin" />
       </Directory>
     </StandardDirectory>
 
     <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe,
          freefall-windows.exe, freefall-brain.cmd), brain\, freefall-brain.cmd,
          LICENSE.txt. -->
-    <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
+    <ComponentGroup Id="Staged" Directory="InstallDir">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
 
-    <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="A9AAEFB6-AA03-42CA-9E3C-FFD895D33988">
-      <Environment Id="HeffyPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
+    <Component Id="PathEntry" Directory="InstallDir" Guid="A9AAEFB6-AA03-42CA-9E3C-FFD895D33988">
+      <Environment Id="HeffyPath" Name="PATH" Value="[InstallDir]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
@@ -81,8 +87,8 @@
         <Shortcut Id="HeffyStart"
                   Name="Heffy"
                   Description="Voice and screen agent: hold Ctrl+Space and say what to do"
-                  Target="[BINFOLDER]heffy.exe"
-                  WorkingDirectory="BINFOLDER" />
+                  Target="[BinDir]heffy.exe"
+                  WorkingDirectory="BinDir" />
         <RegistryValue Root="HKCU" Key="Software\Heffy" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
@@ -108,13 +114,14 @@
          (S15): taskkill /IM by name, run elevated, also ended other users'
          apps and any portable copy of the same name. Windows PowerShell
          lists the processes with their paths and terminates the ones whose
-         path is [BINFOLDER]heffy.exe; the brain ends with the app (its job
-         object). The script has no braces and no brackets of its own, which
+         path is [BinDir]heffy.exe; the brain ends with the app (its job
+         object). Each WMI call gives up after 20 seconds, so a stopped or
+         stuck WMI cannot hang the install (U3 N7). The script has no braces and no brackets of its own, which
          Windows Installer would read as its own syntax. A process that
          cannot be ended is left (Return="ignore"): Windows Installer then
          asks to close it. WixQuietExec runs it with no console window. -->
     <SetProperty Id="WixQuietExecCmdLine"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' | Where-Object ExecutablePath -eq '[BINFOLDER]heffy.exe' | Invoke-CimMethod -MethodName Terminate&quot;"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | Where-Object ExecutablePath -eq '[BinDir]heffy.exe' | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20&quot;"
                  Before="EndHeffyApp"
                  Sequence="execute" />
     <CustomAction Id="EndHeffyApp"
@@ -148,11 +155,11 @@
     </InstallExecuteSequence>
 
     <!-- License, progress and a last page. The last page names the folder,
-         set at run time so [INSTALLFOLDER] is the real one. -->
+         set at run time so [InstallDir] is the real one. -->
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Heffy is installed in [INSTALLFOLDER]. Open it from the Start menu: Heffy."
+                 Value="Heffy is installed in [InstallDir]. Open it from the Start menu: Heffy."
                  After="CostFinalize"
                  Sequence="ui" />
   </Package>
