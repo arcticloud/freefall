@@ -1007,6 +1007,10 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        # The pointer of the person's request belongs to that one request, and
+        # only to a request the person made (B2 review, N10): an MCP run_task
+        # or a Live delegation never acts "where the person pointed".
+        pointer, self.request_pointer = (self.request_pointer if user else None), None
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1030,7 +1034,7 @@ class Session:
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+                return self.start_instant(text, intent, mode, decider, user=user, pointer=pointer)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1241,8 +1245,9 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
-        """Run an instant command as a task of its own (src/freefall/instant.py)."""
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None):
+        """Run an instant command as a task of its own (src/freefall/instant.py).
+        `pointer`: where the person pointed with this request (theirs only)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
@@ -1251,17 +1256,16 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer if user else None))
         return self.describe(t)
 
-    def pointer_px(self, frame):
+    def pointer_px(self, frame, p):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
         frame centre and a typed "click" asks the user to point and say it."""
-        p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, pointer=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1270,14 +1274,16 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
-                b.user_pointed = True  # its clicks land where the person pointed (S12)
+                # Its clicks land where the person pointed (S12), when the
+                # person made this request with a pointer (N10).
+                b.user_pointed = pointer is not None
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
