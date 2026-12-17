@@ -1,7 +1,7 @@
 //! Password fields out of frames, the Windows reads (rules in
 //! [`crate::secure`]): the focused element through UI Automation with short
-//! timeouts on the capture thread, and a background scan of one app's
-//! windows for IsPassword elements. Only bounds are read, never a value.
+//! timeouts on the capture thread, and a background scan of every window a
+//! frame shows for IsPassword elements. Only bounds are read, never a value.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -9,18 +9,21 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_IsPasswordPropertyId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, TreeScope_Descendants,
+    UIA_BoundingRectanglePropertyId, UIA_IsPasswordPropertyId,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::Interface;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
+use windows::core::{IUnknown, Interface};
 
 use super::probe;
-use crate::secure::{self, Focus, SCAN_EVERY_MS, SCAN_TTL_MS};
+use crate::secure::{
+    self, Candidate, Focus, PasswordProp, SCAN_BUDGET_MS, SCAN_EVERY_MS, ScanResult, ScanWindow,
+};
+use crate::winlist;
 
-/// At most this many fields from one scan.
+/// At most this many fields from one scan; more fails the scan (and holds).
 const MAX_FIELDS: usize = 200;
 /// UI Automation timeouts: a hung app holds the frame, never the session.
 const TIMEOUT_MS: u32 = 300;
@@ -35,18 +38,26 @@ fn client() -> Option<IUIAutomation> {
     }
 }
 
+/// The last scan asked for and the last one done.
 #[derive(Default)]
-struct Scan {
-    pid: u32,
-    at: Option<Instant>,
-    rects: Vec<[f64; 4]>,
-    asked: Option<Instant>,
+struct Scans {
+    asked: Option<(Instant, Vec<ScanWindow>)>,
+    done: Option<Done>,
+}
+
+struct Done {
+    started: Instant,
+    windows: Vec<ScanWindow>,
+    fields: Vec<[f64; 4]>,
+    ok: bool,
 }
 
 pub struct SecureMask {
     uia: Option<IUIAutomation>,
-    last: Arc<Mutex<Scan>>,
-    scans: Option<Sender<u32>>,
+    /// UIA's "not supported" marker, what ignoreDefault reads answer with.
+    not_supported: Option<IUnknown>,
+    last: Arc<Mutex<Scans>>,
+    scans: Option<Sender<Vec<ScanWindow>>>,
 }
 
 impl Default for SecureMask {
@@ -55,27 +66,88 @@ impl Default for SecureMask {
     }
 }
 
+/// The windows a frame shows, to be scanned (S9b): in Private mode the bound
+/// app's windows; on the whole screen every visible window that meets
+/// `region` ([`secure::screen_windows`]), Freefall's own and its overlays
+/// left out (they are kept out of capture). Err holds the frame: too many
+/// windows to scan in bounded time.
+pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<Vec<ScanWindow>, String> {
+    if let Some(t) = target {
+        return Ok(probe::windows()
+            .into_iter()
+            .filter(|(_, w)| w.owner == t)
+            .map(|(hwnd, w)| ScanWindow { hwnd, rect: w.rect })
+            .collect());
+    }
+    let own = std::process::id();
+    let candidates: Vec<Candidate> = probe::raw_windows()
+        .into_iter()
+        .filter(|w| w.on_screen() && !winlist::is_overlay(&w.class) && w.pid != own)
+        .map(|w| Candidate {
+            hwnd: w.hwnd,
+            rect: w.rect(),
+            covers: !w.click_through,
+        })
+        .collect();
+    secure::screen_windows(&candidates, region)
+        .ok_or_else(|| format!("{} (more than {} windows)", secure::HOLD_SCAN_FAILED, secure::MAX_SCAN_WINDOWS))
+}
+
+/// IsPassword with ignoreDefault: a provider that does not implement it
+/// answers UIA's "not supported" marker instead of a default false.
+fn password_prop(e: &IUIAutomationElement, not_supported: Option<&IUnknown>) -> PasswordProp {
+    // SAFETY: a property read on this thread's client.
+    let Ok(v) = (unsafe { e.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) }) else {
+        return PasswordProp::Unreadable;
+    };
+    classify(&v, not_supported)
+}
+
+fn classify(v: &VARIANT, not_supported: Option<&IUnknown>) -> PasswordProp {
+    if v.vt() == VT_BOOL {
+        return match bool::try_from(v) {
+            Ok(true) => PasswordProp::Yes,
+            Ok(false) => PasswordProp::No,
+            Err(_) => PasswordProp::Unreadable,
+        };
+    }
+    if v.vt() == VT_UNKNOWN
+        && let (Ok(u), Some(ns)) = (IUnknown::try_from(v), not_supported)
+        && u == *ns
+    {
+        return PasswordProp::NotSupported;
+    }
+    PasswordProp::Unreadable
+}
+
 impl SecureMask {
     /// On the capture thread (COM initialized by `win::init`). Without UI
     /// Automation every frame is held ([`secure::HOLD_NO_UIA`]).
     pub fn new() -> SecureMask {
-        let last = Arc::new(Mutex::new(Scan::default()));
-        let (tx, rx) = channel::<u32>();
+        let last = Arc::new(Mutex::new(Scans::default()));
+        let (tx, rx) = channel::<Vec<ScanWindow>>();
         let shared = last.clone();
         let scans = std::thread::Builder::new()
             .name("freefall-password-scan".into())
             .spawn(move || scan_loop(rx, shared))
             .ok()
             .map(|_| tx);
+        let uia = client();
+        // SAFETY: a plain getter on the client just made.
+        let not_supported = uia.as_ref().and_then(|u| unsafe { u.ReservedNotSupportedValue() }.ok());
         SecureMask {
-            uia: client(),
+            uia,
+            not_supported,
             last,
             scans,
         }
     }
 
-    /// What has keyboard focus: in Private mode only the bound app counts
-    /// (nothing else is in its frames).
+    /// What has keyboard focus. In Private mode only a focus in the bound
+    /// app's window counts (nothing else is in its frames), decided by the
+    /// element's process and by the owner of the foreground window
+    /// ([`secure::focus_counts`]): WebView2 content in the target runs in
+    /// another process.
     pub fn focus(&self, target: Option<TargetBinding>) -> Focus {
         let Some(uia) = &self.uia else {
             return Focus::Unknown;
@@ -86,12 +158,19 @@ impl SecureMask {
                 return Focus::Unknown;
             };
             if let Some(t) = target {
-                let pid = e.CurrentProcessId().map(|p| p as u32).unwrap_or(0);
-                if pid != t.pid || probe::start_time(pid) != Some(t.start_time) {
+                let is_target = |pid: u32| pid == t.pid && probe::start_time(pid) == Some(t.start_time);
+                let element = e.CurrentProcessId().ok().map(|p| is_target(p as u32));
+                let front = GetForegroundWindow();
+                let foreground = (!front.0.is_null())
+                    .then(|| probe::owner_of(front).0)
+                    .filter(|pid| *pid != 0)
+                    .map(is_target);
+                if !secure::focus_counts(element, foreground) {
                     return Focus::Plain;
                 }
             }
-            let is_password = e.CurrentIsPassword().ok().map(|b| b.as_bool());
+            let prop = password_prop(&e, self.not_supported.as_ref());
+            let control_type = e.CurrentControlType().ok().map(|c| c.0);
             let bounds = e.CurrentBoundingRectangle().ok().map(|r| {
                 [
                     r.left as f64,
@@ -100,56 +179,41 @@ impl SecureMask {
                     (r.bottom - r.top) as f64,
                 ]
             });
-            secure::focus_of(is_password, bounds)
+            secure::focus_of(secure::is_password(prop, control_type), bounds)
         }
     }
 
-    /// The rects to black out of a frame taken between the `before` and
-    /// `after` focus reads, or why it is held. Asks for a fresh scan of the
-    /// app the frame shows (the bound app, else the app in front).
-    pub fn verdict(&self, target: Option<TargetBinding>, before: Focus, after: Focus) -> Result<Vec<[f64; 4]>, String> {
+    /// The rects to black out of a frame showing `shown` ([`frame_windows`]),
+    /// taken between the `before` and `after` focus reads, or why it is held.
+    /// Asks for a new scan when the windows changed or the last ask is due.
+    pub fn verdict(&self, shown: Vec<ScanWindow>, before: Focus, after: Focus) -> Result<Vec<[f64; 4]>, String> {
         if self.uia.is_none() {
             return Err(secure::HOLD_NO_UIA.into());
         }
-        let pid = match target {
-            Some(t) => t.pid,
-            // SAFETY: a plain read.
-            None => probe::owner_of(unsafe { GetForegroundWindow() }).0,
-        };
-        let known = self.known(pid);
-        secure::verdict(&[before, after], &known).map_err(str::to_string)
-    }
-
-    /// The last scan's fields of `pid` when fresh; asks for a new scan when
-    /// the last one is due. Freefall's own windows are never scanned (they
-    /// are kept out of capture, and their UI thread must not wait on this).
-    fn known(&self, pid: u32) -> Vec<[f64; 4]> {
-        if pid == 0 || pid == std::process::id() {
-            return Vec::new();
-        }
         let now = Instant::now();
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        let due = last.pid != pid
-            || last
-                .asked
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SCAN_EVERY_MS));
-        if due && let Some(tx) = &self.scans {
-            last.asked = Some(now);
-            if last.pid != pid {
-                last.pid = pid;
-                last.at = None;
-                last.rects.clear();
-            }
-            let _ = tx.send(pid);
+        let mut s = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let due = s.asked.as_ref().is_none_or(|(at, asked)| {
+            *asked != shown || now.duration_since(*at) >= Duration::from_millis(SCAN_EVERY_MS)
+        });
+        if due
+            && !shown.is_empty()
+            && let Some(tx) = &self.scans
+        {
+            s.asked = Some((now, shown.clone()));
+            let _ = tx.send(shown.clone());
         }
-        let fresh = last
-            .at
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(SCAN_TTL_MS));
-        if fresh { last.rects.clone() } else { Vec::new() }
+        let last = s.done.as_ref().map(|d| ScanResult {
+            windows: d.windows.clone(),
+            fields: d.fields.clone(),
+            ok: d.ok,
+            age_ms: now.saturating_duration_since(d.started).as_millis() as u64,
+        });
+        drop(s);
+        secure::verdict(&[before, after], secure::scan_verdict(&shown, last.as_ref())).map_err(str::to_string)
     }
 }
 
-fn scan_loop(rx: Receiver<u32>, last: Arc<Mutex<Scan>>) {
+fn scan_loop(rx: Receiver<Vec<ScanWindow>>, last: Arc<Mutex<Scans>>) {
     // SAFETY: this thread's own COM apartment, for its lifetime.
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
@@ -157,61 +221,121 @@ fn scan_loop(rx: Receiver<u32>, last: Arc<Mutex<Scan>>) {
     let Some(uia) = client() else {
         return;
     };
-    while let Ok(mut pid) = rx.recv() {
+    while let Ok(mut windows) = rx.recv() {
         // Only the newest request counts.
-        while let Ok(p) = rx.try_recv() {
-            pid = p;
+        while let Ok(w) = rx.try_recv() {
+            windows = w;
         }
-        let rects = scan(&uia, pid);
+        let started = Instant::now();
+        let (fields, ok) = scan(&uia, &windows, started);
         let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-        if l.pid == pid {
-            l.rects = rects;
-            l.at = Some(Instant::now());
-        }
+        l.done = Some(Done {
+            started,
+            windows,
+            fields,
+            ok,
+        });
     }
 }
 
-/// Every IsPassword element in `pid`'s visible top-level windows: bounds only.
-fn scan(uia: &IUIAutomation, pid: u32) -> Vec<[f64; 4]> {
+/// Every IsPassword element in `windows`: bounds only. Not ok (the frame is
+/// held) when a window that still exists could not be read, a field's bounds
+/// could not be read, there were more than [`MAX_FIELDS`], or the scan took
+/// longer than [`SCAN_BUDGET_MS`]. A window that closed meanwhile is fine.
+fn scan(uia: &IUIAutomation, windows: &[ScanWindow], started: Instant) -> (Vec<[f64; 4]>, bool) {
     let mut out = Vec::new();
+    let budget = Duration::from_millis(SCAN_BUDGET_MS);
     // SAFETY: UIA client calls on this thread's client; bounds only.
     unsafe {
         let Ok(cond) = uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true)) else {
-            return out;
+            return (out, false);
         };
         let Ok(cache) = uia.CreateCacheRequest() else {
-            return out;
+            return (out, false);
         };
         if cache.AddProperty(UIA_BoundingRectanglePropertyId).is_err() {
-            return out;
+            return (out, false);
         }
-        for (hwnd, w) in probe::windows() {
-            if w.owner.pid != pid || out.len() >= MAX_FIELDS {
-                continue;
+        for w in windows {
+            if started.elapsed() >= budget {
+                return (out, false);
             }
-            let Ok(root) = uia.ElementFromHandle(probe::hwnd(hwnd)) else {
-                continue;
-            };
-            let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache) else {
-                continue;
+            let h = probe::hwnd(w.hwnd);
+            let found = uia
+                .ElementFromHandle(h)
+                .and_then(|root| root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache));
+            let found = match found {
+                Ok(f) => f,
+                Err(_) if !IsWindow(Some(h)).as_bool() => continue,
+                Err(_) => return (out, false),
             };
             let n = found.Length().unwrap_or(0);
             for i in 0..n {
+                let rect = found.GetElement(i).and_then(|e| e.CachedBoundingRectangle());
+                let Ok(r) = rect else {
+                    return (out, false);
+                };
                 if out.len() >= MAX_FIELDS {
-                    break;
+                    return (out, false);
                 }
-                if let Ok(e) = found.GetElement(i)
-                    && let Ok(r) = e.CachedBoundingRectangle()
-                {
-                    out.push([
-                        r.left as f64,
-                        r.top as f64,
-                        (r.right - r.left) as f64,
-                        (r.bottom - r.top) as f64,
-                    ]);
-                }
+                out.push([
+                    r.left as f64,
+                    r.top as f64,
+                    (r.right - r.left) as f64,
+                    (r.bottom - r.top) as f64,
+                ]);
             }
         }
     }
-    out
+    let ok = started.elapsed() < budget;
+    (out, ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UIA's "not supported" marker is told apart from a real false, and
+    /// anything else is unreadable.
+    #[test]
+    fn ignore_default_answers_are_classified() {
+        // SAFETY: this test thread's own apartment.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let uia = client().expect("UI Automation");
+        // SAFETY: a plain getter.
+        let ns = unsafe { uia.ReservedNotSupportedValue() }.unwrap();
+        assert_eq!(classify(&VARIANT::from(true), Some(&ns)), PasswordProp::Yes);
+        assert_eq!(classify(&VARIANT::from(false), Some(&ns)), PasswordProp::No);
+        assert_eq!(classify(&VARIANT::from(ns.clone()), Some(&ns)), PasswordProp::NotSupported);
+        assert_eq!(classify(&VARIANT::from(ns.clone()), None), PasswordProp::Unreadable);
+        assert_eq!(classify(&VARIANT::default(), Some(&ns)), PasswordProp::Unreadable);
+        assert_eq!(classify(&VARIANT::from(1i32), Some(&ns)), PasswordProp::Unreadable);
+    }
+
+    /// The scan of this desktop's visible windows (read only: IsPassword and
+    /// bounds) finishes inside its budget; prints how long it took.
+    #[test]
+    fn a_whole_screen_scan_stays_in_budget() {
+        // SAFETY: this test thread's own apartment.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let uia = client().expect("UI Automation");
+        let region = [-100_000.0, -100_000.0, 200_000.0, 200_000.0];
+        let Ok(windows) = frame_windows(None, region) else {
+            eprintln!("more windows than one scan covers: skipped");
+            return;
+        };
+        let started = Instant::now();
+        let (fields, ok) = scan(&uia, &windows, started);
+        eprintln!(
+            "scanned {} windows in {:?}: {} fields, ok {ok}",
+            windows.len(),
+            started.elapsed(),
+            fields.len()
+        );
+        assert!(started.elapsed() < Duration::from_millis(SCAN_BUDGET_MS + 1000));
+    }
 }

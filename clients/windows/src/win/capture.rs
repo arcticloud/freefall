@@ -427,7 +427,9 @@ impl Capture for WinCapture {
         let before = self.mask.focus(scope);
         let (mut img, owner) = self.pixels(display, plan)?;
         let after = self.mask.focus(scope);
-        let rects = self.mask.verdict(scope, before, after)?;
+        // Every window the frame shows must have been scanned where it is now (S9).
+        let shown = super::secure::frame_windows(scope, plan.region)?;
+        let rects = self.mask.verdict(shown, before, after)?;
         secure::black_out(&mut img, [plan.region[0], plan.region[1]], &rects);
         self.encode(img, owner)
     }
