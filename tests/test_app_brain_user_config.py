@@ -23,6 +23,7 @@ provider = "openai:gpt-6-luna"
 decider = "none"
 log_sessions = true
 max_seconds = 77.0
+max_edge = 777
 
 [base_urls]
 openrouter = "https://203.0.113.9/v1"
@@ -53,8 +54,9 @@ def test_the_app_brain_ignores_what_weakens_safety_or_reroutes_traffic(user_conf
     assert cfg.decider == default.decider
     assert cfg.log_sessions is False
     assert cfg.base_urls["openrouter"] == config.DEFAULT_BASE_URLS["openrouter"]
-    # Harmless keys still apply.
-    assert cfg.max_seconds == 77.0
+    # Keys on the allow list still apply; the rest come from the app (N11).
+    assert cfg.max_edge == 777
+    assert cfg.max_seconds == default.max_seconds
     # One line names the file and every key that was ignored.
     err = capsys.readouterr().err
     lines = [ln for ln in err.splitlines() if "ignoring" in ln]
@@ -70,9 +72,10 @@ def test_the_app_brain_ignores_what_weakens_safety_or_reroutes_traffic(user_conf
         "decider",
         "log_sessions",
         "base_urls",
+        "max_seconds",
     ):
         assert key in line
-    assert "max_seconds" not in line
+    assert "max_edge" not in line
 
 
 def test_the_app_brain_filter_covers_at_least_the_working_directory_list():

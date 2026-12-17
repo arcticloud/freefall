@@ -4,8 +4,9 @@ Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
 ./freefall.toml, environment (FREEFALL_*), CLI flags. The
 working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED). A brain started by the app (`app_owned`: an owner
-token in its environment) holds every config file to the same rule
-(APP_CONFIG_UNTRUSTED); the app passes what it chose on the command line.
+token in its environment) takes from any config file, and from FREEFALL_*
+variables, only what APP_CONFIG_ALLOWED lists; the app passes what it chose
+on the command line.
 
 API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
@@ -129,15 +130,98 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 # from the brain's environment so nothing reroutes API traffic, and blocks
 # weakening settings while a task runs; a file in the profile must not walk
 # past both (one planted config.toml: the provider key sent to another host,
-# the risk check off, a program to run, and it survives restarts). So every
-# config file gets the working-directory filter there. A brain started by
-# hand trusts the user config as before.
+# the risk check off, a program to run, and it survives restarts). So there
+# every config file, and every FREEFALL_<FIELD> variable, may set only the
+# keys below (B2 review, N11): an allow list, so a new Config field is
+# untrusted in an app-started brain until it is added here on purpose. A
+# brain started by hand trusts the user config and the environment as before.
+APP_CONFIG_ALLOWED = frozenset(
+    {
+        # How frames are captured and compressed: quality and cost, never
+        # where they go or which display.
+        "max_edge",
+        "fps",
+        "jpeg_quality",
+        "change_threshold",
+        "heartbeat_s",
+        "ring_size",
+        # More apps hidden from capture (only ever added to, see
+        # _only_adds_exclusions).
+        "exclude_bundle_ids",
+        # Voice: the spoken language and timing, not the service.
+        "stt_language",
+        "partial_every_s",
+        "live_silence_ms",
+        # [ollama] think: a local model's thinking on or off.
+        "ollama",
+        # Only the loopback entries of APP_LOCAL_BASE_URLS (_local_base_urls).
+        "base_urls",
+    }
+)
+# Everything else a file may name, for the warning line and the tests.
 APP_CONFIG_UNTRUSTED = CWD_CONFIG_UNTRUSTED
-# Except one thing the macOS app reads from the same file (the Local model's
-# server, Disclosure.baseURL): a keyless server on this computer on another
-# port. A base URL is kept there only for these vendors and only on a
-# loopback host, so nothing leaves the computer and no cloud key moves.
+# The one base URL kind the macOS app reads from the same file (the Local
+# model's server, Disclosure.baseURL): a keyless server on this computer on
+# another port. Kept only for these vendors and only on a loopback host, so
+# nothing leaves the computer and no cloud key moves.
 APP_LOCAL_BASE_URLS = frozenset({"ollama", "lmstudio", "vllm", "openai-compatible", "whisper-local"})
+# FREEFALL_* variables an app-started brain keeps besides FREEFALL_<FIELD> of
+# an allowed field and a loopback FREEFALL_<LOCAL VENDOR>_BASE_URL: what the
+# app itself sets, a pointer server's key, where local speech models live, and
+# the fake model's script (used only when the app picked the fake model).
+# Every other FREEFALL_* variable is removed from the brain's environment, so
+# code that reads one itself (FREEFALL_CODEX_BIN, FREEFALL_ALLOW_CLEARTEXT_BASE_URL,
+# FREEFALL_DEXTER_ALLOW_CLEARTEXT) and programs the brain starts never see it.
+APP_ENV_KEPT = frozenset(
+    {
+        "FREEFALL_OWNER_TOKEN",
+        "FREEFALL_APP_KEYS",
+        "FREEFALL_EXIT_WITH_APP",
+        "FREEFALL_DEXTER_KEY",
+        "FREEFALL_KEYCHAIN_SERVICE",
+        "FREEFALL_MODELS_DIR",
+        "FREEFALL_SPEECH_LANGUAGE",
+        "FREEFALL_FAKE_SCRIPT_FILE",
+        "FREEFALL_FAKE_ANSWERS",
+        "FREEFALL_FAKE_DECIDE_MS",
+        "FREEFALL_FAKE_TTFT_MS",
+        "FREEFALL_FAKE_CHUNK_MS",
+        "FREEFALL_FAKE_UNRELIABLE",
+    }
+)
+
+
+def _app_env_kept(name: str, value: str) -> bool:
+    """Whether an app-started brain keeps the FREEFALL_* variable `name`."""
+    upper = name.upper()
+    if upper in APP_ENV_KEPT:
+        return True
+    field_name = upper.removeprefix("FREEFALL_").lower()
+    if field_name in APP_CONFIG_ALLOWED - {"base_urls", "ollama"}:
+        return True
+    if upper.endswith("_BASE_URL"):
+        vendor = upper.removeprefix("FREEFALL_").removesuffix("_BASE_URL").lower().replace("_", "-")
+        return vendor in APP_LOCAL_BASE_URLS and _loopback_url(value)
+    return False
+
+
+def _drop_app_env() -> None:
+    """Remove the FREEFALL_* variables an app-started brain does not take,
+    and say which in one line (names only, never values)."""
+    dropped = sorted(
+        name
+        for name, value in os.environ.items()
+        if name.upper().startswith("FREEFALL_") and not _app_env_kept(name, value)
+    )
+    for name in dropped:
+        os.environ.pop(name, None)
+    if dropped:
+        print(
+            f"warning: ignoring {', '.join(dropped)} (a brain started by the app takes keys, endpoints, "
+            "safety settings and programs to run from the app only)",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _local_base_urls(value: Any) -> dict[str, str]:
@@ -511,8 +595,12 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
     """Drop keys an untrusted config may not set, and say which in one line:
     the working-directory file (`source` None), or any file read by a brain
     the app started (`source` is that file)."""
-    banned = CWD_CONFIG_UNTRUSTED if source is None else APP_CONFIG_UNTRUSTED
-    dropped = [k for k in data if str(k).replace("-", "_") in banned]
+    if source is None:
+        dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
+    else:
+        dropped = [k for k in data if str(k).replace("-", "_") not in APP_CONFIG_ALLOWED]
+        if "base_urls" in data:
+            dropped.append("base_urls")
     kept: dict[str, Any] = {}
     if source is not None and "base_urls" in dropped:
         local = _local_base_urls(data["base_urls"])
@@ -534,7 +622,7 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
             file=sys.stderr,
             flush=True,
         )
-    return {k: v for k, v in data.items() if k not in dropped and k not in banned} | kept
+    return {k: v for k, v in data.items() if k not in dropped} | kept
 
 
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
@@ -555,7 +643,11 @@ def load_config(
     path: str | Path | None = None, overrides: dict[str, Any] | None = None, *, app_owned: bool = False
 ) -> Config:
     """`app_owned`: the brain was started by the app (it holds an owner
-    token); every config file is then filtered (APP_CONFIG_UNTRUSTED)."""
+    token); every config file and the FREEFALL_* variables are then held to
+    APP_CONFIG_ALLOWED, and the other FREEFALL_* variables leave the
+    environment (_drop_app_env)."""
+    if app_owned:
+        _drop_app_env()
     cfg = Config()
     named: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS

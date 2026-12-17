@@ -49,6 +49,7 @@ def socket_path(port):
 # #958). Read once and removed from the environment, so programs the brain
 # starts never inherit it; never logged, never written anywhere.
 OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
+OWNER_TOKEN_MIN = 32  # `serve` refuses to start with a shorter one
 
 # The token itself never crosses the socket. The app sends a fresh nonce and
 # HMAC(token, APP_ROLE + nonce); the brain answers HMAC(token, BRAIN_ROLE +
@@ -60,7 +61,7 @@ OWNER_BRAIN_ROLE = b"freefall owner brain\n"
 
 def take_owner_token() -> str | None:
     token = os.environ.pop(OWNER_TOKEN_ENV, None)
-    return token if token and len(token) >= 32 else None
+    return token if token and len(token) >= OWNER_TOKEN_MIN else None
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:

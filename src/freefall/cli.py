@@ -1599,12 +1599,23 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import OWNER_TOKEN_ENV, serve
+    from .server import OWNER_TOKEN_ENV, OWNER_TOKEN_MIN, serve
 
     # Started by the app (it put its owner token in our environment, which
-    # serve() takes later): the config files may not weaken safety or reroute
-    # traffic (config.APP_CONFIG_UNTRUSTED); the app chose those already.
-    cfg = _config_from_args(args, app_owned=bool(os.environ.get(OWNER_TOKEN_ENV)))
+    # serve() takes later): the config files and FREEFALL_* variables set only
+    # what config.APP_CONFIG_ALLOWED lists; the app chose the rest already.
+    token = os.environ.get(OWNER_TOKEN_ENV)
+    if token and len(token) < OWNER_TOKEN_MIN:
+        # The app's token is random and long. A short one is a mistake or a
+        # guessable value: say so instead of starting a brain with no owner.
+        print(
+            f"error: {OWNER_TOKEN_ENV} is set but shorter than {OWNER_TOKEN_MIN} characters; "
+            "the app passes a long random token (unset it to start a brain by hand)",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
+    cfg = _config_from_args(args, app_owned=bool(token))
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
