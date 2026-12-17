@@ -366,6 +366,9 @@ mod tests {
         }
         assert!(ob.contains("' of ' + TABS.length"), "the step line counts the pills");
         assert!(!ob.contains("of 3"), "no fixed count of three");
+        // The wake word is on for a new install, so the permission step's
+        // microphone line says it also listens for the name.
+        assert!(JS.contains("'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.'"));
     }
 
     /// A page goes to WebView2 through `NavigateToString`, which refuses more

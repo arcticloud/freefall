@@ -2465,7 +2465,7 @@
         h('div', { class: 'perm' }, h('span', { class: 'ic' }, icon(ic)), h('div', { class: 'grow' }, h('div', { class: 'nm' }, name), h('div', { class: 'why' }, why)),
           ok ? h('span', { class: 'tag ok' }, icon('check'), 'Allowed') : h('span', { class: 'tag warn' }, 'Next'), extra || null));
       box.replaceChildren(
-        card('mic', 'Microphone', micOk ? 'Hears you while you hold the talk keys.' : 'Turn on \u201CLet desktop apps access your microphone\u201D in Windows Settings.', micOk,
+        card('mic', 'Microphone', micOk ? 'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.' : 'Turn on \u201CLet desktop apps access your microphone\u201D in Windows Settings.', micOk,
           micOk ? null : button('Open Settings', 'primary', () => openUrl('ms-settings:privacy-microphone'))),
         card('monitor', 'See the screen', 'Sees your screen so it knows where to click. Windows needs no switch for this; you agreed to what is sent on the last page.', true),
         card('hand', 'Press buttons and type', 'Works in your apps and stops the moment you touch the mouse. Apps running as administrator stay out of reach unless Heffy runs as administrator too.', true));
