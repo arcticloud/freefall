@@ -64,6 +64,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $
 Write-Host "1/4 desktop app and command-line client (release)"
 # No build-machine paths in the binaries: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
+# The C runtime is linked in (+crt-static, as clients/.cargo/config.toml,
+# which RUSTFLAGS replaces): the exes load their DLLs from System32 only and
+# a clean Windows has no VCRUNTIME140.dll there (N6).
 # FREEFALL_REQUIRE_ICON: freefall-app's build.rs fails instead of building an
 # exe without its icon when the Windows SDK's rc.exe is missing.
 # Cargo's JSON messages name the built exes (wherever CARGO_TARGET_DIR puts
@@ -72,7 +75,7 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 $PreviousRequireIcon = $env:FREEFALL_REQUIRE_ICON
 try {
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+  $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
     --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)
