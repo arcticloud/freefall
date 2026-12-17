@@ -111,7 +111,7 @@
     try { return JSON.parse(document.getElementById('companion-data').textContent) || {}; } catch (e) { return {}; }
   })();
   // The picker's order: the family as the design shows it, any other after.
-  const ORDER = ['paper-plane', 'paper-crane', 'paper-arrow', 'paw-cat', 'paw-dog', 'paw-gecko', 'hedgehog'];
+  const ORDER = ['paper-plane', 'paper-crane', 'paper-arrow', 'paw-cat', 'paw-dog', 'paw-gecko', 'hedgehog', 'robot-pincer', 'robot-glove'];
   const rank = (id) => { const i = ORDER.indexOf(id); return i < 0 ? ORDER.length : i; };
   const COMPANIONS = (Array.isArray(CD.companions) ? CD.companions : []).slice().sort((a, b) => rank(a.id) - rank(b.id));
   const companionOf = (id) => COMPANIONS.find((c) => c.id === id) || COMPANIONS[0] || null;
@@ -128,6 +128,56 @@
     }
     WAITING.get(c.id).push(then);
     return null;
+  }
+  // The plane's poses (a wave, celebrate, sleeping, fly-arc): drawings of
+  // the art set, asked for the same way (ui_pose) and drawn still.
+  const POSE_ART = new Map();
+  const POSE_WAIT = new Map();
+  function poseArt(name, then) {
+    if (POSE_ART.has(name)) return POSE_ART.get(name);
+    if (!POSE_WAIT.has(name)) {
+      POSE_WAIT.set(name, []);
+      send({ type: 'ui_pose', name });
+    }
+    POSE_WAIT.get(name).push(then);
+    return null;
+  }
+  function gotPose(m) {
+    const p = m.pose;
+    if (typeof m.name !== 'string' || !p || !Array.isArray(p.full) || !Array.isArray(p.bounds) || p.bounds.length !== 4) return;
+    POSE_ART.set(m.name, p);
+    const list = POSE_WAIT.get(m.name) || [];
+    POSE_WAIT.delete(m.name);
+    for (const then of list) then();
+  }
+  // A pose in place of a figure: `fallback` (a companion figure or the mark)
+  // shows while no pose is wanted, or until the wanted one has arrived. The
+  // pose fits `width` CSS pixels, framed on what is drawn.
+  function poseFigure(width, fallback) {
+    const svg = sv('svg', { class: 'pfig', 'aria-hidden': 'true' });
+    const el = h('span', { class: 'pose-wrap' }, svg, fallback.el);
+    let want = null, drawn = null;
+    const f = {
+      el,
+      get on() { return !!drawn && drawn === want; },
+      set(name) {
+        want = name || null;
+        const p = want ? poseArt(want, () => { if (want === name) f.set(name); }) : null;
+        show(svg, !!p);
+        show(fallback.el, !p);
+        if (!p || drawn === want) return f;
+        drawn = want;
+        const [x0, y0, x1, y1] = p.bounds;
+        const pad = 0.03 * (x1 - x0);
+        const vb = [x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad];
+        svg.setAttribute('viewBox', vb.map((v) => +v.toFixed(1)).join(' '));
+        svg.setAttribute('width', String(width));
+        svg.setAttribute('height', String(Math.round(width * vb[3] / vb[2])));
+        svg.replaceChildren(...p.full.map((l) => sv('g', null, shapeEls(l.shapes))));
+        return f;
+      },
+    };
+    return f;
   }
   function gotArt(m) {
     if (typeof m.id !== 'string' || !m.states || typeof m.states !== 'object' || !COMPANIONS.some((c) => c.id === m.id)) return;
@@ -735,7 +785,9 @@
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }));
-    const probArt = h('div', { class: 'p-art' }, mark(88));
+    const probMark = { el: mark(88) };
+    const probPose = poseFigure(150, probMark);
+    const probArt = h('div', { class: 'p-art' }, probPose.el);
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
       h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink), retry);
 
@@ -947,6 +999,7 @@
         setText(probText, needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
         show(connectBtn, !!needed && !onPc);
+        probPose.set(needed && !onPc ? 'sleeping' : null);
         show(retryBtn, onPc);
         show(otherLink, onPc);
         show(retry, !starting && !needed);
@@ -2188,7 +2241,8 @@
     const hist = h('div', { class: 'hist' }, prev, bubble);
     const speaker = h('div', { class: 'speaker', 'aria-hidden': 'true' });
     const fig = companionFigure({ state: 'idle', width: 132, crop: COMPANIONS[0] ? [0, 0, COMPANIONS[0].box[0], COMPANIONS[0].box[1]] : null });
-    speaker.append(fig.el);
+    const spPose = poseFigure(150, fig);
+    speaker.append(spPose.el);
     const say = h('h1', { class: 'say' });
     const lede = h('p', { class: 'lede' });
     const answer = h('div', { class: 'answer' });
@@ -2196,10 +2250,13 @@
     const talk = h('div', { class: 'talk' }, hist, speaker, col);
     // The welcome and the last word: the companion large, the line below.
     const bigFig = companionFigure({ state: 'idle_wake', width: 340, crop: COMPANIONS[0] ? [0, 0, COMPANIONS[0].box[0], COMPANIONS[0].box[1]] : null });
+    const bigPose = poseFigure(420, bigFig);
+    // A pose is the plane's: only while the plane is the companion.
+    const poseOf = (T) => (T.pose && S().show_buddy !== false && (companionOf(S().companion) || {}).id === 'paper-plane' ? T.pose() : null);
     const helloH = h('h1');
     const helloLede = h('p', { class: 'lede' });
     const helloHist = h('div', { class: 'hist' });
-    const hello = h('div', { class: 'hello' }, helloHist, h('div', { class: 'art-big', 'aria-hidden': 'true' }, bigFig.el), h('div', { class: 'copy' }, helloH, helloLede));
+    const hello = h('div', { class: 'hello' }, helloHist, h('div', { class: 'art-big', 'aria-hidden': 'true' }, bigPose.el), h('div', { class: 'copy' }, helloH, helloLede));
     const scroller = h('div', { class: 'ob-talk' }, talk, hello);
 
     const back = h('button', { class: 'ghost back', type: 'button', onclick: () => goBack() }, icon('left'), 'Back');
@@ -2235,6 +2292,7 @@
         say: () => 'Hi, I’m Heffy.',
         lede: () => 'Tell me what you need, and I’ll click and type in your apps for you.',
         mood: () => 'idle_wake',
+        pose: () => 'wave-hello',
         foot: () => ({ primary: { t: 'Nice to meet you', run: () => go('pay', 'Nice to meet you') } }),
       },
       pay: (() => {
@@ -2691,6 +2749,7 @@
           say: () => ({ local: 'Pick a speech model for this PC.', cloud: 'Pick a service and save its key.', custom: 'Where is your speech server?' })[st.stt],
           lede: () => ({ local: 'Your voice never leaves the computer. A model downloads once, then works offline.', cloud: 'Your key stays in Windows Credential Manager and goes only to the brain on this PC.', custom: 'Your voice goes only there.' })[st.stt],
           mood: () => 'listening',
+          pose: () => (modelsBusy(V) ? 'fly-arc' : null),
           foot: () => {
             const problem = sttProblem(S());
             return { primary: { t: 'Continue', off: !!problem, run: afterStt }, note: problem ? 'Set up speech to text first' : '', skipVoice: true };
@@ -2737,6 +2796,7 @@
           say: () => ({ before: 'Ready to listen for “' + (S().wake_word || 'Heffy') + '”?', busy: 'Getting my ears ready.', ok: 'I’m listening.', wait: 'Ready.', bad: 'I can’t listen yet.', off: 'The wake word is off.' })[kind()],
           lede: () => ({ before: 'Press Start listening. The microphone stays on this PC and listens for the name only.', busy: 'This takes a moment. Continue unlocks when it is done.', ok: 'Say “' + (S().wake_word || 'Heffy') + ', …” from any app.', wait: 'The wake word waits for a brain.', bad: 'Here is what went wrong.', off: '' })[kind()],
           mood: () => ({ ok: 'done', bad: 'error', busy: 'thinking' })[kind()] || 'listening',
+          pose: () => (modelsBusy(V) ? 'fly-arc' : null),
           foot: () => {
             const k = kind();
             const problem = sttProblem(S());
@@ -2813,6 +2873,7 @@
             return S().wake_on ? 'Say “' + (S().wake_word || 'Heffy') + ', open Notepad.” Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
           },
           mood: () => 'done',
+          pose: () => 'celebrate',
           foot: () => ({ primary: { t: 'Finish', run: finish }, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' }),
         };
       })(),
@@ -2896,6 +2957,7 @@
         setText(helloH, T.say());
         setText(helloLede, T.lede());
         bigFig.set(S().companion, T.mood());
+        bigPose.set(poseOf(T));
       } else {
         setText(say, T.say());
         const l = T.lede();
@@ -2903,6 +2965,7 @@
         show(lede, !!l);
         lede.classList.toggle('sel', !!T.ledeSel);
         fig.set(S().companion, T.mood());
+        spPose.set(poseOf(T));
         if (answer.firstChild !== T.body) answer.replaceChildren(T.body);
       }
       if (turn !== lastTurn) {
@@ -3057,6 +3120,8 @@
       window.dispatchEvent(new CustomEvent('ff-nav', { detail: m.to }));
     } else if (m.type === 'companion') {
       gotArt(m);
+    } else if (m.type === 'pose') {
+      gotPose(m);
     }
   }
 

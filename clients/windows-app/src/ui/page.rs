@@ -186,6 +186,8 @@ pub enum PageMsg {
     /// Send the drawings of the built-in companion with this id
     /// ([`crate::companion::art_message`]).
     Companion(String),
+    /// Send the plane's pose with this name ([`crate::companion::pose_message`]).
+    Pose(String),
     /// A script error in the page, for the log.
     Error(String),
     Unknown(String),
@@ -208,6 +210,7 @@ pub fn parse_message(json: &str) -> PageMsg {
         "ui_close" => PageMsg::Close,
         "ui_apps" => PageMsg::RefreshApps,
         "ui_companion" => PageMsg::Companion(s("id")),
+        "ui_pose" => PageMsg::Pose(s("name")),
         "ui_error" => PageMsg::Error(s("message")),
         _ => match serde_json::from_value::<UiAction>(v) {
             Ok(a) => PageMsg::Action(a),
@@ -666,6 +669,7 @@ mod tests {
         assert_eq!(parse_message(r#"{"type":"ui_record","on":true}"#), PageMsg::Record(true));
         assert_eq!(parse_message(r#"{"type":"ui_ready"}"#), PageMsg::Ready);
         assert_eq!(parse_message(r#"{"type":"ui_companion","id":"paw-cat"}"#), PageMsg::Companion("paw-cat".into()));
+        assert_eq!(parse_message(r#"{"type":"ui_pose","name":"wave-hello"}"#), PageMsg::Pose("wave-hello".into()));
         assert!(matches!(parse_message("not json"), PageMsg::Unknown(_)));
         assert!(matches!(parse_message(r#"{"type":"format_disk"}"#), PageMsg::Unknown(_)));
         // A whole settings object round-trips (the Settings page posts it).

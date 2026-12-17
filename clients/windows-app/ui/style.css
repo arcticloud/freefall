@@ -373,7 +373,7 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 /* Not connected, starting, not verified. */
 .p-problem { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 10px; }
-.p-problem .p-art { height: 92px; display: flex; align-items: center; justify-content: center; }
+.p-problem .p-art { min-height: 92px; display: flex; align-items: center; justify-content: center; }
 .p-problem .p-art .mark { opacity: 0.9; }
 .p-problem h2 { margin: 6px 0 0; font-size: 18px; line-height: 24px; font-weight: 600; }
 .p-problem p { margin: 6px 0 0; font-size: 14px; color: var(--ink-2); line-height: 20px; }
@@ -609,6 +609,10 @@ input[type="range"]:disabled { opacity: 0.4; }
 .speaker { grid-column: 1; grid-row: 2; position: relative; }
 .speaker .cfig-wrap { position: absolute; left: -2px; top: 2px; }
 .speaker svg, .art-big svg, .mate svg { overflow: visible; }
+/* A pose of the plane in place of the figure (wave, celebrate, fly-arc, sleeping). */
+.pose-wrap { display: contents; }
+.pfig { overflow: visible; }
+.speaker .pfig { position: absolute; left: -10px; top: 0; }
 .col { grid-column: 2; grid-row: 2; min-width: 0; }
 .say { font-family: var(--display); font-weight: 600; font-size: 30px; line-height: 38px; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
 .lede { font-size: 15px; line-height: 22px; color: var(--ink-2); margin: 10px 0 0; text-wrap: pretty; max-width: 470px; }

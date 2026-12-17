@@ -1317,6 +1317,13 @@ impl Shell {
                     }
                 }
             }
+            PageMsg::Pose(name) => {
+                // The plane's poses: the setup, Settings and the panel's
+                // "no brain" line draw them; a name the build lacks gets nothing.
+                if let Some(m) = crate::companion::pose_message(&name) {
+                    self.post(i, &m);
+                }
+            }
             PageMsg::Action(mut a) => {
                 if let UiAction::ConfirmReply { id, injected, .. } = &mut a {
                     // Only the panel shows the request, only for the request

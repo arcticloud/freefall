@@ -504,6 +504,21 @@ pub fn art_message(id: &str) -> Option<String> {
     Some(serde_json::json!({ "type": "companion", "id": c.id, "states": v.get("states")? }).to_string())
 }
 
+/// The plane's poses for the pages (`companions/poses/paper-plane.json`,
+/// written by `svg2companion.py --set-poses` from the art set): a wave on
+/// the welcome, celebrate on the last word of the setup, sleeping when no
+/// brain is connected, fly-arc while a speech model downloads.
+const POSES: &str = include_str!("../../companions/poses/paper-plane.json");
+
+/// The pose `name` as the message the shell posts to a page that asked for
+/// it: `{"type": "pose", "name": ..., "pose": {"full": [...], "bounds": [...]}}`.
+/// Only a pose the build has.
+pub fn pose_message(name: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(POSES).ok()?;
+    let p = v.get("poses")?.get(name)?;
+    Some(serde_json::json!({ "type": "pose", "name": name, "pose": p }).to_string())
+}
+
 /// The built-in companions, the default first. A broken asset is left out
 /// (a test makes sure none is).
 pub fn all() -> &'static [Companion] {
@@ -822,10 +837,12 @@ mod tests {
         assert_eq!(all()[0].id, DEFAULT_ID);
         assert_eq!(by_id("no-such-companion").id, DEFAULT_ID);
         assert!(known("paper-plane") && !known("drop"));
-        // The family the design shows in the picker, all built in.
-        for id in ["paper-plane", "paper-crane", "paper-arrow", "paw-cat", "paw-dog", "paw-gecko", "hedgehog"] {
+        // The whole cobalt family of the art set, all built in; robot-finger
+        // is held back by the art's owner.
+        for id in ["paper-plane", "paper-crane", "paper-arrow", "paw-cat", "paw-dog", "paw-gecko", "hedgehog", "robot-pincer", "robot-glove"] {
             assert!(known(id), "{id} is not built in");
         }
+        assert!(!known("robot-finger"));
         assert_eq!(all().len(), BUILTIN.len(), "a built-in asset failed to load");
     }
 
@@ -856,15 +873,32 @@ mod tests {
         assert!(serde_json::from_str::<serde_json::Value>(&page_json(false)).unwrap()["companions"].as_array().unwrap().is_empty());
     }
 
-    /// Heffy has no violet anywhere (the owner). The cobalt set drew
-    /// thinking (#8B82F3) and the arrow's tear (#8282F9) in violet and
-    /// lavender; the import takes those states from the teal set, the same
-    /// drawings in sky blue, or keeps idle while thinking
-    /// (`svg2companion.py --no-violet`, companions/README.md). The inks
-    /// (near black with a blue cast) and the paper whites are not violet.
+    /// The plane's poses the pages use come over the bridge too, each a
+    /// drawing with its bounds on the pose canvas; nothing else does.
+    #[test]
+    fn the_planes_poses_reach_the_pages_over_the_bridge() {
+        for name in ["wave-hello", "celebrate", "sleeping", "fly-arc"] {
+            let m: serde_json::Value = serde_json::from_str(&pose_message(name).expect(name)).unwrap();
+            assert_eq!(m["type"], "pose");
+            assert_eq!(m["name"], name);
+            assert!(m["pose"]["full"].as_array().is_some_and(|a| !a.is_empty()), "{name}");
+            let b: Vec<f64> = m["pose"]["bounds"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            assert!(b.len() == 4 && b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= 600.0 && b[3] <= 400.0 && b[2] > b[0] && b[3] > b[1], "{name}: {b:?}");
+        }
+        for name in ["", "robot-finger", "states", "../mark", "WAVE-HELLO"] {
+            assert!(pose_message(name).is_none(), "{name:?}");
+        }
+    }
+
+    /// Heffy has no violet anywhere (the owner): no companion, pose or mark
+    /// draws with violet or lavender (hue 236 to 300 degrees, coloured).
+    /// The final cobalt set draws thinking in sky cyan; an earlier one drew
+    /// it violet and this test caught it. The inks (near black with a blue
+    /// cast) and the paper whites are not violet.
     #[test]
     fn no_companion_and_not_the_mark_draws_violet() {
-        let files: Vec<(&str, &str)> = BUILTIN.iter().map(|(f, j)| (*f, *j)).chain([("mark.json", MARK)]).collect();
+        let files: Vec<(&str, &str)> =
+            BUILTIN.iter().map(|(f, j)| (*f, *j)).chain([("mark.json", MARK), ("poses/paper-plane.json", POSES)]).collect();
         for (file, json) in files {
             let b = json.as_bytes();
             for i in 0..b.len().saturating_sub(6) {
