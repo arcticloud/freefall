@@ -707,4 +707,33 @@ mod secret_tests {
         assert_eq!(json, r#"{"type":"save_key","env":"OPENAI_API_KEY","value":"sk-abc123secret"}"#);
         assert_eq!(serde_json::from_str::<UiAction>(&json).unwrap(), a);
     }
+
+    /// The model step's messages, as `ui/app.js` sends them.
+    #[test]
+    fn the_model_step_messages_parse() {
+        let parse = |s: &str| serde_json::from_str::<UiAction>(s).unwrap();
+        let a = parse(r#"{"type":"connect_check","vendor":"openai","model":"gpt-6-luna","key":"sk-typed123","ping":true}"#);
+        assert!(!format!("{a:?}").contains("sk-typed123"), "a typed key never prints");
+        match a {
+            UiAction::ConnectCheck { vendor, model, key, base_url, name, ping } => {
+                assert_eq!((vendor.as_str(), model.as_str(), base_url.as_str(), name.as_str(), ping), ("openai", "gpt-6-luna", "", "", true));
+                assert_eq!(key.map(|k| k.0), Some("sk-typed123".to_string()));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Listing with the saved key: no key, no request to a model.
+        let a = parse(r#"{"type":"connect_check","vendor":"openrouter","model":"","key":null,"ping":false}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { key: None, ping: false, .. }), "{a:?}");
+        // A pick from the list: ping is on unless the page says otherwise.
+        let a = parse(r#"{"type":"connect_check","vendor":"lmstudio","model":"qwen2.5-vl-7b-instruct"}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { key: None, ping: true, .. }), "{a:?}");
+        let a = parse(r#"{"type":"connect_check","vendor":"openai-compatible","base_url":"https://llm.example.com/v1","name":"Work","model":"m","key":null,"ping":true}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { ref base_url, ref name, .. } if base_url == "https://llm.example.com/v1" && name == "Work"), "{a:?}");
+        assert_eq!(parse(r#"{"type":"use_subscription","model":""}"#), UiAction::UseSubscription { model: String::new() });
+        assert_eq!(parse(r#"{"type":"remove_custom","base_url":"https://x.example/v1"}"#), UiAction::RemoveCustom { base_url: "https://x.example/v1".into() });
+        assert_eq!(parse(r#"{"type":"open_connect"}"#), UiAction::OpenConnect);
+        assert_eq!(parse(r#"{"type":"connect_login"}"#), UiAction::ConnectLogin);
+        assert_eq!(parse(r#"{"type":"connect_local"}"#), UiAction::ConnectLocal);
+        assert_eq!(parse(r#"{"type":"connect_accounts"}"#), UiAction::ConnectAccounts);
+    }
 }
