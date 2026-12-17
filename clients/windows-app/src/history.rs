@@ -81,6 +81,12 @@ pub fn clamp_item(i: &mut HistoryItem) {
 /// A step an older version stored with the typed text in it
 /// (`Typed "hunter2"`) keeps only its length (S10).
 pub fn scrub_step(s: &mut String) {
+    // An older version also kept a line it could not name as it was
+    // (`TYPE "x"`, `write "x"`): it says what it did now (U3-6).
+    if !s.starts_with("Typed ") && freefall_client_core::lines::parse(s).is_ok() {
+        *s = crate::controller::book::words(s);
+        return;
+    }
     let Some(rest) = s.strip_prefix("Typed \"") else { return };
     let text = rest.strip_suffix('"').unwrap_or(rest);
     let n = text.chars().count();
@@ -343,7 +349,13 @@ mod tests {
         let mut old = task("old", now - 31.0 * 86_400.0);
         old.steps.push("Typed \"hunter2\"".into());
         let mut new = task("new", now - 3600.0);
-        new.steps = vec!["Typed \"my secret pin 1234\"".into(), format!("Typed \"{}\u{2026}\"", "z".repeat(298)), "Clicked".into()];
+        new.steps = vec![
+            "Typed \"my secret pin 1234\"".into(),
+            format!("Typed \"{}\u{2026}\"", "z".repeat(298)),
+            "Clicked".into(),
+            "TYPE \"hunter2\"".into(),
+            "write: \"hunter2\"".into(),
+        ];
         write_json(&roaming.join(FILE), &vec![new.clone(), old]).unwrap();
         std::fs::write(roaming.join("memory.json"), b"{\"tasks\": [\"a\"]}").unwrap();
         move_to_local(&roaming, &local);
@@ -352,7 +364,10 @@ mod tests {
         let mut h = History::load_from(&local);
         assert_eq!(h.prune(now), 1);
         assert_eq!(h.items().len(), 1);
-        assert_eq!(h.items()[0].steps, ["Typed 18 characters", "Typed more than 298 characters", "Clicked"]);
+        assert_eq!(
+            h.items()[0].steps,
+            ["Typed 18 characters", "Typed more than 298 characters", "Clicked", "Typed 7 characters", "Typed 7 characters"]
+        );
         h.save().unwrap();
         let disk = std::fs::read_to_string(local.join(FILE)).unwrap();
         assert!(!disk.contains("hunter2") && !disk.contains("secret pin"), "{disk}");

@@ -89,39 +89,63 @@ pub fn timing(c: &ClockReport) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// Plain words for a command line ("click 712 116" -> "Clicked").
+/// Plain words for a command line ("click 712 116" -> "Clicked"). Built
+/// from the client's own parse, so every spelling the client runs (`Type`,
+/// `TYPE`, `write`, `type:`, `type"x"`) says the same; typed text is never
+/// kept, only its length (S10, U3-6), and a single printable key is "a
+/// key" (a password typed key by key). A line that does not parse keeps
+/// only its first word.
 pub fn words(line: &str) -> String {
+    use freefall_client_core::lines::{self, Line};
     let line = line.trim();
-    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let rest = rest.trim();
-    let quoted = || {
-        let r = rest.trim_matches('"');
-        format!("\"{r}\"")
+    let first: String = line
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '#'))
+        .take(24)
+        .collect();
+    let Ok(parsed) = lines::parse(line) else {
+        return match first.to_ascii_lowercase().as_str() {
+            "draw" | "x-draw" => "Drew".into(),
+            "" => "A step".into(),
+            _ => first,
+        };
     };
-    match verb {
-        // S10: never the text, which can be a password the person approved.
-        "type" => typed_words(rest.trim_matches('"').chars().count()),
-        "click" | "right" | "rightclick" => "Clicked".into(),
-        "double" | "doubleclick" => "Double-clicked".into(),
-        "press" | "key" | "hotkey" => format!("Pressed {}", rest.split_whitespace().collect::<Vec<_>>().join("+")),
-        "scroll" => "Scrolled".into(),
-        "drag" => "Dragged".into(),
-        "move" | "hover" => "Moved".into(),
-        "wait" => format!("Waited {rest} ms"),
-        "say" => format!("Said {}", quoted()),
-        "done" | "finish" => {
-            if rest.is_empty() {
-                "Done".into()
+    // What follows the verb, for the lines that show it (say, done).
+    let rest = || line[first.len()..].trim().trim_start_matches(':').trim().trim_matches('"').to_string();
+    match parsed {
+        Line::Type { text } | Line::TypeElement { text, .. } => typed_words(text.chars().count()),
+        Line::Click { button: lines::Button::Right, .. } => "Right-clicked".into(),
+        Line::Click { count: 2, .. } | Line::Double { .. } => "Double-clicked".into(),
+        Line::Click { .. } => "Clicked".into(),
+        Line::Press { keys } => {
+            if keys.len() == 1 && keys[0].chars().count() == 1 {
+                "Pressed a key".into()
             } else {
-                rest.trim_matches('"').to_string()
+                format!("Pressed {}", keys.join("+"))
             }
         }
-        "inspect" => "Looked closer".into(),
-        "open" => format!("Opened {}", rest.trim_matches('"')),
-        "point" => "Pointed".into(),
-        "draw" => "Drew".into(),
-        _ if verb.starts_with('#') => "Pressed".into(),
-        _ => line.to_string(),
+        Line::PressElement { .. } => "Pressed".into(),
+        Line::FocusElement { .. } => "Focused".into(),
+        Line::Scroll { .. } => "Scrolled".into(),
+        Line::Drag { .. } => "Dragged".into(),
+        Line::Move { .. } => "Moved".into(),
+        Line::Hold { .. } => "Held a key".into(),
+        Line::Release { .. } => "Let go".into(),
+        Line::Wait { ms } => format!("Waited {ms} ms"),
+        // A link's query and fragment can carry a token: not kept.
+        Line::Open { target } => format!("Opened {}", target.split(['?', '#']).next().unwrap_or_default()),
+        Line::NoInput { verb } => match verb.as_str() {
+            "say" => format!("Said \"{}\"", rest()),
+            "done" => {
+                let r = rest();
+                if r.is_empty() { "Done".into() } else { r }
+            }
+            "inspect" => "Looked closer".into(),
+            "point" => "Pointed".into(),
+            "note" => "Made a note".into(),
+            "task" => "Planned the task".into(),
+            _ => first,
+        },
     }
 }
 
@@ -130,9 +154,10 @@ pub fn typed_words(n: usize) -> String {
     if n == 1 { "Typed 1 character".into() } else { format!("Typed {n} characters") }
 }
 
-/// `type ...` lines are what an Insert answer runs as.
+/// `type ...` lines (any spelling the client runs) are what an Insert
+/// answer runs as.
 pub fn is_type_line(line: &str) -> bool {
-    line.trim_start().starts_with("type ")
+    matches!(freefall_client_core::lines::parse(line), Ok(freefall_client_core::lines::Line::Type { .. }))
 }
 
 // ------------------------------------------------------------------ memory
@@ -332,10 +357,39 @@ mod tests {
         assert_eq!(words("type \"hello\""), "Typed 5 characters", "S10: never the text");
         assert_eq!(words("type \"x\""), "Typed 1 character");
         assert!(!words("type \"hunter2\"").contains("hunter2"));
-        assert_eq!(words("press ctrl s"), "Pressed ctrl+s");
-        assert_eq!(words("scroll down 3"), "Scrolled");
+        assert_eq!(words("press ctrl+s"), "Pressed ctrl+s");
+        assert_eq!(words("scroll 10 10 0 3"), "Scrolled");
         assert_eq!(words("done"), "Done");
-        assert_eq!(words("weird thing"), "weird thing");
+        assert_eq!(words("done \"Sent it\""), "Sent it");
+        assert_eq!(words("weird thing"), "weird");
+        assert_eq!(words("open https://example.com/reset?token=abc#k"), "Opened https://example.com/reset");
+    }
+
+    /// U3-6: no spelling of a typing line puts the text into History, a
+    /// single key typed key by key is "a key", and a line that does not
+    /// parse keeps only its first word.
+    #[test]
+    fn history_never_keeps_typed_text_under_any_spelling() {
+        for line in [
+            "type \"hunter2\"",
+            "Type \"hunter2\"",
+            "TYPE \"hunter2\"",
+            "write \"hunter2\"",
+            "type: \"hunter2\"",
+            "type\"hunter2\"",
+            "Write: hunter2",
+            "type #4 \"hunter2\"",
+        ] {
+            let w = words(line);
+            assert_eq!(w, "Typed 7 characters", "{line}");
+            assert!(is_type_line(line) || line.contains('#'), "{line}");
+        }
+        for key in ["press h", "PRESS 2", "key h", "keypress h"] {
+            assert_eq!(words(key), "Pressed a key", "{key}");
+        }
+        assert_eq!(words("typo \"hunter2\""), "typo");
+        assert!(!words("type hunter2 extra\"").contains("hunter2"));
+        assert!(!is_type_line("say \"type this\""));
     }
 
     #[test]

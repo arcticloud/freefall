@@ -756,7 +756,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     h.event(SessionEvent::Command {
         cmd: WireCommand {
             cmd_id: "k1".into(),
-            line: "scroll down 3".into(),
+            line: "scroll 400 300 0 3".into(),
             seq: None,
             frame_seq: None,
             mode: None,
