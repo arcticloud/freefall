@@ -21,7 +21,17 @@ Keywords are text, so a new name needs no training and no restart: the next
 stream listens for it. An energy gate keeps both models idle while the room
 is quiet, which is where idle CPU stays near zero.
 
-Measured on SAPI voices (docs/wake-word.md): see the numbers there.
+Measured with Windows SAPI voices (135 positives: 6 English phrases x 5
+voices x 3 rates, 5 Russian x 3 x 3; 22 min of negatives with many
+near-misses; 58 min of long-form English and Russian speech), at "normal":
+  clean      EN 73/90, RU 32/45; white noise SNR 15 dB EN 36/90, RU 29/45;
+             babble SNR 10 dB EN 28/90, RU 4/45
+  false      0 in 58 min of speech; 0 of 127 unrelated sentences; 15 of 243
+             near-misses ("hefty fee", "Jeffy", "Taffy", "Хефе")
+  CPU        0.07 % of one core in a quiet room, 7.6 % while people talk
+  latency    440 ms median (620 ms p90) from the end of the name
+"low" hears 51/90 + 28/45 clean with 12 near-misses; "high" 71/90 + 35/45
+with 21. OneCore David's "Heffy" is missed at every setting.
 
 Models are fetched once with `freefall wake-model install` (Settings > Voice
 does the same), pinned and checked against the SHA-256 below, into the same
@@ -40,6 +50,7 @@ import tempfile
 import threading
 import unicodedata
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -59,14 +70,14 @@ DECODE_S = 0.1  # feed the models in 100 ms pieces
 MIN_LETTERS, MAX_LETTERS = 2, 20
 SENSITIVITIES = ("low", "normal", "high")
 # (threshold, boosting score) per model and sensitivity; tuned on the bench
-# (docs/wake-word.md). Higher threshold: harder to trigger.
+# (the numbers above). Higher threshold: harder to trigger.
 TUNING = {
     "en": {"low": (0.25, 2.0), "normal": (0.12, 2.0), "high": (0.06, 2.5)},
     "ru": {"low": (0.25, 2.5), "normal": (0.15, 2.5), "high": (0.08, 3.0)},
 }
 
 NO_RUNTIME = (
-    "Wake word listening needs sherpa-onnx, which is not part of this brain. The Freefall installer for "
+    "Wake word listening needs sherpa-onnx, which is not part of this brain. The Heffy installer for "
     'Windows includes it; for a source install with Python 3.12 or 3.13 run: pip install -e ".[local-stt]"'
 )
 
@@ -141,7 +152,11 @@ MODELS = {
                 26214060,
                 "e0db705e94ec35d803b1df4f40cda23d064e1142977c80ab288430b109777a9d",
             ),
-            "decoder.onnx": ("decoder.onnx", 2093080, "89b3088a9e20e1ef7f2e85ce1a3478afe6a9c4ac57369cabcc4beb8e95328ea0"),
+            "decoder.onnx": (
+                "decoder.onnx",
+                2093080,
+                "89b3088a9e20e1ef7f2e85ce1a3478afe6a9c4ac57369cabcc4beb8e95328ea0",
+            ),
             "joiner.int8.onnx": (
                 "joiner.int8.onnx",
                 259417,
@@ -253,7 +268,9 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
                             if not _save(resp.iter_bytes(CHUNK), folder / name, size, sha, step):
                                 raise WakeError(f"The downloaded file {name} is not the expected one. Try again.")
             except httpx.HTTPError as exc:
-                raise WakeError(f"Download failed ({type(exc).__name__}). Check your connection and try again.") from exc
+                raise WakeError(
+                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                ) from exc
             except OSError as exc:
                 raise WakeError(f"Cannot save the wake word model: {exc.strerror or exc}") from exc
             # sherpa-onnx wants a keywords file even when every keyword comes with the stream.
@@ -281,7 +298,9 @@ def _install_archive(m: WakeModel, folder: Path, client: httpx.Client, step: Cal
                     continue  # only the listed files, never a path the archive picks
                 name, fsize, fsha = wanted.pop(member.name)
                 src = tar.extractfile(member)
-                if src is None or not _save(iter(lambda: src.read(CHUNK), b""), folder / name, fsize, fsha, lambda _: None):
+                if src is None or not _save(
+                    iter(partial(src.read, CHUNK), b""), folder / name, fsize, fsha, lambda _: None
+                ):
                     raise WakeError(f"The wake word file {name} is not the expected one. Try again.")
         if wanted:
             raise WakeError("The wake word archive is missing files. Try again.")

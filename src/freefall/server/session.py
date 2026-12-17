@@ -489,11 +489,13 @@ class Session(WakeListening):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
-        if kind == 2 and self.wake is not None:
+        if kind == 2 and (self.wake is not None or self.wake_asked):
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
-            # Before the name: the local detector only (wake_listen.py).
-            self.wake_media(payload)
+            # Before the name: the local detector only (wake_listen.py). Asked
+            # for but not listening (refused, failed): dropped, never kept.
+            if self.wake is not None:
+                self.wake_media(payload)
             return
         if kind == 2:
             if len(payload) % 2:

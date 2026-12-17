@@ -181,7 +181,19 @@
   }
   const sizeText = (mb) => mb ? (mb >= 1000 ? (mb / 1000).toFixed(1) + ' GB' : Math.round(mb) + ' MB') : '';
   // Another model is being downloaded or removed: one at a time.
-  const modelsBusy = (v) => (v.speech_models || []).some((m) => m.progress != null || m.removing);
+  const wakeModel = (v) => (v.wake && v.wake.model) || {};
+  const modelsBusy = (v) => (v.speech_models || []).concat([wakeModel(v)]).some((m) => m.progress != null || m.removing);
+  const WAKE_LINE = 'Say \u201CHeffy, open the browser\u201D. A small model on this PC listens for the name, and nothing leaves your computer until you say it.';
+  // The name as the brain takes it (contracts.rs check_wake_word).
+  function checkWakeWord(word) {
+    const w = String(word || '').trim().split(/\s+/).filter(Boolean).join(' ');
+    const letters = [...w].filter((c) => /\p{L}/u.test(c)).length;
+    if (letters < 2 || letters > 20) return { err: 'The name needs 2 to 20 letters.' };
+    const parts = w.split(/[ -]/);
+    const all = (re) => parts.every((p) => p && re.test(p));
+    if (all(/^[A-Za-z]+$/) || all(/^[\u0410-\u044F\u0401\u0451]+$/)) return { w };
+    return { err: 'Use only Latin or only Cyrillic letters, with a space or hyphen between words.' };
+  }
   function listWords(a) {
     if (a.length <= 1) return a.join('');
     return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
@@ -865,9 +877,84 @@
         a === 'denied' ? button('Open Settings', 'small', () => openUrl('ms-settings:privacy-microphone')) : '');
     });
     const mic = group('Microphone',
-      row('Microphone', 'Opens while you hold the talk keys, and stays open while Live is on.', micSel),
+      row('Microphone', 'Opens while you hold the talk keys, and stays open while Live or listening for the name is on.', micSel),
       accessRow,
       row('Format', null, h('span', { class: 'mono faint' }, '24 kHz mono, 40 ms chunks')));
+
+    // Wake word: on/off, the name, how eagerly it answers, the sound, the model.
+    const nameInput = h('input', { class: 'field', type: 'text', spellcheck: 'false', maxlength: '41', 'aria-label': 'Name', style: { width: '160px' } });
+    const nameErr = h('div', { class: 'err', role: 'alert' });
+    const nameDesc = h('div', { class: 'd' });
+    const commitName = () => {
+      const c = checkWakeWord(nameInput.value);
+      setText(nameErr, c.err || '');
+      show(nameErr, !!c.err);
+      if (!c.err && c.w !== S().wake_word) save({ wake_word: c.w });
+    };
+    nameInput.addEventListener('change', commitName);
+    nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameInput.blur(); });
+    show(nameErr, false);
+    on((v) => {
+      if (document.activeElement !== nameInput && !nameErr.textContent) nameInput.value = S().wake_word || 'Heffy';
+      const w = v.wake || {};
+      setText(nameDesc, w.listening && (w.heard_as || []).length
+        ? 'Heard as ' + w.heard_as.join(' \u00B7 ') + '. Say it at the start of a request.'
+        : '2 to 20 letters, Latin or Cyrillic. A name with clear sounds works best.');
+    });
+    const nameRow = h('div', { class: 'r' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Name'), nameDesc, nameErr), h('div', { class: 'ctl' }, nameInput));
+    const SENS = [
+      { v: 'low', t: 'Low', note: 'Answers only a clear name. Fewer false starts.' },
+      { v: 'normal', t: 'Normal' },
+      { v: 'high', t: 'High', note: 'Answers a quiet or quick name. More false starts.' },
+    ];
+    const wakeOff = () => !S().wake_on;
+    const sensRow = row('Sensitivity', 'Raise it if Heffy misses its name, lower it if it starts by itself.',
+      segments('Sensitivity', SENS, () => S().wake_sensitivity || 'normal', (x) => save({ wake_sensitivity: x })));
+    const chimeRow = toggleRow('Sound when it hears the name', 'A short soft sound, then say your request.', 'wake_chime', wakeOff);
+    const wakeModelRow = h('div', { class: 'rows' });
+    const wakeState = h('div', { class: 'r note sel' });
+    on((v) => {
+      const w = v.wake || {};
+      const m = wakeModel(v);
+      const sig = JSON.stringify([m, S().wake_on, modelsBusy(v)]);
+      if (wakeModelRow.dataset.sig !== sig) {
+        wakeModelRow.dataset.sig = sig;
+        let right;
+        if (m.checking) right = [h('span', { class: 'spinner', title: 'Checking' })];
+        else if (m.progress != null) {
+          const pct = Math.round(m.progress * 100);
+          right = [h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })),
+            h('span', { class: 'pct' }, pct + '%'), button('Cancel', 'small', () => send({ type: 'cancel_speech_model' }))];
+        } else if (m.removing) right = [h('span', { class: 'spinner' }), h('span', { class: 'caption' }, 'Removing')];
+        else if (m.installed) right = [h('span', { class: 'tag' }, 'On this PC'),
+          button('Remove', 'small', () => send({ type: 'remove_speech_model', spec: 'wake' }), { disabled: modelsBusy(v) })];
+        else right = [button([icon('download'), 'Download'], 'small', () => send({ type: 'install_speech_model', spec: 'wake' }), { disabled: modelsBusy(v) })];
+        const size = sizeText(m.size_mb);
+        wakeModelRow.replaceChildren(h('div', { class: 'model-row' + (m.error ? ' has-err' : '') },
+          h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Name detector', size ? h('span', { class: 'mb' }, size) : null),
+            h('div', { class: 'sz' }, 'Two small models, English and Russian. Downloaded once, then it works offline.'),
+            m.error ? h('div', { class: 'err sel' }, m.error) : null),
+          h('div', { class: 'ctl row' }, right)));
+      }
+      let state = '';
+      if (w.error) state = w.error;
+      else if (w.heard) state = 'Heard the name. Listening to your request.';
+      else if (w.listening) state = 'Listening for \u201C' + (S().wake_word || 'Heffy') + '\u201D. It pauses while you hold the talk keys, while Live is on and while Heffy speaks.';
+      else if (S().wake_on && m.progress != null) state = 'Downloading the name detector. Listening starts when it is done.';
+      else if (S().wake_on && v.brain.state !== 'ready') state = 'Listening starts when the brain is connected.';
+      setText(wakeState, state);
+      show(wakeState, !!state);
+      wakeState.style.color = w.error ? '#ff8aa0' : '';
+      [nameRow, sensRow].forEach((r) => r.classList.toggle('disabled', wakeOff()));
+    });
+    const wakeGroup = group('Wake word',
+      toggleRow('Listen for the name', WAKE_LINE, 'wake_on'),
+      wakeState,
+      nameRow,
+      sensRow,
+      chimeRow);
+    wakeGroup.append(h('div', { style: { height: '10px' } }), wakeModelRow);
+    wakeGroup.dataset.anchor = 'wake';
 
     const models = h('div', { class: 'rows' });
     on((v) => {
@@ -931,7 +1018,7 @@
       row('Rate', null, [h('span', { class: 'caption' }, 'Slow'), rate, h('span', { class: 'caption' }, 'Fast')]),
       engineNote);
     spoken.dataset.anchor = 'spoken';
-    return h('div', null, mic, stt, spoken);
+    return h('div', null, mic, wakeGroup, stt, spoken);
   }
 
   function Shortcuts() {
@@ -1296,7 +1383,10 @@
     const speak = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } }, h('div', { class: 'sw-row' },
       h('div', { class: 'grow' }, h('div', { class: 't' }, 'Also speak replies'), h('div', { class: 'd' }, 'Off by default. Answers are always written on screen; this reads them out loud too.')),
       switchEl('Also speak replies', () => S().voice_on, (x) => save({ voice_on: x }))));
-    return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, speak);
+    const wake = h('div', { class: 'ob-card', style: { 'margin-top': '10px' } }, h('div', { class: 'sw-row' },
+      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Wake me with \u201CHeffy\u201D'), h('div', { class: 'd' }, WAKE_LINE)),
+      switchEl('Wake me with Heffy', () => S().wake_on, (x) => save({ wake_on: x }))));
+    return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, speak, wake);
   }
 
   // The practice run: Background mode on a directory drawn in the window.

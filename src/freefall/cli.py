@@ -1577,6 +1577,41 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
 
 
+def _pipe_peeker(stream):
+    """On Windows, for a pipe: a function returning the bytes waiting in it
+    (0 when none) or None once the other end has closed it. None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+        kernel32.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        if kernel32.GetFileType(handle) != 3:  # FILE_TYPE_PIPE
+            return None
+    except (AttributeError, OSError, ValueError):
+        return None
+
+    def peek():
+        avail = wintypes.DWORD(0)
+        if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+            return None  # broken pipe: the app is gone
+        return min(avail.value, 4096)
+
+    return peek
+
+
 def exit_with_app(stdin=None) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
@@ -1585,11 +1620,23 @@ def exit_with_app(stdin=None) -> None:
     import threading
 
     stream = stdin or sys.stdin.buffer
+    peek = _pipe_peeker(stream)
 
     def watch():
         try:
-            while stream.read(4096):
-                pass
+            if peek is not None:
+                # Windows: never block in a read on the pipe. A thread stuck
+                # in ReadFile on stdin makes native libraries that touch the
+                # standard handles while loading (sherpa-onnx's wake word
+                # models) hang until the app exits.
+                while (n := peek()) is not None:
+                    if n:
+                        os.read(stream.fileno(), n)
+                    else:
+                        time.sleep(0.25)
+            else:
+                while stream.read(4096):
+                    pass
         except (OSError, ValueError):
             pass
         os.kill(os.getpid(), signal.SIGTERM)

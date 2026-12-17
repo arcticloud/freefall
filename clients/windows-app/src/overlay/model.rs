@@ -140,6 +140,8 @@ pub struct Model {
     /// Newest first: point, diameter (pt), opacity.
     pub trail: Vec<(Vec2, f64, f64)>,
     pub mic_level: f64,
+    /// Wake-word listening is on: a faint slow ring shows it while idle.
+    pub wake_on: bool,
     pub bubble: Option<Bubble>,
     pub confirm: Option<Confirm>,
     pub ripple: Option<(Vec2, f64)>,
@@ -183,6 +185,7 @@ impl Model {
             shake: 0.0,
             trail: Vec::new(),
             mic_level: 0.0,
+            wake_on: false,
             bubble: None,
             confirm: None,
             ripple: None,
@@ -271,6 +274,7 @@ impl Model {
                 }
             }
             OverlayCmd::Show { visible } => self.visible = visible,
+            OverlayCmd::Wake { on } => self.wake_on = on,
             OverlayCmd::VisibleToCapture { .. } => {}
         }
     }

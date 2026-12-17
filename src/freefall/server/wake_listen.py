@@ -34,8 +34,9 @@ def default_detector(word: str, sensitivity: str):
 class WakeRequest:
     word: str
     prefix: bytes  # what the detector heard right after the name
-    vad: EnergyVAD = field(default_factory=lambda: EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS,
-                                                              max_utterance_s=MAX_REQUEST_S))
+    vad: EnergyVAD = field(
+        default_factory=lambda: EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS, max_utterance_s=MAX_REQUEST_S)
+    )
     heard: int = 0  # bytes since the name
     started_at: int | None = None  # bytes since the name when speech started
 
@@ -47,6 +48,7 @@ class WakeListening:
 
     def init_wake(self) -> None:
         self.wake = None  # the detector while listening for the name
+        self.wake_asked = False  # from wake.start to wake.stop: mic audio is the wake stream, kept nowhere
         self.wake_request: WakeRequest | None = None  # recording the request after it
         self._wake_gen = 0  # a newer wake.start or wake.stop wins over a slow one
         self._wake_out: list = []  # what the last audio chunk has to tell, sent in order by wake_flush
@@ -59,6 +61,7 @@ class WakeListening:
             raise ValueError("invalid wake words")
         if sensitivity not in wake.SENSITIVITIES:
             raise ValueError("invalid wake sensitivity")
+        self.wake_asked = True
         self._wake_gen += 1
         gen = self._wake_gen
         try:
@@ -83,6 +86,7 @@ class WakeListening:
         await self.emit("wake.state", on=True, word=word, heard_as=heard_as)
 
     async def wake_stop(self) -> None:
+        self.wake_asked = False
         self._wake_gen += 1
         if self.wake_request is not None:
             self.wake_drop()
