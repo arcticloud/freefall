@@ -629,6 +629,41 @@ mod tests {
         assert!(css.split('}').next().unwrap().contains("grid-template-columns: 1fr"));
     }
 
+    /// Round 2's rule, kept in round 3: the panel is quiet. Idle shows the
+    /// request line and the mode; everything else is one step away and still
+    /// there. S20: while the microphone is open the header says so, with the
+    /// red dot, whatever the panel shows (a task, a question). Where things
+    /// go is one grey line whose click shows the whole sentence. History and
+    /// Quit are icons, Recent lives in History and the last result shows as
+    /// one line for a minute after a task ends, and Live is a small switch.
+    #[test]
+    fn the_panel_is_quiet_and_keeps_every_function() {
+        let panel = &JS[JS.find("function Panel()").unwrap()..JS.find("// ---------------------------------------------------------------- History").unwrap()];
+        // S20: the open microphone takes the header's words and its red dot.
+        assert!(panel.contains("const micOpen = !!wk.listening || !!v.listening;"));
+        assert!(panel.contains("statusText.classList.toggle('hot', micOpen);"));
+        assert!(panel.contains("word = wk.heard ? 'Listening to you' : 'Listening for \u{201C}' + name + '\u{201D}';"));
+        assert!(CSS.contains(".p-status.hot .rec-dot { display: inline-block; }"));
+        let head = &panel[..panel.find("const head").unwrap()];
+        assert!(head.contains("role: 'status'"), "the header's words are read out");
+        // Where things go: the short line, and the whole sentence behind it.
+        assert!(panel.contains("setText(goesLine, goesText(v));") && panel.contains("setText(goesFull, sendingText(v) + '.');"));
+        assert!(panel.contains("'aria-expanded': 'false', 'aria-controls': 'p-goes-full'"));
+        let short = &JS[JS.find("function goesText").unwrap()..];
+        let short = &short[..short.find("\n  }").unwrap()];
+        assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
+        // History, Quit, Live and the last result are still on the panel.
+        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
+        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on })"));
+        assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
+        // And idle carries nothing else: no Recent list, no rows of text.
+        for gone in ["'Recent'", "'See all'", "p-wakemic", "p-sending", "p-heard", "'Talk while it watches and acts'", "modelLink"] {
+            assert!(!panel.contains(gone), "{gone} is back on the panel");
+        }
+        let top = &panel[panel.find("const top = ").unwrap()..];
+        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox)");
+    }
+
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
     /// than 2 MB, and the page becomes a base64 `data:` URL (4/3 the size).
     /// The companions ride inline in Settings and the onboarding, so a heavy

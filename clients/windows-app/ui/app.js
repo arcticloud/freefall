@@ -600,6 +600,19 @@
     const what = s.voice_local ? 'your screen and app text' : 'your screen, voice and app text';
     return active ? 'Sending ' + what + ' to ' + listWords(r) + stays : 'Shared with ' + listWords(r) + ' when you ask: ' + what + stays;
   }
+  // The same, in a few words for the panel's foot; a click shows the sentence above.
+  function goesText(v) {
+    const s = v.settings;
+    const r = recipients(s, v.live_on);
+    const active = !!(v.task || v.listening || v.live_on);
+    if (s.capture_mode === 'private') {
+      if (!s.private_app) return 'Private mode: pick an app in Settings';
+      if (!r.length) return 'Private: ' + s.private_app + ' only, on this PC';
+      return 'Private: ' + s.private_app + ' only, ' + (active ? 'sending' : 'goes') + ' to ' + listWords(r);
+    }
+    if (!r.length) return 'Everything stays on this PC';
+    return (active ? 'Sending to ' : 'Goes to ') + listWords(r);
+  }
 
   const nowS = () => Date.now() / 1000;
   const pad = (n) => String(n).padStart(2, '0');
@@ -771,7 +784,11 @@
   }
 
   function Panel() {
-    const statusText = h('span', { class: 'p-status', role: 'status' });
+    // The state in the header. S20: while the microphone is open (the wake
+    // word, or the talk key) the header says so with the red dot, whatever
+    // else the panel shows, like the red dot in the tray.
+    const statusWord = h('span', { class: 'ell' });
+    const statusText = h('span', { class: 'p-status', role: 'status' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), statusWord);
     const headArt = h('span', { class: 'head-art' }, mark(28));
     const head = h('div', { class: 'p-head' }, headArt, h('span', { class: 'name' }, 'Heffy'), statusText,
       h('button', { class: 'iconbtn', type: 'button', title: 'Settings', 'aria-label': 'Settings', onclick: () => send({ type: 'open_settings' }) }, icon('gear')));
@@ -791,13 +808,6 @@
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
       h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink), retry);
 
-    const sendingText_ = h('span');
-    const sending = h('div', { class: 'p-line p-sending' }, h('span', { class: 'dot' }), sendingText_);
-    // S20: the microphone is open for the wake word. Shown whatever else
-    // the panel shows (a task, a question), like the red dot in the tray.
-    const wakeMicText = h('span');
-    const wakeMic = h('div', { class: 'p-line p-wakemic', role: 'status' }, icon('mic'), wakeMicText);
-
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && input.value.trim()) {
@@ -814,18 +824,19 @@
     mic.addEventListener('pointerup', release);
     mic.addEventListener('pointercancel', release);
     const askKeys = h('span', { class: 'kbd', title: 'Hold to talk from any app. Instant commands need no model: ' + INSTANT.join(', ') + '.' });
-    const ask = h('div', { class: 'ask' }, mic, input, askKeys);
+    // What Heffy heard, in the bar itself while you talk, with the level.
+    const heardText = h('span', { class: 'said', 'aria-label': 'Heard' });
+    const wave = h('span', { class: 'wave', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4].map(() => h('i')));
+    const ask = h('div', { class: 'ask' }, mic, input, heardText, askKeys, wave);
 
-    const heardText = h('q');
-    const heard = h('div', { class: 'p-heard' }, 'Heard', heardText);
     const notices = h('div');
 
-    const liveText = h('div', { class: 'd' });
-    const live = h('div', { class: 'p-live' }, h('div', { class: 'grow' }, h('div', { class: 't' }, 'Live'), liveText),
-      switchEl('Live mode', () => V.live_on, (v) => send({ type: 'live', on: v })));
+    // Live: one small switch next to the mode's line.
+    const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on }) },
+      h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
     const modeSeg = segments('Mode', MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
     const modeNote = h('div', { class: 'p-mode-note' });
-    const modeBox = h('div', { class: 'p-mode' }, modeSeg, modeNote);
+    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live));
 
     // A confirmation the brain waits for, as on the overlay's pill.
     const RING = 2 * Math.PI * 12;
@@ -890,7 +901,7 @@
       h('div', { class: 'c-sum' }, 'Keep the settings from your settings file?'), aReason,
       h('div', { class: 'a-why' }, 'Until you choose, Heffy uses the safer values on the right. Keep them only if you set these values yourself.'), aList, aActions);
 
-    const top = h('div', { class: 'p-top' }, head, wakeMic, problem, askCard, confirmCard, ask, heard, notices, modeBox, sending, live);
+    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox);
 
     // Activity: the task, the answer, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -910,26 +921,42 @@
       steps,
       h('div', { class: 'task-actions' }, h('button', { class: 'btn stop', type: 'button', 'aria-label': 'Stop task', onclick: () => send({ type: 'stop' }) }, h('i'), 'Stop')));
 
-    const recentList = h('div');
-    const recent = h('section', { class: 'p-sec' },
-      h('div', { class: 'sec-head' }, h('span', null, 'Recent'), link('See all', () => send({ type: 'open_history' }), 'quiet')),
-      recentList);
-    const actInner = h('div', null, now, answer, recent);
+    // The last result, as one line, for a minute after a task ends. The
+    // rest of the list is in History.
+    const LAST_FOR = 60;
+    const lastGlyph = h('span');
+    const lastTitle = h('span', { class: 't' });
+    const lastWhen = h('span', { class: 'dur' });
+    const last = h('button', { class: 'recent-row p-last', type: 'button', title: 'Open History', onclick: () => send({ type: 'open_history' }) }, lastGlyph, lastTitle, lastWhen);
+    const lastFresh = (v) => {
+      const r = !v.task && (v.recent || [])[0];
+      return r && r.status !== 'working' && r.status !== 'active' && nowS() - (r.started_at + (r.seconds || 0)) < LAST_FOR ? r : null;
+    };
+    function drawLast(v) {
+      const r = lastFresh(v);
+      show(last, !!r);
+      if (!r) return;
+      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds]);
+      if (last.dataset.sig === sig) return;
+      last.dataset.sig = sig;
+      lastGlyph.replaceChildren(glyph(statusGlyph(r.status)));
+      setText(lastTitle, r.title);
+      setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
+    }
+    const actInner = h('div', null, now, answer, last);
     const activity = h('div', { class: 'p-activity' }, actInner);
-    // The model Heffy plans with; a click opens the model step.
-    const modelText = h('span', { class: 'ell' });
-    const modelLink = h('button', { class: 'link quiet p-model', type: 'button', onclick: () => send({ type: 'open_connect' }) }, icon('cpu'), modelText);
-    on((v) => {
-      const t = modelLabel(v.settings || {});
-      setText(modelText, t);
-      modelLink.title = 'Planning with ' + t + '. Click to change the model.';
-    });
-    const foot = h('div', { class: 'p-foot' },
-      link('History', () => send({ type: 'open_history' }), 'quiet'),
-      link('Settings', () => send({ type: 'open_settings' }), 'quiet'),
-      modelLink,
-      h('span', { class: 'grow' }),
-      link('Quit', () => send({ type: 'quit' }), 'quiet'));
+    // The foot: one grey line that says where things go, opening the whole
+    // sentence, and History and Quit as icons. Settings is the gear above.
+    const goesLine = h('span', { class: 'ell' });
+    const goesFull = h('div', { class: 'p-goes-full sel hidden', id: 'p-goes-full' });
+    const goes = h('button', { class: 'p-goes', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'p-goes-full', onclick: () => {
+      const open = goesFull.classList.contains('hidden');
+      show(goesFull, open);
+      goes.setAttribute('aria-expanded', String(open));
+    } }, goesLine, icon('chevdown'));
+    const iconBtn = (ic, label, type) => h('button', { class: 'iconbtn', type: 'button', title: label, 'aria-label': label, onclick: () => send({ type }) }, icon(ic));
+    const foot = h('div', { class: 'p-foot' }, goesFull,
+      h('div', { class: 'p-foot-row' }, goes, iconBtn('clock', 'History', 'open_history'), iconBtn('power', 'Quit Heffy', 'quit')));
     const panel = h('div', { class: 'panel' }, top, activity, foot);
     root.append(panel);
 
@@ -978,12 +1005,23 @@
       else if (v.confirm || v.settings_ask) word = 'Waiting for you';
       else if (!v.label || v.buddy === 'idle') word = 'Ready';
       else word = v.label;
-      setText(statusText, word);
-
+      // The open microphone takes the header's words: the task and the
+      // question say what Heffy does in their own lines.
       const wk = v.wake || {};
-      show(wakeMic, !!wk.listening);
-      setText(wakeMicText, wk.heard ? 'Microphone on: heard the name, listening to the request.'
-        : 'Microphone on: listening for “' + ((v.settings && v.settings.wake_word) || 'Heffy') + '”.');
+      const name = (v.settings && v.settings.wake_word) || 'Heffy';
+      const micOpen = !!wk.listening || !!v.listening;
+      let full = word;
+      if (wk.listening) {
+        full = word + '. Microphone on: ' + (wk.heard ? 'heard the name, listening to the request.' : 'listening for “' + name + '”.');
+        word = wk.heard ? 'Listening to you' : 'Listening for “' + name + '”';
+      } else if (v.listening) {
+        word = 'Listening';
+        full = 'Microphone on: listening while you hold the talk key.';
+      }
+      statusText.classList.toggle('hot', micOpen);
+      setText(statusWord, word);
+      statusText.title = full;
+      statusText.setAttribute('aria-label', full);
 
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
@@ -1039,16 +1077,28 @@
       show(ask, ready && !asking && !busy);
       show(modeBox, ready && !asking && !busy);
       show(live, ready && !asking && !busy);
-      show(sending, ready && !asking);
-      if (ready) setText(sendingText_, sendingText(v));
+      live.setAttribute('aria-checked', String(!!v.live_on));
+      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : 'Live: talk while it watches and acts';
+      show(goes, ready);
+      if (ready) {
+        setText(goesLine, goesText(v));
+        setText(goesFull, sendingText(v) + '.');
+      } else show(goesFull, false);
+      if (!ready) goes.setAttribute('aria-expanded', 'false');
       const talk = (v.ui && v.ui.talk) || fmtShortcut(v.settings.talk_shortcut);
       setText(askKeys, talk);
       mic.classList.toggle('on', !!v.listening);
       ask.classList.toggle('rec', !!v.listening);
       mic.setAttribute('aria-label', v.listening ? 'Listening' : 'Talk: hold ' + talk);
       ring.style.transform = 'scale(' + (1 + Math.min(1, v.mic_level || 0) * 0.6).toFixed(3) + ')';
-      show(heard, !asking && !!v.transcript && (v.listening || v.buddy === 'thinking'));
+      const heard = !asking && !!v.transcript && (v.listening || v.buddy === 'thinking');
+      show(heardText, heard);
+      show(input, !heard);
       setText(heardText, v.transcript || '');
+      show(askKeys, !v.listening);
+      show(wave, !!v.listening);
+      const lv = Math.min(1, v.mic_level || 0);
+      [0.55, 1, 0.7, 0.9, 0.45].forEach((k, i) => { wave.children[i].style.height = Math.round(6 + 16 * k * (0.35 + 0.65 * lv)) + 'px'; });
 
       const ns = [];
       const ui = v.ui || {};
@@ -1058,7 +1108,6 @@
         link(l, () => send({ type: 'open_settings' })))));
       show(notices, !asking);
 
-      setText(liveText, v.live_on ? 'Listening and watching' : 'Talk while it watches and acts');
       const fake = providerOf(v.settings.provider).vendor === 'fake';
       setText(modeNote, fake && v.mode !== 'guide' ? 'The Demo model always runs as a dry run (or Guide): it plans and clicks nothing.'
         : (MODES.find((m) => m.v === v.mode) || { note: '' }).note);
@@ -1073,18 +1122,14 @@
       show(now, !!v.task);
       if (v.task) { setText(nowTitle, v.task.title); drawSteps(); }
 
-      const rs = (v.recent || []).slice(0, 3);
-      show(recent, !v.task);
-      const rsig = JSON.stringify(rs.map((r) => [r.id, r.title, r.status, r.seconds, Math.floor((nowS() - r.started_at) / 60)]));
-      if (recentList.dataset.sig !== rsig) {
-        recentList.dataset.sig = rsig;
-        recentList.replaceChildren(...(rs.length ? rs.map((r) => h('div', { class: 'recent-row', title: r.title },
-          glyph(statusGlyph(r.status)), h('span', { class: 't' }, r.title), h('span', { class: 'dur' }, duration(r.seconds)),
-          h('span', { class: 'ago' }, ago(r.started_at)))) : [h('div', { class: 'empty' }, 'Nothing yet. Ask for something above.')]));
-      }
+      drawLast(v);
       requestAnimationFrame(() => { drawRead(); fitButtons(cActions); fitButtons(aActions); report(); });
     });
-    setInterval(() => { if (V && V.task) drawSteps(); if (V && V.confirm) drawConfirm(); }, 250);
+    setInterval(() => {
+      if (V && V.task) drawSteps();
+      if (V && V.confirm) drawConfirm();
+      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); report(); }
+    }, 250);
 
     // The window follows the content's natural height, up to what fits a
     // 1366 x 768 screen above the taskbar. Past that only the quoted text
