@@ -22,8 +22,10 @@ env:
 
 jobs:
   # The same Swift sources on an Intel runner, which is not in the short
-  # Apple silicon pool: the Swift tests and the screenshots come back even
-  # while the arm64 job waits for a machine. The DMG needs Apple silicon.
+  # Apple silicon pool, so the Swift checks and most screenshots come back
+  # even while the arm64 job waits for a machine. The Intel image has no
+  # Metal device: tests and windows that draw with it (the companion, the
+  # drawing layer, History, onboarding) run on the arm64 job only.
   swift-intel:
     name: swift-and-screenshots-intel
     runs-on: macos-15-intel
@@ -42,53 +44,42 @@ jobs:
           sw_vers
           uname -m
           swift --version
-      - name: swift build and swift test (the whole suite; tests that draw need Metal, not on this image)
-        continue-on-error: true
-        run: make ci-swift
-      - name: swift test, the suites Heffy's changes touch (no drawing)
-        id: swift
+      - name: Lint, and build every target with its tests
+        run: |
+          make ci-swift-lint
+          swift build --package-path app --build-tests
+      - name: swift test, the suites Heffy's changes touch (they draw nothing)
         working-directory: app
         # Anchored on the dot: a bare "ClientTests" also matches the module FreefallClientTests.
         run: scripts/test.sh --filter '\.(WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|OpenCommandTests|SafetyTests)\b' --filter '\.ClientTests.privateDrive'
-      - name: Build the app and FixtureApp (debug)
+      - name: Build the app (debug)
         id: debug
+        if: ${{ !cancelled() }}
         working-directory: app
-        run: |
-          swift build --product FreefallApp
-          swift build --product FixtureApp
-      - name: Main windows, light and dark (History and onboarding need Metal, not on this image)
-        id: shots
+        run: swift build --product FreefallApp
+      - name: Main windows, light and dark (not History)
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         working-directory: app
         env:
           HEFFY_SHOTS_SKIP: history
         run: .build/debug/FreefallApp --render-shots ../shots/windows
-      - name: Drawings and answer cards over FixtureApp
-        continue-on-error: true
-        working-directory: app
-        run: |
-          scripts/draw-shots.sh
-          mkdir -p ../shots/drawings
-          cp ../.scratch/draw-shots/*.png ../shots/drawings/
       - name: The app icon
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         working-directory: app
         run: HEFFY_ICON_PREVIEW="$GITHUB_WORKSPACE/shots/icon-1024.png" swift scripts/make_heffy_icon.swift "$RUNNER_TEMP/Heffy.icns"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: heffy-macos-screenshots-intel
           path: shots/
           if-no-files-found: warn
           retention-days: 14
-      - name: The Swift tests passed
-        env:
-          SWIFT: ${{ steps.swift.outcome }}
-        run: '[ "$SWIFT" = success ]'
 
-  # One job, so one Apple silicon runner: macOS arm64 capacity is short and
-  # a second job could wait until it gave up. Every step runs even when an
-  # earlier one failed, so one run brings back the tests, the DMG and the
-  # screenshots together; the last step fails the job if any of them failed.
+  # Everything on one Apple silicon runner: macOS arm64 capacity is short
+  # and a second arm64 job could wait until GitHub gave up. Each step runs
+  # even when an earlier one failed (!cancelled()), so one run brings back
+  # the tests, the DMG and the screenshots together, and any failed step
+  # still fails the job.
   heffy:
     name: heffy-macos
     runs-on: macos-latest
@@ -112,52 +103,37 @@ jobs:
           swift --version
 
       - name: swift build and swift test
-        id: swift
-        continue-on-error: true
         run: make ci-swift
 
       - name: Build the app, the headless client and FixtureApp (debug)
         id: debug
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         working-directory: app
         run: |
           swift build --product FreefallApp
           swift build --product freefall-client
           swift build --product FixtureApp
       - name: Main windows (popover, Settings panes, History, disclosure, wake word), light and dark
-        id: shots
-        if: steps.debug.outcome == 'success'
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         working-directory: app
         run: .build/debug/FreefallApp --render-shots ../shots/windows
       - name: Every onboarding screen, light and dark
-        if: steps.debug.outcome == 'success'
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         working-directory: app
         run: .build/debug/FreefallApp --render-onboarding ../shots/onboarding
       - name: Drawings and answer cards over FixtureApp (the "Heffy" header and the H mark)
-        if: steps.debug.outcome == 'success'
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         working-directory: app
         run: |
           scripts/draw-shots.sh
           mkdir -p ../shots/drawings
           cp ../.scratch/draw-shots/*.png ../shots/drawings/
       - name: The app icon
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         working-directory: app
         run: HEFFY_ICON_PREVIEW="$GITHUB_WORKSPACE/shots/icon-1024.png" swift scripts/make_heffy_icon.swift "$RUNNER_TEMP/Heffy.icns"
-      - name: The companion over its stage (needs screen capture; best effort)
-        if: steps.debug.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 5
-        working-directory: app
-        run: |
-          scripts/ui-shots.sh overlay
-          mkdir -p ../shots/overlay
-          cp ../.scratch/ui/*.png ../shots/overlay/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: heffy-macos-screenshots
           path: shots/
@@ -165,23 +141,18 @@ jobs:
           retention-days: 14
 
       - name: Brain tests with coverage (macOS floor)
-        id: python
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         run: make ci-python
 
       - name: Build Heffy.app and the DMG (ad-hoc signed, not notarized)
         id: dmg
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         run: scripts/build_dmg.sh
       - name: Mount the DMG and prove Heffy runs its bundled brain
-        id: check
-        if: steps.dmg.outcome == 'success'
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.dmg.outcome == 'success' }}
         run: scripts/check_dmg.sh
       - name: What the bundle says about itself
-        id: bundle
-        if: steps.dmg.outcome == 'success'
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.dmg.outcome == 'success' }}
         run: |
           set -eu
           APP=build/dmg/stage/Heffy.app
@@ -191,7 +162,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = dev.heffy.app
           "$APP/Contents/Resources/brain/python/bin/python3" -I -c 'import sherpa_onnx; print("sherpa-onnx", sherpa_onnx.__version__)'
       - name: Pack the app
-        if: steps.dmg.outcome == 'success'
+        if: ${{ !cancelled() && steps.dmg.outcome == 'success' }}
         run: |
           set -eu
           mkdir -p out
@@ -199,7 +170,7 @@ jobs:
           cp dist/Heffy-*-macOS.dmg dist/SHA256SUMS out/
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: steps.dmg.outcome == 'success'
+        if: ${{ !cancelled() && steps.dmg.outcome == 'success' }}
         with:
           name: heffy-macos-dmg
           path: |
@@ -208,32 +179,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: steps.dmg.outcome == 'success'
+        if: ${{ !cancelled() && steps.dmg.outcome == 'success' }}
         with:
           name: heffy-macos-app
           path: out/Heffy-macOS-app.zip
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: heffy-macos-self-test
           path: build/dmg/check/
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Every check passed
-        if: always()
-        env:
-          SWIFT: ${{ steps.swift.outcome }}
-          DEBUG: ${{ steps.debug.outcome }}
-          SHOTS: ${{ steps.shots.outcome }}
-          PYTHON: ${{ steps.python.outcome }}
-          DMG: ${{ steps.dmg.outcome }}
-          CHECK: ${{ steps.check.outcome }}
-          BUNDLE: ${{ steps.bundle.outcome }}
-        run: |
-          echo "swift test: $SWIFT, debug build: $DEBUG, screenshots: $SHOTS, python: $PYTHON, dmg: $DMG, dmg check: $CHECK, bundle: $BUNDLE"
-          for o in "$SWIFT" "$DEBUG" "$SHOTS" "$PYTHON" "$DMG" "$CHECK" "$BUNDLE"; do
-            [ "$o" = success ] || exit 1
-          done
