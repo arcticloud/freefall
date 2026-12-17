@@ -58,6 +58,9 @@ pub fn html(kind: PageKind, nonce: &str, backdrop: bool) -> String {
         .replace("{{BACKDROP}}", if backdrop { "1" } else { "0" })
         .replace("{{TITLE}}", kind.title())
         .replace("{{NONCE}}", nonce)
+        // The companions' drawings (Settings, onboarding) and the app mark,
+        // as data the script reads; built in, `<` escaped.
+        .replacen("{{DATA}}", &crate::companion::page_json(matches!(kind, PageKind::Settings | PageKind::Onboarding)), 1)
         // Last: the stylesheet and script are inserted whole, never scanned
         // for placeholders.
         .replacen("{{CSS}}", CSS, 1)
@@ -278,7 +281,36 @@ mod tests {
             assert!(h.contains("<script nonce=\"abc123\">") && h.contains("<style nonce=\"abc123\">"));
         }
         assert_ne!(nonce(), nonce());
+        // The companion data is JSON that cannot end its script element.
+        for k in PageKind::ALL {
+            let h = html(k, "n", false);
+            let open = "<script type=\"application/json\" id=\"companion-data\">";
+            let start = h.find(open).expect("the data element") + open.len();
+            let end = start + h[start..].find("</script>").unwrap();
+            let v: serde_json::Value = serde_json::from_str(&h[start..end]).expect("valid JSON");
+            assert!(v["mark"]["small"].is_array(), "the mark on {k:?}");
+            let n = v["companions"].as_array().unwrap().len();
+            if matches!(k, PageKind::Settings | PageKind::Onboarding) {
+                assert_eq!(n, crate::companion::all().len());
+                assert_eq!(v["companions"][0]["id"], crate::companion::DEFAULT_ID);
+            } else {
+                assert_eq!(n, 0, "{k:?} needs only the mark");
+            }
+        }
         assert_eq!(nonce().len(), 32);
+    }
+
+    /// A page goes to WebView2 through `NavigateToString`, which refuses more
+    /// than 2 MB, and the page becomes a base64 `data:` URL (4/3 the size).
+    /// The companions ride inline in Settings and the onboarding, so a heavy
+    /// art set must fail here and not as a blank Settings window.
+    #[test]
+    fn every_page_fits_what_webview2_can_load() {
+        const BUDGET: usize = 1_400_000;
+        for k in PageKind::ALL {
+            let n = html(k, "n", false).len();
+            assert!(n < BUDGET, "{k:?} is {n} bytes; WebView2 loads at most about {BUDGET} (the companion assets are too heavy)");
+        }
     }
 
     #[test]

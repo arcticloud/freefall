@@ -683,8 +683,9 @@ mod tests {
             .filter(|k| protected.get(*k).is_none()).map(String::as_str).collect();
         remaining.sort_unstable();
         // custom_providers: the list a person switches between; where frames
-        // go is provider_base_url, which is protected.
-        assert_eq!(remaining, ["custom_providers", "follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // go is provider_base_url, which is protected. `companion` only picks
+        // which drawing shows; hiding it (`show_buddy`) is protected.
+        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// A custom endpoint's address is in the copy: a file that moves it is

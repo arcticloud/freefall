@@ -1204,6 +1204,26 @@ fn saving_settings_reconnects_and_registers_shortcuts() {
     assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
 }
 
+/// Picking a companion in Settings changes it at once, keeps the session,
+/// and a name the app does not ship is ignored.
+#[test]
+fn a_new_companion_applies_at_once_and_only_a_built_in_one() {
+    let mut h = Harness::connected(accepted());
+    let n = h.rec.borrow().brain.len();
+    let mut s = h.ctl.settings().clone();
+    assert_eq!(s.companion, "paper-plane");
+    s.companion = "paper-arrow".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.rec.borrow().brain.len(), n, "a cosmetic change keeps the session");
+    assert!(h.overlay().contains(&OverlayCmd::Companion { id: "paper-arrow".into() }));
+    assert_eq!(crate::settings::load_from(&h.dir).companion, "paper-arrow");
+    let mut s = h.ctl.settings().clone();
+    s.companion = "../../evil".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.ctl.settings().companion, "paper-arrow");
+    assert!(!h.overlay().contains(&OverlayCmd::Companion { id: "../../evil".into() }));
+}
+
 /// U3-15: text a peer sends into the view is bounded.
 #[test]
 fn brain_text_in_the_view_is_bounded() {

@@ -107,6 +107,10 @@ pub struct Settings {
     /// Seconds the confirmation pill waits before it denies.
     pub countdown: f64,
     pub show_buddy: bool,
+    /// Which companion the overlay draws (`paper-plane`, ...: the built-in
+    /// assets in `companions/`). Hiding it is `show_buddy`, a safety setting;
+    /// which one shows is not: every companion shows every state.
+    pub companion: String,
     pub follow_cursor: bool,
     pub drawing_on: bool,
     /// Let the model see Heffy's own overlay in frames. Named `see_heffy`
@@ -184,6 +188,7 @@ impl Default for Settings {
             confirm_risky: true,
             countdown: 8.0,
             show_buddy: true,
+            companion: crate::companion::DEFAULT_ID.into(),
             follow_cursor: true,
             drawing_on: true,
             see_freefall: false,
@@ -714,6 +719,9 @@ pub enum OverlayCmd {
     Show { visible: bool },
     /// Wake word listening is on: a small mark by the companion while idle.
     Wake { on: bool },
+    /// Draw this companion (an id from `companion::all()`; an unknown one
+    /// draws the default).
+    Companion { id: String },
 }
 
 /// The microphone. Implemented with WASAPI in `audio/`.

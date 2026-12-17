@@ -107,7 +107,7 @@ pub fn sane(p: Vec2) -> bool {
     p.x.is_finite() && p.y.is_finite() && p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD
 }
 
-/// The Drop's flight from S to T: a quadratic Bezier that always arcs up the
+/// The companion's flight from S to T: a quadratic Bezier that always arcs up the
 /// screen, eased in and out, tilting toward travel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flight {
@@ -118,7 +118,7 @@ pub struct Flight {
     pub start_time: f64,
 }
 
-/// Where the Drop is during a flight.
+/// Where the companion is during a flight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlightPose {
     pub point: Vec2,
@@ -179,11 +179,17 @@ impl Flight {
         )
     }
     pub fn pose(&self, t: f64) -> FlightPose {
+        self.pose_heading(t, -135.0, buddy::MAX_TILT)
+    }
+
+    /// The pose of a companion whose hotspot points `heading` degrees at
+    /// rest (screen: 0 right, -90 up): it turns toward travel, at most
+    /// `max_tilt` degrees.
+    pub fn pose_heading(&self, t: f64, heading: f64, max_tilt: f64) -> FlightPose {
         let u = self.progress(t);
         let e = ease_in_out_cubic(u);
         let tan = self.tangent(e);
-        // The Drop's tip points up-left (-135 deg) at rest: rotate toward travel.
-        let mut angle = tan.y.atan2(tan.x).to_degrees() + 135.0;
+        let mut angle = tan.y.atan2(tan.x).to_degrees() - heading;
         while angle > 180.0 {
             angle -= 360.0;
         }
@@ -191,14 +197,16 @@ impl Flight {
             angle += 360.0;
         }
         let w = (std::f64::consts::PI * u).sin();
-        let tilt = (angle * w).clamp(-buddy::MAX_TILT, buddy::MAX_TILT);
+        // Turn in fast and out late, so it points along its path most of the way.
+        let w_turn = w.sqrt();
+        let tilt = (angle * w_turn).clamp(-max_tilt, max_tilt);
         FlightPose {
             point: self.point(e),
             tilt,
             scale: 1.0 + 0.12 * w,
         }
     }
-    /// Trail behind the Drop, newest first: (point, diameter pt, opacity).
+    /// Trail behind the companion, newest first: (point, diameter pt, opacity).
     pub fn trail(&self, t: f64) -> Vec<(Vec2, f64, f64)> {
         let mut out = Vec::new();
         if self.finished(t) {

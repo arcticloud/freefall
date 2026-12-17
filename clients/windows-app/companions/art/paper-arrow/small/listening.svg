@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 256" width="352" height="256">
+<g id="keyline" transform="rotate(3.00 34.00 34.00) translate(34.00 34.00)">
+<g fill="#FBF8F2" stroke="#FBF8F2" stroke-width="44.95" stroke-linejoin="round">
+<path d="M0.00,-0.00 L14.45,22.23 L34.56,12.62 Z"/>
+<path d="M0.00,-0.00 L-2.11,20.71 L14.45,22.23 Z"/>
+<path d="M14.45,22.23 L111.13,171.04 L141.30,156.62 L85.74,71.10 L159.51,58.25 L34.56,12.62 Z"/>
+<path d="M-2.11,20.71 L-9.73,95.59 L30.73,83.23 L86.30,168.75 L111.13,171.04 L14.45,22.23 Z"/>
+<path d="M68.52,141.38 L111.13,171.04 L86.30,168.75 Z"/>
+</g>
+</g>
+<g id="body" transform="rotate(3.00 34.00 34.00) translate(34.00 34.00)">
+<g fill="#171A33" stroke="#171A33" stroke-width="26.95" stroke-linejoin="round">
+<path d="M0.00,-0.00 L14.45,22.23 L34.56,12.62 Z"/>
+<path d="M0.00,-0.00 L-2.11,20.71 L14.45,22.23 Z"/>
+<path d="M14.45,22.23 L111.13,171.04 L141.30,156.62 L85.74,71.10 L159.51,58.25 L34.56,12.62 Z"/>
+<path d="M-2.11,20.71 L-9.73,95.59 L30.73,83.23 L86.30,168.75 L111.13,171.04 L14.45,22.23 Z"/>
+<path d="M68.52,141.38 L111.13,171.04 L86.30,168.75 Z"/>
+</g>
+<path d="M0.00,-0.00 L14.45,22.23 L34.56,12.62 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,-0.00 L-2.11,20.71 L14.45,22.23 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M14.45,22.23 L111.13,171.04 L141.30,156.62 L85.74,71.10 L159.51,58.25 L34.56,12.62 Z" fill="#D3CBFF" stroke="#D3CBFF" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M-2.11,20.71 L-9.73,95.59 L30.73,83.23 L86.30,168.75 L111.13,171.04 L14.45,22.23 Z" fill="#6F5FE0" stroke="#6F5FE0" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M68.52,141.38 L111.13,171.04 L86.30,168.75 Z" fill="#DCD5C6" stroke="#DCD5C6" stroke-width="0.8" stroke-linejoin="round"/>
+</g>
+<g id="eyes" transform="rotate(3.00 34.00 34.00) translate(34.00 34.00)">
+<clipPath id="epaper-arrowlistening10"><ellipse cx="25.69" cy="67.82" rx="23.30" ry="31.49" transform="rotate(0.0 25.69 67.82)"/></clipPath>
+<g><ellipse cx="25.69" cy="67.82" rx="23.30" ry="31.49" transform="rotate(0.0 25.69 67.82)" fill="#FFFDF8"/>
+<g clip-path="url(#epaper-arrowlistening10)">
+<circle cx="30.82" cy="67.47" r="13.98" fill="#171A33"/>
+<circle cx="25.92" cy="62.16" r="4.19" fill="#FFFDF8"/>
+</g>
+<ellipse cx="25.69" cy="67.82" rx="23.30" ry="31.49" transform="rotate(0.0 25.69 67.82)" fill="none" stroke="#171A33" stroke-width="8.08"/>
+</g>
+<clipPath id="epaper-arrowlistening11"><ellipse cx="65.38" cy="62.24" rx="23.30" ry="31.49" transform="rotate(0.0 65.38 62.24)"/></clipPath>
+<g><ellipse cx="65.38" cy="62.24" rx="23.30" ry="31.49" transform="rotate(0.0 65.38 62.24)" fill="#FFFDF8"/>
+<g clip-path="url(#epaper-arrowlistening11)">
+<circle cx="70.50" cy="61.90" r="13.98" fill="#171A33"/>
+<circle cx="65.61" cy="56.58" r="4.19" fill="#FFFDF8"/>
+</g>
+<ellipse cx="65.38" cy="62.24" rx="23.30" ry="31.49" transform="rotate(0.0 65.38 62.24)" fill="none" stroke="#171A33" stroke-width="8.08"/>
+</g>
+</g>
+<g id="mouth" transform="rotate(3.00 34.00 34.00) translate(34.00 34.00)">
+<path d="M50.78,106.39 Q58.65,115.05 66.52,106.39" fill="none" stroke="#171A33" stroke-width="11.12" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="prop-1">
+<g transform="translate(198.25 84.00) scale(1.400) translate(-198.25 -84.00)">
+<path d="M210.7,71.1 A18,18 0 0 1 210.7,96.9" fill="none" stroke="#7B93FF" stroke-width="7.098000000000001" stroke-linecap="round"/>
+</g>
+</g>
+<g id="prop-2">
+<g transform="translate(198.25 84.00) scale(1.400) translate(-198.25 -84.00)">
+<path d="M223.3,58.1 A36,36 0 0 1 223.3,109.9" fill="none" stroke="#7B93FF" stroke-width="7.098000000000001" stroke-linecap="round"/>
+</g>
+</g>
+</svg>

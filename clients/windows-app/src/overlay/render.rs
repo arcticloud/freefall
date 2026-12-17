@@ -8,7 +8,8 @@ use super::anim::{Rect, Vec2, polyline};
 use super::draw::{self, Block, Item, Shape};
 use super::layout::{self, BubbleLayout, ConfirmHome, ConfirmPill, Measure, StatusPill};
 use super::model::{ConfirmButton, Model};
-use super::theme::{Font, Palette, Rgba, buddy};
+use super::theme::{Font, Palette, Rgba};
+use crate::companion::{self, Cap, Companion, Join, Seg};
 use crate::contracts::BuddyState;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -68,6 +69,26 @@ fn col(c: Rgba) -> D2D1_COLOR_F {
         a: c.a,
     }
 }
+fn col_of(c: companion::Colour) -> Rgba {
+    Rgba { r: c[0], g: c[1], b: c[2], a: c[3] }
+}
+
+/// Asset units to points around the hotspot, then to pixels at `s` px per
+/// pt, with the model's flight tilt, flight scale, mirror and shake; the
+/// hotspot lands on the origin (translate to `model.tip` after).
+pub fn figure_place(m: &Model, s: f64) -> Mat {
+    let c = m.companion;
+    let k = c.pt_per_unit() * m.pose_scale;
+    let flip = if m.flip.abs() < 0.02 { 0.02f64.copysign(m.flip) } else { m.flip };
+    mat_mul(
+        mat_mul(
+            mat_mul(translate(-c.hotspot.0, -c.hotspot.1), [(k * flip) as f32, 0.0, 0.0, k as f32, 0.0, 0.0]),
+            rotate(m.tilt),
+        ),
+        mat_mul(translate(m.shake, 0.0), scale(s)),
+    )
+}
+
 fn rf(r: Rect) -> D2D_RECT_F {
     D2D_RECT_F {
         left: r.x as f32,
@@ -310,6 +331,9 @@ pub struct Gfx {
     /// The bitmap of the frame being drawn.
     current: Option<ID2D1Bitmap1>,
     xf: Mat,
+    /// Companion shapes as Direct2D geometry, keyed by the built-in shape's address.
+    shapes: RefCell<HashMap<usize, ID2D1PathGeometry>>,
+    strokes: RefCell<HashMap<(Cap, Join), ID2D1StrokeStyle>>,
 }
 
 impl Gfx {
@@ -376,6 +400,8 @@ impl Gfx {
                 round: round.cast()?,
                 current: None,
                 xf: IDENTITY,
+                shapes: RefCell::new(HashMap::new()),
+                strokes: RefCell::new(HashMap::new()),
             })
         }
     }
@@ -448,6 +474,52 @@ impl Gfx {
             t.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())
+    }
+
+    /// Draw with `f` into an opaque `w` x `h` bitmap over `back` and read
+    /// it back as BGRA (the companion sheets; no window, no swap chain).
+    pub fn offscreen(&mut self, w: u32, h: u32, back: Rgba, f: impl FnOnce(&mut Gfx)) -> Result<Vec<u8>> {
+        unsafe {
+            let fmt = D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            };
+            let props = |opts| D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: fmt,
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: opts,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let size = D2D_SIZE_U { width: w, height: h };
+            let bmp = self.dc.CreateBitmap(size, None, 0, &props(D2D1_BITMAP_OPTIONS_TARGET))?;
+            let read = self.dc.CreateBitmap(
+                size,
+                None,
+                0,
+                &props(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
+            )?;
+            self.dc.SetTarget(&bmp);
+            // Effects record into a command list and then restore `current`.
+            let keep = self.current.replace(bmp.clone());
+            self.dc.BeginDraw();
+            self.dc.Clear(Some(&col(back)));
+            f(self);
+            self.set_xf(IDENTITY);
+            let end = self.dc.EndDraw(None, None);
+            self.current = keep;
+            self.dc.SetTarget(None::<&ID2D1Image>);
+            end?;
+            read.CopyFromBitmap(None, &bmp, None)?;
+            let map = read.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h as usize {
+                let row = std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), w as usize * 4);
+                out.extend_from_slice(row);
+            }
+            read.Unmap()?;
+            Ok(out)
+        }
     }
 
     fn set_xf(&mut self, m: Mat) {
@@ -532,29 +604,6 @@ impl Gfx {
                     D2D1_FIGURE_END_OPEN
                 });
             }
-            sink.Close()?;
-            g.cast()
-        }
-    }
-
-    /// The Drop (28 pt box, tip at 3,3, disc r 9 at 16,16).
-    fn drop_geometry(&self) -> Result<ID2D1PathGeometry> {
-        unsafe {
-            let g = self.factory.CreatePathGeometry()?;
-            let sink = g.Open()?;
-            sink.BeginFigure(v2!(3.0, 3.0), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(v2!(18.43, 7.34));
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: v2!(7.34, 18.43),
-                size: D2D_SIZE_F {
-                    width: 9.0,
-                    height: 9.0,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_LARGE,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             g.cast()
         }
@@ -650,7 +699,7 @@ impl Gfx {
 
     // MARK: - The scene
 
-    fn scene(&mut self, sc: &Scene, mon: Rect) {
+    pub(super) fn scene(&mut self, sc: &Scene, mon: Rect) {
         let base = translate(-mon.x, -mon.y);
         let m = sc.model;
         // Drawings under everything else; while a question waits, none of
@@ -690,21 +739,27 @@ impl Gfx {
     fn companion(&mut self, sc: &Scene, base: Mat) {
         let m = sc.model;
         let s = sc.s;
-        // Trail dots and the arrival ripple (global px).
+        // The flight's trail: a tapering paper streamer behind the hotspot,
+        // and the arrival ripple where it acts (global px).
         self.set_xf(base);
-        for (p, d, a) in &m.trail {
-            self.fill_circle(*p, d * s / 2.0, sc.pal.canopy.alpha(*a as f32));
+        let trail = col_of(m.companion.trail);
+        for w in m.trail.windows(2) {
+            let ((p, d, a), (q, _, _)) = (w[0], w[1]);
+            if let Ok(g) = self.path(&[p, q], false) {
+                unsafe { self.dc.DrawGeometry(&g, self.color(trail.alpha(a as f32)), (d * 0.7 * s) as f32, &self.round) };
+            }
         }
         if let Some((p, t0)) = m.ripple {
             let k = ((sc.time - t0) / 0.6).clamp(0.0, 1.0);
             self.stroke_circle(
                 p,
-                13.0 * s * (0.4 + 1.2 * k),
-                sc.pal.canopy.alpha((0.7 * (1.0 - k)) as f32),
-                2.0 * s,
+                10.0 * s * (0.4 + 1.2 * k),
+                sc.pal.canopy.alpha((0.6 * (1.0 - k)) as f32),
+                1.6 * s,
             );
         }
-        self.buddy(sc, base);
+        let place = mat_mul(figure_place(m, s), mat_mul(translate(m.tip.x, m.tip.y), base));
+        self.figure(m.companion, m.art_key(), m.state_age(sc.time), m.mic_level, s, place, true);
         // Bubble, pill and confirmation in points around the body centre.
         let group = mat_mul(scale(s), mat_mul(translate(sc.center.x, sc.center.y), base));
         self.set_xf(group);
@@ -716,112 +771,125 @@ impl Gfx {
         }
     }
 
-    fn buddy(&mut self, sc: &Scene, base: Mat) {
-        let m = sc.model;
-        let s = sc.s;
-        let pal = sc.pal;
-        let st = m.state;
-        // Body box: tip at (3,3); breathing, flight scale and tilt about the disc centre.
-        let k = m.pose_scale * (1.0 + 0.035 * m.breath);
-        let local = mat_mul(
-            mat_mul(translate(-16.0, -16.0), mat_mul(scale(k), rotate(m.tilt))),
-            translate(16.0 - 3.0 + m.shake, 16.0 - 3.0 - 1.5 * m.breath),
-        );
-        let xf = mat_mul(mat_mul(local, scale(s)), mat_mul(translate(m.tip.x, m.tip.y), base));
-        self.set_xf(xf);
-        let c = Vec2::new(16.0, 16.0);
-        if st == BuddyState::Listening {
-            let lv = m.mic_level;
-            self.stroke_circle(c, 11.0 * (1.0 + lv * 0.9), pal.canopy.alpha(0.55), 1.6);
-            self.stroke_circle(c, 11.0 * (1.3 + lv * 1.3), pal.canopy.alpha(0.22), 1.2);
-        } else if st == BuddyState::Idle && m.wake_on {
-            // Wake word on: one faint still ring says "I am listening for my
-            // name". Still, so an idle companion draws no frames (animating()).
-            self.stroke_circle(c, 11.0 * 1.3, pal.canopy.alpha(0.45), 1.3);
-        }
-        if let Some(b) = m.burst_start {
-            let k = (sc.time - b) / 0.6;
-            if k < 1.0 {
-                self.stroke_circle(
-                    c,
-                    11.0 * (0.6 + 1.6 * k),
-                    pal.landed.alpha((0.5 * (1.0 - k)) as f32),
-                    2.0,
-                );
+    /// One frame of a companion's drawing for state `key`, `age` seconds
+    /// into it. `place` maps asset units to device pixels (the figure's
+    /// placement); `px_per_pt` picks the cursor-size or the full drawing.
+    /// `keyline` draws the light rim layers (for unknown or dark surroundings).
+    pub fn figure(&mut self, c: &'static Companion, key: &str, age: f64, mic: f64, px_per_pt: f64, place: Mat, keyline: bool) {
+        let small = c.small_at(px_per_pt);
+        let art = c.art(key);
+        let poses = companion::pose(c, art, small, age, mic);
+        for (layer, (aff, op)) in art.layers(small).iter().zip(poses) {
+            if (layer.keyline && !keyline) || op <= 0.001 {
+                continue;
             }
-        }
-        let Ok(drop) = self.drop_geometry() else { return };
-        let (gc, gr, gy) = pal.glow(st);
-        let dg = drop.clone();
-        self.shadow(gr as f64, gc, gy as f64, move |g| unsafe {
-            g.dc.FillGeometry(&dg, g.color(Rgba::BLACK), None)
-        });
-        let stops = pal.body(st);
-        if let Ok(grad) = self.linear(
-            Vec2::new(3.0, 3.0),
-            Vec2::new(25.0, 25.0),
-            &[(0.0, stops[0]), (0.5, stops[1]), (1.0, stops[2])],
-        ) {
-            unsafe { self.dc.FillGeometry(&drop, &grad, None) };
-        }
-        if st == BuddyState::Thinking {
-            // A light band sweeping across at 115 degrees every 1.1 s.
-            let phase = (sc.time % 1.1) / 1.1;
-            let bc = Vec2::new(14.0 + (-24.0 + 48.0 * phase), 14.0);
-            let d = Vec2::new(25f64.to_radians().cos(), 25f64.to_radians().sin());
-            let a = bc.sub(d.mul(7.0));
-            let b = bc.add(d.mul(7.0));
-            let clear = Rgba::WHITE.alpha(0.0);
-            if let Ok(grad) = self.linear(
-                a,
-                b,
-                &[
-                    (0.0, clear),
-                    (0.35, Rgba::WHITE.alpha(0.8)),
-                    (0.65, pal.sky.alpha(0.5)),
-                    (1.0, clear),
-                ],
-            ) {
-                unsafe { self.dc.FillGeometry(&drop, &grad, None) };
-            }
-        }
-        // Highlight: a soft ellipse 9 x 6 at (12.5, 12.5), -45 degrees.
-        let keep = self.xf;
-        self.set_xf(mat_mul(mat_mul(rotate(-45.0), translate(12.5, 12.5)), keep));
-        unsafe {
-            let e = D2D1_ELLIPSE {
-                point: v2!(0.0, 0.0),
-                radiusX: 4.5,
-                radiusY: 3.0,
-            };
-            self.dc.FillEllipse(&e, self.color(Rgba::WHITE.alpha(0.35)));
-        }
-        self.set_xf(keep);
-        unsafe {
-            self.dc
-                .DrawGeometry(&drop, self.color(Rgba::WHITE.alpha(0.95)), 1.6, &self.round)
-        };
-        // Glyph.
-        let w = Rgba::WHITE;
-        match st {
-            BuddyState::Paused | BuddyState::Waiting => {
-                self.fill_rrect(Rect::new(16.0 - 3.3, 12.5, 2.2, 7.0), 0.8, w);
-                self.fill_rrect(Rect::new(16.0 + 1.1, 12.5, 2.2, 7.0), 0.8, w);
-            }
-            BuddyState::Error => {
-                self.fill_rrect(Rect::new(15.0, 11.6, 2.0, 6.0), 1.0, w);
-                self.fill_circle(Vec2::new(16.0, 19.6), 1.15, w);
-            }
-            BuddyState::Done => {
-                if let Ok(p) = self.path(
-                    &[Vec2::new(12.6, 16.2), Vec2::new(15.0, 18.6), Vec2::new(19.6, 13.6)],
-                    false,
-                ) {
-                    unsafe { self.dc.DrawGeometry(&p, self.color(w), 1.9, &self.round) };
+            let m: Mat = [aff[0] as f32, aff[1] as f32, aff[2] as f32, aff[3] as f32, aff[4] as f32, aff[5] as f32];
+            self.set_xf(mat_mul(m, place));
+            for shape in &layer.shapes {
+                let Some(g) = self.shape_geometry(shape) else { continue };
+                if let Some(f) = shape.fill {
+                    unsafe { self.dc.FillGeometry(&g, self.color(col_of(f).alpha(op as f32)), None) };
+                }
+                if let Some((sc, w, cap, join)) = shape.stroke {
+                    let style = self.stroke_style(cap, join);
+                    unsafe { self.dc.DrawGeometry(&g, self.color(col_of(sc).alpha(op as f32)), w as f32, style.as_ref()) };
                 }
             }
-            _ => {}
         }
+    }
+
+    /// The Direct2D geometry of a built-in shape, made once.
+    fn shape_geometry(&self, shape: &'static companion::Shape) -> Option<ID2D1PathGeometry> {
+        let key = shape as *const companion::Shape as usize;
+        if let Some(g) = self.shapes.borrow().get(&key) {
+            return Some(g.clone());
+        }
+        let g = unsafe { self.build_geometry(&shape.segs) }.ok()?;
+        self.shapes.borrow_mut().insert(key, g.clone());
+        Some(g)
+    }
+
+    unsafe fn build_geometry(&self, segs: &[Seg]) -> Result<ID2D1PathGeometry> {
+        unsafe {
+            let g = self.factory.CreatePathGeometry()?;
+            let sink = g.Open()?;
+            let mut open = false;
+            for seg in segs {
+                match *seg {
+                    Seg::Move(x, y) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        sink.BeginFigure(v2!(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true;
+                    }
+                    Seg::Line(x, y) => sink.AddLine(v2!(x, y)),
+                    Seg::Cubic(x1, y1, x2, y2, x, y) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: v2!(x1, y1),
+                        point2: v2!(x2, y2),
+                        point3: v2!(x, y),
+                    }),
+                    Seg::Quad(x1, y1, x, y) => sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                        point1: v2!(x1, y1),
+                        point2: v2!(x, y),
+                    }),
+                    Seg::Arc(rx, ry, rot, large, sweep, x, y) => sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: v2!(x, y),
+                        size: D2D_SIZE_F { width: rx as f32, height: ry as f32 },
+                        rotationAngle: rot as f32,
+                        sweepDirection: if sweep { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                        arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                    }),
+                    Seg::Close => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            open = false;
+                        }
+                    }
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink.Close()?;
+            g.cast()
+        }
+    }
+
+    fn stroke_style(&self, cap: Cap, join: Join) -> Option<ID2D1StrokeStyle> {
+        if let Some(s) = self.strokes.borrow().get(&(cap, join)) {
+            return Some(s.clone());
+        }
+        let c = match cap {
+            Cap::Butt => D2D1_CAP_STYLE_FLAT,
+            Cap::Round => D2D1_CAP_STYLE_ROUND,
+            Cap::Square => D2D1_CAP_STYLE_SQUARE,
+        };
+        let j = match join {
+            Join::Miter => D2D1_LINE_JOIN_MITER_OR_BEVEL,
+            Join::Round => D2D1_LINE_JOIN_ROUND,
+            Join::Bevel => D2D1_LINE_JOIN_BEVEL,
+        };
+        let style = unsafe {
+            self.factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES1 {
+                    startCap: c,
+                    endCap: c,
+                    dashCap: c,
+                    lineJoin: j,
+                    miterLimit: 4.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                    transformType: D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+                },
+                None,
+            )
+        }
+        .ok()?
+        .cast::<ID2D1StrokeStyle>()
+        .ok()?;
+        self.strokes.borrow_mut().insert((cap, join), style.clone());
+        Some(style)
     }
 
     fn linear(&self, a: Vec2, b: Vec2, stops: &[(f32, Rgba)]) -> Result<ID2D1LinearGradientBrush> {
@@ -1498,10 +1566,8 @@ pub fn build_scene<'a>(
     };
     let (mon, s) = sc.monitor_of(model.tip);
     sc.s = s;
-    sc.center = Vec2::new(
-        model.tip.x + buddy::TIP_TO_CENTER.0 * s,
-        model.tip.y + buddy::TIP_TO_CENTER.1 * s,
-    );
+    let (cx, cy) = model.companion.center_offset();
+    sc.center = Vec2::new(model.tip.x + cx * s, model.tip.y + cy * s);
     let bounds = Rect::new(
         (mon.x - sc.center.x) / s,
         (mon.y - sc.center.y) / s,
@@ -1515,7 +1581,10 @@ pub fn build_scene<'a>(
         sc.pill = Some(layout::status_pill(text, model.shown_label(), &bounds));
     }
     if let Some(b) = model.shown_bubble() {
-        sc.bubble = Some(layout::bubble(text, &b.text, &bounds, b.say));
+        // Right of the drawing and its props, not over them.
+        let c = model.companion;
+        let reach = c.reach_right(model.art_key(), c.small_at(s));
+        sc.bubble = Some(layout::bubble_at(text, &b.text, &bounds, b.say, reach.max(10.0) + 6.0));
     }
     sc
 }

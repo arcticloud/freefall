@@ -6,6 +6,7 @@
 use super::anim::{self, Flight, Rect, Vec2, polyline, spring_step};
 use super::draw::{self, Board, Parsed};
 use super::theme::buddy;
+use crate::companion::{self, Companion};
 use crate::contracts::{BuddyState, OverlayCmd, UiAction};
 
 /// The confirmation pill fades in over `FADE_IN` seconds; it counts as shown
@@ -63,6 +64,10 @@ pub fn random_place() -> (f64, f64) {
     let unit = |bits: u64| (bits & 0xffff) as f64 / 65535.0;
     (0.30 + 0.40 * unit(r), 0.30 + 0.25 * unit(r >> 16))
 }
+
+/// A landing settles for this long, tilting this many degrees past level.
+pub const SETTLE_TIME: f64 = 0.5;
+pub const LAND_OVERSHOOT: f64 = 4.0;
 
 /// How long Guide points stay before the companion goes back to the pointer.
 pub const POINT_HOLD: f64 = 6.0;
@@ -197,8 +202,11 @@ pub struct Model {
     pub tip: Vec2,
     pub tilt: f64,
     pub pose_scale: f64,
-    /// 0..1 idle breathing.
-    pub breath: f64,
+    /// The companion drawn (a built-in asset).
+    pub companion: &'static Companion,
+    /// Horizontal mirror of the drawing, -1..1: a companion flying against
+    /// the way it points turns over (through 0, like a sheet of paper).
+    pub flip: f64,
     /// Horizontal error shake, points.
     pub shake: f64,
     /// Newest first: point, diameter (pt), opacity.
@@ -227,6 +235,10 @@ pub struct Model {
     mic_raw: f64,
     last_advance: f64,
     last_state_change: f64,
+    /// 1, or -1 while it flies mirrored.
+    facing: f64,
+    /// A landing's settle: when it touched down.
+    settle: Option<f64>,
     error_start: Option<f64>,
     state_reset: Option<f64>,
     placed: bool,
@@ -248,7 +260,8 @@ impl Model {
             tip: Vec2::default(),
             tilt: 0.0,
             pose_scale: 1.0,
-            breath: 0.0,
+            companion: companion::by_id(companion::DEFAULT_ID),
+            flip: 1.0,
             shake: 0.0,
             trail: Vec::new(),
             mic_level: 0.0,
@@ -270,6 +283,8 @@ impl Model {
             mic_raw: 0.0,
             last_advance: 0.0,
             last_state_change: 0.0,
+            facing: 1.0,
+            settle: None,
             error_start: None,
             state_reset: None,
             placed: false,
@@ -349,6 +364,12 @@ impl Model {
             }
             OverlayCmd::Show { visible } => self.visible = visible,
             OverlayCmd::Wake { on } => self.wake_on = on,
+            OverlayCmd::Companion { id } => {
+                self.companion = companion::by_id(&id);
+                // The new one starts its state from the beginning (a picker
+                // that changes it shows its entrance at once).
+                self.last_state_change = now;
+            }
             OverlayCmd::VisibleToCapture { .. } => {}
         }
     }
@@ -436,6 +457,26 @@ impl Model {
         self.hold_until = None;
         self.flight_ripples = ripple;
         self.flight = Some(Flight::plan(self.tip, target, now, scale));
+        // Flying against the way it points, it turns over and flies nose first.
+        let d = target.sub(self.tip);
+        let points_right = self.companion.heading.to_radians().cos() > 0.0;
+        self.facing = if d.x.abs() > 0.3 * d.len() && d.len() > 1.0 && (d.x > 0.0) != points_right { -1.0 } else { 1.0 };
+    }
+
+    /// Where the hotspot points, degrees, mirrored while it flies mirrored.
+    pub fn heading(&self) -> f64 {
+        let h = self.companion.heading;
+        if self.facing < 0.0 { 180.0 - h } else { h }
+    }
+
+    /// Seconds since the state began (the companion's motion clock).
+    pub fn state_age(&self, now: f64) -> f64 {
+        (now - self.last_state_change).max(0.0)
+    }
+
+    /// The asset key of the drawing shown now.
+    pub fn art_key(&self) -> &'static str {
+        companion::state_key(self.state, self.wake_on)
     }
 
     /// The pointer entered or left the confirmation pill.
@@ -580,7 +621,7 @@ impl Model {
                 self.trace = None;
             }
         } else if let Some(f) = self.flight {
-            let pz = f.pose(now);
+            let pz = f.pose_heading(now, self.heading(), self.companion.max_tilt);
             self.tip = pz.point;
             self.tilt = pz.tilt;
             self.pose_scale = pz.scale;
@@ -591,6 +632,8 @@ impl Model {
                 self.tilt = 0.0;
                 self.pose_scale = 1.0;
                 self.velocity = Vec2::default();
+                self.facing = 1.0;
+                self.settle = Some(now);
                 if self.flight_ripples {
                     self.ripple = Some((f.end, now));
                 }
@@ -605,13 +648,19 @@ impl Model {
                 self.tip = Self::rest(pointer, scale);
             }
         }
-        // Breathing two seconds after the last state change, never at idle
-        // (idle draws nothing per frame: ~0 % CPU).
-        if self.flight.is_none() && self.state != BuddyState::Idle && now - self.last_state_change > 2.0 {
-            let ph = (now - self.last_state_change - 2.0) / buddy::BREATH_PERIOD;
-            self.breath = (1.0 - (std::f64::consts::TAU * ph).cos()) / 2.0;
-        } else {
-            self.breath = 0.0;
+        // Turning over: 0.18 s from one side to the other.
+        if self.flip != self.facing {
+            let step = dt / 0.09;
+            self.flip = if self.flip < self.facing { (self.flip + step).min(self.facing) } else { (self.flip - step).max(self.facing) };
+        }
+        // Touching down: a few degrees past level and back (0.5 s).
+        if let Some(t0) = self.settle {
+            let k = now - t0;
+            if k >= SETTLE_TIME {
+                self.settle = None;
+            } else if self.flight.is_none() {
+                self.tilt = LAND_OVERSHOOT * (std::f64::consts::TAU * k / SETTLE_TIME).sin() * (1.0 - k / SETTLE_TIME).powi(2);
+            }
         }
         // Error shake: three cycles, 6 pt, 0.4 s.
         self.shake = match self.error_start {
@@ -673,7 +722,9 @@ impl Model {
             || self.confirm.is_some()
             || (self.mic_level - self.mic_raw).abs() > 0.0
             || matches!(self.state, BuddyState::Listening | BuddyState::Thinking)
-            || (self.state != BuddyState::Idle && self.flight.is_none() && now - self.last_state_change > 2.0)
+            || self.flip != self.facing
+            || self.settle.is_some()
+            || companion::activity(self.companion.art(self.art_key()), self.state_age(now)).0
             || self.bubble.as_ref().is_some_and(|b| b.animating(now))
             || self.board.animating(now)
             || (self.follows(now) && (self.velocity.len() > 0.0 || self.tip.dist(Self::rest(pointer, scale)) > 0.25))
@@ -693,8 +744,8 @@ impl Model {
         if let Some(h) = self.hold_until {
             take(h);
         }
-        if self.state != BuddyState::Idle {
-            take(self.last_state_change + 2.0);
+        if let (false, Some(n)) = companion::activity(self.companion.art(self.art_key()), self.state_age(self.time)) {
+            take(self.last_state_change + n);
         }
         for it in &self.board.items {
             if !it.kept() {
@@ -981,7 +1032,26 @@ mod tests {
             m.advance(pointer, 1.0, u);
         }
         assert!(m.tip.dist(Model::rest(pointer, 1.0)) < 1.0);
-        assert!(!m.animating(pointer, 1.0, u), "idle and settled: no frames");
+        // Idle and settled: no frames, but for a blink now and then, which
+        // is scheduled rather than polled.
+        let mut still = None;
+        for _ in 0..400 {
+            u += 1.0 / 60.0;
+            m.advance(pointer, 1.0, u);
+            if !m.animating(pointer, 1.0, u) {
+                still = Some(u);
+                break;
+            }
+        }
+        assert!(still.is_some(), "idle and settled: no frames");
+        // A companion with eyes to blink schedules the next blink; a
+        // one-piece drawing schedules nothing.
+        let idle = m.companion.art("idle");
+        if idle.full.iter().chain(&idle.small).any(|l| l.id == "eyes" && !l.motion.is_empty()) {
+            assert!(m.next_event().is_some_and(|n| n > u && n < u + 7.0), "the next blink is scheduled");
+        } else {
+            assert!(m.next_event().is_none_or(|n| n > u), "nothing is due while still");
+        }
     }
 
     #[test]
