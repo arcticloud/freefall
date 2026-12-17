@@ -18,7 +18,7 @@ installs it in `Program Files\Freefall\bin\` with a Start menu entry.
 |---|---|
 | `contracts.rs` | The types the modules share: `Settings`, `AppView`, `UiAction`, `OverlayCmd`, `MicSource`, `Shortcut`. Each module only meets the others through these, so each builds and tests on its own. |
 | `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers. |
-| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD`, or `freefall.exe` on PATH. No console window, a kill-on-close job object, inherited model keys removed from its environment, the app's keys and a fresh owner token added. Output goes to `%LOCALAPPDATA%\Freefall\logs\brain.log` with key values redacted. |
+| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD` (only with `FREEFALL_DEV=1`), or `freefall.exe` on an absolute PATH entry. No console window, a kill-on-close job object, inherited model keys removed from its environment, the app's keys and a fresh owner token added. Output goes to `%LOCALAPPDATA%\Freefall\logs\brain.log` with key values redacted. |
 | `owner.rs` | The owner token handshake: the app proves to the brain that it started it, and the brain proves the same back, so a program that took the port gets no session and no keys. |
 | `keys.rs` | Provider API keys in Windows Credential Manager (`ai.freefall.app/<ENV_NAME>`, this user on this computer). Values only ever reach the brain's environment. |
 | `settings.rs`, `history.rs` | `%APPDATA%\Freefall\settings.json` and `history.json`, written atomically. A file that does not parse is kept aside as `.bad`. |
@@ -60,7 +60,8 @@ C:\ft\debug\freefall-app.exe
 
 In a dev checkout the app starts `freefall serve` from PATH, so install the
 brain into the active environment first (`pip install -e ".[local-stt]"`), or
-point `FREEFALL_BRAIN_CMD` at a Python or a `freefall` program. Options:
+set `FREEFALL_DEV=1` and point `FREEFALL_BRAIN_CMD` at a Python or a `freefall`
+program (without `FREEFALL_DEV=1` it is ignored with a warning). Options:
 `--brain ws://127.0.0.1:PORT/v1/session` uses another port, `--no-brain`
 never starts one, and `--fake` runs sessions on fake backends (nothing
 captured or touched).
