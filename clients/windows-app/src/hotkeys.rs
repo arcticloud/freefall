@@ -258,6 +258,58 @@ pub struct Mods {
     pub win: bool,
 }
 
+impl Mods {
+    /// Held in both readings.
+    pub fn both(self, o: Mods) -> Mods {
+        Mods {
+            ctrl: self.ctrl && o.ctrl,
+            shift: self.shift && o.shift,
+            alt: self.alt && o.alt,
+            win: self.win && o.win,
+        }
+    }
+}
+
+/// The modifier keys a person holds, from the hook's own events with every
+/// injected one left out (S14e). `GetAsyncKeyState` also reports a key the
+/// agent holds with `SendInput` (`hold control`), which would make the
+/// person's Space alone open the microphone or the panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldMods(u8);
+
+impl HeldMods {
+    fn bit(vk: u32) -> u8 {
+        match vk {
+            VK_LCONTROL | VK_CONTROL => 1,
+            VK_RCONTROL => 2,
+            VK_LSHIFT | VK_SHIFT => 4,
+            VK_RSHIFT => 8,
+            VK_LMENU | VK_MENU => 16,
+            VK_RMENU => 32,
+            VK_LWIN => 64,
+            VK_RWIN => 128,
+            _ => 0,
+        }
+    }
+
+    pub fn on_key(&mut self, vk: u32, down: bool, injected: bool) {
+        if injected {
+            return;
+        }
+        let b = Self::bit(vk);
+        if down { self.0 |= b } else { self.0 &= !b }
+    }
+
+    pub fn mods(self) -> Mods {
+        Mods {
+            ctrl: self.0 & 3 != 0,
+            shift: self.0 & 12 != 0,
+            alt: self.0 & 48 != 0,
+            win: self.0 & 192 != 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TalkEdge {
     Down,
@@ -445,6 +497,27 @@ mod imp {
 
     thread_local! {
         static MACHINE: RefCell<TalkMachine> = RefCell::new(TalkMachine::default());
+        static HELD: RefCell<HeldMods> = RefCell::new(HeldMods::default());
+    }
+
+    static CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    /// Milliseconds (since CLOCK) of the last key press a person made; 0 = none.
+    static LAST_REAL_KEY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    /// The last key press of all was posted by a program.
+    static LAST_KEY_INJECTED: AtomicBool = AtomicBool::new(true);
+
+    fn clock_ms() -> u64 {
+        CLOCK.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+    }
+
+    /// The last key pressed was a person's, at most `max_age` seconds ago
+    /// (the tray icon chosen with the keyboard, S14e). False when the hook
+    /// is not running.
+    pub fn recent_real_key(max_age: f64) -> bool {
+        let at = LAST_REAL_KEY_MS.load(Ordering::SeqCst);
+        !LAST_KEY_INJECTED.load(Ordering::SeqCst)
+            && at != 0
+            && (clock_ms().saturating_sub(at) as f64) <= max_age * 1000.0
     }
 
     fn emit(edge: TalkEdge) {
@@ -492,6 +565,12 @@ mod imp {
             let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             if down || up {
                 let injected = (k.flags.0 & LLKHF_INJECTED.0) != 0;
+                if down {
+                    LAST_KEY_INJECTED.store(injected, Ordering::SeqCst);
+                    if !injected {
+                        LAST_REAL_KEY_MS.store(clock_ms(), Ordering::SeqCst);
+                    }
+                }
                 let combo = unpack(COMBO.load(Ordering::Relaxed));
                 let open = unpack(OPEN.load(Ordering::Relaxed));
                 let paused = PAUSED.load(Ordering::Relaxed);
@@ -504,8 +583,12 @@ mod imp {
                         m.open = open;
                         m.paused = paused;
                     }
-                    let mods = if injected { Mods::default() } else { mods_now() };
+                    // Modifiers a person holds now: the hook's own record of
+                    // real key events, and still down per the system.
+                    let held = HELD.with(|h| h.borrow().mods());
+                    let mods = if injected { Mods::default() } else { mods_now().both(held) };
                     let v = m.on_key(k.vkCode, down, injected, mods);
+                    HELD.with(|h| h.borrow_mut().on_key(k.vkCode, down, injected));
                     (ended, v)
                 });
                 if let Some(e) = verdict.0 {
@@ -704,6 +787,35 @@ mod tests {
     const CS: Shortcut = Shortcut::CTRL_SPACE;
     fn ctrl() -> Mods {
         Mods { ctrl: true, ..Default::default() }
+    }
+
+    /// S14e: `hold control` from the agent (an injected Ctrl down, which
+    /// GetAsyncKeyState reports as held) plus the person's Space is not
+    /// Ctrl+Space: the microphone and the panel stay closed.
+    #[test]
+    fn a_modifier_the_agent_holds_does_not_complete_a_shortcut() {
+        let mut held = HeldMods::default();
+        held.on_key(VK_LCONTROL, true, true);
+        let system = ctrl(); // what GetAsyncKeyState says
+        let mods = system.both(held.mods());
+        assert_eq!(mods, Mods::default());
+        let mut m = TalkMachine { combo: Some(CS), open: Some(Shortcut { vk: 0x4F, ..CS }), ..Default::default() };
+        let v = m.on_key(VK_SPACE, true, false, mods);
+        assert_eq!(v.emit, None);
+        assert!(!v.swallow && !m.active());
+        assert!(!m.on_key(0x4F, true, false, mods).open, "nor the open-panel shortcut");
+        // The person's own Ctrl does.
+        held.on_key(VK_RCONTROL, true, false);
+        let mods = system.both(held.mods());
+        assert_eq!(m.on_key(VK_SPACE, true, false, mods).emit, Some(TalkEdge::Down));
+        // An injected release does not end the person's hold; theirs does.
+        held.on_key(VK_RCONTROL, false, true);
+        assert!(held.mods().ctrl);
+        held.on_key(VK_RCONTROL, false, false);
+        assert!(!held.mods().ctrl);
+        // A key stuck in the record but up per the system does not count.
+        held.on_key(VK_LSHIFT, true, false);
+        assert!(!Mods::default().both(held.mods()).shift);
     }
 
     #[test]

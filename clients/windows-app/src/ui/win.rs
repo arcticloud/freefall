@@ -74,6 +74,8 @@ const PANEL_GAP: f64 = 12.0;
 /// What window procedures and WebView2 callbacks tell the shell.
 enum Ev {
     TrayClick,
+    /// The tray icon chosen with the keyboard.
+    TrayKey,
     TrayMenu,
     TrayRecreate,
     OpenKey,
@@ -91,6 +93,7 @@ impl Ev {
     fn name(&self) -> &'static str {
         match self {
             Ev::TrayClick => "tray click",
+            Ev::TrayKey => "tray key",
             Ev::TrayMenu => "tray menu",
             Ev::TrayRecreate => "tray recreate",
             Ev::OpenKey => "open key",
@@ -127,6 +130,14 @@ fn controller_for(hwnd: HWND) -> Option<ICoreWebView2Controller> {
     CONTROLLERS.with(|c| c.try_borrow().ok().and_then(|c| c.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, c)| c.clone())))
 }
 
+/// The window's rect on the screen, physical pixels (the process is
+/// per-monitor aware, as the mouse hook's points are).
+fn window_area(hwnd: HWND) -> Option<super::clicks::Area> {
+    let mut r = RECT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) }.ok()?;
+    (r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
+}
+
 fn client_rect(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
     unsafe {
@@ -148,7 +159,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APP_TRAY => {
             match (lp.0 as u32) & 0xFFFF {
-                NIN_SELECT | NIN_KEYSELECT => push(Ev::TrayClick),
+                NIN_SELECT => push(Ev::TrayClick),
+                NIN_KEYSELECT => push(Ev::TrayKey),
                 WM_CONTEXTMENU => push(Ev::TrayMenu),
                 _ => {}
             }
@@ -594,6 +606,7 @@ impl Shell {
             cleaned: false,
         };
         shell.add_tray();
+        super::clicks::start();
         shell.start_environment();
         Ok(shell)
     }
@@ -642,6 +655,11 @@ impl Shell {
         if *view == self.view {
             return;
         }
+        // A new question: no click made before it answers it (S14e).
+        let new_question = view.confirm.as_ref().map(|c| &c.id);
+        if new_question.is_some() && new_question != self.view.confirm.as_ref().map(|c| &c.id) {
+            super::clicks::reset();
+        }
         self.view = view.clone();
         if view.settings.see_freefall != self.see_freefall {
             self.see_freefall = view.settings.see_freefall;
@@ -649,8 +667,6 @@ impl Shell {
                 set_capture_affinity(h.hwnd, self.see_freefall);
             }
         }
-        // Only while a confirmation waits: is a click on its buttons real?
-        super::clicks::watch(view.confirm.is_some());
         self.update_tip();
         self.push_view();
     }
@@ -835,6 +851,17 @@ impl Shell {
                 let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
                 self.tray_added = true;
             }
+        }
+    }
+
+    /// The tray notification came from a person: a real click of `button`
+    /// just now, or with None a key the person pressed just now. When the
+    /// mouse hook could not be installed, a click is taken as real (the
+    /// panel it opens is out of capture and out of the agent's reach).
+    fn tray_input_real(&self, button: Option<super::clicks::Button>) -> bool {
+        match button {
+            Some(b) => !super::clicks::watching() || super::clicks::take_real_click(b, None),
+            None => crate::hotkeys::recent_real_key(super::clicks::MAX_AGE),
         }
     }
 
@@ -1039,8 +1066,17 @@ impl Shell {
             eprintln!("heffy: event {}", ev.name());
         }
         match ev {
-            Ev::TrayClick => self.toggle_panel(true),
-            Ev::TrayMenu => self.tray_menu(),
+            // S14e: the tray answers a person, not a program's SendInput.
+            Ev::TrayClick if self.tray_input_real(Some(super::clicks::Button::Left)) => self.toggle_panel(true),
+            Ev::TrayKey if self.tray_input_real(None) => self.toggle_panel(true),
+            Ev::TrayMenu
+                if self.tray_input_real(Some(super::clicks::Button::Right)) || self.tray_input_real(None) =>
+            {
+                self.tray_menu()
+            }
+            Ev::TrayClick | Ev::TrayKey | Ev::TrayMenu => {
+                eprintln!("heffy: the tray icon ignored input a program posted");
+            }
             Ev::TrayRecreate => self.add_tray(),
             Ev::OpenKey => {
                 if !self.panel_visible {
@@ -1162,7 +1198,14 @@ impl Shell {
                     // it shows, and only a click from the mouse (not
                     // SendInput) answers it there.
                     let shown = self.view.confirm.as_ref().is_some_and(|c| c.id == *id);
-                    if kind != PageKind::Panel || !shown || !super::clicks::last_click_real() {
+                    // S14e: one real left click, pressed and released inside
+                    // the panel just now, answers once.
+                    let area = window_area(self.hosts[i].hwnd);
+                    if kind != PageKind::Panel
+                        || !shown
+                        || area.is_none()
+                        || !super::clicks::take_real_click(super::clicks::Button::Left, area.as_ref())
+                    {
                         *injected = true;
                     }
                 }
@@ -1490,7 +1533,7 @@ impl Shell {
             return;
         }
         self.cleaned = true;
-        super::clicks::watch(false);
+        super::clicks::stop();
         if let Some(mut h) = self.hook.take() {
             h.stop();
         }
