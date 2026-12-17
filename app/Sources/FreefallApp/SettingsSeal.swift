@@ -32,7 +32,7 @@ enum SettingsSeal {
     static let keys: [String] = [
         "confirmRisky", "driveConsent", "mode", "provider", "model", "brainURL", "autoStartBrain", "seeFreefall",
         "captureMode", "privateApp", "disclosureRecipients", "liveProvider", "voiceLocal", "speechModel",
-        "voiceOn", "voiceEngine", "showBuddy", "countdown", "drawingOn", "wakeOn", "wakeName",
+        "speechCloud", "voiceOn", "voiceEngine", "showBuddy", "countdown", "drawingOn", "wakeOn", "wakeName",
         "wakeSensitivity", "wakeChime", CompanionSettings.defaultsKey,
     ]
 
@@ -43,7 +43,8 @@ enum SettingsSeal {
         "autoStartBrain": "Start the brain automatically", "seeFreefall": "Let the model see Heffy",
         "captureMode": "what is captured", "privateApp": "the app Private mode shares",
         "disclosureRecipients": "who you agreed to send your screen to", "liveProvider": "the Live model",
-        "voiceLocal": "Voice stays on this Mac", "speechModel": "the speech model", "voiceOn": "Spoken replies",
+        "voiceLocal": "Voice stays on this Mac", "speechModel": "the speech model",
+        "speechCloud": "the company that turns your voice into text", "voiceOn": "Spoken replies",
         "voiceEngine": "the voice for spoken replies", "showBuddy": "Show the companion",
         "countdown": "the confirmation countdown", "drawingOn": "Drawings", "wakeOn": "the wake word",
         "wakeName": "the wake word's name", "wakeSensitivity": "the wake word's sensitivity",
@@ -190,7 +191,8 @@ extension AppState {
             "confirmRisky": confirmRisky, "driveConsent": driveConsent, "mode": mode.rawValue, "provider": provider,
             "model": model, "brainURL": brainURL, "autoStartBrain": autoStartBrain, "seeFreefall": letModelSeeFreefall,
             "captureMode": captureMode.rawValue, "privateApp": privateApp, "liveProvider": liveProvider,
-            "voiceLocal": voiceLocal, "speechModel": speechModel, "voiceOn": voiceOn, "voiceEngine": voiceEngine.rawValue,
+            "voiceLocal": voiceLocal, "speechModel": speechModel, "speechCloud": speechCloud, "voiceOn": voiceOn,
+            "voiceEngine": voiceEngine.rawValue,
             "showBuddy": showBuddy, "countdown": countdown, "drawingOn": drawingOn, "wakeOn": wakeOn,
             "wakeName": wakeName, "wakeSensitivity": wakeSensitivity.rawValue, "wakeChime": wakeChime,
         ]

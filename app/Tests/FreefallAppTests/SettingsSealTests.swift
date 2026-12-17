@@ -122,6 +122,20 @@ import Testing
         #expect(SettingsSeal.keys.allSatisfy { SettingsSeal.names[$0] != nil })
     }
 
+    /// The speech-to-text company decides who gets the recording: a
+    /// `defaults write dev.heffy.app speechCloud assemblyai` is put back too.
+    @Test func theSpeechCompanyIsPutBack() throws {
+        #expect(SettingsSeal.keys.contains("speechCloud"))
+        let d = store("speech")
+        let kept = try copy(["speechCloud": "openai", "disclosureRecipients": ["OpenAI"]])
+        d.set(["OpenAI"], forKey: "disclosureRecipients")
+        d.set("assemblyai", forKey: "speechCloud")
+        let outcome = SettingsSeal.check(d, stored: kept)
+        #expect(outcome == .restored(["speechCloud"]))
+        #expect(d.string(forKey: "speechCloud") == "openai")
+        #expect(try #require(SettingsSeal.note(outcome)).contains("the company that turns your voice into text"))
+    }
+
     /// Screenshots, the self-test and tests never write the user's Keychain.
     @Test func onlyTheRealAppKeepsACopy() {
         #expect(!SettingsSeal.enabled)
