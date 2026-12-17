@@ -500,11 +500,14 @@ impl Gfx {
                 &props(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
             )?;
             self.dc.SetTarget(&bmp);
+            // Effects record into a command list and then restore `current`.
+            let keep = self.current.replace(bmp.clone());
             self.dc.BeginDraw();
             self.dc.Clear(Some(&col(back)));
             f(self);
             self.set_xf(IDENTITY);
             let end = self.dc.EndDraw(None, None);
+            self.current = keep;
             self.dc.SetTarget(None::<&ID2D1Image>);
             end?;
             read.CopyFromBitmap(None, &bmp, None)?;
@@ -696,7 +699,7 @@ impl Gfx {
 
     // MARK: - The scene
 
-    fn scene(&mut self, sc: &Scene, mon: Rect) {
+    pub(super) fn scene(&mut self, sc: &Scene, mon: Rect) {
         let base = translate(-mon.x, -mon.y);
         let m = sc.model;
         // Drawings under everything else; while a question waits, none of

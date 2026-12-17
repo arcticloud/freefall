@@ -3,9 +3,12 @@
 //! window. Used to look at the art at 1x, 2x and 4x on light and dark
 //! backgrounds (and at the app mark's sizes) before it ships.
 
-use super::render::{Gfx, Mat, mat_mul, scale, translate};
-use super::theme::Rgba;
+use super::anim::{Rect, Vec2};
+use super::model::Model;
+use super::render::{Gfx, Mat, build_scene, mat_mul, scale, translate};
+use super::theme::{Palette, Rgba};
 use crate::companion::{self, Companion};
+use crate::contracts::{BuddyState, OverlayCmd};
 use std::path::{Path, PathBuf};
 
 /// Light and dark desktop colours behind the tiles.
@@ -59,6 +62,17 @@ pub fn run(dir: Option<&String>) -> Result<(), String> {
             index.push_str(&format!("mark {kind} {size} {name}\n"));
         }
     }
+    for c in companion::all() {
+        for (bg, back) in BACKS {
+            for s in [1.0, 2.0] {
+                for (name, _) in SCENES {
+                    let file = format!("scene_{}_{}_{}x_{}.png", c.id, name, s as u32, bg);
+                    scene(&mut g, c, name, s, bg == "dark", back, &dir.join(&file))?;
+                    index.push_str(&format!("scene {} {} {} {} {}\n", c.id, name, s as u32, bg, file));
+                }
+            }
+        }
+    }
     std::fs::write(dir.join("index.txt"), index).map_err(|e| e.to_string())?;
     println!("wrote {}", dir.display());
     Ok(())
@@ -92,6 +106,68 @@ fn picker(g: &mut Gfx, c: &'static Companion, key: &str, back: Rgba, dark: bool,
     );
     // The picker never draws the cursor-size art: pretend it is big.
     let px = g.offscreen(w, h, back, |g| g.figure(c, key, 1.0, 0.4, 100.0, place, dark)).map_err(|e| e.to_string())?;
+    write_png(out, w, h, &px, false)
+}
+
+/// Whole overlay frames, drawn by the overlay's own model and scene code:
+/// (name, what happens before the frame is taken).
+const SCENES: [(&str, &str); 6] = [
+    ("flight", "flies to a point while working: lean, trail, label"),
+    ("listening", "listening to a loud voice"),
+    ("thinking", "thinking, with its label"),
+    ("say", "says something in a bubble"),
+    ("confirm", "asks before a risky step: the pill"),
+    ("done", "has landed after the task"),
+];
+
+/// One overlay frame for `name` on a 460 x 260 pt piece of desktop at `s`
+/// px per pt.
+#[allow(clippy::too_many_arguments)]
+fn scene(g: &mut Gfx, c: &'static Companion, name: &str, s: f64, dark: bool, back: Rgba, out: &Path) -> Result<(), String> {
+    let (w, h) = ((460.0 * s) as u32, (260.0 * s) as u32);
+    let mon = Rect::new(0.0, 0.0, w as f64, h as f64);
+    let mut m = Model::new();
+    let ptr = Vec2::new(90.0 * s, 170.0 * s);
+    let mut now = 100.0;
+    let run = |m: &mut Model, cmd: Option<OverlayCmd>, secs: f64, now: &mut f64| {
+        if let Some(cmd) = cmd {
+            m.apply(cmd, *now, ptr, s);
+        }
+        let end = *now + secs;
+        while *now < end {
+            *now += 1.0 / 60.0;
+            m.advance(ptr, s, *now);
+        }
+    };
+    run(&mut m, Some(OverlayCmd::Companion { id: c.id.clone() }), 0.0, &mut now);
+    run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
+    let state = |st: BuddyState, t: Option<&str>| Some(OverlayCmd::State { state: st, text: t.map(str::to_string) });
+    match name {
+        "flight" => {
+            run(&mut m, state(BuddyState::Working, Some("Clicking Search")), 0.2, &mut now);
+            run(&mut m, Some(OverlayCmd::Point { x: 380.0 * s, y: 70.0 * s }), 0.32, &mut now);
+        }
+        "listening" => {
+            run(&mut m, state(BuddyState::Listening, None), 0.3, &mut now);
+            run(&mut m, Some(OverlayCmd::MicLevel { level: 0.8 }), 0.6, &mut now);
+        }
+        "thinking" => run(&mut m, state(BuddyState::Thinking, None), 1.1, &mut now),
+        "say" => {
+            run(&mut m, state(BuddyState::Done, None), 1.0, &mut now);
+            run(&mut m, Some(OverlayCmd::Say { text: "Jev Lindqvist works in Product Design, in Stockholm.".into() }), 1.3, &mut now);
+        }
+        "confirm" => {
+            run(&mut m, Some(OverlayCmd::Point { x: 150.0 * s, y: 90.0 * s }), 1.2, &mut now);
+            run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: "Press Send in Mail".into(), seconds: 8.0, more: false }), 0.6, &mut now);
+        }
+        _ => {
+            run(&mut m, state(BuddyState::Working, None), 0.2, &mut now);
+            run(&mut m, Some(OverlayCmd::Point { x: 200.0 * s, y: 110.0 * s }), 1.4, &mut now);
+            run(&mut m, state(BuddyState::Done, None), 1.2, &mut now);
+        }
+    }
+    let sc = build_scene(&m, &g.text, Palette::new(dark), vec![(mon, s)], ptr, None);
+    let px = g.offscreen(w, h, back, |g| g.scene(&sc, mon)).map_err(|e| e.to_string())?;
     write_png(out, w, h, &px, false)
 }
 
