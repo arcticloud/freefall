@@ -21,6 +21,66 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  # The same Swift sources on an Intel runner, which is not in the short
+  # Apple silicon pool: the Swift tests and the screenshots come back even
+  # while the arm64 job waits for a machine. The DMG needs Apple silicon.
+  swift-intel:
+    name: swift-and-screenshots-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain, with Swift 6 tools (the newest Xcode 16 or later on the image)
+        run: |
+          if ! swift --version 2>&1 | grep -qE 'Swift version (6|[7-9])'; then
+            XC="$(ls -d /Applications/Xcode_1[6-9]*.app /Applications/Xcode_[2-9]*.app 2>/dev/null | sort -V | tail -1)"
+            echo "selecting $XC"
+            sudo xcode-select -s "$XC"
+          fi
+          sw_vers
+          uname -m
+          swift --version
+      - name: swift build and swift test
+        id: swift
+        continue-on-error: true
+        run: make ci-swift
+      - name: Build the app and FixtureApp (debug)
+        id: debug
+        working-directory: app
+        run: |
+          swift build --product FreefallApp
+          swift build --product FixtureApp
+      - name: Main windows and onboarding, light and dark
+        id: shots
+        working-directory: app
+        run: |
+          .build/debug/FreefallApp --render-shots ../shots/windows
+          .build/debug/FreefallApp --render-onboarding ../shots/onboarding
+      - name: Drawings and answer cards over FixtureApp
+        continue-on-error: true
+        working-directory: app
+        run: |
+          scripts/draw-shots.sh
+          mkdir -p ../shots/drawings
+          cp ../.scratch/draw-shots/*.png ../shots/drawings/
+      - name: The app icon
+        continue-on-error: true
+        working-directory: app
+        run: HEFFY_ICON_PREVIEW="$GITHUB_WORKSPACE/shots/icon-1024.png" swift scripts/make_heffy_icon.swift "$RUNNER_TEMP/Heffy.icns"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: heffy-macos-screenshots-intel
+          path: shots/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: The Swift tests passed
+        env:
+          SWIFT: ${{ steps.swift.outcome }}
+        run: '[ "$SWIFT" = success ]'
+
   # One job, so one Apple silicon runner: macOS arm64 capacity is short and
   # a second job could wait until it gave up. Every step runs even when an
   # earlier one failed, so one run brings back the tests, the DMG and the
