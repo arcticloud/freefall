@@ -66,9 +66,10 @@ impl Witness {
         let e = Some(Edge { at, pt, injected });
         if down {
             *l = Last { down: e, up: None, used: false };
-        } else {
+        } else if l.up.is_none() && l.down.is_some() {
             l.up = e;
-            l.used = false;
+        } else {
+            *l = Last::default();
         }
     }
 
@@ -79,7 +80,7 @@ impl Witness {
 
     /// The last click of `b` counts once: pressed then released by the
     /// mouse (neither edge posted by a program), both inside `area` when
-    /// one is given, released at most `max_age` seconds before `now`.
+    /// one is given, pressed at most `max_age` seconds before `now`.
     pub fn take(&mut self, b: Button, area: Option<&Area>, now: f64, max_age: f64) -> bool {
         let l = self.last(b);
         let (Some(d), Some(u)) = (l.down, l.up) else { return false };
@@ -88,12 +89,31 @@ impl Witness {
             && !u.injected
             && d.at <= u.at
             && now >= u.at
-            && now - u.at <= max_age
+            && now - d.at <= max_age
             && area.is_none_or(|a| inside(a, d.pt) && inside(a, u.pt));
         if ok {
             l.used = true;
         }
         ok
+    }
+
+    /// Both WebView pointer events must match the hook. Use fractions of
+    /// the client area to avoid scaling virtual desktop coordinates on
+    /// mixed-DPI systems. Allow three physical pixels for rounding.
+    fn panel(&mut self, area: Area, points: [f64; 4], now: f64) -> bool {
+        let click = self.left;
+        if !self.take(Button::Left, Some(&area), now, MAX_AGE) {
+            return false;
+        }
+        let [left, top, right, bottom] = area;
+        let matches = |edge: Option<Edge>, x: f64, y: f64| {
+            (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y) && edge.is_some_and(|e| {
+                (f64::from(e.pt.0 - left) - x * f64::from(right - left)).abs() <= 3.0
+                    && (f64::from(e.pt.1 - top) - y * f64::from(bottom - top)).abs() <= 3.0
+            })
+        };
+        let [x, y, u, v] = points;
+        matches(click.down, x, y) && matches(click.up, u, v)
     }
 }
 
@@ -164,6 +184,17 @@ pub fn watching() -> bool {
 /// One real click of `b` inside `area`, just now; true once per click.
 pub fn take_real_click(b: Button, area: Option<&Area>) -> bool {
     imp::running() && witness().take(b, area, imp::now(), MAX_AGE)
+}
+
+pub fn take_panel_click(area: Area, json: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Answer { points: [f64; 4] }
+    imp::running() && serde_json::from_str::<Answer>(json)
+        .is_ok_and(|a| witness().panel(area, a.points, imp::now()))
+}
+
+pub fn take_pill_click(area: Area, armed_for: f64) -> bool {
+    imp::running() && witness().take(Button::Left, Some(&area), imp::now(), MAX_AGE.min(armed_for))
 }
 
 /// Start the hook thread (once per process); `stop` ends it at exit.
@@ -297,6 +328,38 @@ mod tests {
     }
 
     /// S14e: the answer is tied to one real click in the panel, used once.
+    #[test]
+    fn a_click_needs_a_fresh_press_for_each_release() {
+        let mut w = Witness::default();
+        let pt = (1200, 900);
+        click(&mut w, Button::Left, (false, false), pt, 10.0);
+        assert!(w.take(Button::Left, Some(&PANEL), 10.1, MAX_AGE));
+        w.on_button(Button::Left, false, false, pt, 10.2);
+        assert!(!w.take(Button::Left, Some(&PANEL), 10.3, MAX_AGE));
+        w.on_button(Button::Left, true, false, pt, 11.0);
+        w.on_button(Button::Left, false, false, pt, 14.0);
+        assert!(!w.take(Button::Left, Some(&PANEL), 14.1, MAX_AGE));
+        click(&mut w, Button::Left, (false, false), pt, 15.0);
+        assert!(!w.take(Button::Left, Some(&PANEL), 15.1, 0.05), "pressed before arming");
+    }
+
+    #[test]
+    fn both_panel_points_match_on_a_scaled_monitor_left_of_primary() {
+        let mut w = Witness::default();
+        let area = [-1200, 50, -600, 950];
+        let points = [0.5, 0.25, 0.51, 0.26];
+        for (down, up, expected) in [
+            ((-901, 275), (-894, 285), true),
+            ((-970, 275), (-894, 285), false),
+            ((-901, 275), (-850, 285), false),
+        ] {
+            w.on_button(Button::Left, true, false, down, 1.0);
+            w.on_button(Button::Left, false, false, up, 1.1);
+            assert_eq!(w.panel(area, points, 1.2), expected);
+            assert!(!w.panel(area, points, 1.3));
+        }
+    }
+
     #[test]
     fn a_real_click_in_the_window_counts_once() {
         let mut w = Witness::default();

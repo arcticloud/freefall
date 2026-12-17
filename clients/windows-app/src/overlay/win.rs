@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::{
-    GetCurrentInputMessageSource, IMO_HARDWARE, IMO_SYSTEM, INPUT_MESSAGE_ORIGIN_ID,
+    GetCurrentInputMessageSource, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_ORIGIN_ID,
     INPUT_MESSAGE_SOURCE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -50,17 +50,17 @@ fn push(e: Event) {
 }
 
 /// Whether the mouse message being handled did not come from the mouse.
-/// Only a hardware or system origin counts as a person: `SendInput` gives
+/// Require a hardware mouse for both edges. `SendInput` gives
 /// `IMO_INJECTED`, and a message another process posted (`PostMessage`
 /// of WM_LBUTTONDOWN/UP after `SetCursorPos`) gives `IMO_UNAVAILABLE`.
 fn injected_now() -> bool {
     let mut src = INPUT_MESSAGE_SOURCE::default();
     let ok = unsafe { GetCurrentInputMessageSource(&mut src).is_ok() };
-    !ok || !origin_is_person(src.originId)
+    !ok || src.deviceType != IMDT_MOUSE || !origin_is_person(src.originId)
 }
 
 pub(crate) fn origin_is_person(origin: INPUT_MESSAGE_ORIGIN_ID) -> bool {
-    origin == IMO_HARDWARE || origin == IMO_SYSTEM
+    origin == IMO_HARDWARE
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -219,6 +219,8 @@ struct Overlay {
     pill_px: Option<(Rect, Rect, Rect)>,
     /// The summary fits the pill: its third button is Yes, not "Open panel".
     pill_fits: bool,
+    /// Submitted a full-opacity frame for this question on its monitor.
+    pill_drawn: bool,
     pill_logged: bool,
     clock: Option<WaitClock>,
     dirty: bool,
@@ -309,6 +311,8 @@ impl Overlay {
     }
 
     fn rebuild(&mut self) {
+        self.pill_drawn = false;
+        self.press = None;
         for s in self.surfaces.drain(..) {
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
@@ -350,6 +354,9 @@ impl Overlay {
             // drawings still show.
             C::Show { .. } => {}
             C::Confirm { .. } => {
+                self.pill_drawn = false;
+                self.press = None;
+                self.pill_px = None;
                 // Keep the pill above windows that went top-most since.
                 for s in &self.surfaces {
                     unsafe {
@@ -372,6 +379,15 @@ impl Overlay {
         let s = self.scale_at(self.model.tip);
         self.model.apply(cmd, now, p, s);
         self.dirty = true;
+    }
+
+    /// The hook timestamps the press before this thread processes it.
+    /// A slow frame must never make an early press count as armed.
+    fn witnessed_yes(&self) -> bool {
+        let Some((_, _, r)) = self.pill_px else { return false };
+        let Some(entered) = self.model.confirm.as_ref().and_then(|c| c.yes_entered) else { return false };
+        let area = [r.x.floor() as i32, r.y.floor() as i32, r.right().ceil() as i32, r.bottom().ceil() as i32];
+        self.pill_drawn && crate::ui::clicks::take_pill_click(area, self.now() - entered - super::model::DWELL)
     }
 
     /// Which confirmation button is under `p`.
@@ -405,7 +421,7 @@ impl Overlay {
         // Hovering pauses the countdown only for the mouse.
         self.model.hover_confirm(over && real, now);
         let hover = if over { self.button_at(p) } else { None };
-        self.model.pointer(hover, far, real, tainted, now);
+        self.model.pointer(hover, far, real && self.pill_drawn, tainted, now);
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
@@ -441,7 +457,11 @@ impl Overlay {
                 Event::Up { injected } => {
                     if let Some((b, inj, at)) = self.press.take() {
                         if self.button_at(p) == Some(b) {
-                            if let Some(a) = self.model.click_confirm(b, inj || injected, at) {
+                            // The model restarts the settle on an unarmed
+                            // press. Every armed Yes also needs both edges.
+                            let armed = b == ConfirmButton::Yes && self.model.confirm.as_ref().is_some_and(|c| c.yes_armed(at));
+                            let unverified = inj || injected || (armed && !self.witnessed_yes());
+                            if let Some(a) = self.model.click_confirm(b, unverified, at) {
                                 self.log(&format!("confirm click: {a:?}"));
                                 let _ = self.actions.send(a);
                             }
@@ -497,12 +517,15 @@ impl Overlay {
             }
         }
         let mut failed = None;
+        let mut presented = false;
         if self.shown {
             for surf in &mut self.surfaces {
                 let r = surf.rect;
                 if super::render::surface_draws(&scene, r, p) {
                     if let Err(e) = self.gfx.frame(&surf.target, r, Some(&scene)) {
                         failed = Some(e);
+                    } else if self.pill_px.is_some_and(|(pill, _, _)| r.contains(pill.center())) {
+                        presented = true;
                     }
                     surf.blank = false;
                 } else if !surf.blank {
@@ -514,6 +537,18 @@ impl Overlay {
             }
         }
         drop(scene);
+        if failed.is_some() || !presented {
+            self.pill_drawn = false;
+            self.press = None;
+        } else if !self.pill_drawn {
+            let submitted = self.now();
+            if let Some(c) = self.model.confirm.as_mut().filter(|c| now >= c.shown_at()) {
+                c.settle_from = submitted;
+                c.away = false;
+                c.yes_entered = None;
+                self.pill_drawn = true;
+            }
+        }
         self.frames += 1;
         self.dirty = false;
         self.last_pointer = p;
@@ -592,6 +627,7 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
             hover: None,
             pill_px: None,
             pill_fits: false,
+            pill_drawn: false,
             pill_logged: false,
             clock: compositor_clock(),
             dirty: true,
@@ -676,7 +712,7 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::Input::{IMO_INJECTED, IMO_UNAVAILABLE};
+    use windows::Win32::UI::Input::{IMO_INJECTED, IMO_SYSTEM, IMO_UNAVAILABLE};
 
     /// S11f: the class the overlay registers is the one the window checks
     /// look for (and they also want this process's id).
@@ -688,7 +724,7 @@ mod tests {
     #[test]
     fn only_the_mouse_answers_the_pill() {
         assert!(origin_is_person(IMO_HARDWARE));
-        assert!(origin_is_person(IMO_SYSTEM));
+        assert!(!origin_is_person(IMO_SYSTEM));
         // SendInput, and a click another process posted to the window.
         assert!(!origin_is_person(IMO_INJECTED));
         assert!(!origin_is_person(IMO_UNAVAILABLE));

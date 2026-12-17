@@ -414,18 +414,45 @@
     // N4: the whole text the question clipped (a long typed text, the line a
     // terminal runs), as text, scrolling, its lines kept.
     const cDetail = h('div', { class: 'c-detail sel', 'aria-label': 'The whole text' });
-    const cBtn = (label, ok, cls) => {
+    // Start the reading interval after the browser has had a paint. A
+    // different question or a reopened panel needs its own full interval.
+    let generation = 0, readyAt = Infinity, cardKey;
+    function settleCards() {
+      const current = ++generation;
+      readyAt = Infinity;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (current === generation && !document.hidden) readyAt = performance.now() + 1240;
+      }));
+    }
+    window.addEventListener('ff-shown', settleCards);
+    document.addEventListener('visibilitychange', settleCards);
+    const answerButton = (label, cls, action) => {
       const b = h('button', { class: 'btn small ' + cls, type: 'button', tabindex: '-1' }, label);
+      let down, up;
+      const mouse = e => e.isTrusted && e.isPrimary && e.pointerType === 'mouse' && e.button === 0;
+      const point = e => [e.clientX / window.innerWidth, e.clientY / window.innerHeight];
       b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('pointerdown', e => {
+        down = up = null;
+        if (!mouse(e) || document.hidden || e.timeStamp < readyAt) return;
+        down = { generation, id: e.pointerId, point: point(e) };
+      });
+      b.addEventListener('pointercancel', () => { down = up = null; });
+      b.addEventListener('pointerup', e => {
+        up = mouse(e) && down && e.pointerId === down.id ? point(e) : null;
+      });
       b.addEventListener('click', (e) => {
-        const c = V && V.confirm;
-        if (!c) return;
-        if (!e.isTrusted) { send({ type: 'confirm_reply', id: c.id, ok, injected: true }); return; }
-        if (e.detail === 0) return;
-        send({ type: 'confirm_reply', id: c.id, ok, injected: false });
+        const press = down, release = up;
+        down = up = null;
+        if (!press || !release || press.generation !== generation || document.hidden ||
+            !e.isTrusted || e.detail !== 1 || e.button !== 0 || e.pointerType !== 'mouse') return;
+        const reply = action();
+        if (reply) send({ ...reply, injected: false, points: [...press.point, ...release] });
       });
       return b;
     };
+    const cBtn = (label, ok, cls) => answerButton(label, cls,
+      () => V && V.confirm && ({ type: 'confirm_reply', id: V.confirm.id, ok }));
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
       h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Heffy asks first'), cSummary, cDetail)),
       h('div', { class: 'c-actions' }, h('span', { class: 'c-note' }, 'No answer counts as No.'),
@@ -442,17 +469,8 @@
     // answers, as on the confirmation card.
     const aReason = h('div', { class: 'c-sum' });
     const aList = h('div', { class: 'a-list' });
-    const aBtn = (label, keep, cls) => {
-      const b = h('button', { class: 'btn small ' + cls, type: 'button', tabindex: '-1' }, label);
-      b.addEventListener('mousedown', (e) => e.preventDefault());
-      b.addEventListener('click', (e) => {
-        if (!V || !V.settings_ask) return;
-        if (!e.isTrusted) { send({ type: 'settings_answer', keep, injected: true }); return; }
-        if (e.detail === 0) return;
-        send({ type: 'settings_answer', keep, injected: false });
-      });
-      return b;
-    };
+    const aBtn = (label, keep, cls) => answerButton(label, cls,
+      () => V && V.settings_ask && ({ type: 'settings_answer', keep }));
     const askCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Keep the settings from the file?' },
       h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Keep the settings from your settings file?'), aReason,
         h('div', { class: 'c-note' }, 'Until you choose, Heffy uses the safer values on the right. Keep them only if you set these values yourself.'), aList),
@@ -581,6 +599,12 @@
         }
       }
       const c = v.confirm;
+      const key = JSON.stringify([c && c.id, c && c.summary, c && c.detail, sa]);
+      if (key !== cardKey) {
+        cardKey = key;
+        cSummary.scrollTop = cDetail.scrollTop = aList.scrollTop = 0;
+        settleCards();
+      }
       show(confirmCard, !!c);
       if (c) {
         const until = nowS() + c.seconds_left;

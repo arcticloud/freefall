@@ -132,12 +132,17 @@ fn controller_for(hwnd: HWND) -> Option<ICoreWebView2Controller> {
     CONTROLLERS.with(|c| c.try_borrow().ok().and_then(|c| c.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, c)| c.clone())))
 }
 
-/// The window's rect on the screen, physical pixels (the process is
-/// per-monitor aware, as the mouse hook's points are).
-fn window_area(hwnd: HWND) -> Option<super::clicks::Area> {
-    let mut r = RECT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) }.ok()?;
-    (r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
+/// WebView2 fills the client area. Only translate its origin, since the
+/// native window and the mouse hook already use physical pixels.
+fn panel_click(hwnd: HWND, json: &str) -> bool {
+    let r = client_rect(hwnd);
+    let mut p = POINT::default();
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p).as_bool() {
+            return false;
+        }
+    }
+    super::clicks::take_panel_click([p.x, p.y, p.x + r.right, p.y + r.bottom], json)
 }
 
 fn client_rect(hwnd: HWND) -> RECT {
@@ -682,7 +687,7 @@ impl Shell {
         }
         // A new question: no click made before it answers it (S14e).
         let new_question = view.confirm.as_ref().map(|c| &c.id);
-        if new_question.is_some() && new_question != self.view.confirm.as_ref().map(|c| &c.id) {
+        if new_question != self.view.confirm.as_ref().map(|c| &c.id) || view.settings_ask != self.view.settings_ask {
             super::clicks::reset();
         }
         self.view = view.clone();
@@ -719,6 +724,7 @@ impl Shell {
             return;
         }
         self.panel_visible = false;
+        super::clicks::reset();
         self.panel_hidden_at = Some(Instant::now());
         self.confirm_seen = None;
         let hwnd = self.hosts[0].hwnd;
@@ -932,12 +938,12 @@ impl Shell {
     }
 
     /// The tray notification came from a person: a real click of `button`
-    /// just now, or with None a key the person pressed just now. When the
-    /// mouse hook could not be installed, a click is taken as real (the
-    /// panel it opens is out of capture and out of the agent's reach).
+    /// inside the tray icon, or with None a key the person pressed just now.
     fn tray_input_real(&self, button: Option<super::clicks::Button>) -> bool {
         match button {
-            Some(b) => !super::clicks::watching() || super::clicks::take_real_click(b, None),
+            Some(b) => self.tray_rect().is_some_and(|r| {
+                super::clicks::take_real_click(b, Some(&[r.left, r.top, r.right, r.bottom]))
+            }),
             None => crate::hotkeys::recent_real_key(super::clicks::MAX_AGE),
         }
     }
@@ -1275,14 +1281,7 @@ impl Shell {
                     // it shows, and only a click from the mouse (not
                     // SendInput) answers it there.
                     let shown = self.view.confirm.as_ref().is_some_and(|c| c.id == *id);
-                    // S14e: one real left click, pressed and released inside
-                    // the panel just now, answers once.
-                    let area = window_area(self.hosts[i].hwnd);
-                    if kind != PageKind::Panel
-                        || !shown
-                        || area.is_none()
-                        || !super::clicks::take_real_click(super::clicks::Button::Left, area.as_ref())
-                    {
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
                         *injected = true;
                     }
                 }
@@ -1290,12 +1289,7 @@ impl Shell {
                     // U3-2: the same rule for "keep the file's settings?":
                     // the panel shows it, and one real click answers.
                     let shown = self.view.settings_ask.is_some();
-                    let area = window_area(self.hosts[i].hwnd);
-                    if kind != PageKind::Panel
-                        || !shown
-                        || area.is_none()
-                        || !super::clicks::take_real_click(super::clicks::Button::Left, area.as_ref())
-                    {
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
                         *injected = true;
                     }
                 }
