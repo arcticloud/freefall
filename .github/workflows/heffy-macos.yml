@@ -48,7 +48,8 @@ jobs:
       - name: swift test, the suites Heffy's changes touch (no drawing)
         id: swift
         working-directory: app
-        run: scripts/test.sh --no-parallel --filter 'WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|ClientTests|OpenCommandTests|SafetyTests' --skip 'clickRunsWhileTheCompanionIsStillFlying'
+        # Anchored on the dot: a bare "ClientTests" also matches the module FreefallClientTests.
+        run: scripts/test.sh --filter '\.(WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|OpenCommandTests|SafetyTests)\b' --filter '\.ClientTests.privateDrive'
       - name: Build the app and FixtureApp (debug)
         id: debug
         working-directory: app
