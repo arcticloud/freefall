@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Input};
+use freefall_client_core::backend::{Accessibility, AxAction, Focused, Input};
+use freefall_client_core::open::{OpenOutcome, OpenRequest};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{AxElement, BrainEvent, Mode};
@@ -209,6 +210,16 @@ impl Input for LoggedInput {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.inner.let_go()
     }
+    fn can_open(&self) -> bool {
+        self.inner.can_open()
+    }
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        let r = self.inner.open(req);
+        let line = format!("{:6.2}s open {:?} -> {r:?}", self.t0.elapsed().as_secs_f64(), req.text);
+        eprintln!("{line}");
+        self.steps.borrow_mut().push(line);
+        r
+    }
 }
 
 /// Logs every element action and its outcome.
@@ -234,6 +245,14 @@ impl Accessibility for LoggedAx {
         self.steps.borrow_mut().push(line);
         r
     }
+    fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
+        // FREEFALL_LIVE_NO_FOCUS=1: a control run, as a client that does not
+        // report focus (the brain then asks before a space or Return).
+        if std::env::var("FREEFALL_LIVE_NO_FOCUS").as_deref() == Ok("1") {
+            return None;
+        }
+        self.inner.focused(target)
+    }
 }
 
 struct Run {
@@ -241,6 +260,8 @@ struct Run {
     /// Esc twice stopped it.
     stopped: bool,
     steps: Vec<String>,
+    /// The confirmations the brain asked for (`confirm APPROVED: summary`).
+    confirms: Vec<String>,
 }
 
 /// The user, while the agent types a long line: Esc twice, untagged, only
@@ -353,6 +374,9 @@ fn run_with(
         mode.as_str()
     );
     assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    // client.state as the app sends it: the app in front and the focused
+    // element of the target, so the brain need not ask before keys.
+    c.report_state(None).unwrap();
     c.send_text(task).unwrap();
     eprintln!("task: {task}");
     let deadline = Instant::now() + budget;
@@ -382,6 +406,7 @@ fn run_with(
             let _ = c.capture_once();
             last = Instant::now();
         }
+        c.report_state(None).unwrap();
     }
     // The user's input that ended the task (the brain may stop it on the
     // first Esc, before the loop saw the second): read it once more.
@@ -416,10 +441,12 @@ fn run_with(
         t0.elapsed().as_secs_f64()
     );
     let steps = steps.borrow().clone();
+    let confirms = c.log.iter().filter(|l| l.starts_with("confirm ")).cloned().collect();
     Run {
         done,
         stopped: c.stopped(),
         steps,
+        confirms,
     }
 }
 
@@ -451,6 +478,100 @@ fn drive_fills_the_fixture() {
     eprintln!("fixture: {presses:?}");
     assert!(r.done, "{:?}", r.steps);
     assert!(presses.iter().any(|p| p == "pressed name=hello"), "{presses:?}");
+}
+
+/// Test setup only: keyboard focus on one of the fixture's own controls,
+/// through UI Automation.
+fn focus_control(window: HWND, id: i32) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+    // SAFETY: UIA client calls on this thread (COM initialized by win::init),
+    // on a child of the test's own window.
+    unsafe {
+        let child = GetDlgItem(Some(window), id).unwrap();
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        uia.ElementFromHandle(child).unwrap().SetFocus().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// What the fixture shows: the Name field's text and whether it is in front.
+fn fixture_seen(window: HWND, target: TargetBinding) -> String {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetForegroundWindow, SendMessageW, WM_GETTEXT};
+    let mut buf = [0u16; 256];
+    // SAFETY: reads the test's own fixture; the buffer outlives the call.
+    let (n, front) = unsafe {
+        let child = GetDlgItem(Some(window), 1).unwrap();
+        let n = SendMessageW(
+            child,
+            WM_GETTEXT,
+            Some(WPARAM(buf.len())),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        );
+        (n.0.max(0) as usize, GetForegroundWindow() == window)
+    };
+    let focus = win::backends(Some(target), false).unwrap().ax.focused(Some(target));
+    format!(
+        "name={:?} in_front={front} focus={focus:?}",
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    )
+}
+
+/// Drive types "hello world" (a space) into the focused Name field and
+/// then presses Return on the focused button, and the brain asks nothing:
+/// the client reports what has focus (client.state ax_focus), so neither
+/// the space nor Return goes to an unknown element.
+#[test]
+fn drive_types_and_presses_return_with_known_focus() {
+    if brain_url().is_none() {
+        return;
+    }
+    win::init().unwrap();
+    let _back = PointerBack::save();
+    let fx = fixture(&["--topmost".into()]);
+    let target = binding(fx.pid);
+    let (window, _) = top_window(target).unwrap();
+    assert!(to_front(window), "the fixture is not in front");
+    let bound = Some((target, "freefall-fixture"));
+
+    focus_control(window, 1);
+    eprintln!("fixture before typing: {}", fixture_seen(window, target));
+    let typed = run(
+        Mode::Drive,
+        bound,
+        "The Name field already has keyboard focus. Type hello world into it with the keyboard. Do not click.",
+        Duration::from_secs(50),
+        false,
+    );
+    eprintln!("confirmations while typing: {:?}", typed.confirms);
+    std::thread::sleep(Duration::from_millis(300));
+    eprintln!("fixture after typing: {}", fixture_seen(window, target));
+
+    assert!(to_front(window), "the fixture is not in front");
+    focus_control(window, 3);
+    eprintln!("fixture before Return: {}", fixture_seen(window, target));
+    let pressed_return = run(
+        Mode::Drive,
+        bound,
+        "The Press me button already has keyboard focus. Press Return once to activate it. Do not click.",
+        Duration::from_secs(50),
+        false,
+    );
+    eprintln!("confirmations on Return: {:?}", pressed_return.confirms);
+    std::thread::sleep(Duration::from_millis(300));
+    let presses = pressed(&fx);
+    eprintln!("fixture: {presses:?}");
+    assert!(typed.done, "{:?}", typed.steps);
+    assert!(pressed_return.done, "{:?}", pressed_return.steps);
+    assert!(typed.confirms.is_empty() && pressed_return.confirms.is_empty());
+    assert!(
+        !pressed_return.steps.iter().any(|s| s.contains("mouse_down")),
+        "Return pressed it, not a click: {:?}",
+        pressed_return.steps
+    );
+    assert!(presses.iter().any(|p| p == "pressed name=hello world"), "{presses:?}");
 }
 
 #[test]
@@ -580,9 +701,9 @@ fn drive_types_unicode_into_notepad() {
     assert!(to_front(window), "Notepad is not in front");
     let wanted = "Привет, мир! Hello; (test) 100% done, ёЁ.";
     let task = format!("Click in the Notepad text area and type exactly this text: {wanted}");
-    // Typing a space presses whatever has focus, and this client does not
-    // report focus yet, so the brain asks first; the user says yes here, as
-    // they would on the app's confirmation pill.
+    // Typing a space presses whatever has focus; until the client's focus
+    // report follows the agent's click, the brain may ask first. The user
+    // says yes here, as they would on the app's confirmation pill.
     let r = run(
         Mode::Drive,
         Some((target, "notepad")),

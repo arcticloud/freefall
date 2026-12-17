@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Focused, Frame, Input};
+use crate::open::{OpenOutcome, OpenRequest};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -21,6 +22,7 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    pub pointer: Rc<RefCell<Option<[f64; 2]>>>,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            pointer: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -61,6 +64,12 @@ impl Capture for FakeCapture {
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.clone()
     }
+    fn pointer(&self) -> Option<[f64; 2]> {
+        *self.pointer.borrow()
+    }
+    fn frontmost(&self) -> Option<TargetBinding> {
+        self.owner
+    }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
         // The fixture stands in for whatever the plan allows; Private-mode
@@ -80,6 +89,9 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// What `focused` answers, and every target it was asked about.
+    pub focus: Rc<RefCell<Option<Focused>>>,
+    pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -96,7 +108,18 @@ impl Accessibility for FakeAccessibility {
             AxAction::Insert(_) => "ax-insert",
         })
     }
+    fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
+        self.focus_reads.borrow_mut().push(target);
+        self.focus.borrow().clone()
+    }
 }
+
+/// What the fake launcher answers to `open`: Some makes the input backend
+/// say it can open (`open` capability), and every request is recorded as
+/// (text, mode, target name).
+pub type FakeOpener = Rc<RefCell<Option<Box<dyn FnMut(&OpenRequest) -> Result<OpenOutcome, String>>>>>;
+/// What the fake opened: text, mode and the target's name.
+pub type FakeOpened = Rc<RefCell<Vec<(String, Mode, Option<String>)>>>;
 
 /// Records what would be posted and what the agent would hold. `fail_after`
 /// makes the next post stop after that many events, like a SendInput call
@@ -108,9 +131,23 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub opener: FakeOpener,
+    pub opened: FakeOpened,
 }
 
 impl Input for FakeInput {
+    fn can_open(&self) -> bool {
+        self.opener.borrow().is_some()
+    }
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        self.opened
+            .borrow_mut()
+            .push((req.text.to_string(), req.mode, req.target.map(|(_, n)| n.to_string())));
+        match self.opener.borrow_mut().as_mut() {
+            Some(open) => open(req),
+            None => Err(crate::open::UNSUPPORTED.into()),
+        }
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -185,6 +222,12 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub focus: Rc<RefCell<Option<Focused>>>,
+    pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    pub opener: FakeOpener,
+    pub opened: FakeOpened,
+    /// What the fake capture reports as the pointer (None: no state of its own).
+    pub pointer: Rc<RefCell<Option<[f64; 2]>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -213,6 +256,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        focus: ax.focus.clone(),
+        focus_reads: ax.focus_reads.clone(),
+        opener: input.opener.clone(),
+        opened: input.opened.clone(),
+        pointer: capture.pointer.clone(),
     };
     (
         Backends {

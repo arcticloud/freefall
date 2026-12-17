@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::open::{self, OpenOutcome, OpenRequest};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -38,6 +39,17 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// The pointer in global points, for `client.state` when no UI reports
+    /// it. None (the default): the session sends no state of its own.
+    fn pointer(&self) -> Option<[f64; 2]> {
+        None
+    }
+    /// The app instance in front (the owner of the foreground window), for
+    /// `client.state.frontmost_app` when no UI reports it. Only the target's
+    /// name is ever sent (`privacy::frontmost_for_wire`).
+    fn frontmost(&self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +59,28 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The element with keyboard focus, for `client.state.ax_focus`: what Space
+/// or Return would press. Never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focused {
+    /// The role as the element table names it ("field", "button"), or
+    /// [`SECURE_ROLE`] for a password field.
+    pub role: String,
+    /// Its name (name, help text, else its nearest named ancestor), at most
+    /// [`FOCUS_NAME_CHARS`] characters; "" when it has none.
+    pub title: String,
+    /// The title and text of the dialog around it.
+    pub context: Option<String>,
+}
+
+/// The role a focused password field is reported with: its name is sent,
+/// its value never.
+pub const SECURE_ROLE: &str = "securefield";
+/// The longest focus name sent (as on macOS).
+pub const FOCUS_NAME_CHARS: usize = 120;
+/// The longest dialog context sent.
+pub const FOCUS_CONTEXT_CHARS: usize = 300;
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -55,6 +89,14 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The focused element of `target` (Private mode), or of the app in
+    /// front without one. None when another app has focus while a target is
+    /// bound (its element never leaves the client), when nothing has focus,
+    /// or when the backend cannot tell (the default).
+    fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
+        let _ = target;
+        None
+    }
 }
 
 pub trait Input {
@@ -87,6 +129,20 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// Whether [`Input::open`] works: the session then advertises the
+    /// `open` capability and the brain plans `open "Name"` lines.
+    fn can_open(&self) -> bool {
+        false
+    }
+    /// `open "..."`: posts no input events. Dry-run only resolves the name;
+    /// Background never brings anything forward; Drive brings what it
+    /// opened forward. With a target, only that app (or a web link in it,
+    /// when it is a browser) is opened: anything else is `off_target_app`.
+    /// Errors: `open_not_found`, `off_target_app`, `open_failed: ...`.
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        let _ = req;
+        Err(open::UNSUPPORTED.into())
     }
 }
 

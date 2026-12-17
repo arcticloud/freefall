@@ -217,11 +217,19 @@ fn a_line_hook_answers_the_lines_the_client_handles_itself() {
     assert_eq!(r[0]["observed"]["via"], json!("overlay"));
     assert_eq!(r[1]["ok"], json!(false));
     assert_eq!(r[1]["error"], json!("draw_paused: the user turned drawing off"));
-    assert_eq!(r[2]["observed"]["via"], json!("dry-run"), "other lines still run as before");
+    assert_eq!(
+        r[2]["observed"]["via"],
+        json!("dry-run"),
+        "other lines still run as before"
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     let ctx = seen[0].1.unwrap();
-    assert_eq!(ctx.mapping.map(|m| m.frame), Some([1280, 800]), "the frame's mapping comes with the line");
+    assert_eq!(
+        ctx.mapping.map(|m| m.frame),
+        Some([1280, 800]),
+        "the frame's mapping comes with the line"
+    );
     assert_eq!(ctx.element, None);
     assert!(h.posted.borrow().is_empty());
 }
@@ -864,6 +872,172 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
         json!("bad_command: this client cannot open apps or folders yet")
     );
     assert!(h.posted.borrow().is_empty());
+}
+
+/// A session whose fake input can open: `open` is advertised in session.create.
+fn opening_session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles, Value) {
+    use freefall_client_core::open::{OpenKind, OpenOutcome};
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(private.then_some(APP));
+    *h.opener.borrow_mut() = Some(Box::new(|req| {
+        if req.text == "Missing" {
+            return Err("open_not_found".into());
+        }
+        let kind = match req.link {
+            Some(l) if l.mailto => OpenKind::Draft,
+            Some(_) => OpenKind::Url,
+            None if req.text == "Downloads" => OpenKind::Folder,
+            None => OpenKind::App,
+        };
+        Ok(OpenOutcome {
+            kind,
+            via: if req.mode == Mode::DryRun { "dry-run" } else { "shell" },
+            opened_app: (kind == OpenKind::App).then(|| "Notepad".into()),
+        })
+    }));
+    let mut cfg = ClientConfig::new("freefall-windows/0.2");
+    cfg.mode = mode;
+    cfg.drive_consent = mode == Mode::Drive;
+    if private {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+    }
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    (c, brain, h, create)
+}
+
+#[test]
+fn a_client_that_can_open_says_so_and_the_backend_resolves() {
+    let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
+    let (_, _, _, create) = session_create_without_open();
+    assert!(!create["capabilities"].as_array().unwrap().contains(&json!("open")));
+
+    let (mut c, mut brain, h, create) = opening_session(Mode::DryRun, false);
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("open")));
+    let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "dry-run", "open": "app"}),
+        "dry-run names no app"
+    );
+    let r = command(&mut brain, &mut c, open("https://example.com", "dry-run"));
+    assert_eq!(r[0]["observed"]["open"], json!("url"));
+    let r = command(&mut brain, &mut c, open("Missing", "dry-run"));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+    // Refused schemes and bad links never reach the backend.
+    let r = command(
+        &mut brain,
+        &mut c,
+        open("file:///C:/Windows/System32/calc.exe", "dry-run"),
+    );
+    assert!(r[0]["error"].as_str().unwrap().starts_with("open_scheme_refused"));
+    let r = command(&mut brain, &mut c, open("https://user@example.com", "dry-run"));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("open_invalid_url"));
+    assert_eq!(h.opened.borrow().len(), 3);
+    assert!(
+        h.opened
+            .borrow()
+            .iter()
+            .all(|(_, m, t)| *m == Mode::DryRun && t.is_none())
+    );
+
+    // Drive names the opened app for the brain's check; nothing is posted.
+    let (mut c, mut brain, h, _) = opening_session(Mode::Drive, false);
+    let r = command(&mut brain, &mut c, open("Notepad", "drive"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "shell", "open": "app", "opened_app": "Notepad"})
+    );
+    let r = command(&mut brain, &mut c, open("mailto:a@example.org", "drive"));
+    assert_eq!(r[0]["observed"], json!({"via": "shell", "open": "draft"}));
+    assert!(h.posted.borrow().is_empty(), "open posts no input events");
+
+    // With a target: the backend gets it; a mail draft is never opened.
+    let (mut c, mut brain, h, _) = opening_session(Mode::Background, true);
+    let r = command(&mut brain, &mut c, open("mailto:a@example.org", "background"));
+    assert_eq!(r[0]["error"], json!("off_target_app"));
+    assert!(h.opened.borrow().is_empty());
+    let r = command(&mut brain, &mut c, open("FixtureApp", "background"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "shell", "open": "app"}),
+        "background names no app"
+    );
+    assert_eq!(
+        h.opened.borrow()[0],
+        (
+            "FixtureApp".to_string(),
+            Mode::Background,
+            Some("FixtureApp".to_string())
+        )
+    );
+    assert!(h.posted.borrow().is_empty());
+}
+
+fn session_create_without_open() -> (Client<MemTransport>, Brain, FakeHandles, Value) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(ClientConfig::new("freefall-linux/0.2"), client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    (c, brain, h, create)
+}
+
+#[test]
+fn client_state_reports_the_focused_element_with_the_last_command() {
+    use freefall_client_core::backend::Focused;
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    // No pointer from the backend and none from a UI: no state of its own.
+    assert!(!c.report_state(None).unwrap());
+    *h.pointer.borrow_mut() = Some([100.4, 200.0]);
+    assert!(c.report_state(None).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(s["pointer"], json!({"x": 100.0, "y": 200.0}));
+    assert_eq!(s["frontmost_app"], json!("FixtureApp"));
+    assert!(s.get("ax_focus").is_none(), "nothing focused: no ax_focus");
+    assert_eq!(
+        h.focus_reads.borrow().last(),
+        Some(&Some(APP)),
+        "only the target is read"
+    );
+    assert!(!c.report_state(None).unwrap(), "nothing changed");
+
+    *h.focus.borrow_mut() = Some(Focused {
+        role: "securefield".into(),
+        title: "Password".into(),
+        context: None,
+    });
+    assert!(c.report_state(None).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(s["ax_focus"], json!({"role": "securefield", "title": "Password"}));
+
+    // After a command the report names it, and goes out again once the
+    // brain would trust it.
+    command(&mut brain, &mut c, json!([cmd("c_000000000007", "click 10 10")]));
+    assert!(c.report_state(None).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(s["ax_focus"]["after_cmd"], json!("c_000000000007"));
+    assert!(!c.report_state(None).unwrap());
+    std::thread::sleep(Duration::from_millis(1600));
+    assert!(c.report_state(None).unwrap(), "one more after the command settled");
+    brain.expect("client.state");
+    assert!(!c.report_state(None).unwrap());
+    // A UI's own pointer report wins over the backend's.
+    assert!(c.report_state(Some((Point { x: 900.0, y: 10.0 }, None))).unwrap());
+    let s = brain.expect("client.state");
+    assert_eq!(
+        (s["pointer"]["x"].clone(), s["frontmost_app"].clone()),
+        (json!(900.0), Value::Null)
+    );
 }
 
 #[test]

@@ -376,6 +376,29 @@ impl Capture for WinCapture {
         winlist::display_at((p.x, p.y), &rects).map(|i| i as u32 + 1)
     }
 
+    fn pointer(&self) -> Option<[f64; 2]> {
+        // Physical pixels (the client is per-monitor DPI aware): global points.
+        let mut p = POINT::default();
+        // SAFETY: a valid out pointer.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some([p.x as f64, p.y as f64])
+    }
+
+    fn frontmost(&self) -> Option<TargetBinding> {
+        // The owner of the foreground window (a Store app's own process, not
+        // the frame host); only the target's name is ever sent.
+        // SAFETY: a plain read.
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if front.0.is_null() {
+            return None;
+        }
+        let (pid, _) = probe::owner_of(front);
+        Some(TargetBinding {
+            pid,
+            start_time: probe::start_time(pid)?,
+        })
+    }
+
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         // Layout is refreshed by the session (refresh()) before this read
         // each capture cycle; never the startup layout (#748).
