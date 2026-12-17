@@ -59,23 +59,22 @@ pub struct StartedBrain {
     child: Child,
     output: Arc<Mutex<Vec<String>>>,
     readers: Vec<JoinHandle<()>>,
+    /// Windows: kills the brain (and anything it started) if this client
+    /// dies without closing the brain's stdin.
+    _job: Option<Job>,
 }
 
 impl StartedBrain {
     /// Start `cmd` and wait up to `wait` for it to listen at `addr`. The
     /// error says why it did not, with what the brain printed.
     pub fn start(mut cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "cannot start the bundled brain ({}): {e}",
-                    cmd.get_program().to_string_lossy()
-                )
-            })?;
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut child, job) = spawn_contained(&mut cmd, 0).map_err(|e| {
+            format!(
+                "cannot start the bundled brain ({}): {e}",
+                cmd.get_program().to_string_lossy()
+            )
+        })?;
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
@@ -84,7 +83,12 @@ impl StartedBrain {
         if let Some(err) = child.stderr.take() {
             readers.push(read_lines(err, output.clone()));
         }
-        let mut brain = StartedBrain { child, output, readers };
+        let mut brain = StartedBrain {
+            child,
+            output,
+            readers,
+            _job: job,
+        };
         let start = Instant::now();
         loop {
             if let Ok(Some(status)) = brain.child.try_wait() {
@@ -155,6 +159,163 @@ impl StartedBrain {
 impl Drop for StartedBrain {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Keeps a started brain from outliving whoever started it. On Windows a job
+/// object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: when the last handle
+/// closes (dropped, or the process holding it crashed or was killed), Windows
+/// ends every process in the job, the brain and anything it started (a
+/// console-script launcher's Python, a local speech server). Elsewhere a
+/// placeholder: the brain's stdin watch does the job.
+pub struct Job {
+    #[cfg(windows)]
+    handle: usize,
+}
+
+/// Spawn `cmd` inside a new kill-on-close [`Job`]. `creation_flags` are the
+/// Windows process creation flags (`CREATE_NO_WINDOW`, ...); ignored
+/// elsewhere. The process starts suspended and runs only once it is in the
+/// job, so nothing it starts can escape. When Windows refuses the job, the
+/// process still runs, without one (`None`).
+pub fn spawn_contained(cmd: &mut Command, creation_flags: u32) -> std::io::Result<(Child, Option<Job>)> {
+    #[cfg(windows)]
+    {
+        job_win::spawn(cmd, creation_flags)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = creation_flags;
+        Ok((cmd.spawn()?, None))
+    }
+}
+
+#[cfg(windows)]
+mod job_win {
+    use super::Job;
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct BasicLimit {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct ExtendedLimit {
+        basic: BasicLimit,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    // Declared here rather than through the `windows` crate: its
+    // Win32_System_JobObjects feature is not enabled in this workspace.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: *mut c_void) -> i32;
+    }
+
+    impl Job {
+        fn new() -> std::io::Result<Job> {
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let job = Job {
+                handle: handle as usize,
+            };
+            let mut info = ExtendedLimit::default();
+            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const info).cast(),
+                    size_of::<ExtendedLimit>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+
+        fn assign(&self, child: &Child) -> bool {
+            unsafe { AssignProcessToJobObject(self.handle as *mut c_void, child.as_raw_handle()) != 0 }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.handle as *mut c_void) };
+        }
+    }
+
+    pub(super) fn spawn(cmd: &mut Command, creation_flags: u32) -> std::io::Result<(Child, Option<Job>)> {
+        let job = Job::new().ok();
+        if job.is_none() {
+            return Ok((cmd.creation_flags(creation_flags).spawn()?, None));
+        }
+        let mut child = cmd.creation_flags(creation_flags | CREATE_SUSPENDED).spawn()?;
+        let job = job.filter(|j| j.assign(&child));
+        if unsafe { NtResumeProcess(child.as_raw_handle()) } < 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("could not resume the brain process"));
+        }
+        Ok((child, job))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn dropping_the_job_ends_the_process_and_what_it_started() {
+        // cmd.exe starts ping.exe; closing the job ends both.
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "ping -n 60 127.0.0.1 >nul"]);
+        let (mut child, job) = spawn(&mut cmd, 0x0800_0000 /* CREATE_NO_WINDOW */).unwrap();
+        let job = job.expect("a job object on Windows");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "running and resumed");
+        let start = std::time::Instant::now();
+        drop(job);
+        // A job closed with KILL_ON_JOB_CLOSE ends its processes with exit
+        // code 0, so the proof is the time: ping alone would run ~59 s.
+        child.wait().unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_limit_struct_has_the_windows_size() {
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes on x64.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<ExtendedLimit>(), 144);
     }
 }
 

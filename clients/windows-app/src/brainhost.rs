@@ -2,20 +2,1467 @@
 //! `freefall` from PATH in a dev checkout. Keys from Credential Manager go in
 //! its environment only; an owner token proves the brain is ours. Work
 //! package C (with `clients/windows/src/brain.rs`).
+//!
+//! The port of macOS `BrainProcess` + `BrainLaunch`:
+//!
+//! - command: `<python> -I -B -u -X utf8 -m freefall.cli serve --host
+//!   127.0.0.1 --port P --provider .. --decider .. [--stt ..]
+//!   [--stt-language ..]` for the bundled Python (`brain\python\python.exe`
+//!   in the install), or `freefall serve ...` / `FREEFALL_BRAIN_CMD` in a dev
+//!   checkout;
+//! - environment: the app's own, without inherited model keys (`*_API_KEY`)
+//!   or `FREEFALL_*` settings, plus the keys the app hands it, the key names
+//!   (`FREEFALL_APP_KEYS`, never values), a fresh owner token
+//!   (`FREEFALL_OWNER_TOKEN`), `FREEFALL_EXIT_WITH_APP=1` (the brain exits
+//!   when its stdin closes), `PYTHONUNBUFFERED=1`, `PYTHONUTF8=1`;
+//! - no console window; stdout and stderr go to
+//!   `%LOCALAPPDATA%\Freefall\logs\brain.log` (key values scrubbed, rotated
+//!   at 5 MB to `brain.1.log`);
+//! - a kill-on-close job object, so a crashed app never leaves a brain behind;
+//! - a listener the app did not start is never used as the app's brain
+//!   ([`BrainState::Foreign`]); a change of model, speech or keys restarts
+//!   ours (an in-memory fingerprint, never logged).
 #![allow(dead_code)]
 
-use crate::contracts::{BrainView, Settings};
+use crate::contracts::{BrainState, BrainView, KEY_ENVS, Settings};
+use crate::keys::KeyStore;
+use crate::owner::{OwnerAuth, new_token};
+use freefall_windows::brain::{Job, listening, spawn_contained};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-pub struct BrainHost;
+/// How long a brain may take to listen (the first start after install can be
+/// slow while Defender scans the Python files).
+pub const START_WAIT: Duration = Duration::from_secs(60);
+/// `brain.log` is moved to `brain.1.log` past this size.
+pub const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const KEEP_LINES: usize = 200;
+const KEEP_NOTES: usize = 50;
+/// Spoken-to-text on this computer when the user picked local voice but no model.
+pub const DEFAULT_SPEECH_MODEL: &str = "parakeet:v3";
+
+/// How to run the brain: `program prefix... serve --host ...`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launcher {
+    pub program: PathBuf,
+    /// Arguments before `serve` (`-I -B -u -X utf8 -m freefall.cli` for a Python).
+    pub prefix: Vec<String>,
+    /// The brain shipped with the app (its errors say "reinstall").
+    pub bundled: bool,
+}
+
+impl Launcher {
+    /// The install's own Python: isolated (-I: no user site-packages,
+    /// PYTHONPATH or current folder), no bytecode writes (-B), unbuffered
+    /// (-u: -I ignores PYTHONUNBUFFERED), UTF-8 I/O (-X utf8: -I ignores
+    /// PYTHONUTF8).
+    pub fn bundled(python: PathBuf) -> Self {
+        Launcher {
+            program: python,
+            prefix: strings(&["-I", "-B", "-u", "-X", "utf8", "-m", "freefall.cli"]),
+            bundled: true,
+        }
+    }
+
+    /// A developer's Python (a venv with `pip install -e .`): not isolated,
+    /// so PYTHONPATH can point it at a checkout.
+    pub fn dev_python(python: PathBuf) -> Self {
+        Launcher {
+            program: python,
+            prefix: strings(&["-B", "-u", "-X", "utf8", "-m", "freefall.cli"]),
+            bundled: false,
+        }
+    }
+
+    /// The `freefall` console script (or any program taking `serve ...`).
+    pub fn cli(program: PathBuf) -> Self {
+        Launcher {
+            program,
+            prefix: Vec::new(),
+            bundled: false,
+        }
+    }
+
+    /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program), then the
+    /// bundled Python next to `exe` (`<install>\bin\freefall-app.exe` ->
+    /// `<install>\brain\python\python.exe`, or `brain\` beside the exe), then
+    /// `freefall.exe` on PATH.
+    pub fn find(exe: &Path) -> Option<Launcher> {
+        if let Some(cmd) = std::env::var_os("FREEFALL_BRAIN_CMD").filter(|v| !v.is_empty()) {
+            return Some(Self::from_path(PathBuf::from(cmd)));
+        }
+        if let Some(python) = freefall_windows::brain::bundled_python(exe) {
+            return Some(Self::bundled(python));
+        }
+        if let Some(python) = exe.parent().map(|d| d.join("brain").join("python").join("python.exe"))
+            && python.is_file()
+        {
+            return Some(Self::bundled(python));
+        }
+        on_path("freefall.exe").map(Self::cli)
+    }
+
+    fn from_path(path: PathBuf) -> Launcher {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if name.starts_with("python") {
+            Self::dev_python(path)
+        } else {
+            Self::cli(path)
+        }
+    }
+}
+
+fn strings(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// `%LOCALAPPDATA%\Freefall\logs\brain.log`.
+pub fn default_log_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Freefall")
+        .join("logs")
+        .join("brain.log")
+}
+
+pub struct BrainHost {
+    exe: PathBuf,
+    log_path: PathBuf,
+    start_wait: Duration,
+    launcher: Option<Launcher>,
+    base_env: Option<Vec<(OsString, OsString)>>,
+    /// Seeds the config fingerprint; per process, never persisted.
+    seed: RandomState,
+    running: Option<Running>,
+}
+
+struct Running {
+    child: Child,
+    _job: Option<Job>,
+    stdin: Option<ChildStdin>,
+    addr: SocketAddr,
+    fingerprint: u64,
+    token: String,
+    bundled: bool,
+    log: Arc<Mutex<LogSink>>,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl Default for BrainHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl BrainHost {
     pub fn new() -> Self {
-        BrainHost
+        BrainHost {
+            exe: std::env::current_exe().unwrap_or_default(),
+            log_path: default_log_path(),
+            start_wait: START_WAIT,
+            launcher: None,
+            base_env: None,
+            seed: RandomState::new(),
+            running: None,
+        }
     }
+
+    /// Run this instead of searching for the brain (tests, a dev override).
+    pub fn with_launcher(mut self, launcher: Launcher) -> Self {
+        self.launcher = Some(launcher);
+        self
+    }
+
+    pub fn with_log_path(mut self, path: PathBuf) -> Self {
+        self.log_path = path;
+        self
+    }
+
+    pub fn with_start_wait(mut self, wait: Duration) -> Self {
+        self.start_wait = wait;
+        self
+    }
+
+    /// The environment the child's is made from (default: this process's).
+    pub fn with_base_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
+        self.base_env = Some(env);
+        self
+    }
+
+    pub fn log_path(&self) -> &Path {
+        &self.log_path
+    }
+
     /// Starts the brain for these settings and keys unless ours already runs
-    /// with the same ones; restarts it when they changed.
-    pub fn ensure(&mut self, _s: &Settings, _keys: &[(String, String)]) -> BrainView {
-        BrainView::default()
+    /// with the same ones; restarts it when they changed. Blocks up to
+    /// [`START_WAIT`] while a brain starts: call it off the UI thread.
+    pub fn ensure(&mut self, s: &Settings, keys: &[(String, String)]) -> BrainView {
+        self.ensure_with_progress(s, keys, &mut |_| {})
     }
-    pub fn stop(&mut self) {}
+
+    /// [`ensure`](Self::ensure), calling `progress` about once a second
+    /// with a `Starting` view while the brain starts.
+    pub fn ensure_with_progress(
+        &mut self,
+        s: &Settings,
+        keys: &[(String, String)],
+        progress: &mut dyn FnMut(&BrainView),
+    ) -> BrainView {
+        let addr = match freefall_client_core::transport::loopback_addr(s.brain_url.trim()) {
+            Ok(a) => a,
+            Err(e) => {
+                self.stop();
+                return failed(format!(
+                    "The brain URL in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session."
+                ));
+            }
+        };
+        let place = format!("{}:{}", addr.ip(), addr.port());
+
+        if !s.auto_start_brain {
+            self.stop();
+            return if listening(addr) {
+                BrainView {
+                    state: BrainState::Ready,
+                    detail: None,
+                }
+            } else {
+                failed(format!(
+                    "No brain is running at {place}. Start one, or turn on Start the brain automatically in Settings > Brain."
+                ))
+            };
+        }
+
+        let keys = usable_keys(keys);
+        let launcher = match self.launcher.clone().or_else(|| Launcher::find(&self.exe)) {
+            Some(l) => l,
+            None => {
+                self.stop();
+                return failed(
+                    "Freefall's brain is missing from this install. Reinstall Freefall (or, in a dev checkout, pip install -e . so freefall is on PATH)."
+                        .into(),
+                );
+            }
+        };
+        let args = match serve_args(s, addr) {
+            Ok(a) => a,
+            Err(e) => {
+                self.stop();
+                return failed(e);
+            }
+        };
+        let fingerprint = self.fingerprint(&launcher, &args, &keys);
+
+        // Ours, still alive, same config: keep it.
+        if let Some(r) = &mut self.running {
+            let alive = matches!(r.child.try_wait(), Ok(None));
+            if alive && r.fingerprint == fingerprint && r.addr == addr && listening(addr) {
+                return BrainView {
+                    state: BrainState::Ready,
+                    detail: None,
+                };
+            }
+        }
+        // Changed, dead or not answering: stop ours before anything else.
+        self.stop();
+
+        if listening(addr) {
+            return BrainView {
+                state: BrainState::Foreign,
+                detail: Some(foreign_line(addr.port())),
+            };
+        }
+        if let Some(line) = missing_key_line(&s.provider, &keys) {
+            return failed(line);
+        }
+        self.start(launcher, args, keys, addr, fingerprint, progress)
+    }
+
+    fn fingerprint(&self, launcher: &Launcher, args: &[String], keys: &[(String, String)]) -> u64 {
+        let mut sorted: Vec<_> = keys.iter().collect();
+        sorted.sort();
+        self.seed.hash_one((&launcher.program, &launcher.prefix, args, sorted))
+    }
+
+    fn start(
+        &mut self,
+        launcher: Launcher,
+        args: Vec<String>,
+        keys: Vec<(String, String)>,
+        addr: SocketAddr,
+        fingerprint: u64,
+        progress: &mut dyn FnMut(&BrainView),
+    ) -> BrainView {
+        let token = match new_token() {
+            Ok(t) => t,
+            Err(e) => return failed(format!("Could not make the brain's owner token: {e}")),
+        };
+        let mut secrets: Vec<String> = keys.iter().map(|(_, v)| v.clone()).collect();
+        secrets.push(token.clone());
+        let log = Arc::new(Mutex::new(LogSink::open(&self.log_path, secrets)));
+        {
+            let mut l = lock(&log);
+            let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+            l.line(&format!(
+                "--- freefall-app starts the brain: {} {} {} (keys: {})",
+                launcher.program.display(),
+                launcher.prefix.join(" "),
+                args.join(" "),
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            ));
+        }
+
+        let base: Vec<(OsString, OsString)> = match &self.base_env {
+            Some(env) => env.clone(),
+            None => std::env::vars_os().collect(),
+        };
+        let mut cmd = Command::new(&launcher.program);
+        cmd.args(&launcher.prefix)
+            .args(&args)
+            .env_clear()
+            .envs(child_env(base, &keys, &token))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
+            cmd.current_dir(dir);
+        }
+        let (mut child, job) = match spawn_contained(&mut cmd, CREATE_NO_WINDOW) {
+            Ok(c) => c,
+            Err(e) => {
+                lock(&log).line(&format!("--- could not start: {e}"));
+                return failed(format!(
+                    "Could not start the brain ({}): {e}",
+                    launcher.program.display()
+                ));
+            }
+        };
+        let mut readers = Vec::new();
+        if let Some(out) = child.stdout.take() {
+            readers.push(pump(out, log.clone()));
+        }
+        if let Some(err) = child.stderr.take() {
+            readers.push(pump(err, log.clone()));
+        }
+        let stdin = child.stdin.take();
+        self.running = Some(Running {
+            child,
+            _job: job,
+            stdin,
+            addr,
+            fingerprint,
+            token,
+            bundled: launcher.bundled,
+            log,
+            readers,
+        });
+
+        let started = Instant::now();
+        let mut last_report = 0;
+        progress(&starting(0));
+        loop {
+            let r = self.running.as_mut().expect("just started");
+            if let Ok(Some(status)) = r.child.try_wait() {
+                let why = self.explain_exit(status.code().unwrap_or(-1));
+                self.stop();
+                return failed(why);
+            }
+            if listening(addr) {
+                lock(&r.log).line("--- the brain listens");
+                return BrainView {
+                    state: BrainState::Ready,
+                    detail: None,
+                };
+            }
+            let secs = started.elapsed().as_secs();
+            if secs >= self.start_wait.as_secs().max(1) {
+                let line = format!(
+                    "The brain did not start within {} s, so Freefall stopped it. Details: {}",
+                    self.start_wait.as_secs(),
+                    self.log_path.display()
+                );
+                lock(&r.log).line("--- did not listen in time; stopped");
+                self.stop();
+                return failed(line);
+            }
+            if secs > last_report {
+                last_report = secs;
+                progress(&starting(secs));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn explain_exit(&mut self, code: i32) -> String {
+        let Some(r) = &mut self.running else {
+            return String::new();
+        };
+        // Let the readers drain what the brain printed before it exited.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while r.readers.iter().any(|h| !h.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut l = lock(&r.log);
+        l.line(&format!("--- the brain exited (code {code})"));
+        explain(&l.tail_text(), r.addr.port(), r.bundled, &self.log_path)
+    }
+
+    /// A fresh nonce and proofs for one `session.create` to the brain this
+    /// host started; None when it did not start the one running (or none).
+    pub fn owner(&self) -> Option<OwnerAuth> {
+        let r = self.running.as_ref()?;
+        OwnerAuth::new(&r.token).ok()
+    }
+
+    /// Whether the brain at the settings' URL is one this host started.
+    pub fn is_ours(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.running.as_ref().map(|r| r.child.id())
+    }
+
+    /// The brain's `note:` lines from this run (a missing key, the checker it
+    /// fell back to), for the panel.
+    pub fn notes(&self) -> Vec<String> {
+        self.running
+            .as_ref()
+            .map(|r| lock(&r.log).notes.clone())
+            .unwrap_or_default()
+    }
+
+    /// When the brain this host started has exited since: one line saying
+    /// why. The host forgets it then (the next `ensure` starts a new one).
+    pub fn exited(&mut self) -> Option<String> {
+        let code = match self.running.as_mut()?.child.try_wait() {
+            Ok(Some(status)) => status.code().unwrap_or(-1),
+            _ => return None,
+        };
+        let why = self.explain_exit(code);
+        self.stop();
+        Some(why)
+    }
+
+    /// Stops the brain this host started (a no-op for anyone else's): closes
+    /// its stdin so it exits by itself, then ends it and its job after 3 s.
+    pub fn stop(&mut self) {
+        let Some(mut r) = self.running.take() else { return };
+        drop(r.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(r.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = r.child.kill();
+        let _ = r.child.wait();
+        drop(r._job); // ends anything the brain started
+        for h in r.readers.drain(..) {
+            let _ = h.join();
+        }
+        lock(&r.log).line("--- stopped");
+    }
+}
+
+impl Drop for BrainHost {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn failed(detail: String) -> BrainView {
+    BrainView {
+        state: BrainState::Failed,
+        detail: Some(detail),
+    }
+}
+
+fn starting(secs: u64) -> BrainView {
+    BrainView {
+        state: BrainState::Starting,
+        detail: Some(if secs == 0 {
+            "Starting the brain".into()
+        } else {
+            format!("Starting the brain ({secs} s)")
+        }),
+    }
+}
+
+/// What the app says when another program holds the brain's port. That
+/// program gets no session and no keys.
+pub fn foreign_line(port: u16) -> String {
+    format!(
+        "Another program is using port {port}, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    )
+}
+
+// ------------------------------------------------------------------ arguments
+
+/// `serve` arguments for these settings. Every value is checked so a stored
+/// setting can never become another flag.
+pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String> {
+    let mut args = strings(&["serve", "--host"]);
+    args.push(addr.ip().to_string());
+    args.push("--port".into());
+    args.push(addr.port().to_string());
+    args.push("--provider".into());
+    args.push(spec_arg("model", &s.provider)?);
+    let decider = if s.decider.trim().is_empty() {
+        "local"
+    } else {
+        s.decider.trim()
+    };
+    args.push("--decider".into());
+    args.push(spec_arg("decision model", decider)?);
+    if let Some(stt) = stt_spec(s) {
+        args.push("--stt".into());
+        args.push(spec_arg("speech-to-text model", &stt)?);
+    }
+    if let Some(lang) = stt_language(&s.voice_language) {
+        args.push("--stt-language".into());
+        args.push(lang);
+    }
+    Ok(args)
+}
+
+/// Speech-to-text: a model on this computer when `voice_local`, else the
+/// cloud spec.
+pub fn stt_spec(s: &Settings) -> Option<String> {
+    if s.voice_local {
+        let m = s.speech_model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        return Some(m.unwrap_or(DEFAULT_SPEECH_MODEL).to_string());
+    }
+    Some(s.stt.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn spec_arg(what: &str, v: &str) -> Result<String, String> {
+    let v = v.trim();
+    let ok = !v.is_empty() && v.len() <= 200 && !v.starts_with('-') && v.chars().all(|c| c.is_ascii_graphic());
+    if ok {
+        Ok(v.to_string())
+    } else {
+        Err(format!(
+            "The {what} in Settings is not valid ({}). Pick one again in Settings.",
+            v.escape_debug()
+        ))
+    }
+}
+
+/// An ISO 639-1 code with an optional region (`pt-BR`); `auto` or anything
+/// else: none.
+fn stt_language(v: &str) -> Option<String> {
+    let v = v.trim();
+    let (lang, region) = v.split_once('-').map_or((v, None), |(a, b)| (a, Some(b)));
+    let lang_ok = (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_alphabetic());
+    let region_ok = region.is_none_or(|r| (2..=8).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    (lang_ok && region_ok && !v.eq_ignore_ascii_case("auto")).then(|| v.to_string())
+}
+
+// ------------------------------------------------------------------ keys
+
+/// The vendor whose key a model spec needs (None: no key). Same as the
+/// brain's `_key_vendor` (src/freefall/cli.py).
+pub fn key_vendor(spec: &str) -> Option<String> {
+    let (vendor, rest) = match spec.split_once(':') {
+        Some((v, r)) => (v.trim().to_lowercase(), r.trim()),
+        None => (spec.trim().to_lowercase(), ""),
+    };
+    const NO_KEY: &[&str] = &[
+        "local",
+        "heuristic",
+        "none",
+        "fake",
+        "nemotron",
+        "ollama",
+        "lmstudio",
+        "vllm",
+        "openai-compatible",
+        "whisper-local",
+        "chatgpt",
+        "codex",
+        "parakeet",
+        "canary",
+        "whisper",
+    ];
+    if vendor.is_empty() || NO_KEY.contains(&vendor.as_str()) {
+        return None;
+    }
+    if vendor == "structured" {
+        return key_vendor(rest);
+    }
+    if (vendor == "jev" || vendor == "typesafe") && rest.starts_with("openrouter:") {
+        return Some("openrouter".into());
+    }
+    let alias = match vendor.as_str() {
+        "openai-decisions" | "decisions" | "openai-responses" | "openai-realtime" | "realtime" => "openai",
+        "jev" => "typesafe",
+        "claude" => "anthropic",
+        "google" | "gemini-live" | "gemini-computer-use" => "gemini",
+        "qwen" | "qwen-omni" => "dashscope",
+        other => other,
+    };
+    Some(alias.to_string())
+}
+
+/// The key env var for a vendor the app can hold a key for.
+pub fn key_env(vendor: &str) -> Option<&'static str> {
+    Some(match vendor {
+        "openrouter" => "OPENROUTER_API_KEY",
+        "openai" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "gemini" => "GEMINI_API_KEY",
+        "deepseek" => "DEEPSEEK_API_KEY",
+        "vercel" => "AI_GATEWAY_API_KEY",
+        _ => return None,
+    })
+}
+
+fn vendor_name(vendor: &str) -> &str {
+    match vendor {
+        "openrouter" => "OpenRouter",
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "gemini" => "Gemini",
+        "deepseek" => "DeepSeek",
+        "vercel" => "Vercel AI Gateway",
+        other => other,
+    }
+}
+
+/// The keys handed to the brain: the planner's, the decision model's, the
+/// speech-to-text's, the Live model's, and OpenAI's (push-to-talk and the
+/// safety checker use it when present). Other saved keys stay in
+/// Credential Manager.
+pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let specs = [
+        Some(s.provider.clone()),
+        Some(s.decider.clone()),
+        stt_spec(s),
+        Some(s.live_provider.clone()),
+    ];
+    for spec in specs.into_iter().flatten() {
+        if let Some(env) = key_vendor(&spec).as_deref().and_then(key_env)
+            && !out.contains(&env)
+        {
+            out.push(env);
+        }
+    }
+    if !out.contains(&"OPENAI_API_KEY") {
+        out.push("OPENAI_API_KEY");
+    }
+    out
+}
+
+/// The saved keys for [`key_envs_for`], ready for [`BrainHost::ensure`].
+pub fn brain_keys(s: &Settings, store: &KeyStore) -> Vec<(String, String)> {
+    store.values(&key_envs_for(s))
+}
+
+/// "Add your OpenRouter key in Settings" when the planner needs a key that
+/// is not among `keys`.
+pub fn missing_key_line(provider: &str, keys: &[(String, String)]) -> Option<String> {
+    let vendor = key_vendor(provider)?;
+    let env = key_env(&vendor)?;
+    let have = keys.iter().any(|(k, v)| k == env && !v.is_empty());
+    (!have).then(|| format!("Add your {} key in Settings", vendor_name(&vendor)))
+}
+
+fn is_key_name(name: &str) -> bool {
+    name.len() > "_API_KEY".len()
+        && name.ends_with("_API_KEY")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Key names the brain reads, with a value; the first of a repeated name wins.
+fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, v) in keys {
+        let v = v.trim();
+        if is_key_name(k) && !v.is_empty() && !out.iter().any(|(o, _)| o == k) {
+            out.push((k.clone(), v.to_string()));
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ environment
+
+/// Whether an inherited variable must not reach the app's brain: any model
+/// key (the app passes only the keys saved in it, public #1220) and any
+/// `FREEFALL_*` setting (base URLs, an old owner token, a test service).
+fn stripped(name: &OsStr) -> bool {
+    let upper = name.to_string_lossy().to_uppercase();
+    upper.ends_with("_API_KEY") || upper.starts_with("FREEFALL_") || KEY_ENVS.contains(&upper.as_str())
+}
+
+/// The brain's environment from `base` (the app's own).
+pub fn child_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    keys: &[(String, String)],
+    owner_token: &str,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = base.into_iter().filter(|(k, _)| !stripped(k)).collect();
+    let set = ["PYTHONUNBUFFERED", "PYTHONUTF8"];
+    env.retain(|(k, _)| !set.iter().any(|s| k.eq_ignore_ascii_case(s)));
+    let keys = usable_keys(keys);
+    let mut names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    for (k, v) in &keys {
+        env.push((k.into(), v.into()));
+    }
+    env.push(("FREEFALL_APP_KEYS".into(), names.join(",").into()));
+    env.push(("FREEFALL_OWNER_TOKEN".into(), owner_token.into()));
+    env.push(("FREEFALL_EXIT_WITH_APP".into(), "1".into()));
+    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    env.push(("PYTHONUTF8".into(), "1".into()));
+    env
+}
+
+// ------------------------------------------------------------------ log
+
+/// brain.log: every line the brain prints, key values and the owner token
+/// replaced with `[redacted]`, rotated past [`LOG_ROTATE_BYTES`]. Also keeps
+/// the last lines and the `note:` lines in memory.
+struct LogSink {
+    path: PathBuf,
+    file: Option<File>,
+    size: u64,
+    secrets: Vec<String>,
+    tail: VecDeque<String>,
+    notes: Vec<String>,
+}
+
+impl LogSink {
+    fn open(path: &Path, secrets: Vec<String>) -> LogSink {
+        let mut sink = LogSink {
+            path: path.to_path_buf(),
+            file: None,
+            size: 0,
+            secrets: secrets.into_iter().filter(|s| s.len() >= 8).collect(),
+            tail: VecDeque::new(),
+            notes: Vec::new(),
+        };
+        sink.reopen();
+        sink
+    }
+
+    fn reopen(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+        self.size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        if self.size >= LOG_ROTATE_BYTES {
+            self.rotate();
+        }
+    }
+
+    fn rotate(&mut self) {
+        self.file = None;
+        let old = self.path.with_file_name(rotated_name(&self.path));
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&self.path, &old);
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+        self.size = 0;
+    }
+
+    fn line(&mut self, raw: &str) {
+        let mut line = raw.to_string();
+        for s in &self.secrets {
+            if line.contains(s.as_str()) {
+                line = line.replace(s.as_str(), "[redacted]");
+            }
+        }
+        let bytes = line.len() as u64 + 2;
+        if self.size + bytes > LOG_ROTATE_BYTES {
+            self.rotate();
+        }
+        if let Some(f) = &mut self.file
+            && f.write_all(format!("{line}\r\n").as_bytes()).is_ok()
+        {
+            self.size += bytes;
+        }
+        if line.starts_with("note:") && self.notes.len() < KEEP_NOTES {
+            self.notes.push(line.clone());
+        }
+        if !line.starts_with("---") {
+            self.tail.push_back(line);
+            if self.tail.len() > KEEP_LINES {
+                self.tail.pop_front();
+            }
+        }
+    }
+
+    fn tail_text(&self) -> String {
+        self.tail.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn rotated_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "brain".into());
+    match path.extension() {
+        Some(ext) => format!("{stem}.1.{}", ext.to_string_lossy()),
+        None => format!("{stem}.1"),
+    }
+}
+
+fn lock(log: &Arc<Mutex<LogSink>>) -> std::sync::MutexGuard<'_, LogSink> {
+    log.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn pump(stream: impl Read + Send + 'static, log: Arc<Mutex<LogSink>>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+            let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+            buf.clear();
+            lock(&log).line(&line);
+        }
+    })
+}
+
+/// One line for the user from what the brain printed before it stopped.
+pub fn explain(tail: &str, port: u16, bundled: bool, log: &Path) -> String {
+    let t = tail;
+    let has = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
+    if has(&["No module named", "ModuleNotFoundError"]) {
+        return if bundled {
+            "Freefall's built-in brain is damaged. Reinstall Freefall.".into()
+        } else {
+            "The brain's Python setup is incomplete. In the Freefall folder, run: pip install -e .".into()
+        };
+    }
+    if has(&[
+        "10048",
+        "only one usage of each socket address",
+        "already in use",
+        "Address already in use",
+    ]) {
+        return format!("Port {port} is taken by another program. Quit it, or change the brain URL in Settings.");
+    }
+    if has(&["requires a different Python", "SyntaxError"]) {
+        return "The brain needs Python 3.11 or newer.".into();
+    }
+    if has(&["PermissionError", "Access is denied"]) {
+        return format!(
+            "Windows blocked the brain from starting (access denied). Details: {}",
+            log.display()
+        );
+    }
+    if let Some(last) = t.lines().map(str::trim).rev().find(|l| !l.is_empty()) {
+        let short: String = last.chars().take(160).collect();
+        return format!("The brain stopped: {short}");
+    }
+    format!("The brain did not start. Details: {}", log.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings::default()
+    }
+
+    fn addr() -> SocketAddr {
+        "127.0.0.1:8791".parse().unwrap()
+    }
+
+    #[test]
+    fn serve_args_follow_the_settings() {
+        let mut s = settings();
+        s.voice_language = "pt-BR".into();
+        assert_eq!(
+            serve_args(&s, addr()).unwrap(),
+            [
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8791",
+                "--provider",
+                "openrouter:google/gemini-3.1-flash-lite",
+                "--decider",
+                "local",
+                "--stt",
+                "openai:gpt-4o-mini-transcribe",
+                "--stt-language",
+                "pt-BR"
+            ]
+        );
+        s.voice_local = true;
+        s.voice_language = "auto".into();
+        let a = serve_args(&s, addr()).unwrap();
+        assert_eq!(&a[a.len() - 2..], ["--stt", DEFAULT_SPEECH_MODEL]);
+        s.speech_model = Some("whisper:small".into());
+        assert!(
+            serve_args(&s, addr())
+                .unwrap()
+                .ends_with(&["--stt".into(), "whisper:small".into()])
+        );
+        s.voice_language = "--config=x".into();
+        assert!(!serve_args(&s, addr()).unwrap().iter().any(|a| a.contains("config")));
+        s.provider = "--config=evil.toml".into();
+        assert!(serve_args(&s, addr()).is_err());
+        s.provider = "openai:gpt 5".into();
+        assert!(serve_args(&s, addr()).is_err());
+    }
+
+    #[test]
+    fn key_vendors_match_the_brain() {
+        assert_eq!(
+            key_vendor("openrouter:google/gemini-3.1-flash-lite").as_deref(),
+            Some("openrouter")
+        );
+        assert_eq!(
+            key_vendor("gemini-computer-use:gemini-3.5-flash-lite").as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(key_vendor("gemini-live:gemini-4-live").as_deref(), Some("gemini"));
+        assert_eq!(key_vendor("claude:sonnet").as_deref(), Some("anthropic"));
+        assert_eq!(key_vendor("structured:openai:gpt-5").as_deref(), Some("openai"));
+        assert_eq!(key_vendor("jev:openrouter:x/y").as_deref(), Some("openrouter"));
+        assert_eq!(key_vendor("local"), None);
+        assert_eq!(key_vendor("parakeet:v3"), None);
+        assert_eq!(key_vendor("ollama:qwen3"), None);
+        let s = settings();
+        assert_eq!(
+            key_envs_for(&s),
+            ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+        );
+    }
+
+    #[test]
+    fn a_missing_planner_key_is_one_line() {
+        let keys = vec![("OPENAI_API_KEY".to_string(), "x".repeat(20))];
+        assert_eq!(
+            missing_key_line("openrouter:google/gemini-3.1-flash-lite", &keys).as_deref(),
+            Some("Add your OpenRouter key in Settings")
+        );
+        assert_eq!(missing_key_line("openai:gpt-5", &keys), None);
+        assert_eq!(missing_key_line("ollama:qwen3", &[]), None);
+        assert_eq!(missing_key_line("fake", &[]), None);
+    }
+
+    #[test]
+    fn the_child_env_drops_inherited_keys_and_adds_ours() {
+        let base: Vec<(OsString, OsString)> = [
+            ("Path", "C:\\Windows"),
+            ("SystemRoot", "C:\\Windows"),
+            ("OPENROUTER_API_KEY", "inherited-or"),
+            ("foo_api_key", "inherited-foo"),
+            ("FREEFALL_OWNER_TOKEN", "old-token"),
+            ("FREEFALL_OPENAI_BASE_URL", "http://evil"),
+            ("PYTHONUTF8", "0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let keys = vec![
+            ("OPENROUTER_API_KEY".to_string(), "from-store-1234".to_string()),
+            ("GEMINI_API_KEY".to_string(), "".to_string()),
+            ("PATH".to_string(), "nope".to_string()),
+        ];
+        let env = child_env(base, &keys, "tok");
+        let get = |name: &str| {
+            let hits: Vec<_> = env
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+                .collect();
+            assert!(hits.len() <= 1, "{name} once");
+            hits.into_iter().next().map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(get("Path").as_deref(), Some("C:\\Windows"));
+        assert_eq!(get("SystemRoot").as_deref(), Some("C:\\Windows"));
+        assert_eq!(get("OPENROUTER_API_KEY").as_deref(), Some("from-store-1234"));
+        assert_eq!(get("FOO_API_KEY"), None);
+        assert_eq!(get("GEMINI_API_KEY"), None);
+        assert_eq!(get("FREEFALL_OPENAI_BASE_URL"), None);
+        assert_eq!(get("FREEFALL_OWNER_TOKEN").as_deref(), Some("tok"));
+        assert_eq!(get("FREEFALL_APP_KEYS").as_deref(), Some("OPENROUTER_API_KEY"));
+        assert_eq!(get("FREEFALL_EXIT_WITH_APP").as_deref(), Some("1"));
+        assert_eq!(get("PYTHONUNBUFFERED").as_deref(), Some("1"));
+        assert_eq!(get("PYTHONUTF8").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn launchers() {
+        let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\python.exe"));
+        assert_eq!(l.prefix, ["-B", "-u", "-X", "utf8", "-m", "freefall.cli"]);
+        assert!(!l.bundled);
+        let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\freefall.exe"));
+        assert!(l.prefix.is_empty());
+        assert_eq!(Launcher::bundled(PathBuf::from("python.exe")).prefix[..2], ["-I", "-B"]);
+
+        let root = crate::settings::temp_dir("layout");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("brain").join("python")).unwrap();
+        std::fs::write(root.join("brain").join("python").join("python.exe"), b"").unwrap();
+        let found = Launcher::find(&root.join("bin").join("freefall-app.exe"));
+        if std::env::var_os("FREEFALL_BRAIN_CMD").is_none() {
+            assert_eq!(
+                found,
+                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
+            );
+            let beside = Launcher::find(&root.join("freefall-app.exe"));
+            assert_eq!(
+                beside,
+                Some(Launcher::bundled(root.join("brain").join("python").join("python.exe")))
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn failures_read_as_one_line() {
+        let log = Path::new("brain.log");
+        assert_eq!(
+            explain(
+                "Traceback\nModuleNotFoundError: No module named 'freefall'",
+                8765,
+                true,
+                log
+            ),
+            "Freefall's built-in brain is damaged. Reinstall Freefall."
+        );
+        assert_eq!(
+            explain(
+                "OSError: [Errno 10048] error while attempting to bind on address",
+                8791,
+                false,
+                log
+            ),
+            "Port 8791 is taken by another program. Quit it, or change the brain URL in Settings."
+        );
+        assert_eq!(
+            explain("a\nerror: boom\n\n", 1, false, log),
+            "The brain stopped: error: boom"
+        );
+        assert_eq!(
+            explain("", 1, false, log),
+            "The brain did not start. Details: brain.log"
+        );
+    }
+
+    #[test]
+    fn the_log_redacts_and_rotates() {
+        let dir = crate::settings::temp_dir("brainlog");
+        let path = dir.join("brain.log");
+        let mut sink = LogSink::open(&path, vec!["secret-value-123".into(), "short".into()]);
+        sink.line("note: key secret-value-123 is short");
+        sink.line("--- marker");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("secret-value-123"));
+        assert!(text.contains("[redacted]") && text.contains("short"));
+        assert_eq!(sink.notes, ["note: key [redacted] is short"]);
+        assert_eq!(sink.tail_text(), "note: key [redacted] is short");
+        let big = "x".repeat(1024 * 1024);
+        for _ in 0..6 {
+            sink.line(&big);
+        }
+        assert!(dir.join("brain.1.log").exists());
+        assert!(std::fs::metadata(&path).unwrap().len() < LOG_ROTATE_BYTES);
+        drop(sink);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bad_url_or_a_foreign_listener_is_reported() {
+        let dir = crate::settings::temp_dir("brainhost-foreign");
+        let mut host = BrainHost::new()
+            .with_log_path(dir.join("brain.log"))
+            .with_launcher(Launcher::cli(PathBuf::from("does-not-exist.exe")));
+        let mut s = settings();
+        s.brain_url = "ws://example.com:8765/v1/session".into();
+        let v = host.ensure(&s, &[]);
+        assert_eq!(v.state, BrainState::Failed);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        s.brain_url = format!("ws://127.0.0.1:{port}/v1/session");
+        let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
+        assert_eq!(v.state, BrainState::Foreign);
+        assert_eq!(v.detail.as_deref(), Some(foreign_line(port).as_str()));
+        assert!(host.owner().is_none(), "no owner proof for a brain we did not start");
+
+        s.auto_start_brain = false;
+        assert_eq!(
+            host.ensure(&s, &[]).state,
+            BrainState::Ready,
+            "the user's own brain, by choice"
+        );
+        drop(listener);
+        assert_eq!(host.ensure(&s, &[]).state, BrainState::Failed);
+
+        s.auto_start_brain = true;
+        let v = host.ensure(&s, &[]);
+        assert_eq!(v.detail.as_deref(), Some("Add your OpenRouter key in Settings"));
+        let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
+        assert_eq!(v.state, BrainState::Failed);
+        assert!(v.detail.unwrap().starts_with("Could not start the brain"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Spawns real processes: a stand-in brain (a Python script) for the
+/// environment and lifetime checks, and the real brain when
+/// `FREEFALL_BRAIN_E2E=1`.
+#[cfg(all(test, windows))]
+mod process_tests {
+    use super::*;
+    use freefall_client_core::transport::{Incoming, Transport, WsTransport};
+    use serde_json::{Value, json};
+
+    /// A Python to run the stand-in brain: `FREEFALL_PYTHON` (make
+    /// test-clients sets it) or the dev venv. None: the test is skipped.
+    fn python() -> Option<PathBuf> {
+        std::env::var_os("FREEFALL_PYTHON")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from("C:\\ft\\venv\\Scripts\\python.exe")))
+            .filter(|p| p.is_file())
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    const STAND_IN: &str = r#"
+import json, os, socket, sys, pathlib
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+names = sorted(os.environ)
+report = {
+    "args": args,
+    "names": names,
+    "store_key": os.environ.get("OPENROUTER_API_KEY") == "store-value-0123456789",
+    "app_keys": os.environ.get("FREEFALL_APP_KEYS"),
+    "token_len": len(os.environ.get("FREEFALL_OWNER_TOKEN", "")),
+    "pid": os.getpid(),
+}
+out = pathlib.Path(__file__).with_name("report-%d.json" % port)
+out.write_text(json.dumps(report))
+print("note: stand-in brain on port %d" % port, flush=True)
+print("it echoes %s to test the log" % os.environ.get("OPENROUTER_API_KEY"), flush=True)
+s = socket.socket()
+s.bind(("127.0.0.1", port))
+s.listen()
+sys.stdin.buffer.read()
+"#;
+
+    #[test]
+    fn the_stand_in_brain_gets_only_our_env_restarts_on_change_and_dies_with_the_host() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("standin");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, STAND_IN).unwrap();
+        let launcher = Launcher {
+            program: python,
+            prefix: vec!["-u".into(), script.display().to_string()],
+            bundled: false,
+        };
+        let mut base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        base.push(("FOO_API_KEY".into(), "inherited-dummy".into()));
+        base.push(("OPENROUTER_API_KEY".into(), "inherited-dummy-2".into()));
+        base.push(("FREEFALL_SOMETHING".into(), "1".into()));
+        let log = dir.join("logs").join("brain.log");
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(log.clone())
+            .with_base_env(base)
+            .with_start_wait(Duration::from_secs(30));
+        let port = free_port();
+        let mut s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
+        let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
+
+        let mut reports = 0;
+        let view = host.ensure_with_progress(&s, &keys, &mut |v| {
+            assert_eq!(v.state, BrainState::Starting);
+            reports += 1;
+        });
+        assert_eq!(
+            view,
+            BrainView {
+                state: BrainState::Ready,
+                detail: None
+            }
+        );
+        assert!(reports >= 1);
+        assert!(host.owner().is_some());
+        let report: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(format!("report-{port}.json"))).unwrap()).unwrap();
+        let names: Vec<&str> = report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&"FOO_API_KEY"), "inherited key dropped: {names:?}");
+        assert!(!names.contains(&"FREEFALL_SOMETHING"));
+        assert!(names.contains(&"OPENROUTER_API_KEY"));
+        assert_eq!(report["store_key"], true, "the store's key, not the inherited one");
+        assert_eq!(report["app_keys"], "OPENROUTER_API_KEY");
+        assert_eq!(report["token_len"], 64);
+        for n in ["FREEFALL_EXIT_WITH_APP", "PYTHONUNBUFFERED", "PYTHONUTF8"] {
+            assert!(names.contains(&n), "{n}");
+        }
+        let args: Vec<&str> = report["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert_eq!(&args[..2], ["serve", "--host"]);
+        assert!(args.windows(2).any(|w| w == ["--decider", "local"]));
+        wait_until("the note", 5, || !host.notes().is_empty());
+        assert_eq!(host.notes(), [format!("note: stand-in brain on port {port}")]);
+
+        // Same settings and keys: the same brain.
+        let pid = host.pid().unwrap();
+        assert_eq!(host.ensure(&s, &keys).state, BrainState::Ready);
+        assert_eq!(host.pid(), Some(pid));
+        // A changed key restarts it; the old one is gone.
+        let keys2 = vec![("OPENROUTER_API_KEY".to_string(), "store-value-other-key".to_string())];
+        assert_eq!(host.ensure(&s, &keys2).state, BrainState::Ready);
+        assert_ne!(host.pid(), Some(pid));
+        // A changed model restarts it too.
+        let pid2 = host.pid().unwrap();
+        s.provider = "openrouter:openai/gpt-5.5".into();
+        assert_eq!(host.ensure(&s, &keys2).state, BrainState::Ready);
+        assert_ne!(host.pid(), Some(pid2));
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !text.contains("store-value-0123456789") && !text.contains("store-value-other-key"),
+            "key values never reach the log"
+        );
+        assert!(text.contains("it echoes [redacted] to test the log"));
+        assert!(text.contains("keys: OPENROUTER_API_KEY"));
+
+        // Dropping the host ends the brain: the port closes.
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        assert!(listening(addr));
+        drop(host);
+        wait_until("the brain to stop", 10, || !listening(addr));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_brain_that_exits_says_why() {
+        let Some(python) = python() else { return };
+        let dir = crate::settings::temp_dir("standin-exit");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, "import sys\nprint('Traceback', flush=True)\nprint(\"ModuleNotFoundError: No module named 'freefall'\", file=sys.stderr, flush=True)\nsys.exit(1)\n").unwrap();
+        let mut host = BrainHost::new()
+            .with_launcher(Launcher {
+                program: python,
+                prefix: vec!["-u".into(), script.display().to_string()],
+                bundled: false,
+            })
+            .with_log_path(dir.join("brain.log"));
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{}/v1/session", free_port()),
+            ..Default::default()
+        };
+        let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
+        assert_eq!(v.state, BrainState::Failed);
+        assert_eq!(
+            v.detail.as_deref(),
+            Some("The brain's Python setup is incomplete. In the Freefall folder, run: pip install -e .")
+        );
+        assert!(!host.is_ours());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn session_create(owner: Option<(&str, &str)>) -> String {
+        let mut data = json!({
+            "client": "freefall-app/0.2",
+            "displays": [{"id": 0, "width_pt": 1920.0, "height_pt": 1080.0, "scale": 1.0, "origin": [0.0, 0.0]}],
+            "modes": ["dry-run"],
+            "mode": "dry-run",
+            "input_backend": "dry-run",
+            "capabilities": [],
+            "platform": "windows",
+        });
+        if let Some((nonce, proof)) = owner {
+            data["owner_nonce"] = json!(nonce);
+            data["owner_proof"] = json!(proof);
+        }
+        freefall_protocol::encode("session.create", None, 0.0, 1, &data)
+    }
+
+    /// The first `session.created` data, or None when the brain closed.
+    fn created(t: &mut WsTransport) -> Option<Value> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match t.recv(Duration::from_secs(1)) {
+                Ok(Some(Incoming::Text(text))) => {
+                    let v: Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "session.created" {
+                        return Some(v["data"].clone());
+                    }
+                }
+                Ok(Some(Incoming::Closed)) | Err(_) => return None,
+                _ => {}
+            }
+        }
+        panic!("no answer to session.create");
+    }
+
+    /// The real brain from the dev venv, with the OpenRouter key from a
+    /// throwaway Credential Manager service. `FREEFALL_BRAIN_E2E=1`.
+    #[test]
+    fn e2e_real_brain_proves_it_is_ours() {
+        if std::env::var("FREEFALL_BRAIN_E2E").as_deref() != Ok("1") {
+            eprintln!("skipped: set FREEFALL_BRAIN_E2E=1");
+            return;
+        }
+        let real_key = std::env::var("OPENROUTER_API_KEY").expect("OPENROUTER_API_KEY for the e2e test");
+        let python = std::env::var_os("FREEFALL_E2E_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\ft\\venv\\Scripts\\python.exe"));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let store = KeyStore::with_service(&format!("ai.freefall.test-e2e-{nonce}"));
+        store.set("OPENROUTER_API_KEY", &real_key).unwrap();
+
+        let dir = crate::settings::temp_dir("e2e");
+        let log = dir.join("brain.log");
+        let mut base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        base.push(("FOO_API_KEY".into(), "inherited-dummy".into()));
+        let mut host = BrainHost::new()
+            .with_launcher(Launcher::dev_python(python))
+            .with_log_path(log.clone())
+            .with_base_env(base);
+        let port: u16 = std::env::var("FREEFALL_E2E_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8791);
+        let s = Settings {
+            brain_url: format!("ws://127.0.0.1:{port}/v1/session"),
+            ..Default::default()
+        };
+        let keys = brain_keys(&s, &store);
+        let _ = store.delete("OPENROUTER_API_KEY");
+        assert_eq!(
+            keys.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["OPENROUTER_API_KEY"]
+        );
+
+        let started = Instant::now();
+        let view = host.ensure(&s, &keys);
+        assert_eq!(
+            view,
+            BrainView {
+                state: BrainState::Ready,
+                detail: None
+            },
+            "log: {}",
+            log.display()
+        );
+        eprintln!("brain ready in {:.1} s", started.elapsed().as_secs_f64());
+
+        // Our session: the brain answers with the proof only it can make.
+        let auth = host.owner().unwrap();
+        let mut t = WsTransport::connect(&s.brain_url, Duration::from_secs(5)).unwrap();
+        t.send_text(session_create(Some((&auth.nonce, &auth.app_proof))))
+            .unwrap();
+        let data = created(&mut t).expect("session.created for the owner");
+        assert!(
+            auth.brain_proved(data["owner_proof"].as_str()),
+            "the brain proved the owner token"
+        );
+        assert_eq!(data["provider"], "openrouter:google/gemini-3.1-flash-lite");
+        drop(t);
+
+        // Replaying the same nonce, a wrong proof, or none: no session.
+        for owner in [
+            Some((auth.nonce.as_str(), auth.app_proof.as_str())),
+            Some((auth.nonce.as_str(), "00")),
+            None,
+        ] {
+            let mut t = WsTransport::connect(&s.brain_url, Duration::from_secs(5)).unwrap();
+            t.send_text(session_create(owner)).unwrap();
+            assert!(created(&mut t).is_none(), "refused");
+        }
+
+        // The brain saw its key as one from the app (FREEFALL_APP_KEYS), and
+        // the log never holds a key value.
+        let notes = host.notes().join("\n");
+        assert!(!notes.contains("OPENROUTER_API_KEY, which is not"), "{notes}");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(!text.contains(&real_key), "the key is not in the log");
+
+        let pid = host.pid().unwrap();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        drop(host);
+        wait_until("the brain to stop", 15, || !listening(addr));
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()),
+            "process {pid} is gone"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
