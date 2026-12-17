@@ -120,7 +120,10 @@ When it hears the name the brain sends `wake.detected {word, at}`. What
 follows is recorded like push to talk until the speaker pauses (at most
 15 s), then `wake.ended {heard}`; with `heard: true` it is transcribed. The
 name alone, then a pause, then the request works the same way; nothing said
-within 6 s ends with `heard: false`.
+within 6 s ends with `heard: false`, and then nothing goes to
+speech-to-text and the brain ignores the name for 5 s (15, 30, then 60 s
+for each such trigger in a row; a real request resets it), so a sound-alike
+in a video does not keep interrupting.
 
 A request heard after the name is not one the person made with a key: any
 voice the microphone picks up can say the name, a video or a call included.

@@ -62,6 +62,26 @@ const SAY_TAIL: Duration = Duration::from_millis(400);
 /// How long the brain has to answer wake.start before the app gives up
 /// listening for the name (S20). Loading the detector takes a few seconds.
 const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// The longest request after the name the brain records (wake_listen.py MAX_REQUEST_S).
+const WAKE_REQUEST_S: u32 = 15;
+
+/// "OpenAI (gpt-4o-mini-transcribe)" for `openai:gpt-4o-mini-transcribe` (S22).
+fn stt_company(stt: &str) -> String {
+    let (vendor, model) = stt.trim().split_once(':').unwrap_or((stt.trim(), ""));
+    let who = match vendor {
+        "openai" => "OpenAI",
+        "gemini" | "google" => "Google",
+        "openrouter" => "OpenRouter",
+        "groq" => "Groq",
+        "deepgram" => "Deepgram",
+        "openai-compatible" => "the server set in Settings",
+        "fake" => return "the test transcriber (it keeps nothing)".into(),
+        "" => "the speech service",
+        v => v,
+    };
+    if model.is_empty() { who.to_string() } else { format!("{who} ({model})") }
+}
+
 /// Settings, when the connected brain cannot listen for a name (S20).
 const WAKE_UNSUPPORTED: &str = "The connected brain does not listen for a name (it is older than this app, or was started by hand). The microphone stays closed.";
 /// No "yes" counts this soon after a confirmation appears, in the panel or
@@ -1713,6 +1733,7 @@ impl Controller {
     /// and the state (each pass of the UI thread), and pauses it while a
     /// reply plays so Heffy does not wake itself.
     fn sync_wake(&mut self) {
+        self.wake_audio();
         // S21: not while Windows is locked, disconnected or on the secure desktop.
         self.desk_away = self.settings.wake_on && self.ports.desk.away();
         if self.view.wake.paused != self.desk_away {
@@ -1798,6 +1819,43 @@ impl Controller {
                 false
             }
         }
+    }
+
+    /// S22: who gets the audio after the name, for Settings, and the speech
+    /// model on this PC to offer when it goes to a cloud service.
+    fn wake_audio(&mut self) {
+        let (line, cloud, offer) = if !self.settings.wake_on {
+            (String::new(), false, None)
+        } else if self.settings.voice_local || self.voice_local_brain {
+            let name = self
+                .view
+                .speech_models
+                .iter()
+                .find(|m| Some(&m.spec) == self.settings.speech_model.as_ref())
+                .map_or_else(|| "the speech model".to_string(), |m| m.name.clone());
+            (
+                format!(
+                    "After the name, what you say is turned into text on this PC ({name}). Only the text goes to your model. Before the name, nothing leaves this PC."
+                ),
+                false,
+                None,
+            )
+        } else {
+            let offer = self.view.speech_models.iter().find(|m| m.installed).map(|m| m.spec.clone());
+            (
+                format!(
+                    "After the name, up to {} seconds of what the microphone hears are sent over the internet to {} to be turned into text, a video or a call playing nearby included. Before the name, nothing leaves this PC.",
+                    WAKE_REQUEST_S,
+                    stt_company(&self.settings.stt)
+                ),
+                true,
+                offer,
+            )
+        };
+        let w = &mut self.view.wake;
+        w.audio_to = line;
+        w.cloud = cloud;
+        w.local_offer = offer;
     }
 
     /// Mutes or unmutes the wake stream for Heffy's own voice, keeping the

@@ -229,6 +229,12 @@ pub struct WakeView {
     pub error: Option<String>,
     /// Paused: Windows is locked, disconnected or on the secure desktop (S21).
     pub paused: bool,
+    /// Who gets the audio after the name, in plain words (S22); empty while off.
+    pub audio_to: String,
+    /// That audio goes over the internet to a speech-to-text service.
+    pub cloud: bool,
+    /// An installed speech model on this PC to offer instead (its spec).
+    pub local_offer: Option<String>,
     /// The detector's model (spec `wake`): installed, download progress.
     pub model: SpeechModelView,
 }

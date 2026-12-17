@@ -1719,6 +1719,42 @@ fn heffys_voice_is_muted_while_a_request_is_said_too() {
     assert_eq!(audio, vec![Inbound::Audio(vec![4; 4])]);
 }
 
+// ------------------------------------------------------------------ S22: where the audio after the name goes
+
+/// S22: with the wake word on, Settings names who gets the audio after the
+/// name, says plainly when it goes over the internet, and offers the speech
+/// model on this PC when one is installed.
+#[test]
+fn settings_name_who_gets_the_audio_after_the_name() {
+    let mut h = Harness::connected(wake_on());
+    h.ctl.tick();
+    let w = h.ctl.view().wake.clone();
+    assert!(w.cloud, "the default is a cloud service");
+    assert!(w.audio_to.contains("OpenAI (gpt-4o-mini-transcribe)") && w.audio_to.contains("over the internet"), "{}", w.audio_to);
+    assert!(w.audio_to.contains("video or a call"), "{}", w.audio_to);
+    assert_eq!(w.local_offer, None, "nothing installed to offer");
+
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Status { ready: vec!["parakeet:v3".into()], problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().wake.local_offer.as_deref(), Some("parakeet:v3"));
+
+    let mut s = h.ctl.settings().clone();
+    s.voice_local = true;
+    s.speech_model = Some("parakeet:v3".into());
+    h.act(UiAction::SaveSettings { settings: s });
+    let w = h.ctl.view().wake.clone();
+    assert!(!w.cloud && w.audio_to.contains("on this PC") && w.audio_to.contains("Parakeet v3"), "{}", w.audio_to);
+    assert_eq!(w.local_offer, None);
+
+    // Off: nothing to say.
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.ctl.view().wake.audio_to.is_empty());
+}
+
 // ------------------------------------------------------------------ S17: a heard request is not a key
 
 impl Harness {

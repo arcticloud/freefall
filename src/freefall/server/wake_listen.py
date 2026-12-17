@@ -19,6 +19,7 @@ report at all (an older client): the brain asks first ("Heard: ...",
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -34,6 +35,10 @@ WAKE_SOUND_WAIT_S = 3.0  # the client's wake.sound after the transcript; none by
 WAKE_ASK_S = 30.0  # "Heard: ..." waits this long for a yes, then it is dropped
 SOUNDS = ("silent", "playing", "unknown")
 MAX_HEARD_CHARS = 500  # the most of a heard request the question shows
+# S22: after the name with nothing said after it (a sound-alike in a video),
+# further detections are ignored this long; longer for each such one in a row.
+COOLDOWN_S = (5.0, 15.0, 30.0, 60.0)
+_monotonic = time.monotonic
 
 
 def default_detector(word: str, sensitivity: str):
@@ -70,6 +75,8 @@ class WakeListening:
         self.wake_question: asyncio.Task | None = None  # "Heard: ..." waiting for the person
         self._wake_question_key: str | None = None
         self.wake_tasks: set = set()  # task ids heard after the wake word (origin "wake")
+        self._wake_empty = 0  # triggers in a row with nothing said after the name (S22)
+        self._wake_quiet_until = 0.0  # detections before this are ignored (S22)
 
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
@@ -126,6 +133,10 @@ class WakeListening:
         if self.wake_request is None:
             hit = self.wake.feed(payload)
             if hit is not None:
+                if _monotonic() < self._wake_quiet_until:
+                    # S22: cooling down after a trigger with nothing after it.
+                    self.wake.reset()
+                    return
                 self.wake_heard(hit)
             return
         req = self.wake_request
@@ -156,6 +167,13 @@ class WakeListening:
         if self.wake is not None:
             self.wake.reset()
         heard = bool(pcm)
+        if heard:
+            self._wake_empty = 0
+        else:
+            # S22: nothing said after the name: nothing goes to speech-to-text,
+            # and the next detections wait (longer for each one in a row).
+            self._wake_empty += 1
+            self._wake_quiet_until = _monotonic() + COOLDOWN_S[min(self._wake_empty, len(COOLDOWN_S)) - 1]
         self._wake_spawn(self._wake_ended(req.word if req else "", pcm if heard else b""))
 
     async def _wake_ended(self, word: str, pcm: bytes) -> None:

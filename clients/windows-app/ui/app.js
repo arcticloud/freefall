@@ -183,6 +183,15 @@
   // Another model is being downloaded or removed: one at a time.
   const wakeModel = (v) => (v.wake && v.wake.model) || {};
   const modelsBusy = (v) => (v.speech_models || []).concat([wakeModel(v)]).some((m) => m.progress != null || m.removing);
+  // S22: who gets the audio after the name, and the speech model on this PC
+  // to use instead when it goes to a cloud service.
+  function wakeAudio(v) {
+    const w = (v && v.wake) || {};
+    if (!w.audio_to) return null;
+    const offer = w.local_offer && ((v.speech_models || []).find((m) => m.spec === w.local_offer) || { name: w.local_offer });
+    return h('div', { class: 'wake-audio' + (w.cloud ? ' cloud' : '') }, h('span', null, w.audio_to),
+      offer ? button('Use ' + offer.name + ' on this PC instead', 'small', () => save({ voice_local: true, speech_model: w.local_offer })) : null);
+  }
   const WAKE_LINE = 'Say \u201CHeffy, open the browser\u201D. A small model on this PC listens for the name, and nothing leaves your computer until you say it.';
   // The name as the brain takes it (contracts.rs check_wake_word).
   function checkWakeWord(word) {
@@ -967,8 +976,17 @@
       wakeState.style.color = w.error ? '#ff8aa0' : '';
       [nameRow, sensRow].forEach((r) => r.classList.toggle('disabled', wakeOff()));
     });
+    const wakeAudioBox = h('div');
+    on((v) => {
+      const sig = JSON.stringify([v.wake && v.wake.audio_to, v.wake && v.wake.local_offer]);
+      if (wakeAudioBox.dataset.k === sig) return;
+      wakeAudioBox.dataset.k = sig;
+      const el = wakeAudio(v);
+      wakeAudioBox.replaceChildren(...(el ? [el] : []));
+    });
     const wakeGroup = group('Wake word',
       toggleRow('Listen for the name', WAKE_LINE, 'wake_on'),
+      wakeAudioBox,
       wakeState,
       nameRow,
       sensRow,
@@ -1405,9 +1423,17 @@
     const speak = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } }, h('div', { class: 'sw-row' },
       h('div', { class: 'grow' }, h('div', { class: 't' }, 'Also speak replies'), h('div', { class: 'd' }, 'Off by default. Answers are always written on screen; this reads them out loud too.')),
       switchEl('Also speak replies', () => S().voice_on, (x) => save({ voice_on: x }))));
+    const obWakeAudio = h('div');
+    on((v) => {
+      const sig = JSON.stringify([v.wake && v.wake.audio_to, v.wake && v.wake.local_offer]);
+      if (obWakeAudio.dataset.k === sig) return;
+      obWakeAudio.dataset.k = sig;
+      const el = wakeAudio(v);
+      obWakeAudio.replaceChildren(...(el ? [el] : []));
+    });
     const wake = h('div', { class: 'ob-card', style: { 'margin-top': '10px' } }, h('div', { class: 'sw-row' },
       h('div', { class: 'grow' }, h('div', { class: 't' }, 'Wake me with \u201CHeffy\u201D'), h('div', { class: 'd' }, WAKE_LINE)),
-      switchEl('Wake me with Heffy', () => S().wake_on, (x) => save({ wake_on: x }))));
+      switchEl('Wake me with Heffy', () => S().wake_on, (x) => save({ wake_on: x }))), obWakeAudio);
     return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, speak, wake);
   }
 

@@ -318,6 +318,49 @@ def test_the_name_and_nothing_after_it_transcribes_nothing(monkeypatch):
     assert events[-1] == ("wake.ended", {"heard": False}) and not heard and not started
 
 
+def test_a_trigger_with_nothing_after_it_cools_down(monkeypatch):
+    """S22: the name heard with nothing said after it (a sound-alike in a
+    video): the next detections are ignored for a while, longer each time in
+    a row, and nothing reaches speech-to-text; a real request resets it."""
+    now = [100.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: now[0])
+    cool = wake_listen.COOLDOWN_S
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: (_ for _ in ()).throw(AssertionError("stt")))
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+
+        async def name_then_nothing():
+            await s.receive(mic(ScriptedDetector.NAME))
+            for _ in range(int(wake_listen.WAIT_S * 50) + 5):
+                await s.receive(mic(QUIET))
+            await settle()
+
+        def detections():
+            return sum(1 for k, _ in ws.kinds() if k == "wake.detected")
+
+        await name_then_nothing()
+        assert ws.kinds()[-1] == ("wake.ended", {"heard": False}) and detections() == 1
+        await s.receive(mic(ScriptedDetector.NAME))
+        await settle()
+        assert detections() == 1 and s.wake_request is None, "cooling down"
+        now[0] += cool[0] + 0.1
+        await name_then_nothing()
+        assert detections() == 2
+        now[0] += cool[0] + 0.1
+        await s.receive(mic(ScriptedDetector.NAME))
+        await settle()
+        assert detections() == 2, "the second empty one in a row cools down longer"
+        now[0] += cool[1]
+        await s.receive(mic(ScriptedDetector.NAME))
+        await settle()
+        assert detections() == 3 and s.wake_request is not None
+        assert s.transcription is None
+
+    asyncio.run(run())
+
+
 def test_a_long_request_is_cut_at_15_seconds(monkeypatch):
     events, heard, started, _ = run_request(monkeypatch, "scroll down", [SPEECH] * (16 * 50))
     assert events[-1] == ("wake.ended", {"heard": True})
