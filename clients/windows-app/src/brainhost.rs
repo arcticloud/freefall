@@ -775,7 +775,7 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 /// Whether an inherited variable must not reach the app's brain: any model
 /// key (the app passes only the keys saved in it, public #1220) and any
 /// `FREEFALL_*` setting (base URLs, an old owner token, a test service).
-fn stripped(name: &OsStr) -> bool {
+pub(crate) fn stripped(name: &OsStr) -> bool {
     let upper = name.to_string_lossy().to_uppercase();
     upper.ends_with("_API_KEY") || upper.starts_with("FREEFALL_") || KEY_ENVS.contains(&upper.as_str())
 }
@@ -823,7 +823,7 @@ impl LogSink {
             path: path.to_path_buf(),
             file: None,
             size: 0,
-            secrets: secrets.into_iter().filter(|s| s.len() >= 8).collect(),
+            secrets: secrets.into_iter().filter(|s| !s.trim().is_empty()).collect(),
             tail: VecDeque::new(),
             notes: Vec::new(),
         };
@@ -1239,14 +1239,15 @@ mod tests {
     fn the_log_redacts_and_rotates() {
         let dir = crate::settings::temp_dir("brainlog");
         let path = dir.join("brain.log");
-        let mut sink = LogSink::open(&path, vec!["secret-value-123".into(), "short".into()]);
-        sink.line("note: key secret-value-123 is short");
+        let mut sink = LogSink::open(&path, vec!["secret-value-123".into(), "pw42x".into()]);
+        sink.line("note: key secret-value-123 is short, pin pw42x");
         sink.line("--- marker");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("secret-value-123"));
-        assert!(text.contains("[redacted]") && text.contains("short"));
-        assert_eq!(sink.notes, ["note: key [redacted] is short"]);
-        assert_eq!(sink.tail_text(), "note: key [redacted] is short");
+        // S7h: a short secret is redacted too.
+        assert!(!text.contains("pw42x"));
+        assert_eq!(sink.notes, ["note: key [redacted] is short, pin [redacted]"]);
+        assert_eq!(sink.tail_text(), "note: key [redacted] is short, pin [redacted]");
         // One huge line is cut; many long ones rotate the file.
         sink.line(&"y".repeat(1024 * 1024));
         assert!(sink.tail.back().unwrap().len() < MAX_LOG_LINE + 40);

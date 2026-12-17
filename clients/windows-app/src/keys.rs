@@ -11,9 +11,19 @@
 use crate::contracts::{KEY_ENVS, KeyStatus};
 
 /// Generic credentials, target `<service>/<ENV_NAME>`; service defaults to
-/// `dev.heffy.app` (`FREEFALL_KEYCHAIN_SERVICE` overrides it, for tests).
+/// `dev.heffy.app` (`FREEFALL_KEYCHAIN_SERVICE` overrides it, for tests, in
+/// debug builds only: S7h).
 pub struct KeyStore {
     service: String,
+}
+
+pub const DEFAULT_SERVICE: &str = "dev.heffy.app";
+
+/// The credential service: the test override counts only in a debug build,
+/// so nothing in the environment swaps a release build's key set.
+pub fn service_from(var: Option<String>, debug: bool) -> String {
+    var.filter(|s| debug && !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_SERVICE.into())
 }
 
 impl Default for KeyStore {
@@ -24,12 +34,10 @@ impl Default for KeyStore {
 
 impl KeyStore {
     pub fn new() -> Self {
-        Self::with_service(
-            &std::env::var("FREEFALL_KEYCHAIN_SERVICE")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "dev.heffy.app".into()),
-        )
+        Self::with_service(&service_from(
+            std::env::var("FREEFALL_KEYCHAIN_SERVICE").ok(),
+            cfg!(debug_assertions),
+        ))
     }
 
     pub fn with_service(service: &str) -> Self {
@@ -215,6 +223,15 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S7h: a release build always uses its own key set.
+    #[test]
+    fn the_service_override_counts_in_debug_builds_only() {
+        assert_eq!(service_from(Some("ai.freefall.test".into()), true), "ai.freefall.test");
+        assert_eq!(service_from(Some("evil.other".into()), false), DEFAULT_SERVICE);
+        assert_eq!(service_from(Some("  ".into()), true), DEFAULT_SERVICE);
+        assert_eq!(service_from(None, true), DEFAULT_SERVICE);
+    }
 
     #[test]
     fn only_api_key_names_are_accepted() {

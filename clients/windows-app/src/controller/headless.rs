@@ -178,7 +178,7 @@ impl Runner {
             let value = std::env::var(name).map_err(|_| format!("{name} is not set in the environment"))?;
             let _ = self.actions.send(UiAction::SaveKey {
                 env: name.into(),
-                value,
+                value: value.into(),
             });
             self.pump_once(Duration::ZERO);
         } else if let Some(f) = obj.get("feed") {

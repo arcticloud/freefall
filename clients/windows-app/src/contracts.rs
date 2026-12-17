@@ -184,6 +184,37 @@ pub const KEY_ENVS: &[&str] = &[
     "DEEPSEEK_API_KEY",
 ];
 
+/// A key value typed in Settings: the plain string on the wire, never in a
+/// debug print or a log (S7h).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(s: &str) -> Secret {
+        Secret(s.to_string())
+    }
+}
+
+impl From<String> for Secret {
+    fn from(s: String) -> Secret {
+        Secret(s)
+    }
+}
+
 /// Something the user did, from the panel (JSON from WebView2), a hotkey, the
 /// tray menu or the overlay's confirmation pill. JSON shape:
 /// `{"type":"ask","text":"..."}`.
@@ -203,7 +234,7 @@ pub enum UiAction {
     ConfirmReply { id: String, ok: bool, injected: bool },
     SetMode { mode: String },
     SaveSettings { settings: Settings },
-    SaveKey { env: String, value: String },
+    SaveKey { env: String, value: Secret },
     DeleteKey { env: String },
     CopyAnswer,
     InsertAnswer,
@@ -408,4 +439,20 @@ pub trait VoiceSink: Send {
 /// channels on the UI thread. Implemented by `ui` (a posted window message).
 pub trait Waker: Send + Sync {
     fn wake(&self);
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    /// S7h: a key typed in Settings never shows in a debug print or a log.
+    #[test]
+    fn a_saved_key_never_prints() {
+        let a = UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "sk-abc123secret".into() };
+        let d = format!("{a:?}");
+        assert!(!d.contains("sk-abc123secret") && d.contains("OPENAI_API_KEY"), "{d}");
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(json, r#"{"type":"save_key","env":"OPENAI_API_KEY","value":"sk-abc123secret"}"#);
+        assert_eq!(serde_json::from_str::<UiAction>(&json).unwrap(), a);
+    }
 }

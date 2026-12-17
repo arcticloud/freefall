@@ -10,6 +10,7 @@
 //! Cancel kills the download; the partial `*.part` file is deleted here
 //! (the CLI only cleans up on SIGTERM, which Windows has not).
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -244,21 +245,29 @@ fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>),
     cmd.args(&launcher.prefix)
         .arg("speech-model")
         .args(args)
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONUNBUFFERED", "1")
+        .env_clear()
+        .envs(speech_env(std::env::vars_os()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_uppercase().ends_with("_API_KEY") {
-            cmd.env_remove(k);
-        }
-    }
     if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
         cmd.current_dir(dir);
     }
     freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
         .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
+}
+
+/// The speech process's environment: the brain's cleaning (no model key,
+/// no `FREEFALL_*` setting from outside, S7h), plus UTF-8 output.
+fn speech_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let set = ["PYTHONUNBUFFERED", "PYTHONUTF8"];
+    let mut env: Vec<(OsString, OsString)> = base
+        .into_iter()
+        .filter(|(k, _)| !crate::brainhost::stripped(k) && !set.iter().any(|s| k.eq_ignore_ascii_case(s)))
+        .collect();
+    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    env.push(("PYTHONUTF8".into(), "1".into()));
+    env
 }
 
 /// Runs `args`, calling `each` per output line. Returns whether it exited 0.
@@ -365,6 +374,24 @@ fn remove(spec: &str, running: &Mutex<Option<Child>>) -> SpeechMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S7h: the speech process gets the brain's cleaned environment: no
+    /// model key and no `FREEFALL_*` setting from outside.
+    #[test]
+    fn the_speech_process_gets_a_cleaned_environment() {
+        let base = vec![
+            ("PATH".into(), "C:\\Windows".into()),
+            ("HTTPS_PROXY".into(), "http://proxy:8080".into()),
+            ("OPENAI_API_KEY".into(), "sk-x".into()),
+            ("freefall_brain_url".into(), "ws://evil".into()),
+            ("FREEFALL_OWNER_TOKEN".into(), "t".into()),
+            ("PYTHONUTF8".into(), "0".into()),
+        ];
+        let env = speech_env(base);
+        let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["PATH", "HTTPS_PROXY", "PYTHONUNBUFFERED", "PYTHONUTF8"]);
+        assert!(env.iter().any(|(k, v)| k == "PYTHONUTF8" && v == "1"));
+    }
 
     #[test]
     fn output_lines_are_read_like_macos() {

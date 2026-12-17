@@ -64,8 +64,9 @@ pub enum MicMsg {
     Failed(String),
 }
 
-/// Asks of the brain worker (it owns `BrainHost`).
-#[derive(Debug, Clone)]
+/// Asks of the brain worker (it owns `BrainHost`). Its `Debug` names the
+/// keys, never their values (S7h).
+#[derive(Clone)]
 pub enum BrainReq {
     /// Start or keep the brain for these settings and keys; also resolve
     /// the Private-mode app `private` (on the worker: it may enumerate
@@ -79,6 +80,22 @@ pub enum BrainReq {
     /// Report `Internal::BrainExited` if ours died.
     Check,
     Stop,
+}
+
+impl std::fmt::Debug for BrainReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BrainReq::Ensure { generation, settings, keys, private } => f
+                .debug_struct("Ensure")
+                .field("generation", generation)
+                .field("settings", settings)
+                .field("keys", &keys.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+                .field("private", private)
+                .finish(),
+            BrainReq::Check => f.write_str("Check"),
+            BrainReq::Stop => f.write_str("Stop"),
+        }
+    }
 }
 
 pub trait BrainPort {
@@ -199,4 +216,22 @@ pub struct Options {
     /// The real shell opens, hides and copies by itself and forwards those
     /// actions only to inform the controller.
     pub shell_pages: bool,
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    /// S7h: the brain's keys never show in a debug print.
+    #[test]
+    fn brain_keys_never_print() {
+        let r = BrainReq::Ensure {
+            generation: 3,
+            settings: Box::default(),
+            keys: vec![("OPENROUTER_API_KEY".into(), "sk-or-v1-topsecret".into())],
+            private: None,
+        };
+        let d = format!("{r:?}");
+        assert!(!d.contains("topsecret") && d.contains("OPENROUTER_API_KEY") && d.contains('3'), "{d}");
+    }
 }
