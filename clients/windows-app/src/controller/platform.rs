@@ -5,6 +5,23 @@
 #[cfg(windows)]
 pub use imp::*;
 
+/// The running Heffy is this very executable (S4e): its full image path as
+/// Windows compares paths (any case, `\\?\` prefix, either slash), not its
+/// file name, which any program can copy.
+pub fn same_image(image: &str, exe: &std::path::Path) -> bool {
+    fn norm(p: &str) -> String {
+        let p = p.replace('/', "\\");
+        p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p).to_lowercase()
+    }
+    !image.is_empty() && norm(image) == norm(&exe.to_string_lossy())
+}
+
+/// The single-instance guard is someone else's: it existed already, or it
+/// could not be made at all (S7h: a failure is not a free guard).
+pub fn guard_taken(created: bool, existed: bool) -> bool {
+    !created || existed
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::mpsc::Sender;
@@ -116,8 +133,10 @@ mod imp {
     pub fn acquire() -> Option<Instance> {
         // SAFETY: a named mutex in this session's namespace.
         let (h, taken) = unsafe {
-            let h = CreateMutexW(None, true, w!("Local\\HeffyApp")).ok();
-            (h, GetLastError() == ERROR_ALREADY_EXISTS)
+            let h = CreateMutexW(None, true, w!("Local\\HeffyApp"));
+            let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+            let created = h.is_ok();
+            (h.ok(), super::guard_taken(created, existed))
         };
         if !taken {
             return Some(Instance { handle: h.unwrap_or_default(), notice: None });
@@ -149,8 +168,8 @@ mod imp {
         })
     }
 
-    /// The running Heffy's instance window, when a `heffy.exe`
-    /// owns it.
+    /// The running Heffy's instance window, when this same executable
+    /// (by full path, S4e) owns it.
     fn running_window() -> Option<HWND> {
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -169,8 +188,10 @@ mod imp {
                 return None;
             }
             let path = String::from_utf16_lossy(&buf[..len as usize]);
-            let name = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
-            (name == "heffy.exe").then_some(hwnd)
+            let exe = std::env::current_exe().ok()?;
+            let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let theirs = real(std::path::Path::new(&path));
+            (super::same_image(&path, &exe) || super::same_image(&theirs.to_string_lossy(), &real(&exe))).then_some(hwnd)
         }
     }
 
@@ -245,3 +266,30 @@ mod other {
 }
 #[cfg(not(windows))]
 pub use other::*;
+
+#[cfg(test)]
+mod tests {
+    use super::{guard_taken, same_image};
+    use std::path::Path;
+
+    /// S4e: another `heffy.exe` somewhere else is not the running Heffy.
+    #[test]
+    fn only_the_same_executable_counts_as_the_running_heffy() {
+        let me = Path::new(r"C:\Program Files\Heffy\heffy.exe");
+        assert!(same_image(r"C:\Program Files\Heffy\heffy.exe", me));
+        assert!(same_image(r"c:\program files\heffy\HEFFY.EXE", me), "case does not matter on Windows");
+        assert!(same_image(r"\\?\C:\Program Files\Heffy\heffy.exe", me));
+        assert!(same_image(r"C:/Program Files/Heffy/heffy.exe", me));
+        assert!(!same_image(r"C:\Users\x\Downloads\heffy.exe", me), "same name, other place");
+        assert!(!same_image(r"C:\Program Files\Heffy\heffy.exe.bak", me));
+        assert!(!same_image("", me));
+    }
+
+    /// S7h: a guard that could not be made is not a free guard.
+    #[test]
+    fn a_failed_guard_is_not_taken_as_free() {
+        assert!(!guard_taken(true, false), "made it: ours");
+        assert!(guard_taken(true, true), "it existed: another holds it");
+        assert!(guard_taken(false, false), "could not make it: look for the other one");
+    }
+}
