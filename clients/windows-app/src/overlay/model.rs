@@ -1,0 +1,733 @@
+//! State of the companion and everything around it (port of macOS
+//! `BuddyModel.swift`): pose, flight, follow spring, bubble timing,
+//! confirmation countdown and its click rules, drawings. Pure: the window
+//! layer feeds it commands, the pointer and the clock, then renders it.
+
+use super::anim::{Flight, Rect, Vec2, polyline, spring_step};
+use super::draw::{self, Board, Parsed};
+use super::theme::buddy;
+use crate::contracts::{BuddyState, OverlayCmd, UiAction};
+
+/// No click counts in the first `SETTLE` seconds of a confirmation pill: an
+/// input already on its way (a click near where the pill appears, a key from
+/// the agent's own typing) cannot answer it.
+pub const SETTLE: f64 = 0.4;
+/// How long Guide points stay before the companion goes back to the pointer.
+pub const POINT_HOLD: f64 = 6.0;
+/// A transcript stays this long after its last update, then fades.
+pub const TRANSCRIPT_LIFE: f64 = 6.0;
+pub const FADE: f64 = 0.4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bubble {
+    pub text: String,
+    pub say: bool,
+    pub start: f64,
+}
+
+impl Bubble {
+    fn typed(&self) -> f64 {
+        if self.say {
+            (0.022 * self.text.chars().count() as f64).min(0.9)
+        } else {
+            0.0
+        }
+    }
+    fn fade_start(&self) -> f64 {
+        if self.say {
+            let words = self.text.split_whitespace().count() as f64;
+            self.start + self.typed() + 3.0 + 0.04 * words
+        } else {
+            self.start + TRANSCRIPT_LIFE
+        }
+    }
+    /// Characters shown at `t` (a say types on, 22 ms a character, 0.9 s at most).
+    pub fn visible_chars(&self, t: f64) -> usize {
+        let n = self.text.chars().count();
+        if !self.say {
+            return n;
+        }
+        let per = 0.022f64.min(0.9 / n.max(1) as f64);
+        (((t - self.start) / per).max(0.0) as usize).min(n)
+    }
+    pub fn opacity(&self, t: f64) -> f64 {
+        let k_in = ((t - self.start) / 0.15).clamp(0.0, 1.0);
+        let f = self.fade_start();
+        let k_out = if t < f { 1.0 } else { (1.0 - (t - f) / FADE).max(0.0) };
+        k_in * k_out
+    }
+    pub fn expired(&self, t: f64) -> bool {
+        t > self.fade_start() + FADE
+    }
+    fn animating(&self, t: f64) -> bool {
+        t < self.start + self.typed().max(0.15) || t >= self.fade_start()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub id: String,
+    pub summary: String,
+    pub total: f64,
+    pub start: f64,
+    pub paused_for: f64,
+    pub hover_start: Option<f64>,
+}
+
+impl Confirm {
+    /// Seconds left; hovering the pill pauses the countdown.
+    pub fn remaining(&self, t: f64) -> f64 {
+        let paused = self.paused_for + self.hover_start.map_or(0.0, |h| t - h);
+        (self.total - (t - self.start - paused)).max(0.0)
+    }
+    pub fn hovering(&self) -> bool {
+        self.hover_start.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Trace {
+    points: Vec<Vec2>,
+    start: f64,
+    duration: f64,
+}
+
+/// Which confirmation button a click hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmButton {
+    Yes,
+    No,
+}
+
+pub struct Model {
+    pub state: BuddyState,
+    pub label: String,
+    pub visible: bool,
+    pub follow: bool,
+    /// Tip (hotspot) in global physical pixels.
+    pub tip: Vec2,
+    pub tilt: f64,
+    pub pose_scale: f64,
+    /// 0..1 idle breathing.
+    pub breath: f64,
+    /// Horizontal error shake, points.
+    pub shake: f64,
+    /// Newest first: point, diameter (pt), opacity.
+    pub trail: Vec<(Vec2, f64, f64)>,
+    pub mic_level: f64,
+    pub bubble: Option<Bubble>,
+    pub confirm: Option<Confirm>,
+    pub ripple: Option<(Vec2, f64)>,
+    pub burst_start: Option<f64>,
+    pub board: Board,
+    pub time: f64,
+    /// Replies for the controller (confirmation answers), drained by the window layer.
+    pub outbox: Vec<UiAction>,
+    /// Refusals and notes for the log.
+    pub log: Vec<String>,
+    velocity: Vec2,
+    flight: Option<Flight>,
+    flight_ripples: bool,
+    hold_until: Option<f64>,
+    trace: Option<Trace>,
+    mic_raw: f64,
+    last_advance: f64,
+    last_state_change: f64,
+    error_start: Option<f64>,
+    state_reset: Option<f64>,
+    placed: bool,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Model {
+    pub fn new() -> Model {
+        Model {
+            state: BuddyState::Idle,
+            label: String::new(),
+            visible: true,
+            follow: true,
+            tip: Vec2::default(),
+            tilt: 0.0,
+            pose_scale: 1.0,
+            breath: 0.0,
+            shake: 0.0,
+            trail: Vec::new(),
+            mic_level: 0.0,
+            bubble: None,
+            confirm: None,
+            ripple: None,
+            burst_start: None,
+            board: Board::default(),
+            time: 0.0,
+            outbox: Vec::new(),
+            log: Vec::new(),
+            velocity: Vec2::default(),
+            flight: None,
+            flight_ripples: true,
+            hold_until: None,
+            trace: None,
+            mic_raw: 0.0,
+            last_advance: 0.0,
+            last_state_change: 0.0,
+            error_start: None,
+            state_reset: None,
+            placed: false,
+        }
+    }
+
+    pub fn rest(pointer: Vec2, scale: f64) -> Vec2 {
+        Vec2::new(
+            pointer.x + buddy::REST_OFFSET.0 * scale,
+            pointer.y + buddy::REST_OFFSET.1 * scale,
+        )
+    }
+
+    /// One command from the controller. `scale` = px per pt where the
+    /// companion is now.
+    pub fn apply(&mut self, cmd: OverlayCmd, now: f64, pointer: Vec2, scale: f64) {
+        self.place_once(pointer, scale);
+        match cmd {
+            OverlayCmd::State { state, text } => self.set_state(state, text, now),
+            OverlayCmd::MicLevel { level } => self.mic_raw = (level as f64).clamp(0.0, 1.0),
+            OverlayCmd::Say { text } => self.bubble(text, true, now),
+            OverlayCmd::Transcript { text } => self.bubble(text, false, now),
+            OverlayCmd::Point { x, y } => {
+                self.fly(Vec2::new(x, y), now, scale, true);
+                self.hold_until = Some(now + POINT_HOLD + self.flight.map_or(0.0, |f| f.duration));
+            }
+            OverlayCmd::Follow => {
+                self.follow = true;
+                if self.hold_until.take().is_some() || self.trace.take().is_some() {
+                    // Back to the pointer, no ripple: nothing was clicked.
+                    self.fly(Self::rest(pointer, scale), now, scale, false);
+                }
+            }
+            OverlayCmd::Ink { event } => match draw::from_ink(&event) {
+                Ok((parsed, life)) => self.draw(parsed, None, now, life, scale),
+                Err(e) => self.log.push(format!("ink.draw refused: {e}")),
+            },
+            OverlayCmd::Draw { command } => match draw::line_of(&command) {
+                Some((line, rect)) => match draw::parse_line(&line) {
+                    Ok(parsed) => self.draw(parsed, rect, now, draw::limits::LIFE, scale),
+                    Err(e) => self.log.push(format!("draw refused: {e}")),
+                },
+                None => self.log.push("draw refused: no line".into()),
+            },
+            OverlayCmd::Clear => {
+                self.board.clear();
+                self.trace = None;
+                self.hold_until = None;
+            }
+            OverlayCmd::Confirm { id, summary, seconds } => {
+                self.confirm = Some(Confirm {
+                    id,
+                    summary,
+                    total: seconds.max(1.0),
+                    start: now,
+                    paused_for: 0.0,
+                    hover_start: None,
+                });
+                self.set_state(BuddyState::Waiting, None, now);
+            }
+            OverlayCmd::ConfirmDone { id } => {
+                if self.confirm.as_ref().is_some_and(|c| c.id == id) {
+                    self.confirm = None;
+                }
+            }
+            OverlayCmd::Show { visible } => self.visible = visible,
+            OverlayCmd::VisibleToCapture { .. } => {}
+        }
+    }
+
+    fn place_once(&mut self, pointer: Vec2, scale: f64) {
+        if !self.placed {
+            self.placed = true;
+            self.tip = Self::rest(pointer, scale);
+        }
+    }
+
+    pub fn set_state(&mut self, s: BuddyState, text: Option<String>, now: f64) {
+        let changed = s != self.state;
+        self.state = s;
+        self.label = text
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| s.word().to_string());
+        if changed {
+            self.last_state_change = now;
+        }
+        self.error_start = (s == BuddyState::Error).then_some(now);
+        if s == BuddyState::Done {
+            self.burst_start = Some(now);
+        }
+        self.state_reset = matches!(s, BuddyState::Error | BuddyState::Done).then_some(now + 4.0);
+    }
+
+    fn bubble(&mut self, text: String, say: bool, now: f64) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            if !say {
+                self.bubble = None;
+            }
+            return;
+        }
+        // A transcript that grows does not fade in again; its life restarts.
+        let continuing = !say && self.bubble.as_ref().is_some_and(|b| !b.say && b.opacity(now) > 0.5);
+        let start = if continuing { now - 0.15 } else { now };
+        self.bubble = Some(Bubble { text, say, start });
+    }
+
+    fn draw(&mut self, parsed: Parsed, rect: Option<Rect>, now: f64, life: f64, scale: f64) {
+        let mut at = now;
+        if let Parsed::Draw(spec) = &parsed {
+            if spec.shape().is_ink() {
+                if let Ok(place) = draw::place(spec, rect) {
+                    let speed = spec.speed.unwrap_or(700) as f64;
+                    let dur = polyline::duration(&place.points, speed);
+                    at = now + self.trace(place.points, dur, now, scale);
+                }
+            }
+        }
+        if let Err(e) = self.board.apply(parsed, rect, at, life) {
+            self.log.push(format!("draw refused: {e}"));
+        }
+    }
+
+    /// Fly to the start of `points`, then move along them for `duration`
+    /// seconds like a hand holding the pen. Returns seconds until the ink starts.
+    fn trace(&mut self, points: Vec<Vec2>, duration: f64, now: f64, scale: f64) -> f64 {
+        let Some(first) = points.first().copied() else {
+            return 0.0;
+        };
+        self.fly(first, now, scale, false);
+        let begin = self.flight.map_or(now, |f| f.end_time()) + 0.05;
+        self.trace = Some(Trace {
+            points,
+            start: begin,
+            duration,
+        });
+        self.hold_until = Some(begin + duration + 1.5);
+        begin - now
+    }
+
+    pub fn fly(&mut self, target: Vec2, now: f64, scale: f64, ripple: bool) {
+        self.hold_until = None;
+        self.flight_ripples = ripple;
+        self.flight = Some(Flight::plan(self.tip, target, now, scale));
+    }
+
+    /// The pointer entered or left the confirmation pill.
+    pub fn hover_confirm(&mut self, inside: bool, now: f64) {
+        let Some(c) = self.confirm.as_mut() else { return };
+        if inside && c.hover_start.is_none() {
+            c.hover_start = Some(now);
+        }
+        if !inside {
+            if let Some(h) = c.hover_start.take() {
+                c.paused_for += now - h;
+            }
+        }
+    }
+
+    /// A click on a confirmation button. Injected input (posted by a
+    /// program, SendInput) is reported as such and the pill stays: the
+    /// controller ignores those, the agent cannot answer its own question.
+    /// A click in the first `SETTLE` seconds does not count at all.
+    pub fn click_confirm(&mut self, button: ConfirmButton, injected: bool, now: f64) -> Option<UiAction> {
+        let c = self.confirm.as_ref()?;
+        let ok = button == ConfirmButton::Yes;
+        if injected {
+            self.log.push(format!("confirmation {}: injected click ignored", c.id));
+            return Some(UiAction::ConfirmReply {
+                id: c.id.clone(),
+                ok,
+                injected: true,
+            });
+        }
+        if now - c.start < SETTLE {
+            self.log.push(format!(
+                "confirmation {}: click {:.2} s after the pill appeared ignored",
+                c.id,
+                now - c.start
+            ));
+            return None;
+        }
+        let id = c.id.clone();
+        self.confirm = None;
+        Some(UiAction::ConfirmReply {
+            id,
+            ok,
+            injected: false,
+        })
+    }
+
+    /// One frame. `scale` = px per pt at the pointer.
+    pub fn advance(&mut self, pointer: Vec2, scale: f64, now: f64) {
+        self.place_once(pointer, scale);
+        let dt = if self.last_advance == 0.0 {
+            1.0 / 60.0
+        } else {
+            (now - self.last_advance).clamp(0.0, 0.05)
+        };
+        self.last_advance = now;
+        self.time = now;
+        // Mic level: 40 ms attack, 180 ms release.
+        let tau = if self.mic_raw > self.mic_level { 0.04 } else { 0.18 };
+        self.mic_level += (self.mic_raw - self.mic_level) * (1.0 - (-dt / tau).exp());
+        if (self.mic_level - self.mic_raw).abs() < 0.002 {
+            self.mic_level = self.mic_raw;
+        }
+
+        let trace_due =
+            self.trace.as_ref().is_some_and(|tr| now >= tr.start) && self.flight.is_none_or(|f| f.finished(now));
+        if trace_due {
+            let tr = self.trace.clone().unwrap_or(Trace {
+                points: vec![],
+                start: now,
+                duration: 0.0,
+            });
+            self.flight = None;
+            let done = now >= tr.start + tr.duration;
+            let u = (now - tr.start) / tr.duration.max(0.01);
+            let p = if done {
+                tr.points.last().copied()
+            } else {
+                polyline::point_at(&tr.points, u)
+            };
+            self.tip = p.unwrap_or(self.tip);
+            self.trail.clear();
+            self.tilt = 0.0;
+            self.pose_scale = 1.0;
+            if done {
+                self.trace = None;
+            }
+        } else if let Some(f) = self.flight {
+            let pz = f.pose(now);
+            self.tip = pz.point;
+            self.tilt = pz.tilt;
+            self.pose_scale = pz.scale;
+            self.trail = f.trail(now);
+            if f.finished(now) {
+                self.flight = None;
+                self.trail.clear();
+                self.tilt = 0.0;
+                self.pose_scale = 1.0;
+                self.velocity = Vec2::default();
+                if self.flight_ripples {
+                    self.ripple = Some((f.end, now));
+                }
+            }
+        } else if self.follows(now) {
+            let (p, v) = spring_step(self.tip, self.velocity, Self::rest(pointer, scale), dt);
+            self.tip = p;
+            self.velocity = v;
+            self.trail.clear();
+            if self.velocity.len() < 0.5 && self.tip.dist(Self::rest(pointer, scale)) < 0.25 {
+                self.velocity = Vec2::default();
+                self.tip = Self::rest(pointer, scale);
+            }
+        }
+        // Breathing two seconds after the last state change, never at idle
+        // (idle draws nothing per frame: ~0 % CPU).
+        if self.flight.is_none() && self.state != BuddyState::Idle && now - self.last_state_change > 2.0 {
+            let ph = (now - self.last_state_change - 2.0) / buddy::BREATH_PERIOD;
+            self.breath = (1.0 - (std::f64::consts::TAU * ph).cos()) / 2.0;
+        } else {
+            self.breath = 0.0;
+        }
+        // Error shake: three cycles, 6 pt, 0.4 s.
+        self.shake = match self.error_start {
+            Some(e) if now - e < 0.4 => {
+                6.0 * ((now - e) / 0.4 * 3.0 * std::f64::consts::TAU).sin() * (1.0 - (now - e) / 0.4)
+            }
+            _ => 0.0,
+        };
+        if self.state_reset.is_some_and(|r| now > r) {
+            self.state_reset = None;
+            self.set_state(BuddyState::Idle, None, now);
+        }
+        if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
+            self.bubble = None;
+        }
+        if let Some(c) = &self.confirm {
+            if c.remaining(now) <= 0.0 {
+                // Time-out means no, once.
+                let id = c.id.clone();
+                self.confirm = None;
+                self.outbox.push(UiAction::ConfirmReply {
+                    id,
+                    ok: false,
+                    injected: false,
+                });
+            }
+        }
+        self.board.expire(now);
+        if self.hold_until.is_some_and(|h| now >= h) {
+            self.hold_until = None;
+            self.velocity = Vec2::default();
+        }
+        if self.ripple.is_some_and(|(_, t)| now - t > 0.6) {
+            self.ripple = None;
+        }
+        if self.burst_start.is_some_and(|b| now - b > 0.7) {
+            self.burst_start = None;
+        }
+    }
+
+    fn follows(&self, now: f64) -> bool {
+        self.follow
+            && self.state != BuddyState::Working
+            && self.state != BuddyState::Waiting
+            && !self.hold_until.is_some_and(|h| now < h)
+    }
+
+    /// Whether the next frame differs from this one at `pointer`: when false
+    /// and `next_event` is None the loop sleeps until a command arrives.
+    pub fn animating(&self, pointer: Vec2, scale: f64, now: f64) -> bool {
+        if !self.visible {
+            return self.confirm.is_some();
+        }
+        self.flight.is_some()
+            || self.trace.is_some()
+            || self.ripple.is_some()
+            || self.burst_start.is_some()
+            || self.shake != 0.0
+            || self.confirm.is_some()
+            || (self.mic_level - self.mic_raw).abs() > 0.0
+            || matches!(self.state, BuddyState::Listening | BuddyState::Thinking)
+            || (self.state != BuddyState::Idle && self.flight.is_none() && now - self.last_state_change > 2.0)
+            || self.bubble.as_ref().is_some_and(|b| b.animating(now))
+            || self.board.animating(now)
+            || (self.follows(now) && (self.velocity.len() > 0.0 || self.tip.dist(Self::rest(pointer, scale)) > 0.25))
+    }
+
+    /// When something changes next without input (a fade starts, a state
+    /// resets, a hold ends), if anything is scheduled.
+    pub fn next_event(&self) -> Option<f64> {
+        let mut t: Option<f64> = None;
+        let mut take = |v: f64| t = Some(t.map_or(v, |x: f64| x.min(v)));
+        if let Some(b) = &self.bubble {
+            take(b.fade_start());
+        }
+        if let Some(r) = self.state_reset {
+            take(r);
+        }
+        if let Some(h) = self.hold_until {
+            take(h);
+        }
+        if self.state != BuddyState::Idle {
+            take(self.last_state_change + 2.0);
+        }
+        for it in &self.board.items {
+            if !it.kept() {
+                take(it.until);
+            }
+        }
+        t
+    }
+
+    pub fn flight_target(&self) -> Option<Vec2> {
+        self.flight.map(|f| f.end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn confirm(m: &mut Model, now: f64) {
+        m.apply(
+            OverlayCmd::Confirm {
+                id: "c1".into(),
+                summary: "Press Return".into(),
+                seconds: 8.0,
+            },
+            now,
+            Vec2::default(),
+            1.0,
+        );
+    }
+
+    #[test]
+    fn confirm_settle_injected_and_answer() {
+        let mut m = Model::new();
+        confirm(&mut m, 10.0);
+        assert_eq!(m.state, BuddyState::Waiting);
+        // Too soon: nothing.
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 10.2), None);
+        assert!(m.confirm.is_some());
+        // Injected: reported as injected, pill stays.
+        assert_eq!(
+            m.click_confirm(ConfirmButton::Yes, true, 11.0),
+            Some(UiAction::ConfirmReply {
+                id: "c1".into(),
+                ok: true,
+                injected: true
+            })
+        );
+        assert!(m.confirm.is_some());
+        // The user's click counts once.
+        assert_eq!(
+            m.click_confirm(ConfirmButton::No, false, 11.0),
+            Some(UiAction::ConfirmReply {
+                id: "c1".into(),
+                ok: false,
+                injected: false
+            })
+        );
+        assert!(m.confirm.is_none());
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.1), None);
+    }
+
+    #[test]
+    fn countdown_denies_once_and_hover_pauses() {
+        let mut m = Model::new();
+        confirm(&mut m, 0.0);
+        m.advance(Vec2::default(), 1.0, 1.0);
+        m.hover_confirm(true, 1.0);
+        m.advance(Vec2::default(), 1.0, 5.0);
+        assert!(
+            (m.confirm.as_ref().unwrap().remaining(5.0) - 7.0).abs() < 1e-9,
+            "hover pauses"
+        );
+        m.hover_confirm(false, 5.0);
+        m.advance(Vec2::default(), 1.0, 11.9);
+        assert!(m.outbox.is_empty());
+        m.advance(Vec2::default(), 1.0, 12.01);
+        assert_eq!(
+            m.outbox,
+            vec![UiAction::ConfirmReply {
+                id: "c1".into(),
+                ok: false,
+                injected: false
+            }]
+        );
+        m.advance(Vec2::default(), 1.0, 13.0);
+        assert_eq!(m.outbox.len(), 1, "only once");
+    }
+
+    #[test]
+    fn confirm_done_hides_only_its_own() {
+        let mut m = Model::new();
+        confirm(&mut m, 0.0);
+        m.apply(
+            OverlayCmd::ConfirmDone { id: "other".into() },
+            1.0,
+            Vec2::default(),
+            1.0,
+        );
+        assert!(m.confirm.is_some());
+        m.apply(OverlayCmd::ConfirmDone { id: "c1".into() }, 1.0, Vec2::default(), 1.0);
+        assert!(m.confirm.is_none());
+    }
+
+    #[test]
+    fn point_flies_ripples_and_holds() {
+        let mut m = Model::new();
+        let pointer = Vec2::new(100.0, 100.0);
+        m.advance(pointer, 1.0, 0.0);
+        assert_eq!(m.tip, Vec2::new(124.0, 120.0));
+        m.apply(OverlayCmd::Point { x: 900.0, y: 600.0 }, 0.0, pointer, 1.0);
+        let mut t = 0.0;
+        while t < 2.0 {
+            t += 1.0 / 60.0;
+            m.advance(pointer, 1.0, t);
+            if m.ripple.is_some() {
+                break;
+            }
+        }
+        assert!(m.ripple.is_some(), "ripple on arrival");
+        assert!(m.tip.dist(Vec2::new(900.0, 600.0)) < 1e-6);
+        // Holds there while the pointer stays elsewhere.
+        m.advance(pointer, 1.0, t + 1.0);
+        assert!(m.tip.dist(Vec2::new(900.0, 600.0)) < 1e-6);
+        // Follow brings it home without a ripple.
+        m.apply(OverlayCmd::Follow, t + 1.0, pointer, 1.0);
+        let mut u = t + 1.0;
+        for _ in 0..200 {
+            u += 1.0 / 60.0;
+            m.advance(pointer, 1.0, u);
+        }
+        assert!(m.tip.dist(Model::rest(pointer, 1.0)) < 1.0);
+        assert!(!m.animating(pointer, 1.0, u), "idle and settled: no frames");
+    }
+
+    #[test]
+    fn follows_with_lag() {
+        let mut m = Model::new();
+        m.advance(Vec2::new(0.0, 0.0), 1.0, 0.0);
+        m.advance(Vec2::new(500.0, 0.0), 1.0, 1.0 / 60.0);
+        assert!(m.tip.x > 24.0 && m.tip.x < 300.0, "lags behind: {:?}", m.tip);
+        assert!(m.animating(Vec2::new(500.0, 0.0), 1.0, 1.0 / 60.0));
+    }
+
+    #[test]
+    fn say_types_on_and_fades() {
+        let mut m = Model::new();
+        m.apply(
+            OverlayCmd::Say {
+                text: "Hello there friend".into(),
+            },
+            0.0,
+            Vec2::default(),
+            1.0,
+        );
+        let b = m.bubble.clone().unwrap();
+        assert!(b.visible_chars(0.1) < 18);
+        assert_eq!(b.visible_chars(1.0), 18);
+        assert_eq!(b.opacity(2.0), 1.0);
+        assert!(b.expired(10.0));
+        m.advance(Vec2::default(), 1.0, 10.0);
+        assert!(m.bubble.is_none());
+    }
+
+    #[test]
+    fn states_reset_and_words() {
+        let mut m = Model::new();
+        m.apply(
+            OverlayCmd::State {
+                state: BuddyState::Done,
+                text: None,
+            },
+            0.0,
+            Vec2::default(),
+            1.0,
+        );
+        assert_eq!(m.label, "Done");
+        assert!(m.burst_start.is_some());
+        m.advance(Vec2::default(), 1.0, 4.1);
+        assert_eq!(m.state, BuddyState::Idle);
+        m.apply(
+            OverlayCmd::State {
+                state: BuddyState::Working,
+                text: Some("Opening Mail".into()),
+            },
+            5.0,
+            Vec2::default(),
+            1.0,
+        );
+        assert_eq!(m.label, "Opening Mail");
+    }
+
+    #[test]
+    fn pen_traces_before_ink_starts() {
+        let mut m = Model::new();
+        m.advance(Vec2::new(0.0, 0.0), 1.0, 0.0);
+        m.apply(
+            OverlayCmd::Draw {
+                command: serde_json::json!("pen 400 400 100 0 0 100"),
+            },
+            0.0,
+            Vec2::default(),
+            1.0,
+        );
+        assert_eq!(m.board.items.len(), 1);
+        assert!(m.board.items[0].start > 0.5, "ink waits for the companion to land");
+        m.apply(OverlayCmd::Clear, 0.1, Vec2::default(), 1.0);
+        assert!(m.board.items.is_empty());
+    }
+}
