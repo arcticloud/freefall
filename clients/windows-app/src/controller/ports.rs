@@ -1,0 +1,182 @@
+//! The seams of the controller: everything it starts, plays, stores or
+//! talks to goes through these, so the state machine runs in unit tests with
+//! fakes and in `--headless-test` without windows.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+use freefall_client_core::driver::{Inbound, OwnerSource};
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::Point;
+use freefall_client_core::session::{ClientConfig, SessionEvent};
+
+use crate::contracts::{BrainView, KeyStatus, MicSource, Settings};
+
+/// Wakes the UI thread (the core driver's waker type).
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Messages from worker threads to the UI thread.
+#[derive(Debug)]
+pub enum Internal {
+    /// From the brain worker: progress (`done` None) or the result of one
+    /// `BrainReq::Ensure` with generation `generation`.
+    Brain {
+        generation: u64,
+        view: BrainView,
+        done: Option<BrainDone>,
+    },
+    /// The brain this app started has exited; one line saying why.
+    BrainExited(String),
+    /// From the microphone's capture thread.
+    Mic { generation: u64, msg: MicMsg },
+}
+
+#[derive(Debug)]
+pub struct BrainDone {
+    /// The brain answering is the one this app started (send owner proofs).
+    pub owned: bool,
+    /// Private mode: the bound app instance and its display, or why not.
+    pub target: Result<Option<Target>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub binding: TargetBinding,
+    pub display: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MicMsg {
+    Level(f32),
+    Opened { muted: bool },
+    Stalled,
+    Recovered,
+    Failed(String),
+}
+
+/// Asks of the brain worker (it owns `BrainHost`).
+#[derive(Debug, Clone)]
+pub enum BrainReq {
+    /// Start or keep the brain for these settings and keys; also resolve
+    /// the Private-mode app `private` (on the worker: it may enumerate
+    /// windows and open a capture device).
+    Ensure {
+        generation: u64,
+        settings: Box<Settings>,
+        keys: Vec<(String, String)>,
+        private: Option<String>,
+    },
+    /// Report `Internal::BrainExited` if ours died.
+    Check,
+    Stop,
+}
+
+pub trait BrainPort {
+    fn send(&mut self, req: BrainReq);
+    /// Fresh owner proofs for every connection to the brain this app
+    /// started. None: never send proofs (tests, `--no-brain`).
+    fn owner(&self) -> Option<OwnerSource>;
+}
+
+/// What a new session needs.
+pub struct SessionPlan {
+    pub cfg: ClientConfig,
+    pub url: String,
+    pub background: bool,
+    pub target: Option<TargetBinding>,
+}
+
+/// One running session (the core driver, or a test channel pair).
+pub trait SessionPort {
+    fn sender(&self) -> Sender<Inbound>;
+    fn drain(&mut self) -> Vec<SessionEvent>;
+    /// Ends it without blocking the UI thread.
+    fn close(self: Box<Self>);
+}
+
+/// Puts text on the clipboard.
+pub type Clipboard = Box<dyn FnMut(&str) -> Result<(), String>>;
+
+pub type SessionFactory = Box<dyn FnMut(SessionPlan, Option<OwnerSource>) -> Result<Box<dyn SessionPort>, String>>;
+
+/// Spoken replies (`say`) and the Live model's voice.
+pub trait Speech {
+    fn speak(&mut self, text: &str);
+    /// Silence both at once (talk key, Esc, barge-in).
+    fn stop(&mut self);
+    fn configure(&mut self, s: &Settings);
+}
+
+pub trait KeyPort {
+    fn set(&mut self, env: &str, value: &str) -> Result<(), String>;
+    fn delete(&mut self, env: &str) -> Result<(), String>;
+    fn status(&self) -> Vec<KeyStatus>;
+    /// The keys handed to the brain for `s`.
+    fn brain_keys(&self, s: &Settings) -> Vec<(String, String)>;
+}
+
+impl KeyPort for crate::keys::KeyStore {
+    fn set(&mut self, env: &str, value: &str) -> Result<(), String> {
+        crate::keys::KeyStore::set(self, env, value)
+    }
+    fn delete(&mut self, env: &str) -> Result<(), String> {
+        crate::keys::KeyStore::delete(self, env)
+    }
+    fn status(&self) -> Vec<KeyStatus> {
+        crate::keys::KeyStore::status(self)
+    }
+    fn brain_keys(&self, s: &Settings) -> Vec<(String, String)> {
+        crate::brainhost::brain_keys(s, self)
+    }
+}
+
+/// Where microphone chunks go: the session once it is connected, else a
+/// buffer flushed on connect. `generation` drops late chunks of an earlier capture.
+#[derive(Default)]
+pub struct Route {
+    pub generation: u64,
+    pub tx: Option<Sender<Inbound>>,
+    pub buffer: Vec<Vec<u8>>,
+}
+
+pub type SharedRoute = Arc<Mutex<Route>>;
+
+/// About 60 s of 40 ms chunks waiting for the brain.
+pub const MAX_BUFFERED_CHUNKS: usize = 1500;
+
+pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Everything the controller drives.
+pub struct Ports {
+    pub brain: Box<dyn BrainPort>,
+    pub sessions: SessionFactory,
+    pub mic: Box<dyn MicSource>,
+    pub speech: Box<dyn Speech>,
+    pub keys: Box<dyn KeyPort>,
+    /// The pointer in virtual-screen pixels.
+    pub cursor: Box<dyn Fn() -> Option<Point>>,
+    pub clipboard: Clipboard,
+    pub microphones: Box<dyn Fn() -> Vec<(String, String)>>,
+    /// settings.json, history.json, memory.json.
+    pub data_dir: PathBuf,
+}
+
+/// Command-line overrides (never saved).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Options {
+    /// `--brain URL`.
+    pub brain_url: Option<String>,
+    /// `--no-brain`: use a brain that already listens; no owner proof.
+    pub no_brain: bool,
+    /// `--fake`: fake backends, nothing captured or touched.
+    pub fake: bool,
+    /// Keep a trace of session events (headless test).
+    pub trace: bool,
+    /// The real shell opens, hides and copies by itself and forwards those
+    /// actions only to inform the controller.
+    pub shell_pages: bool,
+}

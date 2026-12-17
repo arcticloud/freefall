@@ -1,0 +1,280 @@
+//! The app's state machine, the port of macOS `AppState`. Work package F.
+//!
+//! Threads and channels:
+//!
+//! - UI thread (`Shell::run`'s tick): owns [`state::Controller`]. Drains
+//!   `UiAction`s (panel, hotkeys, tray, overlay pill, second launch),
+//!   [`ports::Internal`] (brain worker, mic levels and events) and the
+//!   session's `SessionEvent`s; applies [`state::Effect`]s to the shell and
+//!   the overlay. Every producer calls the shell's waker.
+//! - brain worker ([`brain`]): owns `BrainHost`; ensure/restart/stop, the
+//!   Private-mode target; reports `BrainView`s.
+//! - session thread (core driver, [`session`]): backends and the input
+//!   monitor are created there; reconnects with backoff by itself.
+//! - audio threads: mic chunks go straight to the session's sender (or a
+//!   buffer until it connects), levels and events to the UI thread.
+//! - instance thread ([`platform::listen`]): a second launch opens the panel.
+
+#![allow(dead_code)]
+
+pub mod applog;
+pub mod book;
+pub mod brain;
+pub mod headless;
+pub mod platform;
+pub mod ports;
+pub mod session;
+pub mod state;
+#[cfg(test)]
+mod tests;
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use applog::log;
+use ports::*;
+use state::{Controller, Effect};
+
+use crate::contracts::{MicSource, Settings};
+
+pub const USAGE: &str = "usage: freefall-app [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       freefall-app --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]";
+
+/// `--brain`, `--no-brain`, `--fake` (and the headless flags, returned apart).
+pub fn parse_options(args: &[String]) -> Result<(Options, Vec<(String, String)>), String> {
+    let mut o = Options::default();
+    let mut extra = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value\n{USAGE}"));
+        match a.as_str() {
+            "--brain" => o.brain_url = Some(value()?),
+            "--no-brain" => o.no_brain = true,
+            "--fake" => o.fake = true,
+            "--headless-test" => {}
+            "--script" | "--out" | "--timeout" => extra.push((a.clone(), value()?)),
+            "--help" | "-h" => return Err(USAGE.into()),
+            other => return Err(format!("unknown argument {other}\n{USAGE}")),
+        }
+    }
+    if let Some(url) = &o.brain_url {
+        freefall_client_core::transport::loopback_addr(url)?;
+    }
+    Ok((o, extra))
+}
+
+/// Spoken replies with a Windows voice; the Live model's voice is flushed
+/// together with it.
+#[cfg(windows)]
+struct WinSpeech {
+    speaker: Option<crate::audio::Speaker>,
+    tried: bool,
+    voice_name: Option<String>,
+    rate: f64,
+    voice: session::SharedVoice,
+}
+
+#[cfg(windows)]
+impl Speech for WinSpeech {
+    fn speak(&mut self, text: &str) {
+        if self.speaker.is_none() && !self.tried {
+            self.tried = true;
+            match crate::audio::Speaker::new(self.voice_name.as_deref(), self.rate) {
+                Ok(s) => self.speaker = Some(s),
+                Err(e) => log(&format!("speech: {e}")),
+            }
+        }
+        if let Some(s) = &self.speaker {
+            s.speak(text);
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(s) = &self.speaker {
+            s.stop();
+        }
+        if let Some(v) = lock(&self.voice).as_mut() {
+            v.flush();
+        }
+    }
+    fn configure(&mut self, s: &Settings) {
+        // `openai` voices are not in this build yet: the Windows voice speaks.
+        self.voice_name = s.voice_name.clone();
+        self.rate = s.voice_rate;
+        if let Some(sp) = &self.speaker {
+            sp.configure(s.voice_name.as_deref(), s.voice_rate);
+        }
+    }
+}
+
+/// No sound (headless tests).
+pub struct Silent;
+impl Speech for Silent {
+    fn speak(&mut self, _: &str) {}
+    fn stop(&mut self) {}
+    fn configure(&mut self, _: &Settings) {}
+}
+
+/// The real ports; `mic` and `speech` are passed in (headless uses fakes).
+pub fn real_ports(
+    opts: &Options,
+    internal: Sender<Internal>,
+    wake: Wake,
+    mic: Box<dyn MicSource>,
+    speech: Box<dyn Speech>,
+    voice: session::SharedVoice,
+) -> Result<Ports, String> {
+    let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal, wake.clone())?;
+    let fake = opts.fake;
+    Ok(Ports {
+        brain: Box::new(brain),
+        sessions: session::factory(fake, wake, voice),
+        mic,
+        speech,
+        keys: Box::new(crate::keys::KeyStore::new()),
+        cursor: Box::new(platform::cursor),
+        clipboard: Box::new(platform::copy_text),
+        microphones: Box::new(crate::audio::list_inputs),
+        data_dir: crate::settings::data_dir(),
+    })
+}
+
+/// The WASAPI microphone, its events to the UI thread.
+#[cfg(windows)]
+fn real_mic(internal: Sender<Internal>, wake: Wake) -> Box<dyn MicSource> {
+    use crate::audio::MicEvent;
+    crate::audio::mic_with_events(Box::new(move |e| {
+        let msg = match e {
+            MicEvent::Opened { muted, .. } => MicMsg::Opened { muted },
+            MicEvent::Stalled { .. } => MicMsg::Stalled,
+            MicEvent::Recovered => MicMsg::Recovered,
+            MicEvent::Failed(why) => MicMsg::Failed(why),
+            MicEvent::UsingDefault { .. } | MicEvent::Switched { .. } => {
+                log("mic: switched device");
+                return;
+            }
+        };
+        if internal.send(Internal::Mic { generation: 0, msg }).is_ok() {
+            wake();
+        }
+    }))
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--headless-test") {
+        return headless::run(args);
+    }
+    let (opts, _) = parse_options(args)?;
+    platform::dpi_aware();
+    applog::init(&applog::default_path());
+    #[cfg(windows)]
+    let Some(_instance) = platform::acquire() else {
+        log("another Freefall runs: asked it to open its panel");
+        return Ok(());
+    };
+    run_app(opts)
+}
+
+/// First run (no settings file yet): the talk key that suits this PC
+/// (Ctrl+Shift+Space when a CJK input method owns Ctrl+Space).
+#[cfg(windows)]
+fn first_run_talk_key() -> Option<String> {
+    let dir = crate::settings::data_dir();
+    if dir.join(crate::settings::FILE).exists() {
+        return None;
+    }
+    let (talk, notice) = crate::hotkeys::platform_default_talk();
+    let s = Settings {
+        talk_shortcut: talk,
+        ..Settings::default()
+    };
+    if let Err(e) = crate::settings::save_to(&dir, &s) {
+        log(&format!("first run: {e}"));
+    }
+    notice
+}
+
+#[cfg(windows)]
+fn run_app(mut opts: Options) -> Result<(), String> {
+    opts.shell_pages = true;
+    let first_notice = first_run_talk_key();
+    let (atx, arx) = channel();
+    let mut shell = crate::ui::Shell::new(atx.clone())?;
+    let waker = shell.waker();
+    let wake: Wake = Arc::new(move || waker.wake());
+    let overlay = match crate::overlay::spawn(atx.clone()) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            log(&format!("overlay: {e}"));
+            None
+        }
+    };
+    platform::listen(atx.clone(), wake.clone());
+    let (itx, irx) = channel();
+    let voice: session::SharedVoice = Arc::new(Mutex::new(crate::audio::voice().ok()));
+    let mic = real_mic(itx.clone(), wake.clone());
+    let speech = Box::new(WinSpeech {
+        speaker: None,
+        tried: false,
+        voice_name: None,
+        rate: 1.0,
+        voice: voice.clone(),
+    });
+    let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice)?;
+    let mut ctl = Controller::new(opts, ports, arx, wake, (itx, irx));
+    ctl.start();
+    if let Some(n) = first_notice {
+        ctl.add_notice(n);
+    }
+    let result = shell.run(|shell| {
+        ctl.tick();
+        for e in ctl.take_effects() {
+            if let Some(n) = apply(shell, overlay.as_ref(), e) {
+                ctl.add_notice(n);
+            }
+        }
+    });
+    ctl.shutdown();
+    if let Some(o) = &overlay {
+        o.quit();
+    }
+    log("exit");
+    result
+}
+
+#[cfg(not(windows))]
+fn run_app(_: Options) -> Result<(), String> {
+    Err("freefall-app runs on Windows; use --headless-test --fake elsewhere".into())
+}
+
+/// One effect on the real windows. Returns a notice for the panel.
+#[cfg(windows)]
+fn apply(shell: &mut crate::ui::Shell, overlay: Option<&crate::overlay::OverlayHandle>, e: Effect) -> Option<String> {
+    match e {
+        Effect::Render(v) => shell.render(&v),
+        Effect::Overlay(c) => {
+            if let Some(o) = overlay {
+                o.send(c);
+            }
+        }
+        Effect::ShowPanel => shell.show_panel(),
+        Effect::HidePanel => shell.hide_panel(),
+        Effect::ShowSettings => shell.show_settings(),
+        Effect::ShowHistory => shell.show_history(),
+        Effect::ShowOnboarding => shell.show_onboarding(),
+        Effect::SetShortcuts { talk, open } => {
+            if let Err(e) = shell.set_shortcuts(talk, open) {
+                return Some(e);
+            }
+        }
+        Effect::Notify { title, body } => shell.notify(&title, &body),
+        Effect::Quit => {
+            if let Some(o) = overlay {
+                o.quit();
+            }
+            shell.quit();
+        }
+    }
+    None
+}
+
+/// Kept so the type is nameable in tests without Windows.
+pub type ActionRx = Receiver<crate::contracts::UiAction>;
