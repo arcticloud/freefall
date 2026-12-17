@@ -116,21 +116,25 @@ public final class Executor {
         }
         return out
     }
-    /// S14c: the agent never drives Heffy itself. True when the frontmost
-    /// window a HID click at `p` lands on is Heffy's own (Settings, the
-    /// popover, the menu bar icon, the pill, a drawing that takes clicks).
+    /// S14c: the agent never drives Heffy itself. True when any of Heffy's
+    /// windows that take clicks covers `p` (Settings, the popover, the menu
+    /// bar icon, the pill, a drawing that takes clicks), whatever lies above
+    /// it. The z-order does not decide: another app's window on top may let
+    /// clicks through (a recording border, a cursor highlighter, any
+    /// transparent overlay), and the click would then land on Heffy. Heffy's
+    /// windows are small, so refusing under an opaque window costs nothing.
     /// Heffy's click-through windows (the overlay, the drawing layer) do not
     /// count; the parts of them that take clicks do.
     static func ownWindowOnTop(_ info: [[String: Any]], at p: CGPoint, own: pid_t,
                                ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> Bool {
         if ownTakingClicks.contains(where: { $0.contains(p) }) { return true }
         for w in info {
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == own else { continue }
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
-            let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-            if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
+            if let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
             let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return owner == own }
+            if r.contains(p) { return true }
         }
         return false
     }

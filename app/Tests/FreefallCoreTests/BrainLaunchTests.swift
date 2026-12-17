@@ -65,6 +65,9 @@ import Testing
         #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")
         #expect(env["FREEFALL_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
+        // The brain's messages say Heffy, whatever the inherited environment said.
+        #expect(env[BrainLaunch.productNameEnv] == "Heffy")
+        #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.productNameEnv: "Other"], keys: [:])[BrainLaunch.productNameEnv] == "Heffy")
         // Every Keychain account is a key name that is stripped when inherited.
         #expect(BrainLaunch.keyAccounts.allSatisfy { BrainLaunch.isInheritedAPIKeyEnv($0) })
     }
@@ -144,6 +147,22 @@ import Testing
         #expect(recorded.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "8765", "--provider", "fake:demo"])
         let near = try command(nil, files: ["/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"])
         #expect(near.executable == "/src/freefall/.venv/bin/python")
+    }
+
+    /// Heffy's brain is apart from an upstream Freefall.app's on the same
+    /// Mac: its own port and its own data folder, on the command line.
+    @Test func heffysBrainHasItsOwnPortAndDataFolder() throws {
+        #expect(Brand.brainPort != 8765 && Brand.brainPort != 8766)
+        #expect(Freefall.defaultBrainURL == "ws://127.0.0.1:\(Brand.brainPort)/v1/session")
+        #expect(BrainLaunch.localEndpoint(Freefall.defaultBrainURL)?.port == Brand.brainPort)
+        let cmd = try BrainLaunch.command(install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app,
+                                          uvCandidates: [], host: "127.0.0.1", port: Brand.brainPort, providerSpec: "fake:demo",
+                                          extraArguments: ["--stt", "whisper-local"], dataDirectory: "/h/Heffy/data",
+                                          exists: { ["/x/.venv/bin/python", "/x/pyproject.toml"].contains($0) })
+        #expect(cmd.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", String(Brand.brainPort),
+                                  "--provider", "fake:demo", "--data-dir", "/h/Heffy/data", "--stt", "whisper-local"])
+        #expect(MemoryStore.defaultDirectory == Brand.dataDirectory)
+        #expect(!Brand.dataDirectory.path.contains(".freefall"))
     }
 
     @Test func prefersTheBrainBundledInTheApp() throws {

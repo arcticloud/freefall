@@ -35,7 +35,8 @@ public enum AppNotes {
         return try? JSONDecoder().decode(Answer.self, from: Data(last.utf8))
     }
 
-    public static let module = ["-m", "freefall.cli", "notes", "--json"]
+    /// In Heffy's own brain data folder, the one the brain it starts uses.
+    public static var module: [String] { ["-m", "freefall.cli", "notes", "--json", "--data-dir", Brand.dataDirectory.path] }
     public static var listArguments: [String] { module + ["list"] }
     // "--" ends the options: an app name or note that starts with "-" is
     // still read as the app or the note, never as an option.

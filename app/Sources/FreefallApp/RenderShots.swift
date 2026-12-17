@@ -39,6 +39,7 @@ enum RenderShots {
         Shot(name: "onboarding-voice-end", window: "onboarding-voice", scrollToEnd: true),
         Shot(name: "popover-wake-listening", window: "popover") { s in
             s.quietSessions = true  // no brain tool runs for the model status
+            s.label = .idle  // the wake word is not turned on while settings are locked
             s.wakeOn = true
             s.wakeModel = .ready
             s.wakeListening = true
@@ -46,6 +47,7 @@ enum RenderShots {
         },
         Shot(name: "settings-voice-wake-on", window: "wake-section") { s in
             s.quietSessions = true
+            s.label = .idle
             s.wakeOn = true
             s.wakeModel = .ready
             s.wakeListening = true

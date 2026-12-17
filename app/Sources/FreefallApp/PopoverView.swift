@@ -47,6 +47,9 @@ struct PopoverView: View {
             if let note = state.updateNote {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
+            if let note = state.sealNote {
+                sealNotice(note).padding(.horizontal, 14).padding(.top, 6)
+            }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             if maximumHeight != nil {
                 // Its natural height until the screen runs out; then only the
@@ -225,6 +228,18 @@ struct PopoverView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Safety settings changed outside Heffy were put back, or went to their
+    /// safer value (SettingsSeal): said once, until OK.
+    func sealNotice(_ note: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "lock.shield").font(.system(size: 10)).foregroundStyle(P.hold)
+            Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("OK") { state.sealNote = nil }.buttonStyle(LinkButton())
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     /// Under the talk hint: the shortcut was changed for this Mac, or the
     /// chosen one is held by macOS or another app (also in Settings > Shortcuts).
     func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
@@ -271,7 +286,7 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, locked: state.settingsLocked)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)

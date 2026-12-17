@@ -84,6 +84,7 @@ import Testing
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: Self.python, root: Self.root)
         b.logURL = scratch("brain.log")
+        b.dataDirectory = scratch("data")  // never the user's Heffy data folder
         b.baseEnvironment = Self.env.filter { !$0.key.hasSuffix("_API_KEY") }  // Keychain is the only way in
         defer { b.stop() }
         let port = BrainProcessTests().freePort()

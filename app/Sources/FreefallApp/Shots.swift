@@ -97,9 +97,9 @@ enum Shots {
         let s = AppState.shared
         s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
         s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
+        s.mode = .background  // before the sample task: the mode does not go up while settings are locked
         s.status = .connected
         s.label = .waiting
-        s.mode = .background
         let now = Date()
         func step(_ id: String, _ line: String, _ text: String, _ st: Step.Status, _ c: [Double], waited: Double? = nil) -> Step {
             var x = Step(id: id, line: line, text: text, status: st)

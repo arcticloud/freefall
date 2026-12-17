@@ -34,6 +34,8 @@ public final class BrainProcess {
     public var bundlePath = Bundle.main.bundlePath
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
+    /// The brain's data folder (`serve --data-dir`), made 0700 before the start; nil: the brain's default.
+    public var dataDirectory: URL? = Brand.dataDirectory
     let queue = DispatchQueue(label: "ai.freefall.brain")
 
     public static var defaultLogURL: URL {
@@ -150,9 +152,13 @@ public final class BrainProcess {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
                 host: host, port: port, providerSpec: providerSpec, extraArguments: arguments,
-                exists: { FileManager.default.fileExists(atPath: $0) })
+                dataDirectory: dataDirectory?.path, exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
+        }
+        if let dir = dataDirectory {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
         }
         lastCommand = cmd
         let p = Process()

@@ -26,6 +26,8 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import AsyncIterator, Iterator
 
+from ..product import name as product_name
+
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
@@ -59,7 +61,7 @@ class LockUnavailable(AgentActing):
     def __init__(self, exc: OSError):
         why = exc.strerror or type(exc).__name__
         super().__init__(
-            f"Freefall cannot create its acting lock ({why}), so it will not act. "
+            f"{product_name()} cannot create its acting lock ({why}), so it will not act. "
             "Check that your home folder is writable, then try again."
         )
 

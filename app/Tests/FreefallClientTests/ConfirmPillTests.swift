@@ -113,6 +113,60 @@ import FreefallCore
         #expect(pill.contains(".keyboardShortcut(.cancelAction)"))
     }
 
+    // MARK: Only a real press approves
+
+    /// An AXPress runs the button's action with no event, or with the last
+    /// real one still current: only a fresh hardware click or key in the
+    /// button's own window counts as the person's.
+    @Test func onlyAFreshHardwarePressInTheWindowIsThePersons() {
+        func v(_ type: NSEvent.EventType?, inWindow: Bool = true, age: Double = 0.05,
+               pid: Int64? = 0, tagged: Bool = false) -> RealPress.Verdict {
+            RealPress.verdict(type: type, inWindow: inWindow, age: age, sourcePID: pid, tagged: tagged)
+        }
+        #expect(v(.leftMouseUp) == .person(key: false))
+        #expect(v(.keyDown) == .person(key: true))
+        #expect(v(.keyUp) == .person(key: true))
+        // An AXPress: no event, or not a click or key.
+        #expect(v(nil) == .notAPress("no click or key is being handled (an accessibility action)"))
+        #expect(v(.mouseMoved) == .notAPress("the event being handled is not a click or a key (an accessibility action)"))
+        #expect(v(.leftMouseDown) == .notAPress("the event being handled is not a click or a key (an accessibility action)"))
+        // The last real click, still current during an AXPress: too old, or another window.
+        #expect(v(.leftMouseUp, age: 1.2) == .notAPress("the last click or key is 1.2 s old (an accessibility action)"))
+        #expect(v(.leftMouseUp, age: -1) != .person(key: false))
+        #expect(v(.leftMouseUp, inWindow: false) == .notAPress("the click or key went to another window (an accessibility action)"))
+        // Posted by a program.
+        #expect(v(.leftMouseUp, pid: 4242) == .posted("the event was posted by another program (process 4242)"))
+        #expect(v(.keyDown, tagged: true) == .posted("the event was posted by Heffy"))
+        #expect(v(.leftMouseUp, pid: nil) == .notAPress("the event has no source to check"))
+    }
+
+    @Test func anythingButAPersonsPressIsAnAccessibilityAction() {
+        #expect(ConfirmPill.source(of: .person(key: false)) == .click)
+        #expect(ConfirmPill.source(of: .person(key: true)) == .key)
+        #expect(ConfirmPill.source(of: .posted("x")) == .accessibility)
+        #expect(ConfirmPill.source(of: .notAPress("x")) == .accessibility)
+        // And an accessibility action approves only while VoiceOver runs.
+        let (m, b) = model()
+        b.t = 103
+        m.assistiveApproval = { false }
+        m.answerConfirm(true, source: ConfirmPill.source(of: .notAPress("no click or key is being handled")))
+        #expect(m.confirm != nil && b.answers.isEmpty)
+    }
+
+    /// The Now button itself is out of the accessibility tree, so no program
+    /// can find it and send AXPress; the pill's named action stays for
+    /// VoiceOver. (Read from the source: SwiftUI does not expose modifiers.)
+    @Test func nowIsHiddenFromAccessibility() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/FreefallClient/UI/BuddyViews.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let start = try #require(source.range(of: "Button(wake ? \"Start it\" : \"Now\")"))
+        let end = try #require(source.range(of: ".padding(.leading, 6)", range: start.upperBound..<source.endIndex))
+        let now = String(source[start.lowerBound..<end.lowerBound])
+        #expect(now.contains(".accessibilityHidden(true)"))
+        #expect(source.contains(".accessibilityAction(named: wake ? \"Start it\" : \"Do it now\") { onApprove(.accessibility) }"))
+    }
+
     // MARK: Freefall's own input
 
     @Test func theExecutorMarksTheTimeItActs() {

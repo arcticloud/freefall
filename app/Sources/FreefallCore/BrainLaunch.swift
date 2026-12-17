@@ -155,6 +155,7 @@ public enum BrainLaunch {
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
+        env[productNameEnv] = Brand.name  // the brain's messages say Heffy (src/freefall/product.py)
         env["PYTHONUNBUFFERED"] = "1"
         return env
     }
@@ -162,6 +163,8 @@ public enum BrainLaunch {
     /// The brain reads its owner token from here once at start and removes
     /// it from its environment (public #958).
     public static let ownerTokenEnv = "FREEFALL_OWNER_TOKEN"
+    /// The name the brain puts in the messages people read (src/freefall/product.py).
+    public static let productNameEnv = "FREEFALL_PRODUCT_NAME"
 
     /// A fresh owner token for each brain the app starts: 32 random bytes
     /// as hex. The app sends it in session.create so the brain knows the
@@ -373,11 +376,13 @@ public enum BrainLaunch {
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in
     /// the repo. `exists` is injected for tests.
+    /// `dataDirectory`: the brain's data folder (`--data-dir`), so it never
+    /// shares notes or other data with another app's brain.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
-                               exists: (String) -> Bool) throws -> Command {
+                               dataDirectory: String? = nil, exists: (String) -> Bool) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
-            + extraArguments
+            + (dataDirectory.map { ["--data-dir", $0] } ?? []) + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)
     }

@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
+    private var sealObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
@@ -113,6 +114,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
+        state.sealNote = SettingsSeal.launchNote
+        state.sealSafetySettings()
+        // Every change the app makes goes to the Keychain copy and the plist together.
+        sealObserver = state.objectWillChange
+            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.state.sealSafetySettings() }
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
@@ -290,15 +297,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
-        // S14e, H1c: the talk and open shortcuts pressed by Heffy's own agent
-        // (keys it posts) never open the microphone or the command box. Stop
-        // always counts.
+        // S14e, H1c: the talk and open shortcuts count only when the person
+        // pressed them, decided by the key press itself (ShortcutWitness): a
+        // key Heffy's agent or another program posts never opens the
+        // microphone or the command box, and a real press counts while the
+        // agent acts. Stop always counts.
+        ShortcutWitness.shared.start()
         let h = Hotkey(id: 1, keyCode: UInt32(talk.keyCode), modifiers: talk.carbonModifiers,
                        down: { [weak self] in
-                           guard !InjectedInput.shared.posting else { NSLog("Heffy: talk shortcut from Heffy's own input ignored"); return }
-                           self?.state.startListening()
+                           guard let self else { return }
+                           self.talkPress += 1
+                           let press = self.talkPress
+                           ShortcutWitness.shared.decide(talk) { [weak self] v in
+                               // Let go before the press was checked: no talk.
+                               guard let self, press == self.talkPress else { return }
+                               if let why = AppDelegate.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                                   NSLog("Heffy: talk shortcut ignored: %@", why)
+                                   return
+                               }
+                               self.state.startListening()
+                           }
                        },
-                       up: { [weak self] in self?.state.stopListening() })
+                       up: { [weak self] in
+                           self?.talkPress += 1
+                           self?.state.stopListening()
+                       })
         if h.registered { hotkey = h } else { taken.append(talk.display) }
         if let stop = state.companion.stop {
             let s = Hotkey(id: 2, keyCode: UInt32(stop.keyCode), modifiers: stop.carbonModifiers,
@@ -312,9 +335,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                                          systemHeld: c.open.map(systemHolds) ?? false)
         if let open = c.open, openProblem == nil {
             let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
-                           down: { [weak self] in
-                               guard !InjectedInput.shared.posting else { NSLog("Heffy: open shortcut from Heffy's own input ignored"); return }
-                               self?.openCommandBox()
+                           down: {
+                               ShortcutWitness.shared.decide(open) { [weak self] v in
+                                   if let why = AppDelegate.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                                       NSLog("Heffy: open shortcut ignored: %@", why)
+                                       return
+                                   }
+                                   self?.openCommandBox()
+                               }
                            }, up: {})
             if o.registered {
                 openHotkey = o
@@ -328,6 +356,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
             : (held ? SystemShortcuts.note(talk) : nil)
+    }
+
+    /// Counts talk presses and releases, so a release cancels a press still being checked.
+    var talkPress = 0
+
+    /// Why a talk or open shortcut press does not count, or nil. When the
+    /// input tap did not see the press (no Input Monitoring or Accessibility
+    /// yet), the old rule stands: nothing while Heffy itself posts input.
+    nonisolated static func shortcutRefusal(_ v: ShortcutWitness.Verdict, agentPosting: Bool) -> String? {
+        switch v {
+        case .person: return nil
+        case .posted(let why): return why
+        case .unseen: return agentPosting ? "the input tap did not see the key, and Heffy was posting input" : nil
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -362,8 +404,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func togglePopover() {
         guard let b = statusItem?.button else { return }
-        // S14e: a click Heffy or another program posted never opens Heffy.
-        if let why = BuddyModel.injectedInputReason() {
+        // S14e: only the person's click opens Heffy. A click Heffy or another
+        // program posted never does, and neither does an AXPress any program
+        // with Accessibility can send, unless VoiceOver runs (its user opens
+        // the menu bar item that way). Decided by the event itself, so a real
+        // click counts while the agent acts.
+        let live = NSWorkspace.shared.isVoiceOverEnabled
+        if let why = AppDelegate.statusClickRefusal(RealPress.current(in: { $0 === b.window }), voiceOver: live) {
             NSLog("Heffy: menu bar click ignored: %@", why)
             return
         }
@@ -378,6 +425,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             p.close()
         } else {
             showCommandBox()
+        }
+    }
+
+    /// Why a press of the menu bar icon does not count, or nil.
+    nonisolated static func statusClickRefusal(_ v: RealPress.Verdict, voiceOver: Bool) -> String? {
+        switch v {
+        case .person: return nil
+        case .posted(let why): return why
+        case .notAPress(let why): return voiceOver ? nil : why
         }
     }
 
@@ -410,6 +466,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let ear = NSMenuItem(title: "Listen for \u{201C}\(state.wakeName)\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
         ear.target = self
         ear.state = state.wakeOn ? .on : .off
+        // S18: turning it on waits while the agent acts or Live is on; off always works.
+        ear.isEnabled = state.wakeOn || !state.settingsLocked
+        if !ear.isEnabled { ear.toolTip = AppState.settingsLockedNote }
         m.addItem(ear)
         m.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
@@ -421,7 +480,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func openSettingsWindow() { show("settings") }
 
-    @objc func toggleWake() { state.wakeOn.toggle() }
+    /// Off always counts; on waits while settings are locked (AppState+Wake refuses it too).
+    @objc func toggleWake() {
+        if !state.wakeOn, state.settingsLocked { return }
+        state.wakeOn.toggle()
+    }
 
     /// Heffy does not update itself (Brand.selfUpdates): its releases page.
     @objc func openReleases() {
@@ -589,6 +652,9 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
+    // Before AppState reads the settings: put back safety settings changed
+    // outside Heffy (`defaults write`), from the Keychain copy.
+    SettingsSeal.launch()
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)

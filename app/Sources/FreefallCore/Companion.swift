@@ -13,7 +13,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     public var open: Shortcut? = Shortcut.defaultOpen
     /// Core Audio device UID of the chosen microphone; nil = system default.
     public var microphoneUID: String?
-    /// Remember recent tasks and stated preferences (~/.freefall/memory.json).
+    /// Remember recent tasks and stated preferences (memory.json in Brand.dataDirectory).
     public var memoryEnabled = true
 
     public init() {}

@@ -139,6 +139,13 @@ final class AppState: ObservableObject {
 
     @Published var mode: InputMode {
         didSet {
+            // H1d, M2: while the agent acts or Live is on, the mode only goes
+            // to one that acts less (the popover, the menu, anything else).
+            if mode != oldValue, settingsLocked, !Self.lockedModeChangeAllowed(from: oldValue, to: mode) {
+                NSLog("Heffy: mode change to %@ refused: settings are locked", mode.rawValue)
+                mode = oldValue
+                return
+            }
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
                 active.close()
@@ -319,6 +326,9 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
+    /// Set on a launch where safety settings changed outside Heffy were put
+    /// back, or went to their safer value (SettingsSeal).
+    @Published var sealNote: String?
     /// The latest answer Freefall gave in words (Copy / Insert).
     @Published var answer: String?
     @Published var answerNote: String?
@@ -438,7 +448,7 @@ final class AppState: ObservableObject {
             companion = CompanionSettings.load(from: d)
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
-        brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        brainURL = AppState.storedBrainURL(d.string(forKey: "brainURL"))
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -575,7 +585,28 @@ final class AppState: ObservableObject {
         guard status == .connected else { return false }
         return live || label == .thinking || label == .working || label == .waiting || (session?.inputUnfinished ?? false)
     }
+    /// The saved brain URL, or the default. Heffy's old default (Freefall's
+    /// port 8765) moves to Heffy's own port; a URL the user typed stays.
+    static func storedBrainURL(_ saved: String?) -> String {
+        guard let saved, saved != Freefall.previousDefaultBrainURL else { return Freefall.defaultBrainURL }
+        return saved
+    }
+
     static let settingsLockedNote = "Settings are locked while Heffy works or Live is on. Stop it, or wait until it is done."
+
+    /// While settings are locked the mode may only go to one that acts less:
+    /// Dry-run and Guide always (nothing acts), Drive down to Background.
+    /// Never up to Background or Drive (Windows locks Drive the same way).
+    static func lockedModeChangeAllowed(from: InputMode, to: InputMode) -> Bool {
+        func rank(_ m: InputMode) -> Int {
+            switch m {
+            case .dryRun, .guide: return 0
+            case .background: return 1
+            case .drive: return 2
+            }
+        }
+        return rank(to) == 0 || rank(to) < rank(from)
+    }
 
     var menuBarActivity: MenuBarActivity {
         MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
