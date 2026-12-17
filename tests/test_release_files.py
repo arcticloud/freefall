@@ -29,8 +29,8 @@ def make(dist: Path, names: list[str], sums: dict[str, str] | None = None) -> Pa
 RELEASE = [
     "Freefall-macOS.dmg",
     "Freefall-linux-x86_64.AppImage",
-    "Freefall-windows-x64.msi",
-    "freefall-sbom.spdx.json",
+    "Heffy-windows-x64.msi",
+    "heffy-sbom.spdx.json",
 ]
 
 
@@ -61,14 +61,14 @@ def test_a_subfolder_fails(tmp_path):
 
 
 def test_no_installer_fails(tmp_path):
-    assert "no installer in the release" in release_files.problems(make(tmp_path / "dist", ["freefall-sbom.spdx.json"]))
+    assert "no installer in the release" in release_files.problems(make(tmp_path / "dist", ["heffy-sbom.spdx.json"]))
 
 
 def test_sha256sums_must_match_the_files_exactly(tmp_path):
     good = {n: hashlib.sha256(n.encode()).hexdigest() for n in RELEASE}
     missing = dict(good)
-    del missing["Freefall-windows-x64.msi"]
-    assert "SHA256SUMS does not list Freefall-windows-x64.msi" in release_files.problems(
+    del missing["Heffy-windows-x64.msi"]
+    assert "SHA256SUMS does not list Heffy-windows-x64.msi" in release_files.problems(
         make(tmp_path / "a", RELEASE, missing)
     )
     wrong = dict(good, **{"Freefall-macOS.dmg": "0" * 64})
