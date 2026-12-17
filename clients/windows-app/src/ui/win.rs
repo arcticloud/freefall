@@ -388,12 +388,10 @@ fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
 /// and so the model) unless the user lets the model see Freefall, as the
 /// overlay and macOS (`Capture.swift`, `includeOwnWindows = false`). A
 /// page on screen then cannot show the agent the Settings window to click.
+/// A refusal holds frames while the window shows ([`super::shield`], S11c).
 fn set_capture_affinity(hwnd: HWND, visible: bool) {
-    let aff = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-    unsafe {
-        if let Err(e) = SetWindowDisplayAffinity(hwnd, aff) {
-            eprintln!("heffy: SetWindowDisplayAffinity: {e}");
-        }
+    if let Err(e) = super::shield::set_affinity(hwnd, visible) {
+        eprintln!("heffy: {e}");
     }
 }
 

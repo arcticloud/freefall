@@ -11,6 +11,7 @@
 pub mod geom;
 pub mod icon;
 pub mod page;
+pub mod shield;
 
 #[cfg(windows)]
 mod clicks;

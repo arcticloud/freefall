@@ -111,7 +111,10 @@ fn real_backends(
     background: bool,
 ) -> Result<freefall_client_core::backend::Backends, String> {
     freefall_windows::win::init()?;
-    freefall_windows::win::backends(target, background)
+    let mut b = freefall_windows::win::backends(target, background)?;
+    // No frame while one of Heffy's windows shows in capture (S11c).
+    b.capture = Box::new(crate::ui::shield::Guarded::new(b.capture, Box::new(crate::ui::shield::held_now)));
+    Ok(b)
 }
 
 #[cfg(not(windows))]

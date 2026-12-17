@@ -270,13 +270,9 @@ impl Overlay {
             // Layered + transparent: hit tests pass through. Full alpha: the
             // DirectComposition content carries its own per-pixel alpha.
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-            let aff = if self.capture_visible {
-                WDA_NONE
-            } else {
-                WDA_EXCLUDEFROMCAPTURE
-            };
-            if let Err(e) = SetWindowDisplayAffinity(hwnd, aff) {
-                self.log(&format!("SetWindowDisplayAffinity: {e}"));
+            // A refusal holds frames while the window shows (S11c).
+            if let Err(e) = crate::ui::shield::set_affinity(hwnd, self.capture_visible) {
+                self.log(&e);
             }
             let target = match self.gfx.target(hwnd, r.w as u32, r.h as u32) {
                 Ok(t) => t,
@@ -344,8 +340,8 @@ impl Overlay {
     fn set_capture_visible(&mut self, on: bool) {
         self.capture_visible = on;
         for s in &self.surfaces {
-            unsafe {
-                let _ = SetWindowDisplayAffinity(s.hwnd, if on { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
+            if let Err(e) = crate::ui::shield::set_affinity(s.hwnd, on) {
+                self.log(&e);
             }
         }
     }
