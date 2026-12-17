@@ -100,6 +100,7 @@ UNITS = [
 CHECKS = {
     "fetch_runs": g.windows_fetch_runs,
     "fetch_program": g.WINDOWS_FETCH_PROGRAM.search,
+    "fetch_program_readings": g.windows_fetch_program,
     "opens_shell": g.opens_shell,
 }
 SIZES = (10, 20, 40, 80)
@@ -176,6 +177,36 @@ def test_the_longest_inputs_found_stay_fast():
     ):
         for check in CHECKS.values():
             assert _ms(check, text, 5) < CAP_MS, (check, text[:40])
+
+
+# S1 review, F11: two inputs grew four times per doubling, found at 4,000 and
+# 6,000 characters (a Return checks the whole typed line, up to about 6,000).
+LONG_UNITS = [
+    "net.webclient).downloada ",
+    "/cmd ",
+    "-cmd ",
+    "[net.webclient]::new().downloads ",
+    "net.http.httpclient ",
+    "python -c urlopen ",
+    "node fetch ",
+    "rundll32 ",
+    "certutil ",
+    "`",
+    "'a'+'b'",
+    '""',
+    "| wsl ",
+    "| py ",
+]
+
+
+def test_the_review_inputs_stay_linear_up_to_six_thousand_characters():
+    for unit in LONG_UNITS:
+        for check in CHECKS.values():
+            small = (unit * (3000 // len(unit) + 1))[:3000]
+            big = (unit * (6000 // len(unit) + 1))[:6000]
+            s, b = _ms(check, small, 5), _ms(check, big, 5)
+            assert b < 4 * CAP_MS, (unit, check, b)
+            assert b <= MAX_RATIO * max(s, FLOOR_MS), (unit, check, s, b)
 
 
 if __name__ == "__main__":

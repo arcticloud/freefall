@@ -306,7 +306,10 @@ def windows_deny(text: str) -> bool:
 # Invoke-WebRequest.
 _WIN_FETCH = (
     r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\b"
-    r"|\bnew-object\s++(?:-typename\s++)?(?:system\.)?net\.webclient\b)"
+    r"|\bnew-object\s++(?:-typename\s++)?(?:system\.)?net\.webclient\b"
+    # S1 review, F10: [Net.WebClient]::new(), HttpClient, a WebClient by any
+    # other construction.
+    r"|\b(?:system\.)?net\.(?:webclient|http\.httpclient)\b)"
 )
 # What runs text it reads on stdin, after a pipe: PowerShell or an interpreter
 # reading its program from stdin (_STDIN_INTERP: `| powershell -`, `| pwsh
@@ -316,7 +319,14 @@ _WIN_FETCH = (
 _WIN_PIPE_RUNS = (
     r"(?:[({]\s*+)*+(?:[\w.:$%{}~-]*+[\\/])?"
     rf"(?:{_STDIN_INTERP}|cmd(?:\.exe)?{_END}|(?:iex|invoke-expression|invoke-command|icm)\b"
-    r"|(?:%|foreach-object|foreach)\s*+\{[^{}|\r\n]*?(?:&|\biex\b|invoke-expression|invoke-command|\.\s++\$))"
+    r"|(?:%|foreach-object|foreach)\s*+\{[^{}|\r\n]*?(?:&|\biex\b|invoke-expression|invoke-command|\.\s++\$)"
+    # S1 review, F10: cmd with switches only (`| cmd /q`, `| cmd /k`), the py
+    # launcher, WSL (its shell reads the pipe), an interpreter whose -c
+    # program reads stdin.
+    rf"|cmd(?:\.exe)?(?:\s*+/[a-z](?::\w++)?)++{_END}"
+    rf"|py(?:\.exe)?(?:\s++-[\d.]++)?(?:\s++-)?{_END}"
+    r"|wsl(?:\.exe)?\b"
+    rf"|{_INTERP}[^|&\r\n]*?\bstdin\b)"
 )
 # A fetch whose output is run: piped into one of the above later on the same
 # line (the scan stops at the next fetch, whose own match covers the rest),
@@ -328,40 +338,97 @@ _WIN_PIPE_RUNS = (
 # Download call; an empty pipe segment is no pipe (_PIPE).
 _WIN_FETCH_ARG = (
     r"(?:\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|start-bitstransfer|curl|wget)(?:\.exe)?+\s++[^|\s]"
-    r"|\bnet\.webclient\s*+\)\s*+\.\s*+download\w)"
+    r"|\bnet\.(?:webclient|http\.httpclient)\b[^|\r\n]{0,60}?\.\s*+(?:download|get)\w)"
 )
 _WIN_FETCH_PIPED = rf"{_WIN_FETCH_ARG}(?:(?!{_WIN_FETCH})[^\r\n])*?{_PIPE}\s*+{_WIN_PIPE_RUNS}"
+# A switch is never the name of a shell or interpreter itself: `/cmd /cmd ...`
+# would otherwise scan every later switch again from each start (S1 review,
+# F11).
+_WIN_SWITCH = r"(?:\s++[-/](?!(?:cmd|powershell|pwsh|wscript|cscript|python|perl|ruby|node|php)\b)[\w:-]++)"
 _WIN_FETCH_SUBST = (
-    rf"(?:(?<![\w-])(?:{_PS}|cmd(?:\.exe)?|{_INTERP}|wscript|cscript)(?:\s++[-/][\w:-]++)*+\s*+"
+    rf"(?:(?<![\w-])(?:{_PS}|cmd(?:\.exe)?|{_INTERP}|wscript|cscript){_WIN_SWITCH}*+\s*+"
     r"|(?:^|(?<=[\s;|({]))[&.]\s*+)"
-    rf"[\"']?\$?\(\s*+{_WIN_FETCH}"
+    rf"[\"']?\$?\(\s*+\[?\s*+{_WIN_FETCH}"
 )
 # The classic download-and-run tools, each with what makes it fetch or run
 # remote code. The scan after the tool's name stops at the end of its command
 # (; & | or a line break) and at the next mention of the same tool, so a
 # repeated name is not scanned again from every start.
+# Each is told by the shape of its arguments, not by a URL anywhere after its
+# name (S1 review, F10: "rundll32 is often abused, see https://..." was
+# refused): certutil and regsvr32 with a switch first, rundll32 with a
+# dll,entry first argument or a script or share target, bitsadmin with a
+# transfer verb and a URL, msiexec with a URL or share as its package.
 _WIN_LOLBINS = (
-    r"\bcertutil(?:\.exe)?\b(?:(?!certutil)[^\r\n;&|])*?(?:[-/]urlcache\b|[-/]verifyctl\b|https?:|\\\\)"
-    r"|\bmshta(?:\.exe)?\s++[\"']?(?:https?:|javascript:|vbscript:|about:|\\\\)"
-    r"|\bregsvr32(?:\.exe)?\b(?:(?!regsvr32)[^\r\n;&|])*?(?:[-/]i:\s*+[\"']?(?:https?:|\\\\)|\bscrobj\b)"
-    r"|\brundll32(?:\.exe)?\b(?:(?!rundll32)[^\r\n;&|])*?"
-    r"(?:\burl\.dll\b|\bieframe\.dll\b|\bshdocvw\b|\bmshtml\b|\bzipfldr\b|javascript:|vbscript:|https?:|\\\\)"
-    r"|\bbitsadmin(?:\.exe)?\b(?:(?!bitsadmin)[^\r\n;&|])*?[-/](?:transfer|addfile|download)\b"
-    r"|\bmsiexec(?:\.exe)?\b(?:(?!msiexec)[^\r\n;&|])*?(?:https?:|\\\\)"
+    r"\bcertutil(?:\.exe)?\s++(?=[-/])(?:(?!certutil)[^\r\n;&|])*?"
+    r"(?:[-/]urlcache\b|[-/]verifyctl\b|https?:|ftp:|\\\\)"
+    r"|\bmshta(?:\.exe)?\s++[\"']?(?:https?:|ftp:|file:|javascript:|vbscript:|about:|\\\\)"
+    r"|\bregsvr32(?:\.exe)?\s++(?=[-/])(?:(?!regsvr32)[^\r\n;&|])*?"
+    r"(?:[-/]i:\s*+[\"']?(?:https?:|ftp:|\\\\)|\bscrobj\.dll\b)"
+    r"|\brundll32(?:\.exe)?\s++[\"']?(?:javascript:|vbscript:|\\\\|(?=[^\s,;&|]*+,)(?:(?!rundll32)[^\r\n;&|])*?"
+    r"(?:\burl\.dll\b|\bieframe\.dll\b|\bshdocvw\b|\bmshtml\b|\bzipfldr\b|javascript:|vbscript:|https?:|ftp:|\\\\))"
+    r"|\bbitsadmin(?:\.exe)?\b(?=(?:(?!bitsadmin)[^\r\n;&|])*?[-/](?:transfer|addfile|download)\b)"
+    r"(?:(?!bitsadmin)[^\r\n;&|])*?(?:https?:|ftp:|\\\\)"
+    r"|\bmsiexec(?:\.exe)?(?:\s++[-/](?!msiexec\b)\w++(?:[:=][^\s;&|]*+)?)*+\s++[\"']?(?:https?:|ftp:|file:|\\\\)"
 )
-WINDOWS_FETCH_RUN = re.compile(rf"{_WIN_FETCH_PIPED}|{_WIN_FETCH_SUBST}|{_WIN_LOLBINS}", re.I | re.M)
+# An interpreter's one-line program that fetches code and runs it (S1 review,
+# F10): Python's urlopen with exec, Node's fetch with eval, in either order.
+# The scan stops at the next mention of the interpreter.
+_WIN_INLINE_FETCH = (
+    r"\bpy(?:thon[\d.]*+w?)?(?:\.exe)?\b(?:(?!\bpy)[^\r\n])*?"
+    r"(?:\b(?:urlopen|urlretrieve|requests\.get|httpx\.get)\b(?:(?!\bpy)[^\r\n])*?\bexec\b"
+    r"|\bexec\b(?:(?!\bpy)[^\r\n])*?\b(?:urlopen|urlretrieve|requests\.get|httpx\.get)\b)"
+    r"|\b(?:node|deno|bun)(?:\.exe)?\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?"
+    r"(?:\bfetch\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?\beval\b"
+    r"|\beval\b(?:(?!\b(?:node|deno|bun)\b)[^\r\n])*?\bfetch\b)"
+)
+WINDOWS_FETCH_RUN = re.compile(
+    rf"{_WIN_FETCH_PIPED}|{_WIN_FETCH_SUBST}|{_WIN_LOLBINS}|{_WIN_INLINE_FETCH}", re.I | re.M
+)
 # A fetch that saves a program or script (`curl.exe -o a.exe URL`, `iwr URL
 # -OutFile a.ps1`): it may run next, and nothing here can tell. It asks.
-_RUNNABLE_EXT = r"\.(?:exe|scr|pif|msi|msp|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|dll|cpl|lnk|reg|jar)\b(?![\w/-])"
+# S1 review, F10: also Store packages, ClickOnce, PowerShell data and format
+# files, script components, Excel add-ins, shortcut and help files, Python and
+# the PowerShell profile; a .com only as the file a download is saved to,
+# since a host name ends the same way.
+_RUNNABLE_EXT = (
+    r"(?:\.(?:exe|scr|pif|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|application|bat|cmd|"
+    r"ps1|psm1|psd1|ps1xml|vbs|vbe|js|jse|wsf|wsh|wsc|sct|hta|dll|cpl|xll|lnk|url|scf|chm|reg|jar|py|pyw)"
+    r"\b(?![\w/-])|\$profile\b"
+    r"|(?:[-/](?:o|outfile|output)\s++|>\s*+)[\"']?[^\s\"'/:;&|]*?\.com\b(?![\w/.-]))"
+)
 WINDOWS_FETCH_PROGRAM = re.compile(rf"{_WIN_FETCH}(?:(?!{_WIN_FETCH})[^\r\n;&|])*?{_RUNNABLE_EXT}", re.I)
 FETCH_PROGRAM_REASON = "downloads a program or script"
 
 
+_BACKTICK = re.compile(r"`(?=[A-Za-z0-9])")
+_EMPTY_QUOTES = re.compile(r"(?<=\w)(?:\"\"|'')(?=\w)")
+_JOINED = re.compile(r"(['\"])\s*+\+\s*+\1")
+
+
+def windows_readings(text: str) -> list[str]:
+    """The text, and as PowerShell and cmd read it (S1 review, F10): without
+    a backtick before a letter or digit (``i`r`m`` is irm), an empty quote
+    pair inside a word (``ur""lcache``), and with string pieces joined
+    (``'Net.Web'+'Client'``); and each without cmd.exe's ^ escapes."""
+    out = [text]
+    plain = _JOINED.sub("", _EMPTY_QUOTES.sub("", _BACKTICK.sub("", text)))
+    if plain != text:
+        out.append(plain)
+    for t in list(out):
+        if "^" in t:
+            out.append(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))
+    return out
+
+
 def windows_fetch_runs(text: str) -> bool:
-    """WINDOWS_FETCH_RUN on the raw text and without cmd.exe's ^ escapes."""
-    if WINDOWS_FETCH_RUN.search(text):
-        return True
-    return "^" in text and bool(WINDOWS_FETCH_RUN.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+    """WINDOWS_FETCH_RUN on every windows_readings of the text."""
+    return any(WINDOWS_FETCH_RUN.search(t) for t in windows_readings(text))
+
+
+def windows_fetch_program(text: str) -> bool:
+    """WINDOWS_FETCH_PROGRAM on every windows_readings of the text."""
+    return any(WINDOWS_FETCH_PROGRAM.search(t) for t in windows_readings(text))
 
 
 # Characters that type as Return: line feed and carriage return, Enter
@@ -2468,7 +2535,10 @@ class SafetyGate:
         if (
             DENY_TEXT.search(normalize_for_deny(text))
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
-            or (self.platform == "windows" and (windows_deny(text) or windows_fetch_runs(text)))
+            or (
+                self.platform == "windows"
+                and (any(windows_deny(t) for t in windows_readings(text)) or windows_fetch_runs(text))
+            )
         ):
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
@@ -2476,7 +2546,7 @@ class SafetyGate:
             return Verdict("deny", "starts another Freefall agent with its checks off")
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
-        if self.platform == "windows" and WINDOWS_FETCH_PROGRAM.search(text):
+        if self.platform == "windows" and windows_fetch_program(text):
             return Verdict("confirm", FETCH_PROGRAM_REASON)
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
