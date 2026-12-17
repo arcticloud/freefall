@@ -127,6 +127,8 @@ enum Timer {
 
 pub struct Controller {
     ports: Ports,
+    /// The settings seal's key (S14c); None when Credential Manager failed.
+    seal_key: Option<String>,
     opts: Options,
     settings: Settings,
     history: History,
@@ -306,7 +308,25 @@ impl Controller {
         wake: Wake,
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
-        let settings = crate::settings::load_from(&ports.data_dir);
+        // S14c: safety settings changed outside the app go back to safe values.
+        let (mut settings, seal, file) = crate::settings::load_sealed_from(&ports.data_dir);
+        let key = ports.keys.seal_key();
+        let mut seal_notice = None;
+        match crate::seal::check(&settings, seal.as_deref(), file, key.as_ref().map(|(k, made)| (k.as_str(), *made))) {
+            crate::seal::Check::Kept => {}
+            crate::seal::Check::Sealed => {
+                log("settings: sealed");
+                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
+                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
+            }
+            crate::seal::Check::Reset(safe, changed) => {
+                log(&format!("settings: changed outside the app, reset: {}", changed.join(", ")));
+                settings = safe;
+                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
+                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
+                seal_notice = Some(crate::seal::notice(&changed));
+            }
+        }
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
@@ -328,7 +348,9 @@ impl Controller {
             state: BrainState::Stopped,
             detail: None,
         };
+        view.notices.extend(seal_notice);
         Controller {
+            seal_key: key.map(|(k, _)| k),
             ports,
             opts,
             settings,
@@ -1152,7 +1174,8 @@ impl Controller {
     }
 
     fn persist(&mut self) {
-        if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &self.settings) {
+        let seal = self.seal_key.as_deref().and_then(|k| crate::seal::fingerprint(k, &self.settings).ok());
+        if let Err(e) = crate::settings::save_sealed_to(&self.ports.data_dir, &self.settings, seal.as_deref()) {
             self.notice(format!("Settings were not saved: {e}"));
         }
     }

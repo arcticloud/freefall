@@ -82,6 +82,18 @@ impl KeyStore {
         imp::delete(&self.target(env))
     }
 
+    /// The settings seal's key (S14c, [`crate::seal`]): read, or made and
+    /// saved on first use. True when it was just made.
+    pub fn seal_key(&self) -> Result<(String, bool), String> {
+        let target = self.target(SEAL_ENV);
+        if let Some(k) = imp::read(&target).filter(|v| v.len() >= 32) {
+            return Ok((k, false));
+        }
+        let k = crate::owner::new_token()?;
+        imp::write(&target, SEAL_ENV, k.as_bytes())?;
+        Ok((k, true))
+    }
+
     /// Which of the app's keys are saved. Never a value.
     pub fn status(&self) -> Vec<KeyStatus> {
         KEY_ENVS
@@ -101,6 +113,10 @@ impl KeyStore {
             .collect()
     }
 }
+
+/// The credential that holds the settings seal's key (never an API key,
+/// never handed to the brain).
+pub const SEAL_ENV: &str = "SETTINGS_SEAL";
 
 /// Upper-case env name ending in `_API_KEY` (every key the brain reads).
 fn valid_env(env: &str) -> bool {
@@ -259,5 +275,12 @@ mod tests {
         store.set(env, "again").unwrap();
         store.set(env, "   ").unwrap(); // empty deletes
         assert_eq!(store.get(env), None);
+
+        // S14c: the seal key is made once, then read back; not an API key.
+        let (k, made) = store.seal_key().unwrap();
+        assert!(made && k.len() == 64);
+        assert_eq!(store.seal_key().unwrap(), (k, false));
+        assert_eq!(store.get(SEAL_ENV), None, "never listed or handed out as a key");
+        imp::delete(&store.target(SEAL_ENV)).unwrap();
     }
 }

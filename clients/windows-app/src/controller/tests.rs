@@ -50,6 +50,8 @@ impl Driver {
 
 #[derive(Default)]
 struct Recorder {
+    /// The settings seal's key once made (S14c).
+    seal_key: Option<String>,
     brain: Vec<BrainReq>,
     drivers: Vec<Driver>,
     mic_starts: usize,
@@ -142,6 +144,12 @@ impl KeyPort for FakeKeys {
             })
             .collect()
     }
+    fn seal_key(&self) -> Option<(String, bool)> {
+        let mut r = self.0.borrow_mut();
+        let made = r.seal_key.is_none();
+        let k = r.seal_key.get_or_insert_with(|| "a".repeat(64)).clone();
+        Some((k, made))
+    }
     fn brain_keys(&self, _: &Settings) -> Vec<(String, String)> {
         self.0
             .borrow()
@@ -166,7 +174,11 @@ struct Harness {
 fn harness_with(settings: Settings) -> Harness {
     let dir = crate::settings::temp_dir("controller");
     crate::settings::save_to(&dir, &settings).unwrap();
-    let rec: Shared = Rc::default();
+    harness_at(dir, Rc::default())
+}
+
+/// A controller over an existing folder and recorder (a restart).
+fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
     let mic = FakeMic(rec.clone(), Arc::default());
     let r2 = rec.clone();
     let sessions: SessionFactory = Box::new(move |plan: SessionPlan, owner: Option<OwnerSource>| {
@@ -794,6 +806,43 @@ fn a_frame_hold_shows_its_reason_in_the_panel() {
     assert_eq!(h.ctl.view().buddy, BuddyState::Paused);
     h.event(SessionEvent::FramesHeld(None));
     assert!(!h.ctl.view().notices.iter().any(|n| n.contains("not taking screenshots")));
+}
+
+/// S14c: the agent turns "Ask before risky actions" off and Drive on in
+/// settings.json behind the app's back; the next start notices, goes back
+/// to the safe values and says what it reset.
+#[test]
+fn safety_settings_edited_outside_the_app_are_reset_at_start() {
+    let h = Harness::connected(accepted());
+    let mut s = h.ctl.settings().clone();
+    s.provider = "openai:gpt-5.5".into();
+    let mut h = h;
+    h.act(UiAction::SaveSettings { settings: s });
+    let file = h.dir.join(crate::settings::FILE);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved[crate::seal::FIELD].as_str().is_some_and(|f| f.len() == 64), "{saved}");
+    // A restart with the file as the app wrote it: nothing changes.
+    let again = harness_at(h.dir.clone(), h.rec.clone());
+    assert_eq!(again.ctl.settings().provider, "openai:gpt-5.5");
+    assert!(again.ctl.view().notices.is_empty(), "{:?}", again.ctl.view().notices);
+    drop(again);
+    // The edit: Notepad keeps the seal and changes the values.
+    let mut v = saved.clone();
+    v["confirm_risky"] = false.into();
+    v["drive_consent"] = true.into();
+    v["mode"] = "drive".into();
+    v["voice_rate"] = 1.5.into();
+    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+    let after = harness_at(h.dir.clone(), h.rec.clone());
+    let st = after.ctl.settings();
+    assert!(st.confirm_risky && !st.drive_consent && st.mode == "dry-run", "{st:?}");
+    assert_eq!(st.voice_rate, 1.5, "not a safety field: kept");
+    let n = after.ctl.view().notices.join("\n");
+    assert!(n.contains("changed outside Heffy") && n.contains("Drive mode") && n.contains("Ask before risky actions"), "{n}");
+    // What it wrote back is sealed again: the next start is quiet.
+    drop(after);
+    let quiet = harness_at(h.dir.clone(), h.rec.clone());
+    assert!(quiet.ctl.view().notices.is_empty());
 }
 
 #[test]

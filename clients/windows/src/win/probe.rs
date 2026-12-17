@@ -287,7 +287,17 @@ pub fn is_own_window(h: HWND) -> bool {
     let root = unsafe { GetAncestor(h, GA_ROOT) };
     let pid = pid_of(h);
     let root_pid = if root.0.is_null() { pid } else { pid_of(root) };
-    is_own_pid(root_pid) || (pid != root_pid && is_own_pid(pid))
+    is_own_pid(root_pid) || (pid != root_pid && is_own_pid(pid)) || shows_data_folder(if root.0.is_null() { h } else { root })
+}
+
+/// S14c: a window showing Heffy's data folder (File Explorer on it, a
+/// terminal in it) is as untouchable as Heffy's own windows.
+fn shows_data_folder(h: HWND) -> bool {
+    let mut buf = [0u16; 512];
+    // SAFETY: InternalGetWindowText reads the caption without sending a
+    // message, so a hung window cannot block here.
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::InternalGetWindowText(h, &mut buf) };
+    n > 0 && crate::datadir::is_data_title(&String::from_utf16_lossy(&buf[..n as usize]), &crate::datadir::dirs())
 }
 
 /// The real process probe for the frame guard.

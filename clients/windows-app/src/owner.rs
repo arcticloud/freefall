@@ -110,7 +110,7 @@ fn random(buf: &mut [u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<[u8; 32], String> {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<[u8; 32], String> {
     use windows::Win32::Security::Cryptography::{BCRYPT_HMAC_SHA256_ALG_HANDLE, BCryptHash};
     let mut out = [0u8; 32];
     // The pseudo-handle (Windows 10+) needs no provider to open or close.
@@ -125,7 +125,7 @@ fn random(_buf: &mut [u8]) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn hmac_sha256(_key: &[u8], _msg: &[u8]) -> Result<[u8; 32], String> {
+pub(crate) fn hmac_sha256(_key: &[u8], _msg: &[u8]) -> Result<[u8; 32], String> {
     Err("the owner proof needs Windows CNG".into())
 }
 

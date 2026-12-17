@@ -57,6 +57,30 @@ pub fn save(s: &Settings) -> Result<(), String> {
     save_to(&data_dir(), s)
 }
 
+/// The settings, the safety seal stored with them (S14c, [`crate::seal`])
+/// and whether a settings file exists.
+pub fn load_sealed_from(dir: &Path) -> (Settings, Option<String>, bool) {
+    let path = dir.join(FILE);
+    let exists = path.is_file();
+    let value: Option<serde_json::Value> = read_json(&path);
+    let seal = value
+        .as_ref()
+        .and_then(|v| v.get(crate::seal::FIELD))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let settings = value.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    (settings, seal, exists)
+}
+
+/// Saves the settings with their safety seal, in one atomic write.
+pub fn save_sealed_to(dir: &Path, s: &Settings, seal: Option<&str>) -> Result<(), String> {
+    let mut v = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    if let (Some(seal), Some(obj)) = (seal, v.as_object_mut()) {
+        obj.insert(crate::seal::FIELD.into(), seal.into());
+    }
+    write_json(&dir.join(FILE), &v)
+}
+
 pub fn load_from(dir: &Path) -> Settings {
     read_json(&dir.join(FILE)).unwrap_or_default()
 }

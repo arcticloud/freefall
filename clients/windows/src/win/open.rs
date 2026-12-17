@@ -180,6 +180,10 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
     }
     match resolved.ok_or(NOT_FOUND)? {
         Resolved::Folder(path) => {
+            // S14c: never Heffy's settings, history or logs.
+            if crate::datadir::is_data_path(&path) {
+                return Err(crate::datadir::REFUSED.into());
+            }
             if job.mode != Mode::DryRun {
                 shell_execute(&path, None, true)?;
             }
