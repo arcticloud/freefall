@@ -1613,7 +1613,7 @@ class Session(WakeListening):
                 # Esc twice also drops a request being said after the name;
                 # the detector keeps listening for the name.
                 self.wake_request = None
-                self.wake.reset()
+                detector = self.wake
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
@@ -1637,6 +1637,14 @@ class Session(WakeListening):
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
+            # Cancel work before waiting for the detector. A failed reset
+            # turns listening off without interrupting Stop.
+            if dropped_wake and self.wake is detector:
+                try:
+                    await asyncio.to_thread(detector.reset)
+                except Exception as exc:
+                    if self.wake is detector:
+                        await self.wake_broke(exc)
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.

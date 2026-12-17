@@ -84,8 +84,8 @@ class WakeListening:
         self._wake_empty = 0  # triggers in a row with nothing said after the name (S22)
         self._wake_quiet_until = 0.0  # detections before this are ignored (S22)
         self._wake_in: bytes | None = None  # the chunk media() took for the wake stream
-        self._wake_t0 = 0.0  # when the detector started: the input budget runs from here (S23)
-        self._wake_fed = 0  # bytes fed to it since
+        self._wake_t0 = 0.0  # last refill of the detector's input budget
+        self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
         self._wake_dropped = 0  # chunks over the bounds since
 
     async def wake_start(self, d: dict) -> None:
@@ -108,6 +108,10 @@ class WakeListening:
         try:
             word = wake.check_word(words[0])
             detector = await asyncio.to_thread(self.wake_factory, word, sensitivity)
+            if getattr(detector, "local", False) is not True:
+                raise wake.WakeError("The wake word detector does not run on this computer.")
+            spelled = getattr(detector, "spelling", None)
+            heard_as = [s for s in (getattr(spelled, "shown_en", ""), getattr(spelled, "shown_ru", "")) if s]
         except Exception as exc:  # S23: any failure answers off with the reason, the session lives on
             if gen == self._wake_gen:
                 self.wake_drop()
@@ -115,16 +119,9 @@ class WakeListening:
             return
         if gen != self._wake_gen:
             return
-        if getattr(detector, "local", False) is not True:
-            # Before the name, audio may only reach a detector on this computer.
-            self.wake_drop()
-            await self.emit("wake.state", on=False, error="The wake word detector does not run on this computer.")
-            return
         self.wake_drop()
         self.wake = detector
-        self._wake_t0, self._wake_fed, self._wake_dropped = _monotonic(), 0, 0
-        spelled = getattr(detector, "spelling", None)
-        heard_as = [s for s in (getattr(spelled, "shown_en", ""), getattr(spelled, "shown_ru", "")) if s]
+        self._wake_t0, self._wake_credit, self._wake_dropped = _monotonic(), WAKE_BURST_S, 0
         await self.emit("wake.state", on=True, word=word, heard_as=heard_as)
 
     async def wake_stop(self) -> None:
@@ -150,37 +147,41 @@ class WakeListening:
         detector hears it on a worker thread, within the bounds (S23); any
         failure turns listening off with the reason instead of ending the
         session."""
-        if self.wake_request is None:
-            if len(payload) > MAX_WAKE_CHUNK or not self._wake_budget(len(payload)):
-                self._wake_dropped += 1
-                if self._wake_dropped == 1:
-                    log_wake("wake: audio over the bounds, dropped")
+        if not payload or len(payload) > MAX_WAKE_CHUNK or (self.wake_request is None and not self._wake_budget(len(payload))):
+            self._wake_dropped += 1
+            if self._wake_dropped == 1:
+                log_wake("wake: audio over the bounds, dropped")
+            return
+        det = self.wake
+        try:
+            if self.wake_request is not None:
+                req = self.wake_request
+                pcm = self.wake_request_audio(payload)
+                if pcm is not None:
+                    await asyncio.to_thread(det.reset)
+                    if self.wake is det and self.wake_request is req:
+                        self.wake_finish(pcm)
                 return
-            det = self.wake
-            try:
-                hit = await asyncio.to_thread(det.feed, payload)
-            except Exception as exc:
-                if self.wake is det:
-                    await self.wake_broke(exc)
-                return
+            hit = await asyncio.to_thread(det.feed, payload)
             if hit is None or self.wake is not det or self.wake_request is not None:
                 return
             if _monotonic() < self._wake_quiet_until:
                 # S22: cooling down after a trigger with nothing after it.
-                det.reset()
+                await asyncio.to_thread(det.reset)
                 return
             self.wake_heard(hit)
-            return
-        try:
-            self.wake_request_audio(payload)
         except Exception as exc:
-            await self.wake_broke(exc)
+            if self.wake is det:
+                await self.wake_broke(exc)
 
     def _wake_budget(self, n: int) -> bool:
-        allowed = (_monotonic() - self._wake_t0 + WAKE_BURST_S) * WAKE_RATE * RATE * 2
-        if self._wake_fed + n > allowed:
+        now = _monotonic()
+        self._wake_credit = min(WAKE_BURST_S, self._wake_credit + max(0, now - self._wake_t0))
+        self._wake_t0 = now
+        cost = n / (WAKE_RATE * RATE * 2)
+        if cost > self._wake_credit:
             return False
-        self._wake_fed += n
+        self._wake_credit -= cost
         return True
 
     async def wake_broke(self, exc: Exception) -> None:
@@ -192,8 +193,8 @@ class WakeListening:
             error=f"The wake word detector stopped ({type(exc).__name__}). Turn the wake word off and on to try again.",
         )
 
-    def wake_request_audio(self, payload: bytes) -> None:
-        """A chunk of the request said after the name."""
+    def wake_request_audio(self, payload: bytes) -> bytes | None:
+        """Return the finished request (possibly empty), or None while waiting."""
         req = self.wake_request
         req.heard += len(payload)
         self.audio.extend(payload)
@@ -203,10 +204,10 @@ class WakeListening:
             elif ev.kind == "end":
                 # Speech that ran on from the name keeps the words said with it.
                 joined = req.started_at is not None and req.started_at <= JOINED_S * RATE * 2
-                self.wake_finish((req.prefix if joined else b"") + ev.pcm)
-                return
+                return (req.prefix if joined else b"") + ev.pcm
         if req.started_at is None and req.heard >= WAIT_S * RATE * 2:
-            self.wake_finish(b"")
+            return b""
+        return None
 
     def wake_heard(self, hit) -> None:
         self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
@@ -219,8 +220,6 @@ class WakeListening:
     def wake_finish(self, pcm: bytes) -> None:
         req, self.wake_request = self.wake_request, None
         self.audio.clear()
-        if self.wake is not None:
-            self.wake.reset()
         heard = bool(pcm)
         if heard:
             self._wake_empty = 0

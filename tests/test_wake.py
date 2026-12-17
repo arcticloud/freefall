@@ -616,6 +616,58 @@ def test_the_detector_runs_off_the_event_loop_and_its_input_is_bounded(monkeypat
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("phase", ["stop", "cooldown", "finished"])
+def test_detector_reset_is_guarded_on_a_worker(monkeypatch, phase):
+    import threading
+
+    threads = []
+
+    class ResetFails(ScriptedDetector):
+        def reset(self):
+            threads.append(threading.get_ident())
+            raise RuntimeError("reset failed")
+
+    async def run():
+        s, ws = await new_session(monkeypatch, ResetFails)
+        await s.wake_start({"words": ["Heffy"]})
+        if phase == "cooldown":
+            s._wake_quiet_until = float("inf")
+        await s.receive(mic(ScriptedDetector.NAME))
+        if phase == "stop":
+            await s.stop()
+            assert not s.stopping and ("wake.ended", {"heard": False}) in ws.kinds()
+        elif phase == "finished":
+            for _ in range(int(wake_listen.WAIT_S * 50) + 1):
+                await s.receive(mic(QUIET))
+        assert threads and threading.get_ident() not in threads
+        assert s.wake is None and s.wake_request is None
+        assert any(k == "wake.state" and not d["on"] and "RuntimeError" in d["error"] for k, d in ws.kinds())
+        await s.receive(mic(QUIET))
+        assert not s.audio and s.transcription is None
+
+    asyncio.run(run())
+
+
+def test_detector_budget_stays_bounded_after_idle(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: now[0])
+
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        await s.wake_start({"words": ["Heffy"]})
+        now[0] += 3600
+        chunk = b"\0" * wake_listen.MAX_WAKE_CHUNK
+        for _ in range(10):
+            await s.receive(mic(chunk))
+        assert 4 <= len(s.wake.fed) <= wake_listen.WAKE_BURST_S * wake_listen.WAKE_RATE
+        now[0] += 1
+        n = len(s.wake.fed)
+        await s.receive(mic(chunk))
+        assert len(s.wake.fed) == n + 1
+
+    asyncio.run(run())
+
+
 def test_a_new_start_while_a_request_is_said_ends_it(monkeypatch):
     """GLM W5: a live name or sensitivity change drops the request being
     said, and says so, so the app does not stay in "heard"."""
