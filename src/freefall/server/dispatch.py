@@ -250,7 +250,9 @@ def describe_focus(key: tuple) -> str:
 
 
 # S12: a pixel click, double click (right click included) or drag lands on
-# whatever is under the point. With an element table the gate reads the
+# whatever is under the point, and so does a mouse press or release (`hold
+# mouse`, `release mouse`, `release all` with the button down) at the
+# pointer. With an element table the gate reads the
 # element there (Brain._plan); a whole-screen session has none, so before
 # such a line goes out the brain asks the client to name the control under
 # the point (`ax.query` with `at`, capability `ax.at`) and the gate floors
@@ -401,8 +403,8 @@ class WireGate(SafetyGate):
         return not (v.backend or "").startswith("local")
 
     async def check_pointer(self, cmd, v):
-        """S12: an allowed pixel click, double click or drag whose target no
-        table entry named. The client names the control under the point and
+        """S12: an allowed pixel click, double click, drag, mouse press or
+        release whose target no table entry named. The client names the control under the point and
         the gate floors on it; nothing named asks unless a checker that sees
         the screenshot scored the line. Only ever adds a confirmation."""
         s = self.s
@@ -410,11 +412,11 @@ class WireGate(SafetyGate):
         if v.action != "allow" or self.mode == "off" or not pointing or pointing[0] != s.cmd_id:
             return v
         _, point, frame_seq, seen = pointing
-        if point is None or seen in ("hit", "miss"):
+        if seen in ("hit", "miss") or (point is None and seen != "unknown"):
             # A table entry is under it (assess floored on it), or the point
             # is on no control of a complete table: as before.
             return v
-        el = reported_element(await s.ax_at(point[0], point[1], frame_seq))
+        el = None if point is None else reported_element(await s.ax_at(point[0], point[1], frame_seq))
         if el is not None:
             runs = self.runs_rule(cmd, [el])
             if runs is not None:
@@ -874,14 +876,19 @@ class SessionBrain(Brain):
 
     def _pointing(self, cmd, frame):
         """(point, frame seq, what this turn's table saw there) for a pixel
-        click, double click or drag: "hit" (an entry is under it), "miss" (a
-        complete table has none), "cut" (a truncated table has none) or
-        "none" (no table); "pointed" instead of the last two for an instant
-        command, whose click lands where the person pointed. (None, seq, "")
-        for any other line."""
+        click, double click, drag, mouse press or release: "hit" (an entry is
+        under it), "miss" (a complete table has none), "cut" (a truncated
+        table has none) or "none" (no table); "pointed" instead of the last
+        two for an instant command, whose click lands where the person
+        pointed; (None, seq, "unknown") for a mouse press or release where
+        the pointer is unknown. (None, seq, "") for any other line."""
         point = pointer_point(cmd)
         if point is None:
-            return None, frame.seq, ""
+            mouse, point = self.mouse_point(cmd)
+            if not mouse:
+                return None, frame.seq, ""
+            if point is None:
+                return None, frame.seq, "pointed" if self.user_pointed else "unknown"
         table = self.table
         if table is not None and self._hit(*point) is not None:
             return point, frame.seq, "hit"

@@ -445,6 +445,9 @@ class Brain:
         # line may bring another forward (`_plan`); None = unknown.
         self._plan_app: str | None = None
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
+        # id(line that presses or lets go of the mouse button) -> (the line,
+        # where the pointer is planned to be then): it acts there (S12).
+        self._mouse_points: dict[int, tuple[Command, tuple[int, int] | None]] = {}
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
@@ -861,6 +864,21 @@ class Brain:
             out.append(f)
         return out
 
+    def mouse_point(self, cmd: Command) -> tuple[bool, tuple[int, int] | None]:
+        """(True, where) for a line that presses or lets go of the mouse
+        button: `hold mouse`, and `release mouse` or `release all` while the
+        button is down. It acts where the pointer is then, as `_plan`
+        planned it (None: unknown). (False, None) for any other line."""
+        if cmd.verb not in ("hold", "release"):
+            return False, None
+        key = cmd.args.get("key")
+        if key != "mouse" and not (cmd.verb == "release" and key == "all"):
+            return False, None
+        if cmd.verb == "release" and not self.gate.mouse_held():
+            return False, None  # no button is down: it presses nothing
+        entry = self._mouse_points.get(id(cmd))
+        return True, entry[1] if entry is not None and entry[0] is cmd else self._pointer_at
+
     def _plan(self, cmd: Command) -> dict:
         """What the safety gate needs about where a line lands, as
         `gate.assess` keywords. Call once per command in command order: it
@@ -910,6 +928,10 @@ class Brain:
             # needs the focused element to tell a terminal or a text box.
             out += self._focused()
         targets = [e for e in out if e]
+        if v in ("hold", "release") and (
+            a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in self._planned_held)
+        ):
+            self._mouse_points[id(cmd)] = (cmd, self._pointer_at)
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -1383,6 +1405,7 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
+        self._mouse_points.pop(id(cmd), None)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1712,6 +1735,7 @@ class Brain:
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
+        self._mouse_points.clear()
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()

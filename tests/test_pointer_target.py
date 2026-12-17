@@ -68,14 +68,15 @@ async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None, 
     answer=False: never answers). Returns (the lines sent, the confirmation
     summaries, the point queries)."""
     if planner is not None:
-        script = FakeProvider(script=[f"{line}\n", 'done "ok"'])
+        text = "".join(f"{x}\n" for x in ([line] if isinstance(line, str) else line))
+        script = FakeProvider(script=[text, 'done "ok"'])
         planner.setattr("freefall.server.session.get_provider", lambda *_: script)
         await send(ws, "input.text.append", text="do it")
         work = None
     elif brain is not None:
-        work = asyncio.create_task(brain.raw([line]))
+        work = asyncio.create_task(brain.raw([line] if isinstance(line, str) else list(line)))
     else:
-        work = asyncio.create_task(s.call("act", lines=[line]))
+        work = asyncio.create_task(s.call("act", lines=[line] if isinstance(line, str) else list(line)))
     sent, asked, queries = [], [], []
     async with asyncio.timeout(8):
         while True:
@@ -271,6 +272,81 @@ def test_a_click_outside_a_truncated_table_is_unknown(monkeypatch):
             # The client still names what the table left out.
             _, asked, _ = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
             assert asked == ['click 4 60 (button "Send")'], asked
+
+    run(go())
+
+
+# ------------------------------------------------------------ B2 review, N1: a mouse press and release
+PRESS = ["move 4 6", "hold mouse", "release mouse"]
+
+
+@pytest.mark.parametrize("planned", [False, True])
+def test_a_mouse_press_and_release_over_send_ask(planned, monkeypatch):
+    """`hold mouse` and `release mouse` act where the pointer is: the client
+    names the control there and the gate floors on it, like a click."""
+
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, queries = await act(ws, s, PRESS, SEND, planner=monkeypatch if planned else None)
+            assert asked == ['hold mouse (button "Send")', 'release mouse (button "Send") (held: mouse)'], asked
+            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}] * 2
+            assert [x for x in sent if x in PRESS] == PRESS
+
+    run(go())
+
+
+def test_a_release_lands_where_the_pointer_moved():
+    async def go():
+        async with client() as (ws, s):
+            lines = ["move 4 6", "hold mouse", "move 5 7", "release mouse"]
+            sent, asked, queries = await act(ws, s, lines, None)
+            assert asked == [f"hold mouse {UNKNOWN}", f"release mouse {UNKNOWN} (held: mouse)"], asked
+            assert [(q["x"], q["y"]) for q in queries] == [(4, 6), (5, 7)]
+
+    run(go())
+
+
+def test_release_all_with_the_mouse_down_is_a_pointer_line():
+    async def go():
+        async with client() as (ws, s):
+            _, asked, queries = await act(ws, s, ["move 4 6", "hold mouse", "release all"], SEND)
+            assert asked == ['hold mouse (button "Send")', 'release all (button "Send") (held: mouse)'], asked
+            assert len(queries) == 2
+            # With no button down, release all and release mouse press nothing.
+            _, asked, queries = await act(ws, s, ["release all", "release mouse"], SEND)
+            assert asked == [] and queries == [], (asked, queries)
+
+    run(go())
+
+
+def test_a_declined_press_never_sends_the_button_down():
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, _ = await act(ws, s, PRESS[:2], SEND, approve=False)
+            assert asked == ['hold mouse (button "Send")'] and sent == ["move 4 6"], (asked, sent)
+
+    run(go())
+
+
+def test_a_press_on_a_table_entry_floors_without_a_query(monkeypatch):
+    entry = dict(n=1, role="AXButton", title="Send", x=0, y=50, w=30, h=16)
+
+    async def go():
+        async with client(capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
+            await send(ws, "ax.elements", **payload(entry))
+            await asyncio.sleep(0.05)
+            lines = ["move 4 60", "hold mouse", "release mouse"]
+            _, asked, queries = await act(ws, s, lines, None, planner=monkeypatch)
+            assert queries == [] and len(asked) == 2, asked
+
+    run(go())
+
+
+def test_a_press_under_a_checker_that_sees_the_screenshot_keeps_todays_behaviour():
+    async def go():
+        async with client(decider="fake") as (ws, s):
+            sent, asked, queries = await act(ws, s, PRESS, None)
+            assert asked == [] and sent == PRESS and len(queries) == 2
 
     run(go())
 
