@@ -126,12 +126,31 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What the client answers to `confirm.request`. A client without UI answers
+/// from its policy (deny by default); the app asks the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Hand the request to the UI (`SessionEvent::ConfirmAsk`) and wait for
+    /// `Client::answer_confirm`. Silence denies: after the shorter of the
+    /// brain's countdown and `ClientConfig::confirm_countdown`, and at once
+    /// on a stop, the end of the task or a lost connection.
+    Ask,
+}
+
+/// How long an asked confirmation waits: the shorter of the brain's
+/// countdown and the user's limit. A missing or nonsense value falls back to
+/// the 10 s cap, as on macOS (`ClientSession.confirmWait`).
+pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
+    let cap = if limit.is_finite() && limit > 0.0 { limit } else { 10.0 };
+    let asked = if requested.is_finite() && requested > 0.0 {
+        requested
+    } else {
+        cap
+    };
+    asked.min(cap)
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
@@ -226,5 +245,14 @@ mod tests {
         );
         assert!(check_mode(Mode::Guide, Some(Mode::Guide), true, true).is_err());
         assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
+    }
+
+    #[test]
+    fn an_asked_confirmation_waits_the_shorter_countdown() {
+        assert_eq!(confirm_wait(60.0, 8.0), 8.0);
+        assert_eq!(confirm_wait(3.0, 8.0), 3.0);
+        assert_eq!(confirm_wait(f64::NAN, 8.0), 8.0);
+        assert_eq!(confirm_wait(60.0, 0.0), 10.0);
+        assert_eq!(confirm_wait(-1.0, f64::INFINITY), 10.0);
     }
 }

@@ -288,3 +288,56 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
 }
+
+/// The app's path: the driver thread, push to talk with the brain's fake
+/// speech-to-text (`fake:search`), and the task the spoken request starts.
+#[test]
+fn push_to_talk_through_the_driver_starts_a_task() {
+    use freefall_client_core::driver::{DriverOptions, Inbound, spawn_session};
+    use freefall_client_core::protocol::{CAP_LIVE, CAP_VOICE_OUT, Point};
+    use freefall_client_core::session::SessionEvent;
+
+    let Some(b) = brain() else { return };
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.confirm = ConfirmPolicy::Ask;
+    cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
+    let h = spawn_session(
+        cfg,
+        &b.url,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let wait = |what: &dyn Fn(&SessionEvent) -> bool, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(100)) {
+                if what(&e) {
+                    return e;
+                }
+                seen.push(e);
+            }
+        }
+        panic!("no {label}: {seen:?}");
+    };
+    wait(&|e| matches!(e, SessionEvent::Connected(_)), "session");
+    // One second of a 220 Hz tone at about -12 dBFS, in 40 ms chunks: speech
+    // enough for the brain's silence check, words from the fake transcriber.
+    let samples: Vec<i16> = (0..24_000)
+        .map(|i| ((i as f64 * 220.0 * std::f64::consts::TAU / 24_000.0).sin() * 8_000.0) as i16)
+        .collect();
+    for chunk in samples.chunks(960) {
+        let pcm: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert!(h.send(Inbound::Audio(pcm)));
+    }
+    h.send(Inbound::AudioEnd {
+        pointer: Some(Point { x: 640.0, y: 400.0 }),
+    });
+    let task = wait(&|e| matches!(e, SessionEvent::Task(_)), "task.updated");
+    let SessionEvent::Task(t) = task else { unreachable!() };
+    assert_eq!(t.title, "search", "{t:?}");
+    assert_eq!(t.origin.as_deref(), Some("user"), "spoken by the user");
+    h.shutdown();
+}
