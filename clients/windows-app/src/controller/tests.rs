@@ -1064,6 +1064,29 @@ fn saving_settings_reconnects_and_registers_shortcuts() {
     assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
 }
 
+/// U3-8: with the companion hidden the question still goes to the overlay
+/// (which draws the pill whatever `Show` says) and to the panel.
+#[test]
+fn a_hidden_companion_still_gets_the_question() {
+    let mut h = Harness::connected(accepted());
+    let mut s = h.ctl.settings().clone();
+    s.show_buddy = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 8.0,
+    }));
+    assert!(h.overlay().contains(&OverlayCmd::Confirm {
+        id: "c1".into(),
+        summary: "Send the email".into(),
+        seconds: 8.0
+    }));
+    assert!(h.ctl.view().confirm.is_some());
+}
+
 #[test]
 fn a_brain_that_dies_is_restarted_a_few_times() {
     let mut h = Harness::connected(accepted());

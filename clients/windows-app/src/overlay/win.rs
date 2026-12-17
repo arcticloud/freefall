@@ -330,15 +330,6 @@ impl Overlay {
         self.dirty = true;
     }
 
-    fn set_shown(&mut self, on: bool) {
-        self.shown = on;
-        for s in &self.surfaces {
-            unsafe {
-                let _ = ShowWindow(s.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            }
-        }
-    }
-
     fn set_capture_visible(&mut self, on: bool) {
         self.capture_visible = on;
         for s in &self.surfaces {
@@ -352,12 +343,10 @@ impl Overlay {
         use crate::contracts::OverlayCmd as C;
         match &cmd {
             C::VisibleToCapture { visible } => self.set_capture_visible(*visible),
-            C::Show { visible } => {
-                let v = *visible;
-                if v != self.shown {
-                    self.set_shown(v);
-                }
-            }
+            // U3-8: "Show companion" off hides the companion in the model
+            // only; the surfaces stay up (blank), so a confirmation and the
+            // drawings still show.
+            C::Show { .. } => {}
             C::Confirm { .. } => {
                 // Keep the pill above windows that went top-most since.
                 for s in &self.surfaces {
@@ -505,22 +494,11 @@ impl Overlay {
                 println!("overlay: confirm pill at {} no {} yes {}", c(r), c(no), c(yes));
             }
         }
-        let group = scene.group_bounds();
-        let m = &self.model;
         let mut failed = None;
         if self.shown {
             for surf in &mut self.surfaces {
                 let r = surf.rect;
-                let touches = (m.visible && (group.intersects(&r) || !m.trail.is_empty() || m.ripple.is_some()))
-                    || self.pill_px.is_some_and(|(pill, _, _)| pill.intersects(&r))
-                    || m.board.items.iter().any(|it| {
-                        if it.place.free {
-                            r.contains(p)
-                        } else {
-                            it.place.rect.inset(-500.0, -500.0).intersects(&r) || r.contains(it.place.anchor)
-                        }
-                    });
-                if touches {
+                if super::render::surface_draws(&scene, r, p) {
                     if let Err(e) = self.gfx.frame(&surf.target, r, Some(&scene)) {
                         failed = Some(e);
                     }
