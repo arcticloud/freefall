@@ -526,6 +526,10 @@ def parse_line(
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if "+" not in rest and len(tokens) > 1:
+            # `press shift delete` and `press enter, del` used to press only
+            # the first key and drop the rest (B2 review, N15).
+            return bad("press takes one key or keys joined with +: press shift+delete")
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:
@@ -539,10 +543,12 @@ def parse_line(
                 return bad(f"unknown mouse button {tokens[1]!r}")
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
         key = normalize_key(tokens[0])
-        if key is None:
-            if verb == "release" and tokens[0].lower() == "all":
-                return Command("release", {"key": "all"}, raw, index)
+        if key is None and not (verb == "release" and tokens[0].lower() == "all"):
             return bad(f"unknown key {tokens[0]!r}")
+        if len(tokens) > 1:
+            return bad(f"{verb} takes one key: {verb} shift")
+        if key is None:
+            return Command("release", {"key": "all"}, raw, index)
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":

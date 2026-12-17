@@ -665,8 +665,12 @@ pub fn parse_line(
                 parse_combo(tokens[0], windows_keys)
             };
             match combo {
-                Some(keys) => cmd("press", args! {"keys" => keys}),
                 None => bad(format!("unknown key in {}", repr(&rest))),
+                // `press shift delete`: one key, or keys joined with + (B2 review, N15).
+                Some(_) if !rest.contains('+') && tokens.len() > 1 => {
+                    bad("press takes one key or keys joined with +: press shift+delete".into())
+                }
+                Some(keys) => cmd("press", args! {"keys" => keys}),
             }
         }
         "hold" | "release" => {
@@ -680,13 +684,19 @@ pub fn parse_line(
                 }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
-            match normalize_key(tokens[0], windows_keys) {
+            let key = normalize_key(tokens[0], windows_keys);
+            if key.is_none() && !(verb == "release" && lower(tokens[0]) == "all") {
+                return bad(format!("unknown key {}", repr(tokens[0])));
+            }
+            if tokens.len() > 1 {
+                return bad(format!("{verb} takes one key: {verb} shift"));
+            }
+            match key {
                 Some(key) => {
                     let m = is_modifier(&key);
                     cmd(&verb, args! {"key" => key, "modifier" => m})
                 }
-                None if verb == "release" && lower(tokens[0]) == "all" => cmd("release", args! {"key" => "all"}),
-                None => bad(format!("unknown key {}", repr(tokens[0]))),
+                None => cmd("release", args! {"key" => "all"}),
             }
         }
         "wait" => {
