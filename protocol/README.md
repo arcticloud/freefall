@@ -147,3 +147,11 @@ held (push-to-talk audio must never reach the detector) and while its own
 voice plays, so the agent cannot wake itself. `wake.start` again with
 another name or sensitivity applies at once. Esc twice drops a request being
 said and keeps listening for the name.
+
+A client acts on `wake.detected` and `wake.ended` only while it listens
+itself: after the owner proof, after its own `wake.start` on this connection
+and before its `wake.stop`, for the name it sent, not while its stream is
+muted for its own voice, one `wake.ended` per detection, and detections no
+closer than a second apart and at most ten a minute. Others are dropped.
+Neither event clears the person's stop; a request that passed the rule above
+does (the client resumes before it reports `silent`, or on the real yes).

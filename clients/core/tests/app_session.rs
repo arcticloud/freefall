@@ -316,6 +316,104 @@ fn a_heard_request_is_asked_even_after_a_stop_and_the_sound_is_reported() {
     assert_eq!(brain.expect("wake.sound"), json!({"sound": "silent"}));
 }
 
+fn wakes(events: &Events) -> Vec<SessionEvent> {
+    take(events)
+        .into_iter()
+        .filter(|e| matches!(e, SessionEvent::WakeDetected(_) | SessionEvent::WakeEnded(_)))
+        .collect()
+}
+
+fn detected() -> Value {
+    json!({"word": "Heffy", "at": 1.0})
+}
+
+/// S19: the brain's wake events count only while this client listens for
+/// the name (it sent wake.start on this connection, no wake.stop since),
+/// only after the brain proved itself, an end only after a detection the
+/// client took, and detections no closer than a second apart. Neither
+/// event clears the person's stop: only a request that passed S17's rule
+/// does (the app resumes on a silent report or a real yes).
+#[test]
+fn wake_events_count_only_while_the_client_listens_for_the_name() {
+    // Before the owner proof nothing counts, even with a stream asked for.
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    let mut cfg = app_config();
+    cfg.owner = Some(OwnerAuth {
+        nonce: "a".repeat(32),
+        app_proof: "1".repeat(64),
+        expected_brain_proof: "2".repeat(64),
+    });
+    brain.say("wake.detected", detected());
+    brain.say("wake.ended", json!({"heard": true}));
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+    );
+    let mut early = Client::new(cfg, client_end, fakes::backends(None).0);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    early.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    early.start(Duration::from_secs(1)).unwrap();
+    assert!(wakes(&events).is_empty(), "nothing before the proof");
+    assert!(!early.take_wake_request());
+
+    let (mut c, mut brain, events) = app_session(app_config());
+    // Not listening: a bare detection and end are dropped.
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    brain.say("wake.ended", json!({"heard": true}));
+    c.pump(T).unwrap();
+    assert!(wakes(&events).is_empty(), "no stream, no wake events");
+    assert!(!c.take_wake_request());
+
+    // Listening, but stopped by the person: the events show, the stop stays.
+    c.user_stop().unwrap();
+    brain.expect("computer.input.nack");
+    let start = WakeStart {
+        words: vec!["Heffy".into()],
+        sensitivity: Some(WakeSensitivity::Normal),
+    };
+    c.start_wake(&start).unwrap();
+    brain.expect("wake.start");
+    // An end with no detection before it is dropped.
+    brain.say("wake.ended", json!({"heard": true}));
+    c.pump(T).unwrap();
+    assert!(wakes(&events).is_empty(), "an end needs a detection first");
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    // A second detection at once is over the rate.
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    brain.say("wake.ended", json!({"heard": true}));
+    c.pump(T).unwrap();
+    // Only one end per detection.
+    brain.say("wake.ended", json!({"heard": true}));
+    c.pump(T).unwrap();
+    let seen = wakes(&events);
+    assert!(
+        matches!(&seen[..], [SessionEvent::WakeDetected(_), SessionEvent::WakeEnded(WakeEnded { heard: true })]),
+        "{seen:?}"
+    );
+    assert!(c.take_wake_request(), "the driver gets one request to give a frame");
+    assert!(!c.take_wake_request());
+    assert!(c.stopped(), "a wake event never clears the person's stop");
+
+    // A second later a detection counts again; after wake.stop none does.
+    std::thread::sleep(Duration::from_millis(1100));
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    assert_eq!(wakes(&events).len(), 1);
+    c.stop_wake().unwrap();
+    brain.expect("wake.stop");
+    brain.say("wake.ended", json!({"heard": true}));
+    c.pump(T).unwrap();
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    assert!(wakes(&events).is_empty(), "the stream is over");
+    assert!(!c.take_wake_request());
+}
+
 #[test]
 fn a_new_request_resumes_after_a_stop() {
     let (mut c, mut brain, events) = app_session(app_config());

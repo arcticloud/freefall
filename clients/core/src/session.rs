@@ -293,6 +293,16 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// This client asked the brain to listen for the name on this
+    /// connection (wake.start, no wake.stop since). Wake events count only
+    /// then (S19).
+    wake_listen: bool,
+    /// A detection was taken; its wake.ended is awaited.
+    wake_heard: bool,
+    /// When detections were taken, for the rate limit (S19).
+    wake_hits: VecDeque<Instant>,
+    /// wake.ended {heard: true} was taken and the driver has not seen it yet.
+    wake_request: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -377,6 +387,10 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            wake_listen: false,
+            wake_heard: false,
+            wake_hits: VecDeque::new(),
+            wake_request: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -484,6 +498,9 @@ impl<T: Transport> Client<T> {
     pub fn link_lost(&mut self) {
         self.broken = true;
         self.session = None;
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
         self.frames.clear();
         self.tables.clear();
         self.last_table = None;
@@ -693,11 +710,35 @@ impl<T: Transport> Client<T> {
     /// Listen for the name; the microphone chunks sent from now on go to the
     /// brain's local wake word detector until it hears it.
     pub fn start_wake(&mut self, wake: &WakeStart) -> Result<(), String> {
+        self.wake_listen = true;
         self.send(ev::WAKE_START, wake)
     }
 
     pub fn stop_wake(&mut self) -> Result<(), String> {
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
         self.send(ev::WAKE_STOP, &json!({}))
+    }
+
+    /// True once after a request heard after the name ended on the brain's
+    /// side (a wake.ended {heard: true} this client took): the driver gives
+    /// it a fresh frame. It never clears a stop (S19).
+    pub fn take_wake_request(&mut self) -> bool {
+        std::mem::take(&mut self.wake_request)
+    }
+
+    /// A wake.detected counts only from a proven brain, while this client
+    /// listens for the name, and within the rate (S19).
+    fn take_wake_detected(&mut self, now: Instant) -> bool {
+        if self.session.is_none() || !self.wake_listen {
+            return false;
+        }
+        if !wake_rate_ok(&mut self.wake_hits, now) {
+            return false;
+        }
+        self.wake_heard = true;
+        true
     }
 
     /// After `wake.ended {heard: true}`: whether this computer was playing
@@ -1113,9 +1154,28 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::LiveTranscript(l) => self.emit(SessionEvent::LiveTranscript(l.clone())),
             BrainEvent::LiveActivity(l) => self.emit(SessionEvent::LiveActivity(l.clone())),
-            BrainEvent::WakeState(w) => self.emit(SessionEvent::WakeState(w.clone())),
-            BrainEvent::WakeDetected(w) => self.emit(SessionEvent::WakeDetected(w.clone())),
-            BrainEvent::WakeEnded(w) => self.emit(SessionEvent::WakeEnded(*w)),
+            BrainEvent::WakeState(w) => {
+                if self.session.is_some() {
+                    self.emit(SessionEvent::WakeState(w.clone()));
+                }
+            }
+            // S19: what the brain says it heard counts only while this client
+            // listens for the name, after the proof, paired and rate limited.
+            BrainEvent::WakeDetected(w) => {
+                if self.take_wake_detected(Instant::now()) {
+                    self.emit(SessionEvent::WakeDetected(w.clone()));
+                } else {
+                    self.note("wake: a detection this client did not listen for, dropped".into());
+                }
+            }
+            BrainEvent::WakeEnded(w) => {
+                if self.session.is_some() && self.wake_listen && std::mem::take(&mut self.wake_heard) {
+                    self.wake_request = w.heard;
+                    self.emit(SessionEvent::WakeEnded(*w));
+                } else {
+                    self.note("wake: an end with no detection taken, dropped".into());
+                }
+            }
             BrainEvent::Other(kind) => {
                 if self.events.is_some() {
                     self.note(format!("skipped a malformed {kind} from the brain"));
@@ -1575,9 +1635,45 @@ impl<T: Transport> Drop for Client<T> {
     }
 }
 
+/// Detections closer than this are not taken (S19).
+const WAKE_MIN_GAP: Duration = Duration::from_secs(1);
+/// At most this many detections a minute are taken (S19).
+const WAKE_MAX_PER_MINUTE: usize = 10;
+
+/// Takes a detection at `now` when it keeps to the rate, and records it.
+fn wake_rate_ok(hits: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while hits
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(60))
+    {
+        hits.pop_front();
+    }
+    if hits.len() >= WAKE_MAX_PER_MINUTE
+        || hits.back().is_some_and(|t| now.saturating_duration_since(*t) < WAKE_MIN_GAP)
+    {
+        return false;
+    }
+    hits.push_back(now);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_detections_keep_to_the_rate() {
+        let mut hits = VecDeque::new();
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        assert!(wake_rate_ok(&mut hits, at(0.0)));
+        assert!(!wake_rate_ok(&mut hits, at(0.5)), "closer than a second");
+        for i in 1..10 {
+            assert!(wake_rate_ok(&mut hits, at(i as f64 * 1.5)), "{i}");
+        }
+        assert!(!wake_rate_ok(&mut hits, at(20.0)), "ten a minute");
+        assert!(wake_rate_ok(&mut hits, at(60.5)), "the first one aged out");
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

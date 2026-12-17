@@ -1742,7 +1742,24 @@ impl Controller {
         log(&format!("wake: request heard; {}", wakesound::said(sound)));
         self.trace(format!("wake_sound:{sound:?}"));
         self.wake_word.last_sound = Some(sound);
+        if sound == Sound::Silent {
+            // Passed S17's rule: the brain starts it without asking, so it is
+            // the person's own new request and clears their stop, first (S19).
+            self.send(Inbound::Resume);
+        }
         self.send(Inbound::WakeSound(sound));
+    }
+
+    /// S19: a detection is the app's own only while its wake stream is open
+    /// for the name it sent, not muted for Heffy's voice, and not already
+    /// hearing a request.
+    fn wake_detection_is_ours(&self, word: &str) -> bool {
+        let Some((name, _)) = self.wake_word.sent.as_ref() else { return false };
+        self.wake_word.mic
+            && !self.wake_word.heard
+            && self.wake_key().is_some_and(|k| self.wake_word.sent.as_ref() == Some(&k))
+            && !lock(&self.route).muted
+            && word.trim().to_lowercase() == name.to_lowercase()
     }
 
     fn send_wake_start(&mut self, key: &(String, String)) {
@@ -2105,18 +2122,21 @@ impl Controller {
             SessionEvent::WakeState(w) => self.wake_state(w),
             SessionEvent::WakeDetected(d) => {
                 self.trace("wake_detected".into());
-                if !self.wake_word.mic {
-                    return; // a stream that is over
+                // S19: only the app's own stream counts: open, for the name it
+                // sent, and not muted (the detector heard nothing while Heffy
+                // spoke). Anything else is dropped.
+                if !self.wake_detection_is_ours(&d.word) {
+                    log("wake: a detection the app did not listen for, dropped");
+                    return;
                 }
                 log(&format!("wake: heard {:?}", d.word));
-                // As the talk key: silence Heffy, clear a stop, listen.
+                // Silence Heffy and listen. A stop stays a stop: only a request
+                // that passed S17's rule clears it (a silent report, a real yes).
                 self.wake_word.heard = true;
                 self.view.wake.heard = true;
                 self.wake_word.heard_at = Some(Instant::now());
                 self.wake_word.mute_until = None;
-                self.set_wake_mute(false);
                 self.ports.speech.stop();
-                self.send(Inbound::Resume);
                 if self.settings.wake_chime {
                     self.ports.speech.chime();
                 }

@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::backend::Backends;
 use crate::privacy::TargetBinding;
-use crate::protocol::{BrainEvent, Point, Sound, WakeEnded, WakeSensitivity, WakeStart};
+use crate::protocol::{Point, Sound, WakeSensitivity, WakeStart};
 use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
 use crate::transport::{Transport, WsTransport, loopback_addr};
 
@@ -520,7 +520,10 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
         // A request said after the wake word ended on the brain's side: like
         // the end of push to talk, it gets a fresh frame (the brain is now
         // transcribing it), so the planner never starts from a stale one.
-        let wake_request = matches!(pumped, Ok(Some(BrainEvent::WakeEnded(WakeEnded { heard: true }))));
+        // Only one this client listened for counts, and it never clears the
+        // person's stop: the app resumes when the request passed S17's rule
+        // (a silent report or a real yes), S19.
+        let wake_request = c.take_wake_request();
         if let Err(e) = check(c, pumped.map(drop), "brain", out) {
             return e;
         }
@@ -528,7 +531,6 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             last_cmd = Some(Instant::now());
         }
         if wake_request {
-            c.resume();
             let captured = c.capture_once().map(drop);
             last_frame = Some(Instant::now());
             if let Err(e) = quiet(c, captured, out) {

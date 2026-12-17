@@ -1396,7 +1396,7 @@ fn the_name_heard_listens_like_the_talk_key_then_thinks() {
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
     assert_eq!(h.rec.borrow().speech_stops, stops + 1, "Heffy goes quiet");
     assert_eq!(h.rec.borrow().chimes, 1, "the soft sound is on by default");
-    assert_eq!(h.sent(), vec![Inbound::Resume], "clears a stop, as the talk key");
+    assert!(h.sent().is_empty(), "a detection clears no stop (S19)");
     assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
     assert!(h.ctl.view().wake.heard);
     h.event(SessionEvent::Label(LabelUpdated { label: "Listening".into(), detail: None }));
@@ -1558,13 +1558,19 @@ fn heffys_own_voice_while_muted_is_not_counted_as_playing() {
     h.rec.borrow_mut().sound_peak = Some(0.5);
     h.rec.borrow_mut().speaking = true;
     h.event(SessionEvent::Say("Opening the browser".into()));
-    // Still speaking: the name cannot be heard now, and all the meter saw
-    // so far is Heffy. (The detector hears nothing while muted.)
+    // Still speaking: the detector hears nothing while muted, so a name
+    // claimed now is dropped (S19).
+    h.ctl.tick();
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert!(!h.ctl.view().wake.heard);
+    // Heffy is quiet again (and the reply's mute ran out): the playing
+    // output from then on counts.
+    h.rec.borrow_mut().speaking = false;
+    std::thread::sleep(std::time::Duration::from_millis(1600));
     h.ctl.tick();
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
     h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
     let sent = h.sent();
-    // Unmuted by the name: from then on the playing output counts.
     assert!(sent.contains(&Inbound::WakeSound(Sound::Playing)), "{sent:?}");
 }
 
@@ -1604,6 +1610,58 @@ fn a_heard_request_is_asked_and_a_real_yes_resumes_first() {
     }));
     h.act(UiAction::ConfirmReply { id: "w2".into(), ok: false, injected: false });
     assert_eq!(h.confirms(), vec![Inbound::Confirm { id: "w2".into(), ok: false }]);
+}
+
+// ------------------------------------------------------------------ S19: only the app's own stream
+
+/// S19: the app acts on the brain's wake events only while its own wake
+/// stream is open for the name it sent and not muted for Heffy's voice.
+/// Neither event clears the person's stop: a heard request does only once
+/// it passed S17's rule, so a silent one resumes before its report goes out
+/// (and a playing one waits for the real yes).
+#[test]
+fn wake_events_act_only_on_the_apps_own_stream_and_never_clear_a_stop() {
+    use freefall_client_core::protocol::Sound;
+    // Wake word off: a brain's detection and end do nothing at all.
+    let mut h = Harness::connected(accepted());
+    let stops = h.rec.borrow().speech_stops;
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert!(h.sent().is_empty(), "no resume, no sound report");
+    assert_eq!(h.rec.borrow().speech_stops, stops, "Heffy is not silenced either");
+    assert!(!h.ctl.view().wake.heard);
+    assert_ne!(h.ctl.view().buddy, BuddyState::Listening);
+
+    // Listening, stopped by the person.
+    let mut h = Harness::listening_for_name(wake_on());
+    h.act(UiAction::Stop);
+    h.event(SessionEvent::Stopped);
+    h.sent();
+    h.rec.borrow_mut().sound_peak = Some(0.3);
+    let sent = h.hear_request();
+    assert_eq!(sent, vec![Inbound::WakeSound(Sound::Playing)], "a playing request does not resume");
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    let sent = h.hear_request();
+    assert_eq!(
+        sent,
+        vec![Inbound::Resume, Inbound::WakeSound(Sound::Silent)],
+        "a silent request passed the rule: it resumes, then reports"
+    );
+
+    // An end with no detection the app took is dropped.
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert!(h.sent().is_empty());
+
+    // A detection of another name than the one the app sent is not its own
+    // (an old detector, or a brain making it up).
+    let mut s = h.ctl.settings().clone();
+    s.wake_word = "Jarvis".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.sent(), vec![wake_start("Jarvis")]);
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert!(!h.ctl.view().wake.heard);
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "jarvis".into(), at: 1.0 }));
+    assert!(h.ctl.view().wake.heard);
 }
 
 /// S17: a spoken stop always stops; the panel says so, and counts repeats.
