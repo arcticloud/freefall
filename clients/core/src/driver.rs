@@ -349,7 +349,7 @@ fn locked(g: &std::sync::Mutex<FrameGate>) -> std::sync::MutexGuard<'_, FrameGat
 /// stops. Feeds the [`FrameGate`].
 #[derive(Debug, Default)]
 pub struct HoldWatch {
-    /// The grabs of the last [`FLAP_WINDOW`]: when, and whether a frame went out.
+    /// Grabs in the current recovery window.
     grabs: std::collections::VecDeque<(Instant, bool)>,
     /// Held since (when, session time), from the first failed grab.
     since: Option<(Instant, f64)>,
@@ -381,16 +381,11 @@ impl HoldWatch {
             self.why = hold_reason(&why);
         }
         self.grabs.push_back((now, ok));
-        while self.grabs.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= FLAP_WINDOW) {
+        while self.grabs.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= HOLD_WINDOW) {
             self.grabs.pop_front();
         }
-        let recent = || {
-            self.grabs
-                .iter()
-                .filter(|(at, _)| now.saturating_duration_since(*at) < HOLD_WINDOW)
-        };
-        let fails = recent().filter(|(_, ok)| !ok).count();
-        let held = !ok || fails * 2 > recent().count();
+        let fails = self.grabs.iter().filter(|(_, ok)| !ok).count();
+        let held = !ok || fails * 2 > self.grabs.len();
         if !held {
             self.since = None;
         } else if self.since.is_none() {
@@ -400,8 +395,11 @@ impl HoldWatch {
         while self.starts.front().is_some_and(|at| now.saturating_duration_since(*at) >= FLAP_WINDOW) {
             self.starts.pop_front();
         }
-        locked(&self.gate).set(held.then(|| self.why.clone()), (!ok).then_some(now));
-        let flapping = self.starts.len() >= FLAPS;
+        // Remember repeated holds for a minute, but a clean window ends
+        // the pause. Block locally for as long as we tell the brain to
+        // wait. Only a sustained hold advances the stop timer above.
+        let flapping = fails != 0 && self.starts.len() >= FLAPS;
+        locked(&self.gate).set((held || flapping).then(|| self.why.clone()), (!ok).then_some(now));
         let held_for = self.since.map(|(at, _)| now.saturating_duration_since(at));
         if !self.reported && (held_for.is_some_and(|d| d >= HOLD_AFTER) || flapping) {
             self.reported = true;
@@ -1145,8 +1143,8 @@ mod tests {
         assert_eq!(steps, vec![(2, HoldStep::Held("held".into(), 0.0))], "reported once, never cleared");
     }
 
-    /// U3-7: short holds that keep coming back are reported too, and clear
-    /// once they have stopped for a minute.
+    /// Short recurring holds block input while reported. A full window of
+    /// healthy captures clears both the report and the local refusal.
     #[test]
     fn a_hold_that_comes_and_goes_is_reported() {
         let t0 = Instant::now();
@@ -1156,13 +1154,16 @@ mod tests {
         for i in 0..70 {
             let o = if i < 10 && i % 4 == 0 { Err("held".to_string()) } else { Ok(()) };
             let step = w.grab(o, at(i as f64), i as f64);
+            if i >= 8 {
+                assert_eq!(locked(&w.gate).held.is_some(), w.reported, "grab {i}");
+            }
             if step != HoldStep::Nothing {
                 steps.push((i, step));
             }
         }
         assert_eq!(
             steps,
-            vec![(8, HoldStep::Held("on and off: held".into(), 8.0)), (60, HoldStep::Cleared)]
+            vec![(8, HoldStep::Held("on and off: held".into(), 8.0)), (14, HoldStep::Cleared)]
         );
     }
 
