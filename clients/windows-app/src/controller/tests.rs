@@ -699,6 +699,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert!(h.ctl.view().task.is_none());
     assert_eq!(h.ctl.view().buddy, BuddyState::Done);
     assert_eq!(h.ctl.view().answer.as_deref(), Some("Scrolled."));
+    h.ctl.flush_history();
     let hist = crate::history::History::load_from(&h.dir);
     let item = &hist.items()[0];
     assert_eq!(item.id, "s1/1");

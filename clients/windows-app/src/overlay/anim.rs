@@ -98,6 +98,15 @@ pub fn ease_out_cubic(u: f64) -> f64 {
     1.0 - (1.0 - u.clamp(0.0, 1.0)).powi(3)
 }
 
+/// Farther than any virtual screen reaches (32k px a side): a point beyond
+/// it, or one that is not a number, comes from a bad command, not a screen.
+pub const MAX_COORD: f64 = 1.0e6;
+
+/// A point the companion can be at.
+pub fn sane(p: Vec2) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD
+}
+
 /// The Drop's flight from S to T: a quadratic Bezier that always arcs up the
 /// screen, eased in and out, tilting toward travel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,7 +129,16 @@ pub struct FlightPose {
 
 impl Flight {
     /// `scale` = pixels per point at the start (distance and lift are in points).
+    /// A start or target that is not [`sane`] is replaced by the other end
+    /// (no flight), never carried into the pose as inf or NaN.
     pub fn plan(s: Vec2, t: Vec2, at: f64, scale: f64) -> Flight {
+        let (s, t) = match (sane(s), sane(t)) {
+            (true, true) => (s, t),
+            (true, false) => (s, s),
+            (false, true) => (t, t),
+            (false, false) => (Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.0)),
+        };
+        let scale = if scale.is_finite() { scale } else { 1.0 };
         let d_px = s.dist(t).max(0.001);
         let d_pt = d_px / scale.max(0.1);
         let mid = s.lerp(t, 0.5);

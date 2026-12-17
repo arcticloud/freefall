@@ -421,6 +421,7 @@ impl Controller {
             self.on_session(e);
         }
         self.run_timers();
+        self.history.save_due();
         if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
             self.last_state = Instant::now();
             if let Some(pointer) = (self.ports.cursor)() {
@@ -444,6 +445,14 @@ impl Controller {
         self.close_session();
         self.ports.brain.send(BrainReq::Stop);
         self.conn = Conn::Off;
+        self.flush_history();
+    }
+
+    /// History on disk now (exit; tests).
+    pub fn flush_history(&mut self) {
+        if let Err(e) = self.history.flush() {
+            log(&format!("history: {e}"));
+        }
     }
 
     // ------------------------------------------------------------ helpers
@@ -1684,9 +1693,7 @@ impl Controller {
             self.send(Inbound::Memory(m));
         }
         self.history.upsert(item);
-        if let Err(e) = self.history.save() {
-            log(&format!("history: {e}"));
-        }
+        self.history.mark();
         if t.state == "done" && self.view.buddy != BuddyState::Error {
             self.buddy(BuddyState::Done, None);
         }
@@ -1698,17 +1705,22 @@ impl Controller {
     fn record_step(&mut self, step: StepRec) {
         let Some(id) = self.active_task.clone() else { return };
         let Some(task) = self.tasks.get_mut(&id) else { return };
-        match task.steps.iter_mut().find(|s| s.cmd_id == step.cmd_id) {
+        match task.steps.iter_mut().rev().find(|s| s.cmd_id == step.cmd_id) {
             Some(s) => {
                 let timing = s.timing.take();
                 *s = step;
                 s.timing = timing;
             }
-            None => task.steps.push(step),
+            None => {
+                task.steps.push(step);
+                // The history keeps the newest; so does the task.
+                let extra = task.steps.len().saturating_sub(crate::history::MAX_STEPS);
+                task.steps.drain(..extra);
+            }
         }
         let item = task.item();
         self.history.upsert(item);
-        let _ = self.history.save();
+        self.history.mark();
     }
 
     fn set_timing(&mut self, cmd_id: &str, timing: String) {
@@ -1724,7 +1736,7 @@ impl Controller {
             });
         if let Some(item) = found {
             self.history.upsert(item);
-            let _ = self.history.save();
+            self.history.mark();
         }
     }
 }

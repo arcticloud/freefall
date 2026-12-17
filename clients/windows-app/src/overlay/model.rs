@@ -3,7 +3,7 @@
 //! confirmation countdown and its click rules, drawings. Pure: the window
 //! layer feeds it commands, the pointer and the clock, then renders it.
 
-use super::anim::{Flight, Rect, Vec2, polyline, spring_step};
+use super::anim::{self, Flight, Rect, Vec2, polyline, spring_step};
 use super::draw::{self, Board, Parsed};
 use super::theme::buddy;
 use crate::contracts::{BuddyState, OverlayCmd, UiAction};
@@ -12,6 +12,31 @@ use crate::contracts::{BuddyState, OverlayCmd, UiAction};
 /// input already on its way (a click near where the pill appears, a key from
 /// the agent's own typing) cannot answer it.
 pub const SETTLE: f64 = 0.4;
+/// The longest bubble text, in characters: a reply or transcript the
+/// model makes as long as it likes is cut with an ellipsis (a say keeps its
+/// start, a transcript its newest words).
+pub const MAX_BUBBLE_CHARS: usize = 600;
+/// The longest status-pill text and confirmation summary.
+pub const MAX_LABEL_CHARS: usize = 80;
+pub const MAX_SUMMARY_CHARS: usize = 600;
+
+/// `text` cut to `max` characters with an ellipsis: its start, or with
+/// `tail` its end.
+pub fn cap_text(text: &str, max: usize, tail: bool) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    if tail {
+        let s: String = text.chars().skip(n - keep).collect();
+        format!("\u{2026}{}", s.trim_start())
+    } else {
+        let s: String = text.chars().take(keep).collect();
+        format!("{}\u{2026}", s.trim_end())
+    }
+}
+
 /// How long Guide points stay before the companion goes back to the pointer.
 pub const POINT_HOLD: f64 = 6.0;
 /// A transcript stays this long after its last update, then fades.
@@ -193,9 +218,14 @@ impl Model {
         self.place_once(pointer, scale);
         match cmd {
             OverlayCmd::State { state, text } => self.set_state(state, text, now),
-            OverlayCmd::MicLevel { level } => self.mic_raw = (level as f64).clamp(0.0, 1.0),
+            OverlayCmd::MicLevel { level } => {
+                self.mic_raw = if level.is_finite() { (level as f64).clamp(0.0, 1.0) } else { 0.0 }
+            }
             OverlayCmd::Say { text } => self.bubble(text, true, now),
             OverlayCmd::Transcript { text } => self.bubble(text, false, now),
+            OverlayCmd::Point { x, y } if !anim::sane(Vec2::new(x, y)) => {
+                self.log.push("point refused: not a screen position".into());
+            }
             OverlayCmd::Point { x, y } => {
                 self.fly(Vec2::new(x, y), now, scale, true);
                 self.hold_until = Some(now + POINT_HOLD + self.flight.map_or(0.0, |f| f.duration));
@@ -224,10 +254,11 @@ impl Model {
                 self.hold_until = None;
             }
             OverlayCmd::Confirm { id, summary, seconds } => {
+                let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
                 self.confirm = Some(Confirm {
                     id,
-                    summary,
-                    total: seconds.max(1.0),
+                    summary: cap_text(summary.trim(), MAX_SUMMARY_CHARS, false),
+                    total: seconds,
                     start: now,
                     paused_for: 0.0,
                     hover_start: None,
@@ -256,6 +287,7 @@ impl Model {
         self.state = s;
         self.label = text
             .filter(|t| !t.trim().is_empty())
+            .map(|t| cap_text(t.trim(), MAX_LABEL_CHARS, false))
             .unwrap_or_else(|| s.word().to_string());
         if changed {
             self.last_state_change = now;
@@ -268,7 +300,7 @@ impl Model {
     }
 
     fn bubble(&mut self, text: String, say: bool, now: f64) {
-        let text = text.trim().to_string();
+        let text = cap_text(text.trim(), MAX_BUBBLE_CHARS, !say);
         if text.is_empty() {
             if !say {
                 self.bubble = None;
@@ -315,6 +347,14 @@ impl Model {
     }
 
     pub fn fly(&mut self, target: Vec2, now: f64, scale: f64, ripple: bool) {
+        if !anim::sane(target) {
+            self.log.push("flight refused: not a screen position".into());
+            return;
+        }
+        if !anim::sane(self.tip) {
+            self.tip = target;
+            self.velocity = Vec2::new(0.0, 0.0);
+        }
         self.hold_until = None;
         self.flight_ripples = ripple;
         self.flight = Some(Flight::plan(self.tip, target, now, scale));
@@ -368,6 +408,13 @@ impl Model {
     /// One frame. `scale` = px per pt at the pointer.
     pub fn advance(&mut self, pointer: Vec2, scale: f64, now: f64) {
         self.place_once(pointer, scale);
+        // Never stuck off the screen or at NaN: back to the pointer.
+        if !anim::sane(self.tip) || !self.velocity.x.is_finite() || !self.velocity.y.is_finite() {
+            self.tip = Self::rest(pointer, scale);
+            self.velocity = Vec2::new(0.0, 0.0);
+            self.flight = None;
+            self.trace = None;
+        }
         let dt = if self.last_advance == 0.0 {
             1.0 / 60.0
         } else {
@@ -729,5 +776,65 @@ mod tests {
         assert!(m.board.items[0].start > 0.5, "ink waits for the companion to land");
         m.apply(OverlayCmd::Clear, 0.1, Vec2::default(), 1.0);
         assert!(m.board.items.is_empty());
+    }
+}
+
+/// M4: what the brain or the model sends cannot hang or blank the
+/// companion (the brainpoc PoCs, against the real model).
+#[cfg(test)]
+mod hostile {
+    use super::*;
+
+    #[test]
+    fn a_huge_or_non_finite_point_is_refused_and_the_tip_stays_real() {
+        let mut m = Model::new();
+        let pointer = Vec2::new(500.0, 400.0);
+        m.advance(pointer, 1.0, 1.0);
+        for (x, y) in [(f64::INFINITY, 10.0), (f64::NAN, 1.0), (1e308, 5.0), (-2e6, 0.0)] {
+            m.apply(OverlayCmd::Point { x, y }, 1.0, pointer, 1.0);
+        }
+        let mut t = 1.0;
+        while t < 5.0 {
+            m.advance(pointer, 1.0, t);
+            t += 1.0 / 60.0;
+        }
+        println!("tip after hostile points = {:?}", m.tip);
+        assert!(anim::sane(m.tip), "{:?}", m.tip);
+        assert!(!m.animating(pointer, 1.0, t), "idle again, no 1 ms spin");
+        // A real point still flies.
+        m.apply(OverlayCmd::Point { x: 300.0, y: 300.0 }, t, pointer, 1.0);
+        for _ in 0..240 {
+            t += 1.0 / 60.0;
+            m.advance(pointer, 1.0, t);
+        }
+        assert!(m.tip.dist(Vec2::new(300.0, 300.0)) < 1.0, "{:?}", m.tip);
+        // A NaN tip (however it came) goes back to the pointer.
+        m.tip = Vec2::new(f64::NAN, f64::NAN);
+        m.advance(pointer, 1.0, t + 0.1);
+        assert!(anim::sane(m.tip));
+        let f = Flight::plan(Vec2::new(1.0, 1.0), Vec2::new(f64::INFINITY, 0.0), 0.0, f64::NAN);
+        assert!(anim::sane(f.point(0.5)));
+    }
+
+    #[test]
+    fn long_bubbles_and_labels_are_cut() {
+        let mut m = Model::new();
+        let p = Vec2::new(0.0, 0.0);
+        m.apply(OverlayCmd::Say { text: "word ".repeat(1_600_000) }, 0.0, p, 1.0);
+        let b = m.bubble.as_ref().unwrap();
+        assert_eq!(b.text.chars().count(), MAX_BUBBLE_CHARS);
+        assert!(b.text.ends_with('\u{2026}') && b.text.starts_with("word"));
+        m.apply(OverlayCmd::Transcript { text: format!("{}END", "a".repeat(5000)) }, 0.0, p, 1.0);
+        let b = m.bubble.as_ref().unwrap();
+        assert!(b.text.starts_with('\u{2026}') && b.text.ends_with("END"), "a transcript keeps its newest words");
+        m.apply(OverlayCmd::State { state: BuddyState::Error, text: Some("e".repeat(10_000)) }, 0.0, p, 1.0);
+        assert_eq!(m.label.chars().count(), MAX_LABEL_CHARS);
+        m.apply(OverlayCmd::Confirm { id: "c".into(), summary: "s".repeat(10_000), seconds: f64::INFINITY }, 0.0, p, 1.0);
+        let c = m.confirm.as_ref().unwrap();
+        assert_eq!(c.summary.chars().count(), MAX_SUMMARY_CHARS);
+        assert_eq!(c.total, 10.0);
+        m.apply(OverlayCmd::MicLevel { level: f32::NAN }, 0.0, p, 1.0);
+        assert_eq!(m.mic_raw, 0.0);
+        assert_eq!(cap_text("short", 10, false), "short");
     }
 }

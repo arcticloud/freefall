@@ -904,7 +904,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod live {
     use super::*;
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY};
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::w;
