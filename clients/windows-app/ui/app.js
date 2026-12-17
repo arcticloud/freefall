@@ -1043,10 +1043,10 @@
   function SettingsPage() {
     const TABS = [
       { id: 'general', t: 'General', icon: 'gear', color: '#6b7180' },
-      { id: 'companion', t: 'Companion', icon: 'plane', color: '#3457ff' },
+      { id: 'companion', t: 'Companion', icon: 'plane', color: '#3d5bff' },
       { id: 'models', t: 'Models', icon: 'cpu', color: '#3f7be0' },
       { id: 'keys', t: 'API keys', icon: 'key', color: '#c98a12' },
-      { id: 'voice', t: 'Voice', icon: 'mic', color: '#e2501f' },
+      { id: 'voice', t: 'Voice', icon: 'mic', color: '#d6455d' },
       { id: 'shortcuts', t: 'Shortcuts', icon: 'command', color: '#6b7180' },
       { id: 'about', t: 'About', icon: 'info', color: '#6b7180' },
     ];

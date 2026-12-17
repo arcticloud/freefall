@@ -13,7 +13,7 @@ mod anim;
 pub mod draw;
 mod layout;
 pub(crate) mod model;
-mod theme;
+pub(crate) mod theme;
 
 #[cfg(windows)]
 mod render;

@@ -300,6 +300,93 @@ mod tests {
         assert_eq!(nonce().len(), 32);
     }
 
+    /// The accent is cobalt #3D5BFF, not the orange of the app Heffy was
+    /// forked from, and the owner said no to violet. No colour in the pages
+    /// may be orange or violet (the yellow "waiting", the red error and
+    /// listening dot, the green done are other hues and stay), white text
+    /// on the primary button reads at 4.5:1, accent text on the window at
+    /// 4.5:1, and the accent itself at 3:1 as a control colour.
+    #[test]
+    fn the_accent_is_cobalt_and_no_page_colour_is_orange_or_violet() {
+        fn rgb(h: &str) -> [f64; 3] {
+            let v = u32::from_str_radix(h, 16).unwrap();
+            [((v >> 16) & 255) as f64, ((v >> 8) & 255) as f64, (v & 255) as f64]
+        }
+        fn hue_sat(c: [f64; 3]) -> (f64, f64) {
+            let [r, g, b] = c.map(|x| x / 255.0);
+            let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+            let d = mx - mn;
+            if d < 1e-9 {
+                return (0.0, 0.0);
+            }
+            let l = (mx + mn) / 2.0;
+            let sat = d / (1.0 - (2.0 * l - 1.0).abs());
+            let h = if mx == r { ((g - b) / d).rem_euclid(6.0) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+            (h * 60.0, sat)
+        }
+        fn lum(c: [f64; 3]) -> f64 {
+            let f = |x: f64| {
+                let x = x / 255.0;
+                if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+        }
+        let ratio = |a: [f64; 3], b: [f64; 3]| {
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        };
+        let mut colours = Vec::new();
+        for src in [CSS, JS] {
+            for (i, _) in src.match_indices('#') {
+                let hex: String = src[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                if hex.len() == 6 {
+                    colours.push((format!("#{hex}"), rgb(&hex)));
+                }
+            }
+            for (i, _) in src.match_indices("rgba(") {
+                let body = &src[i + 5..i + src[i..].find(')').unwrap()];
+                // A colour built in code ('rgba(' + r + ...) is not a literal.
+                let Ok(n) = body.split(',').map(|t| t.trim().parse::<f64>()).collect::<Result<Vec<_>, _>>() else { continue };
+                colours.push((format!("rgba({body})"), [n[0], n[1], n[2]]));
+            }
+        }
+        assert!(colours.len() > 100, "{}", colours.len());
+        for (name, c) in &colours {
+            let (h, sat) = hue_sat(*c);
+            assert!(!(sat > 0.45 && (8.0..36.0).contains(&h)), "orange colour {name} (hue {h:.0})");
+            assert!(!(sat > 0.35 && (245.0..300.0).contains(&h)), "violet colour {name} (hue {h:.0})");
+        }
+        let var = |name: &str| {
+            let at = CSS.find(&format!("  --{name}: #")).unwrap_or_else(|| panic!("--{name}"));
+            let hex = &CSS[at + name.len() + 7..at + name.len() + 13];
+            (hex.to_ascii_lowercase(), rgb(hex))
+        };
+        assert_eq!(var("canopy").0, "3d5bff");
+        assert_eq!(var("action").0, "3d5bff");
+        let white = [255.0; 3];
+        for v in ["action", "action-hi"] {
+            assert!(ratio(white, var(v).1) >= 4.5, "white on --{v}");
+        }
+        for v in ["surface", "raised"] {
+            assert!(ratio(var("canopy-text").1, var(v).1) >= 4.5, "--canopy-text on --{v}");
+            assert!(ratio(var("canopy-hi").1, var(v).1) >= 3.0, "--canopy-hi on --{v}");
+        }
+        // Cobalt itself is a fill and a mark on the window; on a raised
+        // surface it is darker than 3:1, so the focus ring uses --canopy-hi.
+        assert!(ratio(var("canopy").1, var("surface").1) >= 3.0);
+        assert!(CSS.contains(":focus-visible { outline: 2px solid var(--canopy-hi);"));
+        // The overlay (pill, drawings, confirmation) uses the same cobalt.
+        let light = crate::overlay::theme::Palette::new(false);
+        assert_eq!([light.canopy.r, light.canopy.g, light.canopy.b].map(|x| (x * 255.0).round() as u8), [0x3D, 0x5B, 0xFF]);
+        for dark in [false, true] {
+            let p = crate::overlay::theme::Palette::new(dark);
+            for c in [p.canopy, p.canopy_hi, p.canopy_deep] {
+                let (h, _) = hue_sat([c.r as f64 * 255.0, c.g as f64 * 255.0, c.b as f64 * 255.0]);
+                assert!((215.0..245.0).contains(&h), "overlay accent hue {h:.0}");
+            }
+        }
+    }
+
     /// Two branches each added a helper called `checkLine`; in one script the
     /// later declaration silently replaces the earlier one, the onboarding
     /// threw on its first view and drew nothing. No two functions at the top

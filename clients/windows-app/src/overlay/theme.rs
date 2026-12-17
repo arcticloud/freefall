@@ -85,9 +85,9 @@ impl Palette {
         } else {
             Palette {
                 dark,
-                canopy: Rgba::hex(0x3457FF),
+                canopy: Rgba::hex(0x3D5BFF),
                 canopy_hi: Rgba::hex(0x5B78FF),
-                canopy_deep: Rgba::hex(0x2337C8),
+                canopy_deep: Rgba::hex(0x2A43E0),
                 sky: Rgba::hex(0x5E9BFF),
                 hold: Rgba::hex(0xE8A90F),
                 hold_deep: Rgba::hex(0xC9920F),
