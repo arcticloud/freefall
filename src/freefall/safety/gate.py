@@ -966,6 +966,11 @@ def search_or_address_field(el: dict) -> bool:
         return True
     if role not in SINGLE_LINE_ROLES:
         return False
+    program = program_name(el)
+    if program and program_stem(program) not in BROWSERS:
+        # Only a browser has an address bar (S1 review, F8): the same name in
+        # another program is a field like any other.
+        return False
     ident = el.get("id")
     if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
         return True
@@ -1101,7 +1106,129 @@ TERMINAL_PROGRAMS = frozenset(
         "rio",
         "mobaxterm",
         "termius",
+        # S1 review, F8: shells, distro launchers, REPLs, remote sessions,
+        # database and system consoles, file managers with a command line,
+        # terminal apps, CLI agents. Compared with versions and editions
+        # dropped (program_stems: python3.13, ubuntu2404, putty64,
+        # MobaXterm_Personal_24.2, WindowsTerminalPreview).
+        "ubuntu",
+        "debian",
+        "kali",
+        "opensuse",
+        "fedora",
+        "alpine",
+        "arch",
+        "oracle linux",
+        "nu",
+        "fish",
+        "xonsh",
+        "elvish",
+        "python",
+        "py",
+        "ipython",
+        "node",
+        "ruby",
+        "irb",
+        "perl",
+        "php",
+        "ssh",
+        "telnet",
+        "ftp",
+        "sftp",
+        "plink",
+        "sqlcmd",
+        "psql",
+        "mysql",
+        "mysqlsh",
+        "mongosh",
+        "mongo",
+        "sqlite",
+        "redis-cli",
+        "far",
+        "mc",
+        "totalcmd",
+        "diskpart",
+        "netsh",
+        "wmic",
+        "nslookup",
+        "git-bash",
+        "git-cmd",
+        "busybox",
+        "clink",
+        "tcc",
+        "yori",
+        "puttyng",
+        "superputty",
+        "mremoteng",
+        "windterm",
+        "wave",
+        "waveterm",
+        "extraterm",
+        "contour",
+        "xterm",
+        "securecrt",
+        "xshell",
+        "ttermpro",
+        "rterm",
+        "julia",
+        "ghci",
+        "lua",
+        "deno",
+        "bun",
+        "docker",
+        "kubectl",
+        "az",
+        "gh",
+        "vim",
+        "nvim",
+        "claude",
+        "codex",
+        "gemini",
     }
+)
+# Editors with a terminal panel: their terminal by its name (TERMINAL_TITLE),
+# never their editor.
+EDITOR_PROGRAMS = frozenset(
+    {
+        "code",
+        "code-insiders",
+        "codium",
+        "vscodium",
+        "cursor",
+        "windsurf",
+        "trae",
+        "kiro",
+        "positron",
+        "zed",
+        "fleet",
+        "idea",
+        "pycharm",
+        "webstorm",
+        "goland",
+        "clion",
+        "rider",
+        "rubymine",
+        "phpstorm",
+        "datagrip",
+        "rustrover",
+        "studio",
+        "devenv",
+        "rstudio",
+        "sublime_text",
+    }
+)
+# A terminal by its own name or window title, read only when the client
+# names no program or the program is an editor (S1 review, F8, F12): a page
+# field "SSH key" in a browser or a note "Shell scripts" in Notepad is not
+# one, and dialog text never counts. English and localized console titles.
+TERMINAL_TITLE = re.compile(
+    r"(?i)\b(?:terminal|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty|command prompt|repl|"
+    r"immediate window|mingw(?:32|64)?|msys2?|cygwin(?:64)?|wsl|ubuntu|debian|kali|anaconda prompt|"
+    r"miniforge prompt|developer prompt|nushell|ipython|irb|ghci)\b"
+    r"|^(?:nu|node|python|py|far|julia|lua|deno|bun|psql|mysql|sqlite3?|mongosh|redis-cli)\b"
+    r"|\w@[\w.-]+:\s*[~/]"
+    r"|терминал|консол|командная строка|оболочка|eingabeaufforderung|invite de commandes|"
+    r"s[ií]mbolo del sistema|prompt dei comandi|wiersz polecenia|prompt de comando"
 )
 # macOS: the bundle id of the app keys go to (client.state frontmost_bundle),
 # lowercase.
@@ -1173,9 +1300,29 @@ def program_name(el: object) -> str:
 
 
 def program_stem(program: str) -> str:
-    """A program's file name as the gate compares it: casefolded, without
-    ".exe"."""
-    return normalize(program).strip().removesuffix(".exe")
+    """A program's file name as the gate compares it: NFKC, casefolded,
+    invisible characters dropped, without ".exe" or ".com" (repeated, and a
+    trailing dot: "cmd.exe." is cmd)."""
+    p = normalize(program).strip().rstrip(". ")
+    while True:
+        q = re.sub(r"\.(?:exe|com)$", "", p).rstrip(". ")
+        if q == p:
+            return p
+        p = q
+
+
+def program_stems(program: str) -> set[str]:
+    """program_stem, and the same with a version, an edition or an
+    architecture dropped at the end (python3.13, ubuntu2404, putty64,
+    WindowsTerminalPreview) and before an underscore
+    (MobaXterm_Personal_24.2)."""
+    p = program_stem(program)
+    out = {p, re.split(r"[_ ]", p)[0]}
+    q = p
+    for _ in range(4):
+        q = re.sub(r"(?:[\d._-]+|preview|canary|beta|insiders|nightly|portable|x64|x86)$", "", q)
+        out.add(q)
+    return {s for s in out if s}
 
 
 def place_key(el: object) -> str:
@@ -1186,20 +1333,29 @@ def place_key(el: object) -> str:
 
 def terminal_of(el: object) -> str:
     """How the focused element shows it is a terminal, or "": its program
-    (TERMINAL_PROGRAMS), its role (TERMINAL_ROLES), or a terminal word in
-    its name or around it (TERMINAL_LIKE: an editor's built-in terminal),
-    unless it is a control such as a button, or a search or address field."""
+    (TERMINAL_PROGRAMS, any version or edition; an 8.3 short name, which
+    hides it, counts), its role (TERMINAL_ROLES), or, when the client names
+    no program or an editor (EDITOR_PROGRAMS), a terminal name or console
+    title in its own names, its ancestor or its window (TERMINAL_TITLE),
+    unless it is a control such as a button, or a search or address field.
+    Dialog text never counts."""
     if not isinstance(el, dict):
         return ""
     program = program_name(el)
-    if program and program.lower().removesuffix(".exe") in TERMINAL_PROGRAMS:
+    stems = program_stems(program) if program else set()
+    if stems & TERMINAL_PROGRAMS or "~" in program:
         return program
     role = str(el.get("role") or "")
     if role in TERMINAL_ROLES:
         return element_describe(el)
     if role in NOT_TERMINAL_ROLES or search_or_address_field(el):
         return ""
-    if any(TERMINAL_LIKE.search(n.replace("_", " ")) for n in element_surroundings(el)):
+    if program and not stems & EDITOR_PROGRAMS:
+        return ""
+    names = element_names(el) + [
+        v.strip() for k in ("ancestor", "context") if isinstance(v := el.get(k), str) and v.strip()
+    ]
+    if any(TERMINAL_TITLE.search(normalize(n).replace("_", " ")) for n in names):
         return element_describe(el)
     return ""
 
@@ -1373,9 +1529,100 @@ _OPENS_SHELL = re.compile(
     r"services|gpedit|group policy(?: editor)?|secpol|local security policy|lusrmgr|local users and groups|"
     r"computer management|compmgmt|windows tools|administrative tools|msconfig|system configuration|"
     r"rundll32|regsvr32|msiexec|certutil|bitsadmin|windows security|windows defender|"
-    r"windows defender firewall|firewall|useraccountcontrolsettings|user account control)\b"
+    r"windows defender firewall|firewall|useraccountcontrolsettings|user account control|"
+    # S1 review, F9: prompts, REPLs, remote sessions and launchers
+    r"anaconda prompt|miniforge prompt|developer (?:command prompt|powershell)|mingw(?:32|64)?|nushell|nu|"
+    r"fish|xonsh|far manager|far|ssh|openssh|telnet|fedora|alpine|securecrt|xshell|tera term|termius|"
+    r"ipython|julia|psql|mysql shell|mongosh|sqlcmd|autohotkey|autoit3?|powertoys run|flow launcher|"
+    r"keypirinha|wox|task manager|taskmgr)\b"
     r"|^(?:run|run box|run dialog)$"
 )
+# The same names compacted to letters and digits (S1 review, F9): the Windows
+# client resolves `open` by such a compact form, so "CommandPrompt", "Term
+# inal" and "Windows Power-Shell" open what "Command Prompt" does. Matched as
+# the whole compact name or, for the longer ones, its start
+# ("WindowsPowerShellISE"), with a version or architecture at the end dropped
+# ("PowerShell7(x64)"). Russian, German, French and Spanish Start menu names.
+_SHELL_COMPACT = frozenset(
+    {
+        "cmd",
+        "wt",
+        "pwsh",
+        "wsl",
+        "bash",
+        "ssh",
+        "telnet",
+        "psql",
+        "julia",
+        "fedora",
+        "terminal",
+        "taskmgr",
+    }
+)
+_SHELL_COMPACT_START = (
+    "commandprompt",
+    "commandprocessor",
+    "powershell",
+    "windowspowershell",
+    "windowsterminal",
+    "consolehost",
+    "openconsole",
+    "gitbash",
+    "gitcmd",
+    "registryeditor",
+    "taskscheduler",
+    "computermanagement",
+    "windowssecurity",
+    "windowstools",
+    "administrativetools",
+    "systemconfiguration",
+    "grouppolicy",
+    "localsecuritypolicy",
+    "windowsscripthost",
+    "windowssubsystemforlinux",
+    "anacondaprompt",
+    "miniforgeprompt",
+    "farmanager",
+    "nushell",
+    "openssh",
+    "securecrt",
+    "teraterm",
+    "termius",
+    "ipython",
+    "sqlshell",
+    "mysqlshell",
+    "mongosh",
+    "autohotkey",
+    "powertoysrun",
+    "flowlauncher",
+    "taskmanager",
+    "mingw",
+    "msys",
+    "cygwin",
+    "командная",
+    "терминал",
+    "выполнить",
+    "редакторреестра",
+    "планировщикзаданий",
+    "службы",
+    "управлениекомпьютером",
+    "конфигурациясистемы",
+    "безопасностьwindows",
+    "средстваwindows",
+    "eingabeaufforderung",
+    "ausführen",
+    "invitedecommandes",
+    "símbolodelsistema",
+    "simbolodelsistema",
+)
+
+
+def _shell_compact(name: str) -> bool:
+    k = "".join(ch for ch in name if ch.isalnum())
+    short = re.sub(r"(?:x64|x86|\d+)+$", "", k)
+    return any(c in _SHELL_COMPACT or c.startswith(_SHELL_COMPACT_START) for c in {k, short} if c)
+
+
 _OPEN_EXT = re.compile(r"(?i)\.(?:exe|com|lnk|msc|cpl|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|appref-ms|url)$")
 
 
@@ -1386,9 +1633,14 @@ def opens_shell(text: str) -> str:
     t = normalize(text).strip().strip("\"'").strip()
     if re.match(r"(?i)(?:https?://|mailto:|www\.)", t):
         return ""
-    name = _OPEN_EXT.sub("", re.split(r"[\\/]", t.rstrip("\\/"))[-1]).replace("_", " ").strip()
-    if _OPENS_SHELL.search(name):
-        return f"opens a shell, script host or system tool: {quote(visible(text.strip())[:80])}"
+    # The whole name, its last path part (C:\Windows\System32\cmd.exe) and
+    # its first word (`cmd /c calc`: a slash there is a switch, not a folder).
+    words = t.split()
+    parts = {t, re.split(r"[\\/]", t.rstrip("\\/"))[-1], words[0] if words else t}
+    for part in parts:
+        name = _OPEN_EXT.sub("", part.strip()).replace("_", " ").strip()
+        if name and (_OPENS_SHELL.search(name) or _shell_compact(name)):
+            return f"opens a shell, script host or system tool: {quote(visible(text.strip())[:80])}"
     return ""
 
 
