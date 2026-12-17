@@ -26,8 +26,10 @@ for `+`, so no line from the brain says `delete`. Clients accept the same aliase
   than the macOS app advertise the `open` capability when they can open; the brain
   plans open lines only for them.
 - `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
-  limits and user controls. The macOS client implements it; Windows and Linux
-  are marked TODO there and do not send the `draw` capability yet.
+  limits and user controls. The macOS client implements it. The Windows app
+  draws and sends the `draw` capability while drawing is on in its Settings,
+  but sends no `draw.event` yet; Linux is marked TODO there and does not send
+  `draw`.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
@@ -90,7 +92,20 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
-- A client without UI denies every `confirm.request`.
+- A client without UI denies every `confirm.request`. When the question's
+  `summary` shows a text clipped (a long `type` or `open`, the line a Return
+  runs in a terminal), the brain adds `detail`: the whole text, at most 20,000
+  characters, every control and format character written as its escape. The
+  Windows app shows it in a scrolling box under the question in its panel
+  (written as text, every hidden character escaped again); the macOS app
+  decodes it but does not show it yet.
+- `client.state.frames_held` (at most 200 printable characters, never empty)
+  says why the client holds every frame (a password field it cannot hide, a
+  capture that fails); the brain then starts no turn and sends no line until
+  the field is gone and a frame newer than the hold arrives. A malformed one
+  rejects the whole report. Whether or not a client reports holds, in
+  Background and Drive a pointer, key or typing line waits up to 10 s for a
+  frame at most 3 s old, and is not sent without one.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines
@@ -185,7 +200,21 @@ instant command or a routine, always runs with confirmations on whatever
 `session.create {confirmations}` says, is not the user's for Memory or the
 planner's history ("heard after the wake word"), and the gate knows its
 origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
-the origin.
+the origin. Opening an address, or typing one into a browser's address bar,
+asks first in such a task, whatever the switch, when the address's host or
+site is not spelled out in the words that were heard (search engines
+included); `data:`, `javascript:` and `vbscript:` addresses are refused in
+every task.
+
+A heard request plans on a screen from after it. The Windows client takes a
+frame right after `wake.ended {heard: true}` (and again when the person's
+own stop is lifted for it); while it has none (frames held, the client
+stopped) it reports `unknown` instead of `silent`, so the brain asks, and
+until a frame goes out it answers a yes with a no and says why. The brain
+plans a task with origin `wake` only on a frame shown after the request
+ended (a picture sent again counts from when it was first sent): it waits
+for one as it does after a stop or a hold, and the task fails rather than
+plan on the old screen.
 
 The client stops the stream, or sends `wake.stop`, while push to talk is
 held (push-to-talk audio must never reach the detector), while the
