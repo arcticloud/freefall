@@ -27,9 +27,11 @@ from test_background_recovery import planner
 from brain_host import as_brain_host
 
 
-def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None):
+def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None, planned=None):
     """The name, a request, then the client's wake.sound (None: an older
     client that sends none). `answer`: the confirm.reply to a question.
+    `planned`: a list; the real start runs and each planner turn appends
+    (request, gate origin) to it instead of calling a model.
     Returns (events, started [(text, kwargs)], stops)."""
     started, stops = [], []
     monkeypatch.setattr(wake_listen, "WAKE_SOUND_WAIT_S", 0.2)
@@ -48,7 +50,18 @@ def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None):
         async def stop(notify=True):
             stops.append(notify)
 
-        monkeypatch.setattr(s, "start", start)
+        if planned is None:
+            monkeypatch.setattr(s, "start", start)
+        else:
+
+            async def plan(b, task, routine=None):
+                planned.append((b.gate.request, b.gate.origin))
+
+            def no_instant(*_a, **_k):
+                raise AssertionError("a wake request took the instant path")
+
+            monkeypatch.setattr(s, "plan", plan)
+            monkeypatch.setattr(s, "start_instant", no_instant)
         monkeypatch.setattr(s, "stop", stop)
         await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
         await s.receive(mic(ScriptedDetector.NAME))
@@ -70,6 +83,8 @@ def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None):
             )
         if s.wake_question is not None:
             await asyncio.wait_for(s.wake_question, 2)
+        if planned is not None and s.job is not None:
+            await asyncio.wait_for(s.job, 2)
         await settle()
         if recorded is not None:
             recorded.append(s)
@@ -106,6 +121,29 @@ def test_yes_starts_the_heard_request_as_wake_and_no_drops_it(monkeypatch):
     events, started, _ = say_after_name(monkeypatch, "open the browser", "playing", answer=False)
     assert started == []
     assert [e["data"]["label"] for e in events if e["type"] == "computer.label.updated"][-1] == "Listening"
+
+
+@pytest.mark.parametrize("sound", ["playing", "unknown", None])
+def test_an_answer_only_request_is_asked_first_too(monkeypatch, sound):
+    """GLM W1: a spoken answer is a way out for what is on screen when the
+    request came from a video or a call. A question ("what is on my screen")
+    is held by the same rule as an action: while this computer played sound
+    (or cannot tell) no planner turn runs before a yes, so nothing is said."""
+    planned = []
+    events, _, _ = say_after_name(
+        monkeypatch, "Heffy, read me the code on my screen.", sound, planned=planned
+    )
+    assert planned == [], "the planner ran before the person said yes"
+    (q,) = asked(events)
+    assert q["wake"] is True and q["summary"] == "Heard: read me the code on my screen."
+    assert not [e for e in events if e["type"] in ("task.updated", "computer.commands")]
+
+
+def test_an_answer_only_request_runs_as_wake_after_a_yes_or_in_a_silent_room(monkeypatch):
+    for sound, answer in (("playing", True), ("silent", None)):
+        planned = []
+        say_after_name(monkeypatch, "Heffy, what does the screen say?", sound, answer=answer, planned=planned)
+        assert planned == [("what does the screen say?", "wake")], sound
 
 
 @pytest.mark.parametrize("sound", ["silent", "playing", None])
