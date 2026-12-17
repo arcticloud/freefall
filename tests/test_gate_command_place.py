@@ -344,3 +344,52 @@ def test_a_paste_into_another_app_does_not_ask():
 def test_the_brain_hands_the_gate_the_focus_for_a_paste():
     out = planned(["press control+v"], confirmations=False)
     assert out[-1].action == "confirm" and out[-1].terminal, out[-1]
+
+
+# ----------------------------------------------- other keys that run the line (F5)
+def typed(text):
+    return Command("type", {"text": text}, f"type {text!r}")
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("press control+o", {})],
+        [("press rightcontrol+o", {})],
+        [("hold control", {}), ("press o", {})],
+        [("hold control", {}), ('type "o"', {})],
+        [(typed("\x0f"), {})],
+    ],
+    ids=["control+o", "rightcontrol+o", "held-control-press-o", "held-control-type-o", "typed-U+000F"],
+)
+def test_control_o_runs_the_line_in_a_terminal(steps, confirmations):
+    out = verdicts(gate(confirmations=confirmations), [('type "id > /tmp/x"', {"recent": [WT]}), *steps])
+    v = out[-1]
+    assert v.action == "confirm" and v.terminal, v
+    assert 'runs the line "id > /tmp/x"' in v.reason, v.reason
+
+
+@pytest.mark.parametrize("ch", ["\x04", "\x1a", "\x1b", "\x00", "\x07", "\x0f", "\x18"])
+def test_a_typed_control_character_runs_the_line_in_a_terminal(ch):
+    v = verdicts(gate(confirmations=False), [(typed("id" + ch), {"recent": [WT]})])[0]
+    assert v.action == "confirm" and v.terminal and 'runs the line "id"' in v.reason, (ch, v)
+
+
+def test_a_typed_tab_does_not_run_the_line():
+    v = verdicts(gate(confirmations=False), [(typed("ca\t"), {"recent": [WT]})])[0]
+    assert v.action == "allow" and not v.terminal, v
+
+
+def test_control_o_elsewhere_is_an_open_shortcut():
+    v = verdicts(gate(confirmations=False), [("press control+o", {"recent": [NOTEPAD]})])[0]
+    assert not v.terminal, v
+
+
+def test_the_line_ends_at_control_o():
+    out = verdicts(
+        gate(),
+        [(typed("calc\x0fdir"), {"recent": [WT]}), ("press return", {})],
+    )
+    assert 'runs the line "calc"' in out[0].reason, out[0].reason
+    assert 'runs the line "dir"' in out[1].reason, out[1].reason

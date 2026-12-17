@@ -1442,6 +1442,19 @@ class Lines:
             del self.records[next(iter(self.records))]
 
 
+# In a terminal these also run the line (S1 review, F5): Control+O is
+# operate-and-get-next in bash and accept-line-and-down-history in zsh, and
+# any control character typed as text but Tab may reach the shell as its key
+# (Control+O is U+000F). A Tab completes.
+ACCEPT_CHORDS = [{"control", "o"}]
+
+
+def accepts_char(ch: str) -> bool:
+    """A typed character that runs a terminal's line: a line break, or any
+    other control character but Tab."""
+    return ch in LINE_BREAKS or (ch != "\t" and unicodedata.category(ch) == "Cc")
+
+
 # A line ending in one of these continues on the next: a backslash (sh), a
 # backtick (PowerShell), a caret (cmd).
 CONTINUATION_MARKS = "\\`^"
@@ -1452,11 +1465,13 @@ def continued(text: str, i: int) -> bool:
     return i > 0 and text[i - 1] in CONTINUATION_MARKS
 
 
-def line_after(text: str) -> str | None:
+def line_after(text: str, terminal: bool = False) -> str | None:
     """The text after its last line break that ends a line, or None when no
-    line ends in it. A continuation mark before the break continues the line."""
+    line ends in it. A continuation mark before the break continues the line.
+    `terminal`: every character accepts_char names ends a line."""
     for i in range(len(text) - 1, -1, -1):
-        if text[i] in LINE_BREAKS and not continued(text, i):
+        ends = accepts_char(text[i]) if terminal else text[i] in LINE_BREAKS
+        if ends and not (text[i] in LINE_BREAKS and continued(text, i)):
             return text[i + 1 :]
     return None
 
@@ -1794,6 +1809,9 @@ class SafetyGate:
         remembered = spot is not v.seen
         if self.enters_line(cmd):
             return self.terminal_reason(spot.where, cmd, remembered)
+        how = self.accepts_line(cmd)
+        if how:
+            return self.terminal_reason(spot.where, cmd, remembered, how)
         if self.pastes(cmd) or cmd.verb == "drag" or {"option", "space"} <= self.keys_down(cmd):
             place = "a terminal keys last went to" if remembered else "a terminal"
             how = "opens the console menu, which pastes," if cmd.verb == "press" and not self.pastes(cmd) else "pastes"
@@ -1860,22 +1878,42 @@ class SafetyGate:
             return s
         return mem
 
-    def running_line(self, cmd: Command) -> str:
+    def running_line(self, cmd: Command, terminal: bool = True) -> str:
         """The line a Return now runs: the text typed since the last Return,
         and this line's own text up to its first line break when it types
-        one (a backslash before a break continues the line)."""
+        one (a continuation mark before a break continues the line). In a
+        terminal any character accepts_char names ends it too."""
         line = self.typed_line
         if cmd.verb in TEXT_VERBS and not self.chords():
             text = line + cmd.args["text"]
             end = len(text)
             for i in range(len(line), len(text)):
-                if text[i] in LINE_BREAKS and not continued(text, i):
+                ch = text[i]
+                if (ch in LINE_BREAKS and not continued(text, i)) or (terminal and accepts_char(ch)):
                     end = i
                     break
             line = text[:end]
         return line
 
-    def terminal_reason(self, where: str, cmd: Command, remembered: bool = False) -> str:
+    def accepts_line(self, cmd: Command, held: Iterable[str] = ()) -> str:
+        """How this line runs a terminal's line other than by Return,
+        Control+M or Control+J (S1 review, F5), or "": Control+O, as a combo
+        or as an o typed under a held Control, or a typed control character
+        (accepts_char)."""
+        if cmd.verb in ("press", "hold"):
+            keys = self.keys_down(cmd, held)
+            if keys - MODIFIER_KEYS and any(c <= keys for c in ACCEPT_CHORDS):
+                return "Control+O"
+        elif cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            if "control" in self.held_keys(held) and any(typed_key(ch) == "o" for ch in text):
+                return "Control+O"
+            ch = next((c for c in text if accepts_char(c)), None)
+            if ch is not None and ch not in LINE_BREAKS:
+                return f"the typed control character {visible(ch)}"
+        return ""
+
+    def terminal_reason(self, where: str, cmd: Command, remembered: bool = False, how: str = "Return") -> str:
         """The confirmation of a Return into a terminal: where, and the line
         it runs (clip_middle), or that Freefall typed nothing; and when a paste
         since the last Return put text there that Freefall cannot read.
@@ -1884,7 +1922,7 @@ class SafetyGate:
         line = self.running_line(cmd)
         shown = f'"{clip_middle(line)}"' if line else "whatever is on it (Freefall typed nothing since the last Return)"
         place = "keys last went to a terminal" if remembered else "the focused element is a terminal"
-        reason = f"{place} ({visible(where)}), and Return runs the line {shown}"
+        reason = f"{place} ({visible(where)}), and {how} runs the line {shown}"
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
         if self.line.pasted:
@@ -2295,7 +2333,7 @@ class SafetyGate:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
         return None
 
-    def track_line(self, cmd: Command) -> None:
+    def track_line(self, cmd: Command, terminal: bool = False) -> None:
         """Update the line of the place keys go to (Lines.line) after a line
         that runs (command order): what was typed, whether a paste may have
         put text on it, and whether a key edited or recalled it."""
@@ -2306,14 +2344,14 @@ class SafetyGate:
         if cmd.verb in TEXT_VERBS and not self.chords():
             text = cmd.args["text"]
             line = rec.text + text
-            rest = line_after(line)
+            rest = line_after(line, terminal)
             if rest is not None:
                 line, rec.overflow, rec.pasted, rec.edited = rest, False, False, False
                 text = rest
             if leaves_field_at(text) >= 0:
                 rec.edited = True  # a typed Tab, Escape or other control character
-        elif self.enters_line(cmd):
-            if not rec.text or rec.text[-1] not in CONTINUATION_MARKS:
+        elif self.enters_line(cmd) or (terminal and self.accepts_line(cmd)):
+            if not rec.text or rec.text[-1] not in CONTINUATION_MARKS or not self.enters_line(cmd):
                 rec.text, rec.overflow, rec.pasted, rec.edited = "", False, False, False
                 return
             line = rec.text + "\n"  # a continuation mark continues the line
@@ -2396,8 +2434,9 @@ class SafetyGate:
                     self.held.clear()
                 else:
                     self.held.discard(cmd.args["key"])
-            self.track_line(cmd)
-            self.lines.spot = self.spot_at(v)
+            spot = self.spot_at(v)
+            self.track_line(cmd, terminal=spot is not None and spot.runs)
+            self.lines.spot = spot
         return v
 
 
