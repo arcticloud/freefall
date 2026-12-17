@@ -1,0 +1,369 @@
+//! The types every part of the app agrees on. Each module owns its own
+//! implementation; they only meet through these types, so they can be built
+//! and tested apart:
+//!
+//! - `ui` (tray, panel, settings, onboarding, history, hotkeys) turns what the
+//!   user does into [`UiAction`]s and shows [`AppView`] snapshots;
+//! - `overlay` draws the companion on every monitor from [`OverlayCmd`]s and
+//!   sends the user's answer to a confirmation back as a [`UiAction`];
+//! - `audio` captures the microphone as 24 kHz mono PCM16 chunks
+//!   ([`MicSource`]) and plays the brain's voice ([`VoiceSink`]);
+//! - `keys`, `settings`, `history` keep what persists;
+//! - `controller` owns the state machine (the port of macOS `AppState`) and is
+//!   the only part that talks to the brain session.
+//!
+//! Everything here is plain data, OS-neutral and serde-friendly: the panel is a
+//! WebView2 page that receives [`AppView`] as JSON and posts [`UiAction`] JSON.
+
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+
+/// Microphone format the brain expects (protocol `x-media` kind 2).
+pub const AUDIO_RATE: u32 = 24_000;
+/// One chunk is 40 ms: 960 samples, 1920 bytes of little-endian PCM16.
+pub const CHUNK_SAMPLES: usize = 960;
+pub const CHUNK_BYTES: usize = CHUNK_SAMPLES * 2;
+
+/// What the companion shows. Same eight states and words as macOS
+/// (`app/Sources/FreefallClient/UI/Theme.swift`, `BuddyState`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyState {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Working,
+    Waiting,
+    Paused,
+    Error,
+    Done,
+}
+
+impl BuddyState {
+    /// From a `computer.label.updated` label, as macOS maps it.
+    pub fn from_label(label: &str) -> Self {
+        match label {
+            "Listening" => Self::Listening,
+            "Thinking" => Self::Thinking,
+            "Working" => Self::Working,
+            "Paused" => Self::Paused,
+            "Waiting for you" => Self::Waiting,
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Listening => "Listening",
+            Self::Thinking => "Thinking",
+            Self::Working => "Working",
+            Self::Waiting => "Waiting for you",
+            Self::Paused => "Paused",
+            Self::Error => "Error",
+            Self::Done => "Done",
+        }
+    }
+}
+
+/// A key combination. `vk` is a Windows virtual-key code (VK_SPACE = 0x20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+    pub vk: u32,
+}
+
+impl Shortcut {
+    pub const CTRL_SPACE: Shortcut = Shortcut { ctrl: true, shift: false, alt: false, win: false, vk: 0x20 };
+    pub const CTRL_SHIFT_SPACE: Shortcut = Shortcut { ctrl: true, shift: true, alt: false, win: false, vk: 0x20 };
+    pub const ALT_SHIFT_SPACE: Shortcut = Shortcut { ctrl: false, shift: true, alt: true, win: false, vk: 0x20 };
+}
+
+/// Everything the user can set. Stored as JSON at
+/// `%APPDATA%\Freefall\settings.json` (owned by `settings.rs`). Field names
+/// follow the macOS UserDefaults keys so docs and support answers carry over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Planner, `vendor:model` (`openrouter:google/gemini-3.1-flash-lite`).
+    pub provider: String,
+    /// Decision model passed as `--decider`; `local` needs no key.
+    pub decider: String,
+    pub brain_url: String,
+    pub auto_start_brain: bool,
+    /// `dry-run`, `background`, `guide` or `drive`.
+    pub mode: String,
+    /// `full` or `private`.
+    pub capture_mode: String,
+    /// Executable name of the Private-mode app (`notepad`).
+    pub private_app: Option<String>,
+    pub drive_consent: bool,
+    pub confirm_risky: bool,
+    /// Seconds the confirmation pill waits before it denies.
+    pub countdown: f64,
+    pub show_buddy: bool,
+    pub follow_cursor: bool,
+    pub drawing_on: bool,
+    /// Let the model see Freefall's own overlay in frames.
+    pub see_freefall: bool,
+    /// `gemini-live:<model>` or `openai-realtime:<model>`.
+    pub live_provider: String,
+    /// Speak replies aloud.
+    pub voice_on: bool,
+    /// `system` (Windows voices) or `openai`.
+    pub voice_engine: String,
+    pub voice_name: Option<String>,
+    pub voice_rate: f64,
+    /// Speech-to-text on this computer instead of a cloud model.
+    pub voice_local: bool,
+    /// BCP-47 or `auto`.
+    pub voice_language: String,
+    /// `parakeet:v3`, `whisper:small`, ... when `voice_local`.
+    pub speech_model: Option<String>,
+    /// Cloud speech-to-text spec when not local (`openai:gpt-4o-mini-transcribe`).
+    pub stt: String,
+    pub talk_shortcut: Shortcut,
+    pub open_shortcut: Shortcut,
+    pub microphone_id: Option<String>,
+    pub memory_enabled: bool,
+    pub update_daily_check: bool,
+    pub disclosure_accepted: bool,
+    pub onboarded: bool,
+    pub launch_at_login: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            provider: "openrouter:google/gemini-3.1-flash-lite".into(),
+            decider: "local".into(),
+            brain_url: "ws://127.0.0.1:8765/v1/session".into(),
+            auto_start_brain: true,
+            mode: "dry-run".into(),
+            capture_mode: "full".into(),
+            private_app: None,
+            drive_consent: false,
+            confirm_risky: true,
+            countdown: 8.0,
+            show_buddy: true,
+            follow_cursor: true,
+            drawing_on: true,
+            see_freefall: false,
+            live_provider: "gemini-live:gemini-4-live".into(),
+            voice_on: false,
+            voice_engine: "system".into(),
+            voice_name: None,
+            voice_rate: 1.0,
+            voice_local: false,
+            voice_language: "auto".into(),
+            speech_model: None,
+            stt: "openai:gpt-4o-mini-transcribe".into(),
+            talk_shortcut: Shortcut::CTRL_SPACE,
+            open_shortcut: Shortcut::ALT_SHIFT_SPACE,
+            microphone_id: None,
+            memory_enabled: true,
+            update_daily_check: true,
+            disclosure_accepted: false,
+            onboarded: false,
+            launch_at_login: false,
+        }
+    }
+}
+
+/// Provider key env vars the app can store (Credential Manager, `keys.rs`).
+pub const KEY_ENVS: &[&str] = &[
+    "OPENROUTER_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "DEEPSEEK_API_KEY",
+];
+
+/// Something the user did, from the panel (JSON from WebView2), a hotkey, the
+/// tray menu or the overlay's confirmation pill. JSON shape:
+/// `{"type":"ask","text":"..."}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiAction {
+    /// Typed request from the panel's ask field.
+    Ask { text: String },
+    /// Hold-to-talk key pressed / released.
+    TalkDown,
+    TalkUp,
+    Live { on: bool },
+    /// Stop the current task (the panel's Stop, the tray, or the stop key).
+    Stop,
+    /// Answer to a `confirm.request`. `injected` is true when the click was
+    /// synthetic (`SendInput`): the controller ignores those.
+    ConfirmReply { id: String, ok: bool, injected: bool },
+    SetMode { mode: String },
+    SaveSettings { settings: Settings },
+    SaveKey { env: String, value: String },
+    DeleteKey { env: String },
+    CopyAnswer,
+    InsertAnswer,
+    DismissAnswer,
+    Replay { task_id: String },
+    RetryBrain,
+    InstallSpeechModel { spec: String },
+    RemoveSpeechModel { spec: String },
+    AcceptDisclosure,
+    FinishOnboarding,
+    OpenPanel,
+    OpenSettings,
+    OpenHistory,
+    OpenOnboarding,
+    /// The panel lost focus / Esc in the panel.
+    HidePanel,
+    Quit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrainState {
+    #[default]
+    Starting,
+    Ready,
+    /// A listener the app did not start holds the port.
+    Foreign,
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BrainView {
+    pub state: BrainState,
+    /// One line for the user when not ready: what is wrong and what to do.
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskView {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    /// Last step shown under the title ("Click Save").
+    pub step: Option<String>,
+    pub started_at: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub mode: String,
+    pub started_at: f64,
+    pub seconds: f64,
+    pub steps: Vec<String>,
+    pub answer: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyStatus {
+    pub env: String,
+    pub set: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpeechModelView {
+    pub spec: String,
+    pub installed: bool,
+    pub size_mb: Option<f64>,
+    /// 0..1 while downloading.
+    pub progress: Option<f64>,
+}
+
+/// One snapshot of everything the panel shows. Sent to WebView2 as JSON
+/// (`{"type":"view", ...}`) whenever it changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppView {
+    pub brain: BrainView,
+    pub buddy: BuddyState,
+    /// Brain label as sent (`Thinking`), for the status line.
+    pub label: String,
+    pub listening: bool,
+    /// 0..1 microphone level while listening.
+    pub mic_level: f32,
+    pub live_on: bool,
+    pub mode: String,
+    pub task: Option<TaskView>,
+    /// Last `say` text, shown in the answer card.
+    pub answer: Option<String>,
+    /// What the user said, as transcribed.
+    pub transcript: Option<String>,
+    pub recent: Vec<HistoryItem>,
+    pub keys: Vec<KeyStatus>,
+    pub speech_models: Vec<SpeechModelView>,
+    pub microphones: Vec<(String, String)>,
+    pub settings: Settings,
+    /// Short notices (shortcut taken, update ready, mic blocked).
+    pub notices: Vec<String>,
+    pub version: String,
+}
+
+/// What the overlay draws. The overlay owns one click-through, top-most,
+/// capture-excluded window per monitor. Coordinates are virtual-screen
+/// physical pixels (the same space as the brain's displays).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OverlayCmd {
+    /// Status pill near the buddy cursor. `text` overrides the state word.
+    State { state: BuddyState, text: Option<String> },
+    MicLevel { level: f32 },
+    /// Reply bubble (`say`), fades after a few seconds.
+    Say { text: String },
+    /// Live transcript bubble.
+    Transcript { text: String },
+    /// Fly the buddy cursor to a point (the agent is about to act there).
+    Point { x: f64, y: f64 },
+    /// Follow the user's pointer (idle) instead of a fixed point.
+    Follow,
+    /// `ink.draw` event, as received.
+    Ink { event: serde_json::Value },
+    /// An `x-draw` line (box, arrow, label, answer...), as received.
+    Draw { command: serde_json::Value },
+    Clear,
+    /// Show the confirmation pill; the user's answer comes back as
+    /// `UiAction::ConfirmReply`. Denies by itself when `seconds` run out.
+    Confirm { id: String, summary: String, seconds: f64 },
+    /// The brain withdrew or answered the request; hide the pill.
+    ConfirmDone { id: String },
+    /// Let the model see the overlay in frames (`see_freefall`).
+    VisibleToCapture { visible: bool },
+    Show { visible: bool },
+}
+
+/// The microphone. Implemented with WASAPI in `audio/`.
+pub trait MicSource: Send {
+    /// Starts capture from `device` (an endpoint id, `None` = default). Calls
+    /// `on_chunk` with exactly [`CHUNK_BYTES`] of 24 kHz mono PCM16 every 40 ms
+    /// and `on_level` with 0..1 about 20 times a second, from an audio thread.
+    fn start(
+        &mut self,
+        device: Option<&str>,
+        on_chunk: Box<dyn FnMut(Vec<u8>) + Send>,
+        on_level: Box<dyn FnMut(f32) + Send>,
+    ) -> Result<(), String>;
+    /// Stops capture; the last partial chunk is delivered (zero-padded is not
+    /// allowed: a short final chunk is fine) before this returns.
+    fn stop(&mut self) -> Result<(), String>;
+}
+
+/// The brain's voice (protocol kind 3, 24 kHz mono PCM16).
+pub trait VoiceSink: Send {
+    fn play(&mut self, pcm: &[u8]);
+    /// Drop everything queued (barge-in, Esc).
+    fn flush(&mut self);
+}
+
+/// Wakes the UI thread from any thread; the controller then drains its
+/// channels on the UI thread. Implemented by `ui` (a posted window message).
+pub trait Waker: Send + Sync {
+    fn wake(&self);
+}
