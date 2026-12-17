@@ -2,7 +2,7 @@
 
 POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
 server, so there the control channel is a loopback TCP port; its port and a
-random per-run token go to ~/.freefall/control-<port>.json, protected by the
+random per-run token go to ~/.heffy/control-<port>.json (home.py), protected by the
 user profile's ACLs, and every request must carry that token.
 """
 
@@ -25,11 +25,12 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidOrigin, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
+from ..home import home_dir
 from .session import Session
 
 
 def socket_path(port):
-    directory = Path.home() / ".freefall"
+    directory = home_dir()
     if sys.platform == "win32":
         directory.mkdir(parents=True, exist_ok=True)
         return directory / f"control-{port}.json"
@@ -41,7 +42,7 @@ def socket_path(port):
         directory.chmod(0o700)
         info = directory.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError("~/.freefall must be private (0700)")
+        raise PermissionError(f"~/{directory.name} must be private (0700)")
     return directory / f"control-{port}.sock"
 
 

@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from freefall.update import FEED_REPO as REPO  # the one place the feed repo is named
 from freefall.update import MANIFEST_NAME as MANIFEST
+
 NAMES = {
     "macos-arm64": "Freefall-macOS.dmg",
     "windows-x64": "Heffy-windows-x64.msi",

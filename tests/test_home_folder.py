@@ -1,0 +1,120 @@
+"""The brain's folder in the user's home (home.py): ~/.heffy on Windows,
+~/.freefall elsewhere, and the one-time move of what a Windows build from
+before the Heffy rename kept in ~/.freefall."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from freefall import home
+
+WINDOWS = sys.platform == "win32"
+
+
+def test_the_folder_carries_the_products_name_on_windows():
+    assert home.NAME == (".heffy" if WINDOWS else ".freefall")
+    assert home.home_dir().name == home.NAME
+
+
+def test_everything_the_brain_keeps_in_home_is_in_that_folder(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from freefall.audio import local_speech
+    from freefall.server import socket_path
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("FREEFALL_MODELS_DIR", raising=False)
+    if WINDOWS:
+        assert local_speech.models_root() == tmp_path / ".heffy" / "models"
+        assert socket_path(8765) == tmp_path / ".heffy" / "control-8765.json"
+        assert not (tmp_path / ".freefall").exists()
+
+
+def test_the_data_folder_default_is_the_home_folder():
+    from freefall.config import Config
+
+    assert Config().data_dir == str(home.home_dir())
+
+
+def test_the_user_config_is_read_under_both_names():
+    from freefall import config
+
+    names = [p.parent.name for p in config.CONFIG_PATHS if p.name == "config.toml"]
+    assert names == ["freefall", "heffy"]  # the new one later, so it wins
+
+
+def make_old(base):
+    old = base / ".freefall"
+    (old / "models" / "parakeet").mkdir(parents=True)
+    (old / "models" / "parakeet" / "model.onnx").write_bytes(b"weights")
+    (old / "app-notes.json").write_text('{"Mail": ["note"]}')
+    (old / "tasks.sqlite").write_bytes(b"db")
+    return old
+
+
+def test_the_move_brings_everything_and_removes_the_empty_old_folder(tmp_path):
+    make_old(tmp_path)
+    moved = home._migrate(tmp_path, ".freefall", ".heffy")
+    assert moved == ["app-notes.json", "models", "tasks.sqlite"]
+    new = tmp_path / ".heffy"
+    assert (new / "models" / "parakeet" / "model.onnx").read_bytes() == b"weights"
+    assert (new / "app-notes.json").read_text() == '{"Mail": ["note"]}'
+    assert not (tmp_path / ".freefall").exists()
+    assert home._migrate(tmp_path, ".freefall", ".heffy") == []  # once
+
+
+def test_what_the_new_folder_already_has_wins_and_the_rest_stays(tmp_path):
+    old = make_old(tmp_path)
+    new = tmp_path / ".heffy"
+    new.mkdir()
+    (new / "app-notes.json").write_text("{}")
+    moved = home._migrate(tmp_path, ".freefall", ".heffy")
+    assert moved == ["models", "tasks.sqlite"]
+    assert (new / "app-notes.json").read_text() == "{}"
+    assert (old / "app-notes.json").exists()  # never overwritten, never deleted
+
+
+def test_nothing_to_move_creates_nothing(tmp_path):
+    assert home._migrate(tmp_path, ".freefall", ".heffy") == []
+    assert not (tmp_path / ".heffy").exists()
+
+
+@pytest.mark.skipif(not WINDOWS, reason="a junction is a Windows folder link")
+def test_an_old_folder_that_is_a_junction_is_left_alone(tmp_path):
+    target = tmp_path / "elsewhere"
+    make_old(target)
+    (target / ".freefall").rename(target / "data")
+    link = tmp_path / ".freefall"
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target / "data")], capture_output=True)
+    if made.returncode:
+        pytest.skip("could not make a junction here")
+    assert home._migrate(tmp_path, ".freefall", ".heffy") == []
+    assert (target / "data" / "models").is_dir()
+    os.rmdir(link)
+
+
+def test_the_app_brain_moves_the_old_folder_and_a_hand_started_one_does_not(monkeypatch, tmp_path):
+    """serve moves it only for the app's brain (an owner token): a
+    developer's brain started by hand leaves their folders alone."""
+    from freefall import cli, config
+
+    calls = []
+    monkeypatch.setattr(home, "migrate_legacy", lambda home=None: calls.append(1) or [])
+
+    async def fake_serve(host, port, cfg):
+        pass
+
+    monkeypatch.setattr("freefall.server.serve", fake_serve)
+    monkeypatch.setattr(cli, "serve_notes", lambda cfg: [])
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setattr(config, "CWD_CONFIG", tmp_path / "absent.toml")
+    monkeypatch.delenv("FREEFALL_EXIT_WITH_APP", raising=False)
+    monkeypatch.delenv("FREEFALL_OWNER_TOKEN", raising=False)
+    argv = ["serve", "--port", "0", "--provider", "fake:x", "--decider", "local"]
+    cli.main(argv)
+    assert calls == []
+    monkeypatch.setenv("FREEFALL_OWNER_TOKEN", "a" * 64)
+    cli.main(argv)
+    assert calls == [1]

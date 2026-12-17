@@ -198,7 +198,9 @@ def models_root() -> Path:
         return Path(root).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Freefall/models"
-    return Path.home() / ".freefall/models"
+    from ..home import home_dir
+
+    return home_dir() / "models"  # ~/.heffy/models on Windows
 
 
 def model_dir(spec: str) -> Path:

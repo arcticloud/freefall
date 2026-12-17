@@ -82,6 +82,17 @@ def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
 
     path = tmp_path_factory.mktemp("acting") / acting.FILE_NAME
     monkeypatch.setattr(acting, "lock_path", lambda: path)
+    monkeypatch.setattr(acting, "legacy_lock_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _real_home_folder_never_moves(monkeypatch: pytest.MonkeyPatch):
+    """A brain the tests start as the app's would move the real
+    ~/.freefall into ~/.heffy (home.py): never in a test. Tests of the move
+    call home._migrate with a folder of their own."""
+    from freefall import home
+
+    monkeypatch.setattr(home, "migrate_legacy", lambda home=None: [])
 
 
 @pytest.fixture(autouse=True)

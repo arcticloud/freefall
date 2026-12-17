@@ -178,8 +178,9 @@ pub fn parse_line(line: &str) -> Option<Line> {
     }
 }
 
-/// `~\.freefall\models`: where the brain and the `speech-model` process
-/// keep the models (`local_speech.models_root`). Both get no `FREEFALL_*`
+/// `~\.heffy\models`: where the brain and the `speech-model` process
+/// keep the models (`local_speech.models_root`, `home.py`; the app's brain
+/// moves an older `~\.freefall` there when it starts). Both get no `FREEFALL_*`
 /// variable (brainhost's allow list), so `FREEFALL_MODELS_DIR` is not followed
 /// here either: the app cleans the folder they use (S24).
 pub fn models_root() -> PathBuf {
@@ -191,7 +192,7 @@ fn models_root_with(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
         .or_else(|| env("HOME"))
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join(".freefall")
+        .join(".heffy")
         .join("models")
 }
 
@@ -455,7 +456,7 @@ mod tests {
     /// S24: the app, the model-install process and the brain agree on the
     /// models folder. Both children get no `FREEFALL_*` variable, so the
     /// app's own cleanup must not follow `FREEFALL_MODELS_DIR` either: it is
-    /// always the profile's `.freefall\models`, as for them.
+    /// always the profile's `.heffy\models`, as for them.
     #[test]
     fn the_models_folder_is_the_one_the_children_use() {
         let env = |k: &str| match k {
@@ -463,7 +464,7 @@ mod tests {
             "USERPROFILE" => Some(OsString::from("C:\\Users\\me")),
             _ => None,
         };
-        assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".freefall").join("models"));
+        assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".heffy").join("models"));
         let child = speech_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
         assert!(!child.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
         assert!(child.iter().any(|(k, v)| k == "USERPROFILE" && v == "C:\\Users\\me"));

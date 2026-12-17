@@ -1669,6 +1669,13 @@ def cmd_serve(args):
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
+    if token:
+        # The app's brain, before it opens anything in its folder: what an
+        # older build kept in ~/.freefall moves to ~/.heffy (Windows, home.py).
+        from . import home
+
+        if moved := home.migrate_legacy():
+            print(f"note: moved {', '.join(moved)} from ~/{home.LEGACY_NAME} to ~/{home.NAME}", flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
