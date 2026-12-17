@@ -267,6 +267,8 @@ class Session:
         self.preview = None
         self.preview_shown = None
         self.pointing = None
+        self.pointer_seen = None  # (cmd_id, what ax.at named under it), WireGate.check_pointer
+        self.focus_log = None  # ax_focus of each client.state while a question is open (WireGate.ask)
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
@@ -750,6 +752,8 @@ class Session:
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
+                if self.focus_log is not None:
+                    self.focus_log.append(d.get("ax_focus"))
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":

@@ -119,7 +119,8 @@ def test_a_click_on_a_named_send_button_asks(line):
         async with client() as (ws, s):
             sent, asked, queries = await act(ws, s, line, SEND)
             assert asked == [f'{line} (button "Send")'], asked
-            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}]  # a drag: its drop
+            # A drag: its drop. Asked again after the Yes (N7).
+            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}] * 2
             assert sent == [line]  # approved
 
     run(go())
@@ -182,7 +183,7 @@ def test_a_client_that_does_not_answer_in_time_asks(monkeypatch):
     async def go():
         async with client() as (ws, s):
             sent, asked, queries = await act(ws, s, "click 4 6", SEND, answer=False)
-            assert len(queries) == 1 and asked == [f"click 4 6 {UNKNOWN}"], asked
+            assert len(queries) == 2 and asked == [f"click 4 6 {UNKNOWN}"], asked
 
     run(go())
 
@@ -268,7 +269,7 @@ def test_a_click_outside_a_complete_table_is_queried(entries, monkeypatch):
             await send(ws, "ax.elements", **payload(*entries))
             await asyncio.sleep(0.05)
             _, asked, queries = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
-            assert asked == ['click 4 60 (button "Send")'] and len(queries) == 1, asked
+            assert asked == ['click 4 60 (button "Send")'] and len(queries) == 2, asked
             _, asked, _ = await act(ws, s, "click 4 60", None, planner=monkeypatch)
             assert asked == [f"click 4 60 {UNKNOWN}"], asked
             sent, asked, _ = await act(ws, s, "click 4 60", DOCS, planner=monkeypatch)
@@ -296,7 +297,7 @@ def test_a_click_outside_a_truncated_table_is_unknown(monkeypatch):
             await send(ws, "ax.elements", **payload(other), truncated=True)
             await asyncio.sleep(0.05)
             _, asked, queries = await act(ws, s, "click 4 60", None, planner=monkeypatch)
-            assert len(queries) == 1
+            assert len(queries) == 2  # before the question and after the Yes
             assert asked == [f"click 4 60 ({UNKNOWN_UNDER_POINTER}{CUT_TABLE})"], asked
             # The client still names what the table left out.
             _, asked, _ = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
@@ -318,7 +319,7 @@ def test_a_mouse_press_and_release_over_send_ask(planned, monkeypatch):
         async with client() as (ws, s):
             sent, asked, queries = await act(ws, s, PRESS, SEND, planner=monkeypatch if planned else None)
             assert asked == ['hold mouse (button "Send")', 'release mouse (button "Send") (held: mouse)'], asked
-            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}] * 2
+            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}] * 4  # each again after its Yes
             assert [x for x in sent if x in PRESS] == PRESS
 
     run(go())
@@ -330,7 +331,7 @@ def test_a_release_lands_where_the_pointer_moved():
             lines = ["move 4 6", "hold mouse", "move 5 7", "release mouse"]
             sent, asked, queries = await act(ws, s, lines, None)
             assert asked == [f"hold mouse {UNKNOWN}", f"release mouse {UNKNOWN} (held: mouse)"], asked
-            assert [(q["x"], q["y"]) for q in queries] == [(4, 6), (5, 7)]
+            assert [(q["x"], q["y"]) for q in queries] == [(4, 6), (4, 6), (5, 7), (5, 7)]
 
     run(go())
 
@@ -340,7 +341,7 @@ def test_release_all_with_the_mouse_down_is_a_pointer_line():
         async with client() as (ws, s):
             _, asked, queries = await act(ws, s, ["move 4 6", "hold mouse", "release all"], SEND)
             assert asked == ['hold mouse (button "Send")', 'release all (button "Send") (held: mouse)'], asked
-            assert len(queries) == 2
+            assert len(queries) == 4
             # With no button down, release all and release mouse press nothing.
             _, asked, queries = await act(ws, s, ["release all", "release mouse"], SEND)
             assert asked == [] and queries == [], (asked, queries)

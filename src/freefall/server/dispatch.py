@@ -265,9 +265,22 @@ def focus_report(state) -> tuple | None:
     return key if key[0] else None
 
 
-def describe_focus(key: tuple) -> str:
+def describe_focus(key: tuple, other: tuple | None = None) -> str:
+    """A focus report key for the person; next to `other`, what differs:
+    the dialog or the program when role and name are the same."""
     role, title = key[0], key[1]
-    return f'{role} "{title[:60]}"' if title else role
+    out = f'{role} "{title[:60]}"' if title else role
+    if other is not None and key[:2] == other[:2]:
+        if key[3] != other[3]:
+            out += f" in {key[3][:40] or 'another program'}"
+        elif key[2] != other[2]:
+            out += " in another dialog"
+    return out
+
+
+def _report_key(report) -> tuple | None:
+    """A client's `ax.result.at` report as a focus key, None when it names nothing."""
+    return focus_report({"ax_focus": report}) if isinstance(report, dict) else None
 
 
 # S12: a pixel click, double click (right click included) or drag lands on
@@ -397,7 +410,7 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
-    async def ask(self, cmd, verdict):
+    async def ask(self, cmd, verdict, again: bool = False):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
@@ -413,37 +426,76 @@ class WireGate(SafetyGate):
             target = verdict.reason
         if not target and (el := element_text(cmd)):
             target = el
-        before, asked_t = focus_report(s.state), s.clock.now()
+        before = focus_report(s.state)
         lead = target.startswith(("runs ", *URL_REASONS))
         if verdict.terminal or target.startswith("runs "):
             full = self.running_line(cmd)  # the whole line a Return runs
         else:
             full = str(cmd.args.get("text") or "") if cmd.verb in TEXT_VERBS else None
         detail = confirm_detail(full)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=confirm_summary(cmd, target, self.held, lead=lead),
-            countdown_s=60,
-            **({"detail": detail} if detail else {}),
-        )
+        # Every focus report that arrives while the question is open (B2
+        # review, N7), not only the last one.
+        s.focus_log = []
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=confirm_summary(cmd, target, self.held, lead=lead),
+                countdown_s=60,
+                **({"detail": detail} if detail else {}),
+            )
+        finally:
+            log, s.focus_log = s.focus_log or [], None
         await s.label("Working")
-        if (
-            approved is True
-            and cmd.verb in RECHECKED_AFTER_ANSWER
-            and not (cmd.verb == "hold" and cmd.args.get("key") == "mouse")
-        ):
-            after = focus_report(s.state)
-            if getattr(s, "state_t", 0.0) > asked_t and before and after and after != before:
+        if approved is not True:
+            return False
+        if cmd.verb in RECHECKED_AFTER_ANSWER and not (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
+            # A report Freefall cannot read (none, an empty role) is what
+            # its own panel gives when the person clicks it to answer: it
+            # changes nothing. A readable one of another control, or of the
+            # same one in another dialog or program, refuses the line, even
+            # when an unreadable one came after it.
+            seen = [k for k in (focus_report({"ax_focus": f}) for f in log) if k]
+            changed = next((k for k in seen if k != before), None) if before else None
+            if changed is not None:
                 self._refocused = (
                     f"the focused control changed while you answered (from {describe_focus(before)} "
-                    f"to {describe_focus(after)}), so the approved line was not sent"
+                    f"to {describe_focus(changed, before)}), so the approved line was not sent"
                 )
                 return False
-        return approved is True
+            if before is None and seen and not again:
+                # Asked because the focus was unknown; now a report names it:
+                # ask again with the control named.
+                return await self.ask(
+                    cmd, replace(verdict, reason=f"the focused element is now {describe_focus(seen[-1])}"), again=True
+                )
+        return await self.same_under_pointer(cmd)
+
+    async def same_under_pointer(self, cmd) -> bool:
+        """After a Yes on a pixel click, double click, drag, mouse press or
+        release whose target the client named before the question (or could
+        not), ask the client again on the newest frame (N7). Anything else
+        there now refuses the line."""
+        s = self.s
+        seen = getattr(s, "pointer_seen", None)
+        pointing = getattr(s, "pointing", None)
+        if not seen or seen[0] != s.cmd_id or not pointing or pointing[0] != s.cmd_id or pointing[1] is None:
+            return True
+        newest = s.ring.newest()
+        frame_seq = newest.seq if newest is not None else pointing[2]
+        now = _report_key(await s.ax_at(pointing[1][0], pointing[1][1], frame_seq))
+        if now == seen[1]:
+            return True
+        was = describe_focus(seen[1]) if seen[1] else "nothing Freefall could name"
+        is_now = describe_focus(now) if now else "nothing Freefall can name"
+        self._refocused = (
+            f"what is under the pointer changed while you answered (from {was} to {is_now}), "
+            "so the approved line was not sent"
+        )
+        return False
 
     def sees_screen(self, v) -> bool:
         """Did a checker that sees the screenshot score this line? Not the
@@ -470,6 +522,8 @@ class WireGate(SafetyGate):
             # N3): an empty table is what a canvas, Qt or WebView app gives.
             return v
         report = None if point is None else await s.ax_at(point[0], point[1], frame_seq)
+        if point is not None:
+            s.pointer_seen = (s.cmd_id, _report_key(report))  # read again after a Yes (N7)
         el = reported_element(report)
         if el is not None:
             runs = self.runs_rule(cmd, [el])
