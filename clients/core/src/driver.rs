@@ -221,6 +221,16 @@ impl Out {
 const PUMP: Duration = Duration::from_millis(20);
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 const STATE_EVERY: Duration = Duration::from_millis(500);
+/// After the last command (an MCP client's `act` runs outside a task), the
+/// state goes on this long, past the session's focus settle (S11d).
+pub const ACT_STATE: Duration = Duration::from_secs(5);
+
+/// `client.state` (and with it the focused element of the app in front) is
+/// read only while a task or Live runs, or just after a command ran; the
+/// user's own asks report it once more (S11d).
+pub fn reports_state(task: bool, live: bool, last_cmd: Option<Instant>, now: Instant) -> bool {
+    task || live || last_cmd.is_some_and(|t| now.saturating_duration_since(t) < ACT_STATE)
+}
 /// Every grab failed this long: the brain is told frames are held (S8).
 pub const HOLD_AFTER: Duration = Duration::from_secs(2);
 /// Still held this long after that: the task stops and says why (S8).
@@ -468,6 +478,7 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     }
     let mut last_frame: Option<Instant> = None;
     let mut last_state = Instant::now();
+    let mut last_cmd: Option<Instant> = None;
     loop {
         loop {
             let msg = match inbound.try_recv() {
@@ -491,6 +502,9 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
         if let Err(e) = check(c, pumped, "brain", out) {
             return e;
         }
+        if c.busy() {
+            last_cmd = Some(Instant::now());
+        }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             let captured = c.capture_once();
             last_frame = Some(Instant::now());
@@ -512,7 +526,9 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
                 return e;
             }
         }
-        if last_state.elapsed() >= STATE_EVERY {
+        if last_state.elapsed() >= STATE_EVERY
+            && reports_state(c.task_running(), c.live_on(), last_cmd, Instant::now())
+        {
             last_state = Instant::now();
             // Only on change, and the pointer only coarsely, to keep traffic
             // low (as on macOS). Without a UI report the session reads the
@@ -537,7 +553,11 @@ fn request<T: Transport>(
     // A request about the screen gets a fresh frame first, so the planner
     // never starts from a stale one.
     let hold = &mut kept.hold;
+    let ui = kept.pointer.map(|p| (p, kept.frontmost));
     let mut fresh = |c: &mut Client<T>| -> Result<(), String> {
+        // The user asks now: where they point and what has focus, once
+        // (idle, nothing else reads it: S11d).
+        c.report_state(ui)?;
         let captured = c.capture_once();
         *last_frame = Some(Instant::now());
         if let Some(o) = grab_outcome(c, &captured).filter(|_| !c.link_broken()) {
@@ -681,6 +701,18 @@ fn offline<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S11d: with no task, no Live and no command just run, the app in
+    /// front is left alone: no focus read, no `client.state`.
+    #[test]
+    fn the_state_is_read_only_while_the_agent_works() {
+        let now = Instant::now();
+        assert!(!reports_state(false, false, None, now));
+        assert!(reports_state(true, false, None, now));
+        assert!(reports_state(false, true, None, now));
+        assert!(reports_state(false, false, Some(now), now + ACT_STATE / 2), "the focus after an MCP act");
+        assert!(!reports_state(false, false, Some(now), now + ACT_STATE * 2));
+    }
 
     /// S8: two seconds of failed grabs tell the brain and the app, a frame
     /// clears it, and a hold that does not end stops the task by name.
