@@ -94,7 +94,7 @@ struct OverlayRootView: View {
             }
             if model.visible && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 })
+                          burst: model.burstStart.map { pose.time - $0 }, wake: model.wakeListening)
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
@@ -207,6 +207,7 @@ struct PillContent: View {
         Group {
             if let c = model.confirm {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+                            detail: c.detail, wake: c.wake,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {

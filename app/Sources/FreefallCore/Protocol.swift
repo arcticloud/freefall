@@ -25,7 +25,7 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
-    /// Listen for the assistant's name / stop listening (capability wake; not used by the Mac app yet).
+    /// Listen for the assistant's name / stop listening (capability wake, Settings > Voice).
     public static let wakeStart = "wake.start"
     public static let wakeStop = "wake.stop"
     /// After wake.ended {heard: true}: was this computer playing sound (silent, playing, unknown).
@@ -612,6 +612,55 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
         self.wake = wake
         self.detail = detail
     }
+}
+
+// MARK: - Wake word (WakeWord.swift has the rules)
+
+/// `wake.start`: listen for this name (one, as the brain accepts it).
+public struct WakeStart: Codable, Equatable, Sendable {
+    public var words: [String]
+    public var sensitivity: String?  // low | normal | high (WakeSensitivity)
+    public init(word: String, sensitivity: WakeSensitivity) {
+        words = [word]
+        self.sensitivity = sensitivity.rawValue
+    }
+}
+
+/// `wake.state`: the brain's detector is on (for `word`, which it hears as
+/// `heard_as`) or off, with `error` saying why when it could not start.
+public struct WakeStateEvent: Codable, Equatable, Sendable {
+    public var on: Bool
+    public var word: String?
+    public var heard_as: [String]?
+    public var error: String?
+    public init(on: Bool, word: String? = nil, heardAs: [String]? = nil, error: String? = nil) {
+        self.on = on
+        self.word = word
+        self.heard_as = heardAs
+        self.error = error
+    }
+}
+
+/// `wake.detected`: the brain heard the name and records the request after it.
+public struct WakeDetected: Codable, Equatable, Sendable {
+    public var word: String
+    public var at: Double?
+    public init(word: String, at: Double? = nil) {
+        self.word = word
+        self.at = at
+    }
+}
+
+/// `wake.ended`: the request after the name ended; `heard` when there was one.
+public struct WakeEnded: Codable, Equatable, Sendable {
+    public var heard: Bool
+    public init(heard: Bool) { self.heard = heard }
+}
+
+/// `wake.sound` (WakeSound's raw value).
+public struct WakeSoundReport: Codable, Equatable, Sendable {
+    public var sound: String
+    public init(_ sound: WakeSound) { self.sound = sound.rawValue }
 }
 
 public struct InkDraw: Codable, Equatable, Sendable {

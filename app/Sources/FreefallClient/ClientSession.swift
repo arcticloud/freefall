@@ -68,6 +68,9 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// Offer the wake word (capability `wake`): the app, which owns a
+    /// microphone and a person to answer "Heard: ...". freefall-client never does.
+    public var wake = false
     public init() {}
 }
 
@@ -104,6 +107,10 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    /// The wake word (S19, S20): only events this client listened for reach these.
+    public var wakeState: (WakeStateEvent) -> Void = { _ in }
+    public var wakeDetected: (WakeDetected) -> Void = { _ in }
+    public var wakeEnded: (WakeEnded) -> Void = { _ in }
     public init() {}
 }
 
@@ -256,6 +263,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.wake && overlay != nil && config.sendsMicrophone { c.append("wake") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -302,9 +310,7 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
-        overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
-        }
+        overlay?.model.onConfirm = { [weak self] id, ok in self?.answerConfirm(id, ok) }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
             self.send(EventType.drawEvent, e)
@@ -377,6 +383,7 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        brainWake = c.wake == true && capabilities.contains("wake")
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -557,6 +564,96 @@ public final class ClientSession {
         return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
     }
 
+    // MARK: - Wake word (protocol/README.md "Wake word", S17 to S20)
+
+    /// The brain said in session.created that it listens for a name, and
+    /// this client offered it.
+    public private(set) var brainWake = false
+    /// The name wake.start was sent with (no wake.stop since).
+    public private(set) var wakeName: String?
+    /// The brain acknowledged that name: microphone chunks go to its detector.
+    public private(set) var wakeListen = false
+    /// A detection was taken; its wake.ended is awaited.
+    var wakeHeard = false
+    var wakeRate = WakeRate()
+    /// wake.ended {heard: true} was taken and its wake.sound not sent yet.
+    var wakeRequest = false
+    /// Why there is no frame since the last request heard after the name.
+    var wakeUnframed: String?
+    /// confirm_ids of the brain's "Heard: ..." questions still open.
+    var wakeConfirms: Set<String> = []
+    var wakeClock: () -> Double = { ProcessInfo.processInfo.systemUptime }
+
+    /// Listen for the name. Refused, with nothing sent, before the brain is
+    /// verified or to a brain that did not say it listens for a name (S20).
+    @discardableResult
+    public func startWake(name: String, sensitivity: WakeSensitivity) -> Bool {
+        guard brainVerified, brainWake else { return false }
+        send(EventType.wakeStart, WakeStart(word: name, sensitivity: sensitivity))
+        wakeName = name
+        wakeListen = false
+        wakeHeard = false
+        wakeRequest = false
+        return true
+    }
+
+    public func stopWake() {
+        wakeName = nil
+        wakeListen = false
+        wakeHeard = false
+        wakeRequest = false
+        send(EventType.wakeStop, [String: String]())
+    }
+
+    /// One chunk of the wake stream: only while the brain listens for the
+    /// name this client asked for, never during Live.
+    public func sendWakeAudio(_ chunk: Data, seq: UInt32) {
+        guard wakeListen, live == nil else { return }
+        sendAudio(chunk, seq: seq)
+    }
+
+    /// After wake.ended {heard: true}, once: was this computer playing sound
+    /// (S17). Silent is reported only with frames flowing; it clears a stop.
+    /// Returns what was sent, or nil when there was no request to report.
+    @discardableResult
+    public func sendWakeSound(_ sound: WakeSound) -> WakeSound? {
+        guard wakeRequest else { return nil }
+        wakeRequest = false
+        var s = sound
+        if s == .silent, let held = framesHeld {
+            events.log("wake: frames are held (\(held.why.rawValue)), so the heard request is asked first")
+            s = .unknown
+        }
+        if s == .silent { resumeInput() }
+        send(EventType.wakeSound, WakeSoundReport(s))
+        return s
+    }
+
+    func wakeState(_ w: WakeStateEvent) {
+        guard brainVerified else { return }
+        if !w.on || w.error != nil {
+            wakeListen = false
+            wakeHeard = false
+            wakeRequest = false
+        } else if WakeWord.same(wakeName, w.word) {
+            wakeListen = true
+        } else {
+            events.log("wake: an answer for a name not asked for, ignored")
+            return
+        }
+        events.wakeState(w)
+    }
+
+    /// A wake.detected counts only from a proven brain, while this client
+    /// listens for that name, outside Live, once per request and within the
+    /// rate (S19).
+    func takeWakeDetected(_ word: String, now: Double) -> Bool {
+        guard brainVerified, wakeListen, live == nil, !wakeHeard, WakeWord.same(wakeName, word),
+              wakeRate.take(now: now) else { return false }
+        wakeHeard = true
+        return true
+    }
+
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
@@ -630,6 +727,7 @@ public final class ClientSession {
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
+        wakeUnframed = nil
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -883,6 +981,31 @@ public final class ClientSession {
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
+        case EventType.wakeState:
+            if let w = try? env.payload(WakeStateEvent.self) { wakeState(w) }
+        case EventType.wakeDetected:
+            if let w = try? env.payload(WakeDetected.self) {
+                if takeWakeDetected(w.word, now: wakeClock()) {
+                    events.wakeDetected(w)
+                } else {
+                    events.log("wake: a detection this client did not listen for, dropped")
+                }
+            }
+        case EventType.wakeEnded:
+            if let w = try? env.payload(WakeEnded.self) {
+                guard brainVerified, wakeListen, wakeHeard else {
+                    events.log("wake: an end with no detection taken, dropped")
+                    return
+                }
+                wakeHeard = false
+                if w.heard {
+                    // Until a frame taken after this goes out, a yes to the
+                    // brain's "Heard: ..." question is a no (N1).
+                    wakeRequest = true
+                    wakeUnframed = "no frame since the request after the name"
+                }
+                events.wakeEnded(w)
+            }
         case EventType.clockReport:
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
@@ -925,14 +1048,41 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        let wake = r.wake == true
         if let o = overlay {
+            if wake { wakeConfirms.insert(r.confirm_id) }
+            // A heard request is read before it is answered: never shorter than
+            // `wakeConfirmFloor`, never longer than the brain asked.
+            let limit = wake ? max(confirmCountdown, Self.wakeConfirmFloor) : confirmCountdown
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: limit),
+                                   detail: r.detail, wake: wake)
         } else {
-            let ok = config.autoConfirm ?? false
-            events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
+            // S17: what was heard after the wake word starts only on a real
+            // person's yes; no policy answers it.
+            let ok = !wake && (config.autoConfirm ?? false)
+            events.log("confirmation \(ok ? "approved" : "denied") by \(wake ? "the wake word rule" : "--confirm policy")")
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
         }
+    }
+
+    /// A heard request's pill waits at least this long (seconds).
+    static let wakeConfirmFloor: Double = 10
+
+    /// The person answered the pill (or it timed out).
+    func answerConfirm(_ id: String, _ ok: Bool) {
+        var approved = ok
+        if wakeConfirms.remove(id) != nil, ok {
+            if let why = wakeUnframed {
+                // N1: no picture of the screen since the request was heard.
+                events.log("wake: a yes to a heard request counted as no: \(why)")
+                approved = false
+            } else {
+                // The person's own yes to a heard request clears a stop they made (S17, S19).
+                resumeInput()
+            }
+        }
+        send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
     }
 
     func ink(_ i: InkDraw) {

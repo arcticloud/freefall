@@ -203,8 +203,17 @@ public final class VoicePlayer {
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
+    private let playLock = NSLock()
+    private var playingUntil: Double = 0
 
     public init() {}
+
+    /// Audio is still queued or playing (the wake word does not listen meanwhile).
+    public var playing: Bool {
+        playLock.lock()
+        defer { playLock.unlock() }
+        return CACurrentMediaTime() < playingUntil
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -222,11 +231,17 @@ public final class VoicePlayer {
             node.play()
             started = true
         }
+        playLock.lock()
+        playingUntil = max(CACurrentMediaTime(), playingUntil) + Double(n) / format.sampleRate
+        playLock.unlock()
         node.scheduleBuffer(buf)
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
+        playLock.lock()
+        playingUntil = 0
+        playLock.unlock()
         guard started else { return }
         node.stop()
         node.play()

@@ -340,7 +340,7 @@
       "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []}, {"seq": 18, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": [], "captured": 12.483}]
     },
     "WakeStart": {
-      "x-events": ["wake.start"], "x-direction": "client-to-brain",
+      "x-events": ["wake.start"], "x-direction": "client-to-brain", "x-swift": "WakeStart",
       "description": "Listen for the assistant's name (capability wake). From now on the client streams the microphone (media kind 2) and the brain feeds it to its local wake word detector only: no speech-to-text, no cloud service, nothing written to disk, at most 1.5 s kept in memory. The brain refuses (wake.state on false, with error) when the detector is not on this computer or its model is not downloaded. Sent again with another name or sensitivity, it applies at once. The client stops the stream, or sends wake.stop, while push to talk is held and while the agent's own voice plays.",
       "type": "object", "required": ["words"], "additionalProperties": false,
       "properties": {
@@ -356,14 +356,14 @@
       "examples": [{}]
     },
     "WakeSound": {
-      "x-events": ["wake.sound"], "x-direction": "client-to-brain",
+      "x-events": ["wake.sound"], "x-direction": "client-to-brain", "x-swift": "WakeSoundReport",
       "description": "Sent after wake.ended {heard: true}: whether this computer itself was playing sound while the name and the request were heard (the peak meter of the default output, read only while the wake stream was open and not muted for the agent's own voice). silent: nothing played, the request starts hands-free. playing or unknown (the client could not tell), or no wake.sound at all (an older client): the brain does not start it but asks first (confirm.request with wake true, summary \"Heard: <request>\"). A spoken stop always stops.",
       "type": "object", "required": ["sound"], "additionalProperties": false,
       "properties": {"sound": {"enum": ["silent", "playing", "unknown"]}},
       "examples": [{"sound": "silent"}, {"sound": "playing"}, {"sound": "unknown"}]
     },
     "WakeState": {
-      "x-events": ["wake.state"], "x-direction": "brain-to-client",
+      "x-events": ["wake.state"], "x-direction": "brain-to-client", "x-swift": "WakeStateEvent",
       "description": "Answer to wake.start and wake.stop. on: the detector listens. heard_as: how the detector spells the name, for Settings (English phones as a readable spelling, and the Russian form). error: why it does not listen, for the user.",
       "type": "object", "required": ["on"], "additionalProperties": false,
       "properties": {
@@ -375,14 +375,14 @@
       "examples": [{"on": true, "word": "Heffy", "heard_as": ["HEH-fee", "хеффи"]}, {"on": false, "error": "The wake word model is not downloaded. Download it in Settings > Voice."}, {"on": false}]
     },
     "WakeDetected": {
-      "x-events": ["wake.detected"], "x-direction": "brain-to-client",
+      "x-events": ["wake.detected"], "x-direction": "brain-to-client", "x-swift": "WakeDetected",
       "description": "The name was heard. Show Listening: what follows is the request, recorded like push to talk until the speaker pauses (at most 15 s), then wake.ended. at: session clock seconds.",
       "type": "object", "required": ["word", "at"], "additionalProperties": false,
       "properties": {"word": {"type": "string"}, "at": {"type": "number"}},
       "examples": [{"word": "Heffy", "at": 12.5}]
     },
     "WakeEnded": {
-      "x-events": ["wake.ended"], "x-direction": "brain-to-client",
+      "x-events": ["wake.ended"], "x-direction": "brain-to-client", "x-swift": "WakeEnded",
       "description": "The request after the name ended. heard: speech was recorded and is being transcribed; the client answers with wake.sound, and a stop, a task with origin wake or a confirm.request with wake true follows (protocol/README.md, Wake word); false: nothing was said after the name, or wake.stop cut it off. The brain is listening for the name again.",
       "type": "object", "required": ["heard"], "additionalProperties": false,
       "properties": {"heard": {"type": "boolean"}},

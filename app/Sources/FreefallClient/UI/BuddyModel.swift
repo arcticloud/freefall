@@ -58,8 +58,14 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+        /// The whole text when the brain's summary is clipped (N4): shown under it.
+        public var detail: String?
+        /// A request heard after the wake word: "Heard: ...", start it or not (S17).
+        public var wake = false
         public func remaining(at time: Double) -> Double {
-            let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
+            // Hovering pauses the countdown, at most `maxHoverPause` in all:
+            // a pointer resting on the pill (the agent's, in Drive) cannot keep it forever.
+            let paused = min(BuddyModel.maxHoverPause, pausedFor + (hoverStart.map { time - $0 } ?? 0))
             return max(0, total - (time - start - paused))
         }
     }
@@ -96,6 +102,8 @@ public final class BuddyModel: ObservableObject {
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
+    /// The microphone is open for the wake word (the app sets it).
+    @Published public var wakeListening = false
     @Published public var ink: [Ink] = []
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
@@ -167,8 +175,14 @@ public final class BuddyModel: ObservableObject {
 
     /// No approval counts in the first `approveSettle` seconds of a pill: an
     /// input already on its way (a Return from the agent's typed line, a
-    /// click near where the pill appears) cannot press it.
-    public static let approveSettle = 0.5
+    /// click near where the pill appears) cannot press it. One second, as on
+    /// Windows (S14a).
+    public static let approveSettle = 1.0
+    /// Hovering the pill pauses its countdown this long at most (seconds).
+    public static let maxHoverPause = 30.0
+    /// An accessibility action ("Do it now") approves only while VoiceOver
+    /// runs: any program with the Accessibility permission can perform it.
+    var assistiveApproval: () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
     var clock: () -> Double = { BuddyModel.now }
     /// Why the input being handled now cannot be the user's (it was posted
     /// by Freefall, or the executor is acting), or nil.
@@ -177,10 +191,24 @@ public final class BuddyModel: ObservableObject {
     public var onLog: ((String) -> Void)?
 
     static func liveInjectedReason() -> String? {
-        if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
-            return "the event was posted by Heffy"
+        if let e = (NSApp as NSApplication?)?.currentEvent {
+            if InjectedInput.isOurs(e.cgEvent) { return "the event was posted by Heffy" }
+            if let why = postedByAnotherProgram(e.cgEvent) { return why }
         }
         return InjectedInput.shared.posting ? "Heffy was posting input" : nil
+    }
+
+    /// Why the input being handled now is not the person's (Heffy or another
+    /// program posted it), or nil. The menu bar icon uses it too (S14e).
+    public static func injectedInputReason() -> String? { liveInjectedReason() }
+
+    /// A click or key from the hardware carries no source process; one that
+    /// another program posted names it (S14a: only real input approves).
+    static func postedByAnotherProgram(_ e: CGEvent?) -> String? {
+        guard let e else { return nil }
+        let pid = e.getIntegerValueField(.eventSourceUnixProcessID)
+        guard pid != 0, pid != Int64(getpid()) else { return nil }
+        return "the event was posted by another program (process \(pid))"
     }
 
     /// Why this approval does not count, or nil.
@@ -189,10 +217,13 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, detail: String? = nil, wake: Bool = false) {
+        var c = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+        c.detail = detail.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        c.wake = wake
+        confirm = c
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Heffy wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce(ConfirmPill.spoken(summary: summary, wake: wake, seconds: Int(countdown)), high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
@@ -200,7 +231,9 @@ public final class BuddyModel: ObservableObject {
     public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
         if approved {
-            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
+            let injected = source == .accessibility && !assistiveApproval()
+                ? "accessibility actions approve only while VoiceOver is on" : injectedReason()
+            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injected) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return
             }

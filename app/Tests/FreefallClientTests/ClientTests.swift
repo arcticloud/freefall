@@ -944,7 +944,7 @@ import Testing
         #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
         // A user answer is sent once, not followed by a second "no".
         m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
-        t += 1  // past the first half second
+        t += 1.5  // past the first second
         m.answerConfirm(true, source: .click)
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
     }

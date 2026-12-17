@@ -7,7 +7,7 @@ import Testing
 import FreefallCore
 
 /// The confirmation pill never says yes on its own: Now has no Return shortcut,
-/// ignores the first 0.5 s, ignores input Freefall posted (tagged, or while
+/// ignores the first second, ignores input Heffy or another program posted (tagged, or while
 /// the executor acts), and every approval is logged with its source. No
 /// event is posted: CGEvents are built only to read their fields.
 @Suite struct ConfirmPillTests {
@@ -23,19 +23,20 @@ import FreefallCore
         let b = Box()
         m.clock = { b.t }
         m.injectedReason = { b.injected }
+        m.assistiveApproval = { true }
         m.onConfirm = { id, ok in b.answers.append((id, ok)) }
         m.onLog = { b.log.append($0) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
         return (m, b)
     }
 
-    @Test func nowIgnoresTheFirstHalfSecond() {
+    @Test func nowIgnoresTheFirstSecond() {
         let (m, b) = model()
-        b.t = 100.4
+        b.t = 100.9
         m.answerConfirm(true, source: .click)
         #expect(m.confirm != nil && b.answers.isEmpty)  // still waiting for the user
-        #expect(b.log == ["confirmation c1: approval by click ignored: it came less than 0.5 s after the pill appeared"])
-        b.t = 100.6
+        #expect(b.log == ["confirmation c1: approval by click ignored: it came less than 1.0 s after the pill appeared"])
+        b.t = 101.1
         m.answerConfirm(true, source: .click)
         #expect(m.confirm == nil && b.answers.count == 1 && b.answers[0] == ("c1", true))
     }
@@ -54,6 +55,33 @@ import FreefallCore
             m.answerConfirm(false, source: .key)
             #expect(m.confirm == nil && b.answers.count == 1 && b.answers[0] == ("c1", false))
         }
+    }
+
+    @Test func anAccessibilityActionApprovesOnlyWithVoiceOver() {
+        let (m, b) = model()
+        b.t = 102
+        m.assistiveApproval = { false }
+        m.answerConfirm(true, source: .accessibility)
+        #expect(m.confirm != nil && b.answers.isEmpty)
+        #expect(b.log == ["confirmation c1: approval by accessibility action ignored: accessibility actions approve only while VoiceOver is on"])
+        m.answerConfirm(true, source: .click)  // a real click still counts
+        #expect(b.answers.count == 1 && b.answers[0] == ("c1", true))
+    }
+
+    @Test func hoveringPausesTheCountdownThirtySecondsAtMost() {
+        let (m, _) = model()
+        var c = m.confirm!
+        c.hoverStart = c.start
+        #expect(abs(c.remaining(at: c.start + 20) - 10) < 0.01)
+        #expect(c.remaining(at: c.start + 45) == 0)
+    }
+
+    @Test func inputAnotherProgramPostedIsNamed() throws {
+        let e = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))
+        e.setIntegerValueField(.eventSourceUnixProcessID, value: 4242)
+        #expect(BuddyModel.postedByAnotherProgram(e) == "the event was posted by another program (process 4242)")
+        e.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        #expect(BuddyModel.postedByAnotherProgram(e) == nil)
     }
 
     @Test func everyApprovalIsLoggedWithItsSource() {

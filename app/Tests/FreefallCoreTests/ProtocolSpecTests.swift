@@ -53,6 +53,11 @@ import Testing
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+        "WakeStart": { _ = try JSONDecoder().decode(WakeStart.self, from: $0) },
+        "WakeSoundReport": { _ = try JSONDecoder().decode(WakeSoundReport.self, from: $0) },
+        "WakeStateEvent": { _ = try JSONDecoder().decode(WakeStateEvent.self, from: $0) },
+        "WakeDetected": { _ = try JSONDecoder().decode(WakeDetected.self, from: $0) },
+        "WakeEnded": { _ = try JSONDecoder().decode(WakeEnded.self, from: $0) },
     ]
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {
@@ -98,5 +103,15 @@ import Testing
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))
+        #expect(try keys(WakeStart(word: "Heffy", sensitivity: .high)) == known("WakeStart"))
+        #expect(try keys(WakeSoundReport(.unknown)) == known("WakeSound"))
+    }
+
+    /// Every capability a client offers is one the spec lists (the app adds
+    /// draw, draw.visible and wake to these).
+    @Test func capabilitiesAreInTheSpec() throws {
+        let spec = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.specURL())) as? [String: Any]
+        let listed = Set(spec?["x-capabilities"] as? [String] ?? [])
+        #expect(Set(Freefall.capabilities + ["draw", "draw.visible", "wake"]).isSubset(of: listed))
     }
 }

@@ -14,6 +14,12 @@ public protocol SpeechEngine: AnyObject {
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+    /// A line is being spoken or still queued (the wake word does not listen meanwhile).
+    var speaking: Bool { get }
+}
+
+public extension SpeechEngine {
+    var speaking: Bool { false }
 }
 
 /// What the user picked in Settings > Voice.
@@ -87,6 +93,8 @@ public final class SystemSpeech: SpeechEngine {
     }
 
     public func stop() { synth.stopSpeaking(at: .immediate) }
+
+    public var speaking: Bool { synth.isSpeaking }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
@@ -173,6 +181,13 @@ public final class OpenAISpeech: SpeechEngine {
         lock.unlock()
         sink.flush()
         fallback?.stop()
+    }
+
+    public var speaking: Bool {
+        lock.lock()
+        let working = worker != nil
+        lock.unlock()
+        return working || (sink as? VoicePlayer)?.playing == true || fallback?.speaking == true
     }
 
     func next(_ gen: Int) -> String? {

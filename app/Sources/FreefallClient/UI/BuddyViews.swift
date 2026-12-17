@@ -52,13 +52,17 @@ public struct BuddyView: View {
     public var time: Double = 0
     public var breath: Double = 0
     public var burst: Double? = nil  // seconds since a done burst started
+    /// The microphone is open for the wake word: a small red dot, as on the menu bar icon.
+    public var wake = false
 
-    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
+    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil,
+                wake: Bool = false) {
         self.state = state
         self.micLevel = micLevel
         self.time = time
         self.breath = breath
         self.burst = burst
+        self.wake = wake
     }
 
     var glow: (Color, CGFloat, CGFloat) {
@@ -108,6 +112,12 @@ public struct BuddyView: View {
             }
             DropShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
             BuddyGlyph(state: state)
+            if wake && state != .listening {
+                Circle().fill(Theme.Palette.cutaway)
+                    .overlay(Circle().stroke(.white, lineWidth: 1))
+                    .frame(width: 6.5, height: 6.5)
+                    .position(x: 24, y: 8)
+            }
         }
         .frame(width: 28, height: 28)
         .compositingGroup()
@@ -193,29 +203,46 @@ public struct LabelPill: View {
     }
 }
 
-/// Countdown ring + summary + Cancel / Now. Replaces the label pill.
+/// Countdown ring + summary + Cancel / Now. Replaces the label pill. A
+/// request heard after the wake word reads "Heard: ..." with No / Start it.
+/// Long text wraps (up to three lines) and the brain's full text, when it
+/// sent one, shows under it, so nothing is approved half read (N4, S14b).
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
     public let total: Double
     public var hovering = false
+    public var detail: String?
+    public var wake = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
     public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
+                detail: String? = nil, wake: Bool = false,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
         self.remaining = remaining
         self.total = total
         self.hovering = hovering
+        self.detail = detail
+        self.wake = wake
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
 
+    /// Longer than this, the summary wraps instead of stretching the pill.
+    static let maxTextWidth: CGFloat = 340
+
+    /// What VoiceOver says when the pill appears.
+    public static func spoken(summary: String, wake: Bool, seconds: Int) -> String {
+        wake ? "Heffy \(summary.prefix(1).lowercased() + summary.dropFirst()). Start it? \(seconds) seconds to answer"
+            : "Heffy wants to \(summary.lowercased()) in \(seconds) seconds"
+    }
+
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             ZStack {
                 Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
                 Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
@@ -224,26 +251,40 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail, detail != summary {
+                    Text(detail).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
+                        .lineLimit(6)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: Self.maxTextWidth, alignment: .leading)
             Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+                .fixedSize()
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("Cancel", action: onCancel)
+            Button(wake ? "No" : "Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
+                .fixedSize()
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
+            Button(wake ? "Start it" : "Now") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
+                .fixedSize()
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
+        .padding(.vertical, 6)
+        .frame(minHeight: 34)
+        .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Heffy wants to \(summary.lowercased()) in \(secs) seconds")
-        .accessibilityAction(named: "Cancel", onCancel)
-        .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
+        .accessibilityLabel(Self.spoken(summary: detail ?? summary, wake: wake, seconds: secs))
+        .accessibilityAction(named: wake ? "No" : "Cancel", onCancel)
+        .accessibilityAction(named: wake ? "Start it" : "Do it now") { onApprove(.accessibility) }
     }
 
     /// A click, or a key on the focused button (full keyboard access).
