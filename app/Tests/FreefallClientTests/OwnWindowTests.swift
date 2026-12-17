@@ -14,7 +14,7 @@ import Testing
          kCGWindowBounds as String: ["X": r.minX, "Y": r.minY, "Width": r.width, "Height": r.height] as [String: CGFloat]]
     }
 
-    @Test func theFrontmostWindowUnderThePointDecides() {
+    @Test func heffysWindowsThatTakeClicksDecide() {
         let own: pid_t = 10
         let info = [
             row(pid: own, number: 1, CGRect(x: 0, y: 0, width: 2000, height: 1200)),  // the overlay, click-through
@@ -28,6 +28,26 @@ import Testing
         #expect(!at(600, 600))  // on the other app, under the click-through overlay
         #expect(!at(1500, 1000))  // nothing but the overlay there
         #expect(at(600, 600, taking: [CGRect(x: 590, y: 590, width: 40, height: 20)]))  // the pill takes clicks there
+    }
+
+    /// Another app's transparent window on top (a recording border, a cursor
+    /// highlighter) may let the click through to Heffy underneath, so any
+    /// Heffy window that takes clicks under the point refuses it.
+    @Test func anotherAppsWindowOnTopDoesNotHideHeffy() {
+        let own: pid_t = 10
+        let info = [
+            row(pid: 30, number: 7, CGRect(x: 0, y: 0, width: 2000, height: 1200)),  // a click-through recording overlay
+            row(pid: 20, number: 3, CGRect(x: 500, y: 500, width: 400, height: 300)),  // an opaque app window
+            row(pid: own, number: 1, CGRect(x: 0, y: 0, width: 2000, height: 1200)),  // Heffy's overlay, click-through
+            row(pid: own, number: 2, CGRect(x: 100, y: 100, width: 300, height: 200)),  // the popover
+            row(pid: own, number: 4, CGRect(x: 550, y: 550, width: 100, height: 100), alpha: 0),  // invisible
+        ]
+        func at(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            Executor.ownWindowOnTop(info, at: CGPoint(x: x, y: y), own: own, ownClickThrough: [1], ownTakingClicks: [])
+        }
+        #expect(at(150, 150))  // under the other app's overlay: still Heffy's popover
+        #expect(!at(600, 600))  // the other app's window, Heffy's invisible window does not count
+        #expect(!at(1500, 1000))  // nothing of Heffy's that takes clicks
     }
 
     @Test func driveRefusesClicksOnHeffyAndKeysWhileItIsInFront() {
