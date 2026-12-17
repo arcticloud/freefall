@@ -789,6 +789,22 @@ public enum Brand {
     public static let ownBundleIDs: Set<String> = [bundleID, "ai.freefall.app"]
     /// App names that are this app or upstream Freefall.
     public static let ownAppNames: Set<String> = ["heffy", "freefall"]
+    /// The port of the brain Heffy starts. Upstream Freefall.app starts its
+    /// brain on 8765, each with its own owner token, so with both on one Mac
+    /// (both opening at login) the second one could never start its brain.
+    /// Not 8766, the MCP server's usual HTTP port.
+    public static let brainPort = 8767
+    /// The brain data folder of the brain Heffy starts (`serve --data-dir`):
+    /// per-app notes, the model catalog, the ChatGPT plan's working folder,
+    /// and the planner's memory, apart from Freefall's ~/.freefall. The
+    /// brain's control socket and its acting lock stay in ~/.freefall on
+    /// purpose: the lock keeps Heffy and Freefall from acting at once.
+    public static var dataDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/\(folder)/data", isDirectory: true)
+    }
+    /// The same folder as written in Settings and the disclosure.
+    public static let dataDirectoryShown = "~/Library/Application Support/\(folder)/data"
 }
 
 public enum Freefall {
@@ -797,7 +813,10 @@ public enum Freefall {
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
-    public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
+    public static let defaultBrainURL = "ws://127.0.0.1:\(Brand.brainPort)/v1/session"
+    /// What Heffy for macOS used before it had its own port: a saved brain
+    /// URL equal to it moves to `defaultBrainURL`.
+    public static let previousDefaultBrainURL = "ws://127.0.0.1:8765/v1/session"
     public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]

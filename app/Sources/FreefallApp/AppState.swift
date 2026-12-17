@@ -435,7 +435,7 @@ final class AppState: ObservableObject {
             companion = CompanionSettings.load(from: d)
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
-        brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        brainURL = AppState.storedBrainURL(d.string(forKey: "brainURL"))
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -561,6 +561,13 @@ final class AppState: ObservableObject {
         guard status == .connected else { return false }
         return live || label == .thinking || label == .working || label == .waiting || (session?.inputUnfinished ?? false)
     }
+    /// The saved brain URL, or the default. Heffy's old default (Freefall's
+    /// port 8765) moves to Heffy's own port; a URL the user typed stays.
+    static func storedBrainURL(_ saved: String?) -> String {
+        guard let saved, saved != Freefall.previousDefaultBrainURL else { return Freefall.defaultBrainURL }
+        return saved
+    }
+
     static let settingsLockedNote = "Settings are locked while Heffy works or Live is on. Stop it, or wait until it is done."
 
     /// While settings are locked the mode may only go to one that acts less:

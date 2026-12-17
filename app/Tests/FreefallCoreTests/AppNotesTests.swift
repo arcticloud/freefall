@@ -22,10 +22,13 @@ import Testing
     }
 
     @Test func runsTheBrainsNotesCommandWithTheChosenName() {
-        #expect(AppNotes.listArguments == ["-m", "freefall.cli", "notes", "--json", "list"])
+        // In Heffy's own data folder, never Freefall's ~/.freefall.
+        let base = ["-m", "freefall.cli", "notes", "--json", "--data-dir", Brand.dataDirectory.path]
+        #expect(Brand.dataDirectory.path.hasSuffix("/Library/Application Support/Heffy/data"))
+        #expect(AppNotes.listArguments == base + ["list"])
         #expect(AppNotes.addArguments(app: "Courrier", note: "Signe « Sam »")
-            == ["-m", "freefall.cli", "notes", "--json", "add", "--", "Courrier", "Signe « Sam »"])
-        #expect(AppNotes.removeArguments(app: "Courrier") == ["-m", "freefall.cli", "notes", "--json", "remove", "--", "Courrier"])
+            == base + ["add", "--", "Courrier", "Signe « Sam »"])
+        #expect(AppNotes.removeArguments(app: "Courrier") == base + ["remove", "--", "Courrier"])
     }
 
     @Test func aNameOrNoteThatStartsWithADashIsNeverAnOption() {

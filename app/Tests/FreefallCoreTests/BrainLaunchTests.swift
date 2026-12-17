@@ -121,6 +121,22 @@ import Testing
         #expect(near.executable == "/src/freefall/.venv/bin/python")
     }
 
+    /// Heffy's brain is apart from an upstream Freefall.app's on the same
+    /// Mac: its own port and its own data folder, on the command line.
+    @Test func heffysBrainHasItsOwnPortAndDataFolder() throws {
+        #expect(Brand.brainPort != 8765 && Brand.brainPort != 8766)
+        #expect(Freefall.defaultBrainURL == "ws://127.0.0.1:\(Brand.brainPort)/v1/session")
+        #expect(BrainLaunch.localEndpoint(Freefall.defaultBrainURL)?.port == Brand.brainPort)
+        let cmd = try BrainLaunch.command(install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app,
+                                          uvCandidates: [], host: "127.0.0.1", port: Brand.brainPort, providerSpec: "fake:demo",
+                                          extraArguments: ["--stt", "whisper-local"], dataDirectory: "/h/Heffy/data",
+                                          exists: { ["/x/.venv/bin/python", "/x/pyproject.toml"].contains($0) })
+        #expect(cmd.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", String(Brand.brainPort),
+                                  "--provider", "fake:demo", "--data-dir", "/h/Heffy/data", "--stt", "whisper-local"])
+        #expect(MemoryStore.defaultDirectory == Brand.dataDirectory)
+        #expect(!Brand.dataDirectory.path.contains(".freefall"))
+    }
+
     @Test func prefersTheBrainBundledInTheApp() throws {
         let bundled = BrainLaunch.bundledPython(bundlePath: app)
         #expect(bundled == "/src/freefall/app/build/Freefall.app/Contents/Resources/brain/python/bin/python3")

@@ -44,6 +44,7 @@ def _config_from_args(args, *, app_owned: bool = False) -> Config:
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
+        "data_dir": getattr(args, "data_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
     # app_owned only when set, so a load_config stand-in with the old
@@ -1377,6 +1378,9 @@ def build_parser() -> argparse.ArgumentParser:
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
+    serve.add_argument(
+        "--data-dir", help="keep notes, tasks, the model catalog and other brain data here (default ~/.freefall)"
+    )
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
@@ -1401,6 +1405,7 @@ def build_parser() -> argparse.ArgumentParser:
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
     notes.add_argument("--json", action="store_true", help="one JSON object (Heffy.app reads it)")
+    notes.add_argument("--data-dir", help="the brain data folder the notes live in (default ~/.freefall)")
     nsub = notes.add_subparsers(dest="notes_cmd")
     nsub.add_parser("list", help="show every app's notes (the default)")
     na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')

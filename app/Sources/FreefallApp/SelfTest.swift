@@ -46,6 +46,7 @@ enum SelfTest {
         state.brainKeys = { _ in [:] }
         state.quietSessions = true
         state.brain.logURL = out.appendingPathComponent("brain.log")
+        state.brain.dataDirectory = out.appendingPathComponent("brain-data")  // never the user's notes or catalog
         result = ["bundle": Bundle.main.bundlePath, "port": port, "ok": false]
 
         // Onboarding, model page: pick the Demo model as the button does.

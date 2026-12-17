@@ -33,6 +33,7 @@ import Testing
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: Self.venvPython, root: Self.root)
         b.logURL = scratchLog(name)
+        b.dataDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-test-data-\(UUID().uuidString)")
         b.baseEnvironment = ProcessInfo.processInfo.environment.filter { !$0.key.hasSuffix("_API_KEY") }
         return b
     }

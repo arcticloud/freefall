@@ -68,3 +68,12 @@ import Testing
         #expect(source.contains("ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, locked: state.settingsLocked)"))
     }
 }
+
+/// Heffy's brain moved off Freefall's port 8765: the old default saved by an
+/// earlier build moves with it, any other saved URL stays.
+@Test func theOldDefaultBrainURLMovesToHeffysPort() {
+    #expect(AppState.storedBrainURL(nil) == Freefall.defaultBrainURL)
+    #expect(AppState.storedBrainURL("ws://127.0.0.1:8765/v1/session") == Freefall.defaultBrainURL)
+    #expect(AppState.storedBrainURL("ws://127.0.0.1:9000/v1/session") == "ws://127.0.0.1:9000/v1/session")
+    #expect(Freefall.defaultBrainURL.contains(":\(Brand.brainPort)/"))
+}
