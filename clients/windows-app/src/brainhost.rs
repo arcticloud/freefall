@@ -748,7 +748,51 @@ pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String>
         args.push("--stt-language".into());
         args.push(lang);
     }
+    if stt_spec(s).is_some_and(|v| is_custom_stt(&v)) {
+        args.push("--stt-base-url".into());
+        args.push(stt_base_url_arg(&s.stt_base_url)?);
+    }
     Ok(args)
+}
+
+/// `custom-stt:<model>`: your own OpenAI-compatible speech server.
+pub fn is_custom_stt(spec: &str) -> bool {
+    spec.trim().split(':').next().is_some_and(|v| v.eq_ignore_ascii_case("custom-stt"))
+}
+
+/// The address of your own speech server as the brain takes it
+/// (`config.check_base_url`): https, or plain http only on this PC, no
+/// name and password in it, and nothing that could become another flag.
+pub fn stt_base_url_arg(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    let bad = |why: &str| Err(format!("The speech server address {why}. Fix it in Settings > Voice."));
+    if u.is_empty() {
+        return bad("is empty");
+    }
+    if u.len() > 300 || !u.chars().all(|c| c.is_ascii_graphic()) {
+        return bad("is not a web address");
+    }
+    let lower = u.to_ascii_lowercase();
+    let (https, rest) = match (lower.strip_prefix("https://"), lower.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        _ => return bad("must start with https://"),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return bad("needs a server name and no name or password in it");
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    if host.is_empty() {
+        return bad("needs a server name");
+    }
+    if !https && !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return bad("must start with https:// (plain http only for a server on this PC)");
+    }
+    Ok(u.to_string())
 }
 
 /// Speech-to-text: a model on this computer when `voice_local`, else the
@@ -808,7 +852,9 @@ pub fn key_vendor(spec: &str) -> Option<String> {
         "codex",
         "parakeet",
         "canary",
+        "gigaam",
         "whisper",
+        "custom-stt",
     ];
     if vendor.is_empty() || NO_KEY.contains(&vendor.as_str()) {
         return None;
@@ -839,6 +885,10 @@ pub fn key_env(vendor: &str) -> Option<&'static str> {
         "gemini" => "GEMINI_API_KEY",
         "deepseek" => "DEEPSEEK_API_KEY",
         "vercel" => "AI_GATEWAY_API_KEY",
+        "groq" => "GROQ_API_KEY",
+        "assemblyai" => "ASSEMBLYAI_API_KEY",
+        "deepgram" => "DEEPGRAM_API_KEY",
+        "custom-stt" => "CUSTOM_STT_API_KEY",
         _ => return None,
     })
 }
@@ -851,6 +901,9 @@ fn vendor_name(vendor: &str) -> &str {
         "gemini" => "Gemini",
         "deepseek" => "DeepSeek",
         "vercel" => "Vercel AI Gateway",
+        "groq" => "Groq",
+        "assemblyai" => "AssemblyAI",
+        "deepgram" => "Deepgram",
         other => other,
     }
 }
@@ -874,10 +927,22 @@ pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
             out.push(env);
         }
     }
+    // Your own speech server's key is optional: handed over when saved.
+    if stt_spec(s).is_some_and(|v| is_custom_stt(&v)) && !out.contains(&"CUSTOM_STT_API_KEY") {
+        out.push("CUSTOM_STT_API_KEY");
+    }
     if !out.contains(&"OPENAI_API_KEY") {
         out.push("OPENAI_API_KEY");
     }
     out
+}
+
+/// The key env var a speech-to-text spec uses, if the app holds one for it.
+pub fn stt_key_env(spec: &str) -> Option<&'static str> {
+    if is_custom_stt(spec) {
+        return Some("CUSTOM_STT_API_KEY");
+    }
+    key_vendor(spec).as_deref().and_then(key_env)
 }
 
 /// The saved keys for [`key_envs_for`], ready for [`BrainHost::ensure`].
@@ -1320,6 +1385,63 @@ mod tests {
         assert!(serve_args(&s, addr()).is_err());
         s.provider = "openai:gpt 5".into();
         assert!(serve_args(&s, addr()).is_err());
+    }
+
+    /// TASK-VOICE 2: your own speech server goes to the brain as
+    /// `--stt-base-url`, checked like the brain checks it; other choices
+    /// never pass an address.
+    #[test]
+    fn a_custom_speech_server_is_passed_checked() {
+        let mut s = settings();
+        s.stt = "custom-stt:whisper-1".into();
+        s.stt_base_url = "https://stt.example.com/v1".into();
+        let a = serve_args(&s, addr()).unwrap();
+        assert_eq!(&a[a.len() - 4..], ["--stt", "custom-stt:whisper-1", "--stt-base-url", "https://stt.example.com/v1"]);
+        for ok in ["http://127.0.0.1:9000/v1", "http://localhost/v1", "HTTPS://stt.example.com"] {
+            assert!(stt_base_url_arg(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "stt.example.com", "http://stt.example.com/v1", "http://127.0.0.1.evil.com/v1", "https://u:p@stt.example.com", "https:///v1", "https://a b", "ftp://x", "--config=x"] {
+            assert!(stt_base_url_arg(bad).is_err(), "{bad}");
+        }
+        s.stt_base_url = "http://evil.example.com".into();
+        assert!(serve_args(&s, addr()).is_err());
+        // Another service: the address is never passed, even if one is stored.
+        s.stt = "groq:whisper-large-v3-turbo".into();
+        assert!(!serve_args(&s, addr()).unwrap().iter().any(|a| a == "--stt-base-url"));
+        // On this PC: no address either.
+        s.stt = "custom-stt:whisper-1".into();
+        s.voice_local = true;
+        assert!(!serve_args(&s, addr()).unwrap().iter().any(|a| a == "--stt-base-url"));
+    }
+
+    /// The speech services' keys reach the brain only when that service is
+    /// the one picked; your own server's key is optional.
+    #[test]
+    fn speech_keys_go_only_with_their_service() {
+        let mut s = settings();
+        for (stt, env) in [
+            ("groq:whisper-large-v3-turbo", "GROQ_API_KEY"),
+            ("assemblyai:universal-2", "ASSEMBLYAI_API_KEY"),
+            ("deepgram:nova-3", "DEEPGRAM_API_KEY"),
+            ("custom-stt:whisper-1", "CUSTOM_STT_API_KEY"),
+        ] {
+            s.stt = stt.into();
+            assert!(key_envs_for(&s).contains(&env), "{stt}");
+            assert_eq!(stt_key_env(stt), Some(env));
+            for other in ["GROQ_API_KEY", "ASSEMBLYAI_API_KEY", "DEEPGRAM_API_KEY", "CUSTOM_STT_API_KEY"] {
+                if other != env {
+                    assert!(!key_envs_for(&s).contains(&other), "{stt} must not get {other}");
+                }
+            }
+            assert!(crate::contracts::KEY_ENVS.contains(&env), "{env} can be saved");
+        }
+        s.voice_local = true;
+        s.speech_model = Some("gigaam:v4".into());
+        assert!(!key_envs_for(&s).contains(&"CUSTOM_STT_API_KEY"));
+        assert_eq!(key_vendor("gigaam:v4"), None);
+        assert_eq!(stt_key_env("gigaam:v4"), None);
+        assert_eq!(stt_key_env("openai:gpt-4o-mini-transcribe"), Some("OPENAI_API_KEY"));
+        assert_eq!(stt_key_env("gemini:gemini-3.5-flash-lite"), Some("GEMINI_API_KEY"));
     }
 
     #[test]

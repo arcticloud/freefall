@@ -811,7 +811,7 @@ fn speech_models_install_select_and_remove() {
         .unwrap();
     h.ctl.tick();
     let v = h.ctl.view().speech_models.clone();
-    assert_eq!(v.len(), 4);
+    assert_eq!(v.len(), 5);
     assert!(v.iter().find(|m| m.spec == "parakeet:v3").unwrap().installed);
     assert!(!v.iter().any(|m| m.checking));
 
@@ -1082,7 +1082,7 @@ fn a_first_start_asks_nothing() {
     let dir = crate::settings::temp_dir("controller-first");
     let h = harness_at(dir, Rc::default());
     assert!(h.ctl.view().settings_ask.is_none());
-    assert_eq!(h.ctl.settings(), &Settings::default());
+    assert_eq!(h.ctl.settings(), &Settings::new_install());
     assert_eq!(h.rec.borrow().safety_writes, 1);
 }
 
@@ -2352,4 +2352,176 @@ fn a_wake_task_is_marked_in_history_and_not_remembered() {
     let item = hist.items().iter().find(|i| i.title == "open the bank site").expect("in History").clone();
     assert_eq!(item.origin.as_deref(), Some("wake"));
     assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Memory(t) if t.contains("bank"))));
+}
+
+// ------------------------------------------------- TASK-VOICE: new install wake word
+
+/// A new install: the wake word is on in the protected copy, but nothing
+/// downloads or listens until the person leaves the voice step with the
+/// box checked (WakeSetup) or finishes onboarding.
+fn new_install_connected() -> Harness {
+    let dir = crate::settings::temp_dir("controller-new-install-wake");
+    let mut h = harness_at(dir, Rc::default());
+    h.ctl.start();
+    assert!(h.ctl.settings().wake_on, "a new install starts with the wake word on");
+    assert!(!h.ctl.view().wake.armed);
+    h.act(UiAction::AcceptDisclosure);
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: false, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    h
+}
+
+#[test]
+fn a_new_install_listens_only_after_the_voice_step() {
+    let mut h = new_install_connected();
+    assert!(!h.rec.borrow().speech.contains(&SpeechReq::Install(WAKE_MODEL.into())), "no download before the voice step");
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+
+    h.act(UiAction::WakeSetup);
+    assert!(h.ctl.view().wake.armed);
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Install(WAKE_MODEL.into())), "Continue fetches the detector");
+    assert_eq!(h.ctl.view().wake.model.progress, Some(0.0), "the step shows the download");
+    h.internal.send(Internal::Speech(SpeechMsg::Progress { spec: WAKE_MODEL.into(), progress: 0.5 })).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().wake.model.progress, Some(0.5));
+    h.internal.send(Internal::Speech(SpeechMsg::Installed { spec: WAKE_MODEL.into() })).unwrap();
+    h.ctl.tick();
+    assert!(h.sent().contains(&wake_start("Heffy")), "then it listens");
+}
+
+#[test]
+fn unchecking_the_box_turns_the_wake_word_off_before_anything_listens() {
+    let mut h = new_install_connected();
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    h.act(UiAction::WakeSetup);
+    h.act(UiAction::FinishOnboarding);
+    assert!(!h.ctl.settings().wake_on);
+    assert!(!h.rec.borrow().speech.iter().any(|r| matches!(r, SpeechReq::Install(_))), "nothing downloaded");
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    // Turning it off is kept: the protected copy says off at the next start.
+    let again = harness_at(h.dir.clone(), h.rec.clone());
+    assert!(!again.ctl.settings().wake_on);
+}
+
+#[test]
+fn checking_the_box_again_in_onboarding_waits_for_the_step_to_end() {
+    let mut h = new_install_connected();
+    let mut s = h.ctl.settings().clone();
+    s.wake_on = false;
+    h.act(UiAction::SaveSettings { settings: s.clone() });
+    s.wake_on = true;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(!h.ctl.view().wake.armed);
+    assert!(!h.rec.borrow().speech.iter().any(|r| matches!(r, SpeechReq::Install(_))));
+    // Skipping straight to the end arms it too.
+    h.act(UiAction::FinishOnboarding);
+    assert!(h.ctl.view().wake.armed);
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Install(WAKE_MODEL.into())));
+}
+
+/// A failed download shows why and Retry (WakeSetup) tries again.
+#[test]
+fn a_failed_wake_download_can_be_retried() {
+    let mut h = new_install_connected();
+    h.act(UiAction::WakeSetup);
+    let why = "No connection to the download server (github.com). Check your internet connection and try again.";
+    h.internal.send(Internal::Speech(SpeechMsg::Failed { spec: WAKE_MODEL.into(), why: why.into() })).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().wake.model.error.as_deref(), Some(why));
+    assert_eq!(h.ctl.view().wake.model.progress, None);
+    let installs = |h: &Harness| h.rec.borrow().speech.iter().filter(|r| **r == SpeechReq::Install(WAKE_MODEL.into())).count();
+    assert_eq!(installs(&h), 1);
+    h.act(UiAction::WakeSetup);
+    assert_eq!(installs(&h), 2);
+    assert_eq!(h.ctl.view().wake.model.error, None);
+}
+
+/// An install from before keeps its choice: the update does not turn the
+/// wake word on, and an onboarded profile is armed from the start.
+#[test]
+fn an_existing_install_keeps_its_wake_word_choice() {
+    let mut h = Harness::connected(accepted());
+    assert!(!h.ctl.settings().wake_on);
+    assert!(h.ctl.view().wake.armed, "onboarded: Settings' switch works at once");
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: false, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(!h.rec.borrow().speech.iter().any(|r| matches!(r, SpeechReq::Install(_))));
+}
+
+// ------------------------------------------------- TASK-VOICE: speech-to-text key check
+
+#[test]
+fn a_speech_key_check_sends_only_that_key() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckStt { spec: "groq:whisper-large-v3-turbo".into(), base_url: String::new() });
+    let c = h.ctl.view().stt_check.clone().unwrap();
+    assert!(!c.running && !c.ok);
+    assert_eq!(c.message, "Save the key first, then check it.");
+    assert!(!h.rec.borrow().speech.iter().any(|r| matches!(r, SpeechReq::Check { .. })), "nothing sent without a key");
+
+    h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "sk-openai".into() });
+    h.act(UiAction::SaveKey { env: "GROQ_API_KEY".into(), value: "gsk-groq".into() });
+    h.act(UiAction::CheckStt { spec: "groq:whisper-large-v3-turbo".into(), base_url: String::new() });
+    assert!(h.ctl.view().stt_check.as_ref().unwrap().running);
+    match h.rec.borrow().speech.last() {
+        Some(SpeechReq::Check { spec, key: Some((env, value)), .. }) => {
+            assert_eq!(spec, "groq:whisper-large-v3-turbo");
+            assert_eq!((env.as_str(), &**value), ("GROQ_API_KEY", "gsk-groq"));
+        }
+        other => panic!("{other:?}"),
+    }
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Checked {
+            spec: "groq:whisper-large-v3-turbo".into(),
+            base_url: String::new(),
+            ok: true,
+            message: "Connected. Groq accepted the key.".into(),
+        }))
+        .unwrap();
+    h.ctl.tick();
+    let c = h.ctl.view().stt_check.clone().unwrap();
+    assert!(c.ok && !c.running);
+    assert_eq!(c.message, "Connected. Groq accepted the key.");
+    // A late answer for another choice changes nothing.
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Checked { spec: "openai:x".into(), base_url: String::new(), ok: false, message: "no".into() }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(h.ctl.view().stt_check.as_ref().unwrap().ok);
+}
+
+#[test]
+fn your_own_speech_server_is_checked_with_or_without_a_key() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckStt { spec: "custom-stt:whisper-1".into(), base_url: "http://stt.example.com/v1".into() });
+    let c = h.ctl.view().stt_check.clone().unwrap();
+    assert!(!c.running && c.message.contains("https://"), "{c:?}");
+    h.act(UiAction::CheckStt { spec: "custom-stt:whisper-1".into(), base_url: "https://stt.example.com/v1".into() });
+    assert!(matches!(h.rec.borrow().speech.last(), Some(SpeechReq::Check { key: None, .. })));
+    h.act(UiAction::SaveKey { env: "CUSTOM_STT_API_KEY".into(), value: "my-server-key".into() });
+    h.act(UiAction::CheckStt { spec: "custom-stt:whisper-1".into(), base_url: "https://stt.example.com/v1".into() });
+    assert!(matches!(h.rec.borrow().speech.last(), Some(SpeechReq::Check { key: Some((e, _)), .. }) if e == "CUSTOM_STT_API_KEY"));
+}
+
+/// Another speech server is a safety change like another service: it waits
+/// while the agent acts and restarts the brain.
+#[test]
+fn another_speech_server_is_a_safety_change() {
+    let old = Settings { stt: "custom-stt:whisper-1".into(), stt_base_url: "https://a.example.com/v1".into(), ..accepted() };
+    let new = Settings { stt_base_url: "https://b.example.com/v1".into(), ..old.clone() };
+    assert_eq!(weakens_safety(&old, &new), Some("speech recognition"));
 }

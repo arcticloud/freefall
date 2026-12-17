@@ -127,6 +127,9 @@ pub struct Settings {
     pub speech_model: Option<String>,
     /// Cloud speech-to-text spec when not local (`openai:gpt-4o-mini-transcribe`).
     pub stt: String,
+    /// Your own OpenAI-compatible speech server for `custom-stt:<model>`
+    /// (https, or http on this PC); empty for every other choice.
+    pub stt_base_url: String,
     pub talk_shortcut: Shortcut,
     pub open_shortcut: Shortcut,
     pub microphone_id: Option<String>,
@@ -175,6 +178,7 @@ impl Default for Settings {
             voice_language: "auto".into(),
             speech_model: None,
             stt: "openai:gpt-4o-mini-transcribe".into(),
+            stt_base_url: String::new(),
             talk_shortcut: Shortcut::CTRL_SPACE,
             open_shortcut: Shortcut::ALT_SHIFT_SPACE,
             microphone_id: None,
@@ -188,6 +192,18 @@ impl Default for Settings {
             wake_sensitivity: "normal".into(),
             wake_chime: true,
         }
+    }
+}
+
+impl Settings {
+    /// What a brand new install starts with: the defaults, and the wake
+    /// word on. Only `seal::start` uses it, for a profile with no settings
+    /// file and no protected copy, so an update never changes the choice of
+    /// an existing install. Nothing listens before the onboarding's voice
+    /// step, where the person can still uncheck it (the controller's
+    /// `wake_armed`).
+    pub fn new_install() -> Settings {
+        Settings { wake_on: true, ..Settings::default() }
     }
 }
 
@@ -252,6 +268,24 @@ pub struct WakeView {
     pub local_offer: Option<String>,
     /// The detector's model (spec `wake`): installed, download progress.
     pub model: SpeechModelView,
+    /// Listening may start: the person finished the onboarding's voice step
+    /// (or all of it, or turned the wake word on in Settings). Before that a
+    /// new install's wake word is on but nothing listens or downloads.
+    pub armed: bool,
+}
+
+/// The last speech-to-text key check (Settings > Voice, onboarding).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SttCheckView {
+    /// The spec checked (`groq:whisper-large-v3-turbo`).
+    pub spec: String,
+    /// The custom server checked, for `custom-stt`.
+    pub base_url: String,
+    pub running: bool,
+    pub ok: bool,
+    /// One line for the person: what the service answered.
+    pub message: String,
 }
 
 /// Provider key env vars the app can store (Credential Manager, `keys.rs`).
@@ -261,6 +295,11 @@ pub const KEY_ENVS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "DEEPSEEK_API_KEY",
+    // Speech to text only.
+    "GROQ_API_KEY",
+    "ASSEMBLYAI_API_KEY",
+    "DEEPGRAM_API_KEY",
+    "CUSTOM_STT_API_KEY",
 ];
 
 /// A key value typed in Settings: the plain string on the wire, never in a
@@ -330,6 +369,13 @@ pub enum UiAction {
     RemoveSpeechModel { spec: String },
     /// Stop the running download.
     CancelSpeechModel,
+    /// Check that a speech-to-text choice works: its saved key, with one
+    /// request that sends no audio.
+    CheckStt { spec: String, base_url: String },
+    /// The onboarding's voice step is done with the wake word checked (or
+    /// its Retry): listening may start now, the detector is fetched if
+    /// missing, and an earlier refusal is tried again.
+    WakeSetup,
     AcceptDisclosure,
     FinishOnboarding,
     OpenPanel,
@@ -410,6 +456,12 @@ pub struct SpeechModelView {
     pub checking: bool,
     /// Why the last download or removal failed.
     pub error: Option<String>,
+    /// The languages it hears, in words ("Russian and English").
+    pub languages: String,
+    /// How quickly it turns 5 s of speech into text on a usual PC.
+    pub speed: String,
+    /// Language codes it is the best choice for (`ru`).
+    pub best_for: Vec<String>,
 }
 
 /// A confirmation the brain is waiting for (`confirm.request`), shown in the
@@ -486,6 +538,9 @@ pub struct AppView {
     pub wake: WakeView,
     /// Why no speech model can run on this PC (the brain has no local speech).
     pub speech_problem: Option<String>,
+    /// The last speech-to-text key check.
+    #[serde(default)]
+    pub stt_check: Option<SttCheckView>,
     pub microphones: Vec<(String, String)>,
     pub settings: Settings,
     /// Short notices (shortcut taken, update ready, mic blocked).

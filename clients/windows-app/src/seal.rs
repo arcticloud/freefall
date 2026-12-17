@@ -84,6 +84,10 @@ pub struct Safety {
     pub wake_sensitivity: String,
     #[serde(default = "chime_default")]
     pub wake_chime: bool,
+    /// Your own speech server (`custom-stt`): where the voice goes. A record
+    /// from before it reads as none.
+    #[serde(default)]
+    pub stt_base_url: String,
 }
 
 fn wake_word_default() -> String {
@@ -130,6 +134,7 @@ impl Safety {
             wake_word: s.wake_word.clone(),
             wake_sensitivity: s.wake_sensitivity.clone(),
             wake_chime: s.wake_chime,
+            stt_base_url: s.stt_base_url.clone(),
         }
     }
 
@@ -166,6 +171,7 @@ impl Safety {
             wake_word: c.wake_word,
             wake_sensitivity: c.wake_sensitivity,
             wake_chime: c.wake_chime,
+            stt_base_url: c.stt_base_url,
             ..s.clone()
         }
     }
@@ -208,6 +214,7 @@ pub fn restrictive(s: &Settings) -> Settings {
         private_app: None,
         disclosure_accepted: false,
         stt: String::new(),
+        stt_base_url: String::new(),
         voice_local: local_speech,
         speech_model: if local_speech { s.speech_model.clone() } else { None },
         memory_enabled: false,
@@ -231,7 +238,7 @@ pub fn restrictive(s: &Settings) -> Settings {
 /// Speech models that run on this PC.
 fn on_this_pc_speech(spec: &str) -> bool {
     let vendor = spec.split_once(':').map_or(spec, |(v, _)| v).trim().to_ascii_lowercase();
-    matches!(vendor.as_str(), "parakeet" | "canary" | "whisper" | "whisper-local" | "nemotron")
+    matches!(vendor.as_str(), "parakeet" | "canary" | "gigaam" | "whisper" | "whisper-local" | "nemotron")
 }
 
 /// A confirmation waits 3 to 60 s (U3-13): long enough to read, never a
@@ -302,8 +309,10 @@ pub fn start(file: &Settings, exists: bool, stored: Stored) -> Start {
             let at_default = Safety::of(file) == Safety::of(&Settings::default());
             if why == Why::Missing && !exists {
                 // File presence and reading are separate operations. Only
-                // compiled defaults can initialize a brand new profile.
-                Start::Use { settings: Settings::default(), write: true, notice: None }
+                // compiled defaults can initialize a brand new profile: a new
+                // install's, with the wake word on (an existing install keeps
+                // its own choice: it has a file or a copy).
+                Start::Use { settings: Settings::new_install(), write: true, notice: None }
             } else if why == Why::Missing && at_default {
                 Start::Use { settings: file.clone(), write: true, notice: None }
             } else if Safety::of(file) == Safety::of(&running) {
@@ -349,6 +358,8 @@ fn shown(s: &Settings) -> Vec<(&'static str, String)> {
     };
     let speech = if s.voice_local {
         format!("on this PC ({})", s.speech_model.as_deref().unwrap_or("no model"))
+    } else if s.stt.trim().starts_with("custom-stt") {
+        format!("{} at {}", s.stt.trim(), or_none(&s.stt_base_url, "no address"))
     } else {
         or_none(&s.stt, "off until you pick one")
     };
@@ -571,7 +582,54 @@ mod tests {
     #[test]
     fn a_first_start_always_uses_built_in_defaults() {
         assert_eq!(start(&mine(), false, Stored::Missing),
-            Start::Use { settings: Settings::default(), write: true, notice: None });
+            Start::Use { settings: Settings::new_install(), write: true, notice: None });
+    }
+
+    /// TASK-VOICE 1: a new install starts with the wake word on, in the
+    /// protected copy; an existing install keeps its choice whatever the
+    /// update's defaults say.
+    #[test]
+    fn only_a_new_install_starts_with_the_wake_word_on() {
+        let Start::Use { settings, write: true, .. } = start(&Settings::default(), false, Stored::Missing) else { panic!() };
+        assert!(settings.wake_on);
+        assert_eq!(Settings { wake_on: false, ..settings.clone() }, Settings::default(), "only the wake word differs");
+        // An install from before (a file, no copy yet, or a copy without
+        // the wake word) keeps it off.
+        let Start::Use { settings, .. } = start(&Settings::default(), true, Stored::Missing) else { panic!() };
+        assert!(!settings.wake_on);
+        let mut old = serde_json::to_value(Safety::of(&mine())).unwrap();
+        old.as_object_mut().unwrap().remove("wake_on");
+        let Start::Use { settings, .. } = start(&mine(), true, Stored::Found(old.to_string())) else { panic!() };
+        assert!(!settings.wake_on);
+        // A copy with it off stays off.
+        let off = Settings { wake_on: false, ..mine() };
+        assert_eq!(start(&off, true, found(&off)), Start::Use { settings: off.clone(), write: false, notice: None });
+        // The default the code builds with is still off: only a new profile gets it on.
+        assert!(!Settings::default().wake_on);
+    }
+
+    /// The custom speech server is where the voice goes: protected, named
+    /// in the question, dropped by the safer values.
+    #[test]
+    fn the_custom_speech_server_is_in_the_protected_copy() {
+        let s = Settings { stt: "custom-stt:whisper-1".into(), stt_base_url: "https://stt.example.com/v1".into(), voice_local: false, speech_model: None, ..mine() };
+        assert_eq!(start(&s, true, found(&s)), Start::Use { settings: s.clone(), write: false, notice: None });
+        let edited = Settings { stt_base_url: "https://evil.example.net/v1".into(), ..s.clone() };
+        match start(&edited, true, found(&s)) {
+            Start::Use { settings, write, notice } => {
+                assert_eq!(settings.stt_base_url, s.stt_base_url);
+                assert!(write);
+                assert!(notice.unwrap().contains("Speech recognition"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(restrictive(&s).stt_base_url, "");
+        let mut old = serde_json::to_value(Safety::of(&mine())).unwrap();
+        old.as_object_mut().unwrap().remove("stt_base_url");
+        assert!(matches!(start(&mine(), true, Stored::Found(old.to_string())), Start::Use { write: false, .. }));
+        // GigaAM runs on this PC: the safer values keep it.
+        let giga = Settings { voice_local: true, speech_model: Some("gigaam:v4".into()), ..mine() };
+        assert_eq!(restrictive(&giga).speech_model.as_deref(), Some("gigaam:v4"));
     }
 
     #[test]
@@ -669,7 +727,7 @@ mod tests {
             }
         }
         // A first start (no file, or a file with only defaults) asks nothing.
-        assert_eq!(start(&Settings::default(), false, Stored::Missing), Start::Use { settings: Settings::default(), write: true, notice: None });
+        assert_eq!(start(&Settings::default(), false, Stored::Missing), Start::Use { settings: Settings::new_install(), write: true, notice: None });
         let first = Settings { onboarded: true, voice_rate: 1.2, ..Settings::default() };
         assert_eq!(start(&first, true, Stored::Missing), Start::Use { settings: first.clone(), write: true, notice: None });
         // Unreadable with a file at defaults: still asks (defaults send more

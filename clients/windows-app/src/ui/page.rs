@@ -211,6 +211,14 @@ pub fn allowed_url(url: &str) -> bool {
         "ollama.com",
         "lmstudio.ai",
         "github.com",
+        // Speech to text: each service's own prices page and key page.
+        "groq.com",
+        "console.groq.com",
+        "www.assemblyai.com",
+        "deepgram.com",
+        "console.deepgram.com",
+        "ai.google.dev",
+        "developers.openai.com",
     ];
     // S4d: on GitHub only the owner's repository (releases, source) and the
     // credit to upstream Freefall's front page, never another release page.
@@ -377,6 +385,11 @@ mod tests {
         ] {
             assert!(!allowed_url(url), "{url}");
         }
+        // Speech-to-text services: their prices and key pages only.
+        assert!(allowed_url("https://www.assemblyai.com/pricing"));
+        assert!(allowed_url("https://console.groq.com/keys"));
+        assert!(!allowed_url("https://groq.com.evil.net/pricing"));
+        assert!(!allowed_url("https://assemblyai.com.evil.net/"));
         // The pages link only where this list lets them.
         let js = include_str!("../../ui/app.js");
         for url in js.split('\'').filter(|s| s.starts_with("https://")) {

@@ -278,6 +278,23 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
     assert len({m.folder for m in local_speech.MODELS.values()}) == len(local_speech.MODELS)
 
 
+def test_the_app_catalogue_and_the_command_match_the_brain():
+    """The Windows app lists the brain's models (spec, folder, size) and the
+    `speech-model` command takes exactly those specs."""
+    from freefall.cli import build_parser
+
+    src = (Path(__file__).resolve().parents[1] / "clients/windows-app/src/controller/speech.rs").read_text(encoding="utf-8")
+    entries = re.findall(r'spec: "([^"]+)",\s*name: "[^"]+",\s*folder: "([^"]+)",\s*size_mb: ([0-9.]+),', src)
+    assert {spec: folder for spec, folder, _ in entries} == {s: m.folder for s, m in local_speech.MODELS.items()}
+    for spec, _, size in entries:
+        total = sum(n for _, n, _ in local_speech.MODELS[spec].files.values()) / 1e6
+        assert abs(float(size) - total) / total < 0.02, (spec, size, total)
+    sub = next(a for a in build_parser()._actions if a.dest == "cmd" or getattr(a, "choices", None) and "speech-model" in a.choices)
+    speech = sub.choices["speech-model"]
+    model = next(a for a in speech._actions if a.dest == "model")
+    assert set(model.choices) == set(local_speech.MODELS)
+
+
 def test_gigaam_is_the_russian_model_and_needs_no_language():
     m = local_speech.MODELS["gigaam:v4"]
     assert m.kind == "gigaam-v4-e2e-rnnt" and m.languages == ()
