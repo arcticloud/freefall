@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from msi_cargo_fixture import cargo_messages
 
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 
@@ -18,10 +19,8 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    client = tmp_path / "clients/target/release/freefall-windows.exe"
-    client.parent.mkdir(parents=True)
-    client.write_bytes(b"fixture")
-    env = dict(os.environ, CARGO_OUTCOME=outcome)
+    env = dict(os.environ, CARGO_OUTCOME=outcome, CARGO_MESSAGES=str(cargo_messages(tmp_path)))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "fixture"
     if original is None:
         env.pop("RUSTFLAGS", None)
     else:
@@ -32,22 +31,22 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     $before = $env:RUSTFLAGS
     function cargo {
         $global:observed = $env:RUSTFLAGS
+        if ($env:CARGO_ENCODED_RUSTFLAGS) { throw 'encoded flags took precedence' }
         if ($env:CARGO_OUTCOME -eq 'throw') { throw 'cannot start cargo' }
         $global:LASTEXITCODE = if ($env:CARGO_OUTCOME -eq 'failure') { 1 } else { 0 }
-        $exe = Join-Path (Get-Location) 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
-            ConvertTo-Json -Compress
+        Get-Content -LiteralPath $env:CARGO_MESSAGES
     }
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {
             throw 'missing remapping flags'
         }
         if ($before -cne $env:RUSTFLAGS) { throw 'RUSTFLAGS changed' }
+        if ($env:CARGO_ENCODED_RUSTFLAGS -cne 'fixture') { throw 'encoded flags changed' }
         exit 0
     }
     exit 1
