@@ -1746,7 +1746,7 @@ def opens_shell(text: str) -> str:
     for part in parts:
         name = _OPEN_EXT.sub("", part.strip()).replace("_", " ").strip()
         if name and (_OPENS_SHELL.search(name) or _shell_compact(name)):
-            return f"opens a shell, script host or system tool: {quote(visible(text.strip())[:80])}"
+            return f"opens a shell, script host or system tool: {quote(visible(text.strip()[:80])[:80])}"
     return ""
 
 
