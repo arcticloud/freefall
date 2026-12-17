@@ -146,28 +146,16 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
     if let Some(link) = &job.link {
         return open_link(link, job);
     }
-    let target = job.target.as_ref();
-    // The target by its own name: nothing to look up.
-    let named_target = target
-        .is_some_and(|(b, name)| rules::is_target(&job.text, None, name, probe::image_path(b.pid).as_deref(), None));
-    let resolved = if named_target {
-        None
-    } else {
-        Some(resolve(cfg, &job.text).ok_or(NOT_FOUND)?)
-    };
-    if let Some((binding, name)) = target {
-        let entry = match &resolved {
-            Some(Resolved::Folder(_)) => return Err(OFF_TARGET.into()),
-            Some(Resolved::App(e)) => Some(e),
-            None => None,
-        };
-        if entry.is_some() {
-            let image = probe::image_path(binding.pid);
-            let description = image.as_deref().and_then(file_description);
-            if !rules::is_target(&job.text, entry, name, image.as_deref(), description.as_deref()) {
-                return Err(OFF_TARGET.into());
-            }
-        }
+    if let Some((binding, name)) = job.target.as_ref() {
+        // Private mode: the target, or one and the same error for anything
+        // else, installed or not (S11b).
+        let image = probe::image_path(binding.pid);
+        let named = rules::is_target(&job.text, None, name, image.as_deref(), None);
+        let resolved = if named { None } else { resolve(cfg, &job.text) };
+        let description = image.as_deref().and_then(file_description);
+        let is_target =
+            |e: &AppEntry| rules::is_target(&job.text, Some(e), name, image.as_deref(), description.as_deref());
+        rules::private_open(named, resolved.as_ref(), &is_target)?;
         return match job.mode {
             Mode::DryRun | Mode::Background => Ok(done(OpenKind::App, job.mode, None)),
             _ => {
@@ -178,7 +166,7 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
             }
         };
     }
-    match resolved.ok_or(NOT_FOUND)? {
+    match resolve(cfg, &job.text).ok_or(NOT_FOUND)? {
         Resolved::Folder(path) => {
             if job.mode != Mode::DryRun {
                 shell_execute(&path, None, true)?;

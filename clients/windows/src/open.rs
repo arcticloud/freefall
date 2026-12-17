@@ -403,6 +403,26 @@ pub fn is_target(
         || e.package.as_deref().is_some_and(|p| package_matches(p, image))
 }
 
+/// Private mode `open` (S11b): the target named by its own name (`named`),
+/// or a resolved app that `is_target` accepts, is opened (`Ok` with what it
+/// resolved to); anything else, an app, a folder or a name that resolves to
+/// nothing on this machine, gets the same `off_target_app`, so the model
+/// cannot probe what is installed.
+pub fn private_open<'a>(
+    named: bool,
+    resolved: Option<&'a Resolved>,
+    is_target: &dyn Fn(&AppEntry) -> bool,
+) -> Result<Option<&'a AppEntry>, &'static str> {
+    use freefall_client_core::open::OFF_TARGET;
+    if named {
+        return Ok(None);
+    }
+    match resolved {
+        Some(Resolved::App(e)) if is_target(e) => Ok(Some(e)),
+        _ => Err(OFF_TARGET),
+    }
+}
+
 /// A web browser by its program file: a web link opens in a target that is one.
 pub fn is_browser(image_path: &str) -> bool {
     matches!(
@@ -743,6 +763,24 @@ mod tests {
         assert_eq!(apps_folder_entry("Tool", r"tools\evil.exe", &known), None);
         assert_eq!(apps_folder_entry("Tool", r"..\evil.exe", &known), None);
         assert!(apps_folder_entry("Tool", r"D:\Tools\tool.exe", &known).is_some());
+    }
+
+    /// S11b: in Private mode the model learns nothing about what is
+    /// installed: a name that is not the target gets one error, whether it
+    /// resolves to an app, a folder or nothing at all.
+    #[test]
+    fn private_open_answers_off_target_for_everything_but_the_target() {
+        use freefall_client_core::open::OFF_TARGET;
+        let slack = Resolved::App(entry("Slack", Some(r"C:\Slack\slack.exe")));
+        let edge = Resolved::App(entry("Microsoft Edge", Some(r"C:\Edge\msedge.exe")));
+        let folder = Resolved::Folder(r"C:\Users\me\Downloads".into());
+        let is_edge = |e: &AppEntry| e.name == "Microsoft Edge";
+        assert_eq!(private_open(true, None, &is_edge), Ok(None), "named by its own name");
+        let Resolved::App(edge_app) = &edge else { unreachable!() };
+        assert_eq!(private_open(false, Some(&edge), &is_edge), Ok(Some(edge_app)));
+        for other in [None, Some(&slack), Some(&folder)] {
+            assert_eq!(private_open(false, other, &is_edge), Err(OFF_TARGET), "{other:?}");
+        }
     }
 
     #[test]
