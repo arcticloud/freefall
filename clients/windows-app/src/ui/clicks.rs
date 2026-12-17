@@ -222,12 +222,10 @@ mod imp {
                 let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
                 let injected = info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
                 super::on_move(injected, (info.pt.x, info.pt.y));
-                // Never block the system's mouse: a contended lock (the UI
-                // thread reading for a moment) records nothing, which can
-                // only make a click not count.
-                if let Ok(mut w) = super::WITNESS.try_lock() {
-                    w.on_button(b, down, injected, (info.pt.x, info.pt.y), now());
-                }
+                // Every edge is recorded (U3-10): a dropped injected edge
+                // would leave an earlier real click as the last one. The
+                // lock is held for microseconds by the UI thread.
+                super::witness().on_button(b, down, injected, (info.pt.x, info.pt.y), now());
             }
         }
         // SAFETY: passes the event on unchanged.

@@ -965,6 +965,11 @@ impl Controller {
                 self.send(Inbound::Stop);
             }
             UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
+            UiAction::ConfirmShown { id } => {
+                if let Some(c) = self.confirm.as_mut().filter(|c| c.id == id) {
+                    c.shown = Instant::now();
+                }
+            }
             UiAction::SettingsAnswer { keep, injected } => self.settings_answer(keep, injected),
             UiAction::SetMode { mode } => {
                 if mode.trim() == "drive" && self.settings.mode != "drive" && self.busy() {

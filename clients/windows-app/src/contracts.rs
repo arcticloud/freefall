@@ -234,6 +234,9 @@ pub enum UiAction {
     /// Answer to a `confirm.request`. `injected` is true when the click was
     /// synthetic (`SendInput`): the controller ignores those.
     ConfirmReply { id: String, ok: bool, injected: bool },
+    /// The panel's card of question `id` became visible: its settle starts
+    /// again (U3-10). Can only make an answer wait longer.
+    ConfirmShown { id: String },
     /// The answer to [`SettingsAsk`]: keep the file's values or the safer
     /// ones. `injected` as for `ConfirmReply`.
     SettingsAnswer { keep: bool, injected: bool },

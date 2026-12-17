@@ -1064,6 +1064,32 @@ fn saving_settings_reconnects_and_registers_shortcuts() {
     assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
 }
 
+/// U3-10: the panel's card counts its settle from when it became visible,
+/// not from when the request came.
+#[test]
+fn the_panel_card_settles_from_when_it_is_shown() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 30.0,
+    }));
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
+    h.act(UiAction::ConfirmShown { id: "c1".into() });
+    let yes = UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    };
+    h.act(yes.clone());
+    assert!(h.confirms().is_empty(), "a Yes right after the panel opened does not count");
+    h.act(UiAction::ConfirmShown { id: "other".into() });
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
+    h.act(yes);
+    assert_eq!(h.confirms(), vec![Inbound::Confirm { id: "c1".into(), ok: true }]);
+}
+
 /// U3-8: with the companion hidden the question still goes to the overlay
 /// (which draws the pill whatever `Show` says) and to the panel.
 #[test]

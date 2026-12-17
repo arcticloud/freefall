@@ -290,6 +290,8 @@ pub struct Shell {
     see_freefall: bool,
     panel_visible: bool,
     panel_hidden_at: Option<Instant>,
+    /// The question the panel last showed while it was open (U3-10).
+    confirm_seen: Option<String>,
     panel_anchor: Option<Rect>,
     /// The panel page's natural height, CSS px.
     panel_css_height: f64,
@@ -597,6 +599,7 @@ impl Shell {
             see_freefall: false,
             panel_visible: false,
             panel_hidden_at: None,
+            confirm_seen: None,
             panel_anchor: None,
             panel_css_height: 560.0,
             wake_pending: Arc::new(AtomicBool::new(false)),
@@ -667,6 +670,19 @@ impl Shell {
         }
         self.update_tip();
         self.push_view();
+        self.note_confirm_shown();
+    }
+
+    /// U3-10: the panel's card of a question became visible (the panel is
+    /// open and shows it): the controller starts its settle again from now,
+    /// so a Yes right after the panel opens does not count.
+    fn note_confirm_shown(&mut self) {
+        let id = self.view.confirm.as_ref().map(|c| c.id.clone());
+        if !self.panel_visible || id.is_none() || id == self.confirm_seen {
+            return;
+        }
+        self.confirm_seen = id.clone();
+        let _ = self.actions.send(UiAction::ConfirmShown { id: id.unwrap_or_default() });
     }
 
     pub fn show_panel(&mut self) {
@@ -680,6 +696,7 @@ impl Shell {
         }
         self.panel_visible = false;
         self.panel_hidden_at = Some(Instant::now());
+        self.confirm_seen = None;
         let hwnd = self.hosts[0].hwnd;
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -1343,6 +1360,7 @@ impl Shell {
         if !was && self.hosts[0].ready {
             self.post(0, r#"{"type":"ui_shown"}"#);
         }
+        self.note_confirm_shown();
     }
 
     fn place_panel(&mut self, raise: bool) {
