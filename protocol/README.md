@@ -175,7 +175,11 @@ in a video does not keep interrupting.
 
 A request heard after the name is not one the person made with a key: any
 voice the microphone picks up can say the name, a video or a call included.
-After `wake.ended {heard: true}` the client sends `wake.sound {sound}`:
+After `wake.ended {heard: true}` the client sends one `wake.sound {sound}`.
+The brain waits for the transcription before taking another detection.
+Only the first report counts for that transcription. A client without a
+person to answer a wake confirmation must deny it, even in automatic
+approval mode. The sound values are
 whether this computer itself was playing sound while the name and the
 request were heard (`silent`, `playing`, or `unknown` when it cannot tell;
 the Windows app reads the output devices' peak meters while the wake stream

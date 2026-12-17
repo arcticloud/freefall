@@ -1131,7 +1131,8 @@ impl<T: Transport> Client<T> {
                 }));
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // A heard request always needs the person's own answer.
+                let approved = r.wake != Some(true) && self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 // The id and size only: the summary can hold typed text (U3-15).
                 self.note(format!("confirm {:?}: {} ({} characters)", approved, r.confirm_id, r.summary.chars().count()));
                 if self.events.is_some() {

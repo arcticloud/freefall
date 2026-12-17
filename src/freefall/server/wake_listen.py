@@ -151,7 +151,13 @@ class WakeListening:
         detector hears it on a worker thread, within the bounds (S23); any
         failure turns listening off with the reason instead of ending the
         session."""
-        if not payload or len(payload) > MAX_WAKE_CHUNK or (self.wake_request is None and not self._wake_budget(len(payload))):
+        # The wire has one unnumbered sound report per utterance. Leave the
+        # report and the frame timestamp with the pending transcription.
+        if self.wake_request is None and self.transcription and not self.transcription.done():
+            return
+        if not payload or len(payload) > MAX_WAKE_CHUNK or (
+            self.wake_request is None and not self._wake_budget(len(payload))
+        ):
             self._wake_dropped += 1
             if self._wake_dropped == 1:
                 log_wake("wake: audio over the bounds, dropped")
@@ -216,9 +222,6 @@ class WakeListening:
     def wake_heard(self, hit) -> None:
         self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
         self.audio.clear()
-        # A new request: the client reports the sound for it after wake.ended.
-        self.wake_sound = None
-        self._wake_sound_seen.clear()
         self._wake_spawn(self.emit("wake.detected", word=hit.word, at=self.clock.now()))
 
     def wake_finish(self, pcm: bytes) -> None:
@@ -226,6 +229,8 @@ class WakeListening:
         self.audio.clear()
         heard = bool(pcm)
         if heard:
+            self.wake_sound = None
+            self._wake_sound_seen.clear()
             self._wake_empty = 0
             self.wake_heard_t = self.clock.now()
         else:
@@ -250,6 +255,8 @@ class WakeListening:
         while the name and the request were heard."""
         if set(d) != {"sound"} or d["sound"] not in SOUNDS:
             raise ValueError("invalid wake sound")
+        if self.wake_sound is not None or not self.transcription or self.transcription.done():
+            return
         self.wake_sound = d["sound"]
         self._wake_sound_seen.set()
 
@@ -287,10 +294,17 @@ class WakeListening:
         started = cancelled = False
         try:
             await self.label("Waiting for you")
-            heard = text if len(text) <= MAX_HEARD_CHARS else text[: MAX_HEARD_CHARS - 1] + "\u2026"
+            from .dispatch import confirm_detail
+
+            heard, extra = text, {}
+            if len(text) > MAX_HEARD_CHARS:
+                keep = (MAX_HEARD_CHARS - 3) // 2
+                heard = f"{text[:keep]} … {text[-keep:]}"
+                if detail := confirm_detail(text):
+                    extra["detail"] = detail
             approved = await self.request(
                 key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
-                countdown_s=WAKE_ASK_S, wake=True,
+                countdown_s=WAKE_ASK_S, wake=True, **extra,
             )
             self._wake_question_key = None
             if approved is True and not self.turn_busy() and not self.guard_tripped():

@@ -340,6 +340,19 @@ fn a_heard_request_is_asked_even_after_a_stop_and_the_sound_is_reported() {
     assert_eq!(brain.expect("wake.sound"), json!({"sound": "silent"}));
 }
 
+#[test]
+fn a_heard_question_requires_a_person_even_with_automatic_approval() {
+    let mut cfg = app_config();
+    cfg.confirm = ConfirmPolicy::Approve;
+    let (mut c, mut brain, _) = app_session(cfg);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w", "summary": "Heard: what time is it?", "countdown_s": 30, "wake": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "w", "approved": false}));
+}
+
 fn wakes(events: &Events) -> Vec<SessionEvent> {
     take(events)
         .into_iter()
