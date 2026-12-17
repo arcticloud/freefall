@@ -1597,7 +1597,7 @@ impl Controller {
             }
             SessionEvent::Say(text) => {
                 self.trace("say".into());
-                let t = text.trim().to_string();
+                let t = clamp_answer(text.trim());
                 if t.is_empty() {
                     return;
                 }

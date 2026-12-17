@@ -302,6 +302,21 @@ pub struct ConfirmView {
     pub seconds_left: f64,
 }
 
+/// The most of an answer the app keeps, shows, speaks, types or saves:
+/// megabytes of model text would freeze the panel (S15).
+pub const MAX_ANSWER_CHARS: usize = 4000;
+
+/// `text` cut to [`MAX_ANSWER_CHARS`], saying how much was left out.
+pub fn clamp_answer(text: &str) -> String {
+    let n = text.chars().count();
+    if n <= MAX_ANSWER_CHARS {
+        return text.to_string();
+    }
+    let keep = MAX_ANSWER_CHARS - 40;
+    let head: String = text.chars().take(keep).collect();
+    format!("{head} \u{2026} [{} characters not shown]", n - keep)
+}
+
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON
 /// (`{"type":"view", ...}`) whenever it changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -100,6 +100,10 @@ pub fn view_message(view: &AppView, ui: &UiExtras) -> String {
     let mut v = serde_json::to_value(view).unwrap_or_else(|_| serde_json::json!({}));
     if let Some(o) = v.as_object_mut() {
         o.insert("type".into(), "view".into());
+        // S15: never more than the app keeps, whatever the view holds.
+        if let Some(a) = view.answer.as_deref().filter(|a| a.len() > crate::contracts::MAX_ANSWER_CHARS) {
+            o.insert("answer".into(), crate::contracts::clamp_answer(a).into());
+        }
         o.insert("ui".into(), serde_json::to_value(ui).unwrap_or_default());
     }
     v.to_string()
@@ -249,6 +253,17 @@ mod tests {
         assert_eq!(v["answer"], "42");
         assert_eq!(v["ui"]["talk"], "Ctrl+Space");
         assert_eq!(v["settings"]["talk_shortcut"]["vk"], 32);
+    }
+
+    /// S15: megabytes of model text never reach the page.
+    #[test]
+    fn the_view_message_clamps_the_answer() {
+        let mut view = AppView::default();
+        view.answer = Some("x".repeat(1_000_000));
+        let v: serde_json::Value = serde_json::from_str(&view_message(&view, &UiExtras::default())).unwrap();
+        let a = v["answer"].as_str().unwrap();
+        assert!(a.chars().count() <= crate::contracts::MAX_ANSWER_CHARS, "{}", a.len());
+        assert!(a.ends_with("characters not shown]"), "{}", &a[a.len() - 40..]);
     }
 
     /// M2: a link dropped on the window or a `data:` page a script opens

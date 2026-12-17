@@ -1216,3 +1216,21 @@ fn the_act_window_and_stuck_commands_expire() {
     assert!(!within(None, t0, ACT_QUIET));
     assert!(ACT_STUCK > ACT_QUIET);
 }
+
+/// S15: a huge `say` is kept, shown, spoken and saved at 4000 characters.
+#[test]
+fn a_huge_answer_is_clamped_where_it_is_stored() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "write"));
+    h.event(SessionEvent::Say(format!("{}{}", "\u{0436}".repeat(500_000), "end")));
+    let a = h.ctl.view().answer.clone().unwrap();
+    assert!(a.chars().count() <= MAX_ANSWER_CHARS);
+    assert!(a.starts_with("\u{0436}\u{0436}"));
+    assert!(a.contains("500003 characters") || a.contains("characters not shown"), "{}", &a[a.len() - 60..]);
+    assert_eq!(clamp_answer(&a), a, "clamping twice changes nothing");
+    assert_eq!(clamp_answer("short"), "short");
+    h.event(task(1, "done", "write"));
+    h.ctl.flush_history();
+    let hist = crate::history::History::load_from(&h.local);
+    assert!(hist.items()[0].answer.as_ref().unwrap().chars().count() <= MAX_ANSWER_CHARS);
+}
