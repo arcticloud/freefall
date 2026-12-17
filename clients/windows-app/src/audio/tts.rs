@@ -88,6 +88,13 @@ impl Speaker {
         }
     }
 
+    /// A short soft two-note sound (wake word heard), about 0.2 s, quiet.
+    pub fn chime(&self) {
+        if let Ok(mut p) = self.player.lock() {
+            p.play_samples(&chime_samples());
+        }
+    }
+
     /// True while a line is being played.
     pub fn is_speaking(&self) -> bool {
         self.player.lock().map(|p| !p.is_idle()).unwrap_or(false)
@@ -127,6 +134,22 @@ impl Speaker {
         cfg.apply(&synth, text);
         render(&synth, text)
     }
+}
+
+/// Two sine notes (E5 then A5) with soft edges, at about -20 dBFS.
+pub fn chime_samples() -> Vec<i16> {
+    let rate = AUDIO_RATE as f64;
+    let mut out = Vec::new();
+    for (freq, ms) in [(659.25, 90.0), (880.0, 120.0)] {
+        let n = (rate * ms / 1000.0) as usize;
+        let edge = (rate * 0.012) as usize;
+        for i in 0..n {
+            let env = (i.min(n - 1 - i) as f64 / edge as f64).min(1.0);
+            let v = (std::f64::consts::TAU * freq * i as f64 / rate).sin() * env * 3200.0;
+            out.push(v as i16);
+        }
+    }
+    out
 }
 
 impl Drop for Speaker {

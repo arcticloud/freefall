@@ -1,11 +1,12 @@
 """On-device speech loads from the bundled brain (build-msi.ps1, check-msi.ps1).
 
 Run by the bundled python.exe with -I -B. It imports the local-stt extra
-(onnxruntime, onnx_asr, numpy), runs a one-node ONNX model (Identity) on the
-CPU, and checks that the Microsoft C++ runtime ONNX Runtime loaded is the copy
-next to python.exe: a build machine or a developer's PC usually has one in
-System32, a user's PC may not. Prints one line and exits 0, or names what is
-wrong and exits 1. No model download, no network.
+(onnxruntime, onnx_asr, numpy, and sherpa-onnx for the wake word), runs a
+one-node ONNX model (Identity) on the CPU, and checks that the Microsoft C++
+runtime ONNX Runtime loaded is the copy next to python.exe: a build machine or
+a developer's PC usually has one in System32, a user's PC may not. Prints one
+line and exits 0, or names what is wrong and exits 1. No model download, no
+network.
 """
 
 import ctypes
@@ -72,6 +73,14 @@ def main() -> int:
     if not numpy.array_equal(x, y):
         print(f"speech check: the Identity model returned {y!r}")
         return 1
+    try:
+        import sherpa_onnx  # the wake word detector (its own onnxruntime.dll)
+    except ImportError as exc:
+        print(f"speech check: sherpa-onnx (wake word) does not load: {exc}")
+        return 1
+    if not hasattr(sherpa_onnx, "KeywordSpotter"):
+        print("speech check: sherpa-onnx has no KeywordSpotter")
+        return 1
 
     home = os.path.normcase(os.path.dirname(sys.executable))
     for dll in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll"):
@@ -83,7 +92,8 @@ def main() -> int:
             print(f"speech check: {dll} was loaded from {path}, not from the bundled Python's folder")
             return 1
     print(
-        f"on-device speech loads: onnxruntime {onnxruntime.__version__}, numpy {numpy.__version__}, C++ runtime next to python.exe"
+        f"on-device speech loads: onnxruntime {onnxruntime.__version__}, numpy {numpy.__version__}, "
+        f"sherpa-onnx {getattr(sherpa_onnx, '__version__', '?')}, C++ runtime next to python.exe"
     )
     return 0
 

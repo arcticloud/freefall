@@ -117,6 +117,12 @@ pub trait Speech {
     /// Silence both at once (talk key, Esc, barge-in).
     fn stop(&mut self);
     fn configure(&mut self, s: &Settings);
+    /// A reply is being played now (wake word listening pauses meanwhile).
+    fn speaking(&self) -> bool {
+        false
+    }
+    /// The short soft sound when the wake word is heard.
+    fn chime(&mut self) {}
 }
 
 pub trait KeyPort {
@@ -149,6 +155,9 @@ pub struct Route {
     pub generation: u64,
     pub tx: Option<Sender<Inbound>>,
     pub buffer: Vec<Vec<u8>>,
+    /// Wake word listening while a reply plays: chunks are dropped here, so
+    /// Heffy does not hear its own voice say its name.
+    pub muted: bool,
 }
 
 pub type SharedRoute = Arc<Mutex<Route>>;

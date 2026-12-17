@@ -351,7 +351,7 @@ if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
 # runtime it loaded is the one next to python.exe, not a copy this build
 # machine happens to have in System32 (a user's PC may have none).
 & $Python -I -B (Join-Path $Here "speech-check.py")
-if ($LASTEXITCODE -ne 0) { throw "on-device speech (onnxruntime, onnx_asr, numpy) does not load from the bundled brain" }
+if ($LASTEXITCODE -ne 0) { throw "on-device speech (onnxruntime, onnx_asr, numpy, sherpa-onnx) does not load from the bundled brain" }
 # The launchers: freefall-brain.cmd starts the brain on loopback for the
 # command-line client; bin\freefall-brain.cmd runs it from PATH, which holds
 # only bin\ (public #1105). cmd.exe runs them, so no new program ships for

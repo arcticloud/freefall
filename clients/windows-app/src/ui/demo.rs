@@ -42,6 +42,7 @@ pub fn base_view() -> AppView {
     settings.drive_consent = true;
     settings.onboarded = true;
     settings.disclosure_accepted = true;
+    settings.wake_on = true;
     let keys = KEY_ENVS
         .iter()
         .map(|e| KeyStatus { env: e.to_string(), set: matches!(*e, "OPENROUTER_API_KEY" | "OPENAI_API_KEY") })
@@ -94,6 +95,20 @@ pub fn base_view() -> AppView {
                 ..SpeechModelView::default()
             })
             .collect(),
+        wake: WakeView {
+            listening: true,
+            heard: false,
+            heard_as: vec!["HEH-fee".into(), "\u{0445}\u{0435}\u{0444}\u{0444}\u{0438}".into()],
+            error: None,
+            model: SpeechModelView {
+                spec: WAKE_MODEL.into(),
+                name: "Wake word".into(),
+                note: "Hears the name on this computer. English and Russian.".into(),
+                installed: true,
+                size_mb: Some(crate::controller::speech::WAKE_SIZE_MB),
+                ..SpeechModelView::default()
+            },
+        },
         speech_problem: None,
         microphones: vec![
             ("{0.0.1.00000000}.{a1}".into(), "Microphone (Realtek(R) Audio)".into()),

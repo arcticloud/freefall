@@ -55,9 +55,15 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Listen for the assistant's name (capability `wake`), and stop.
+    pub const WAKE_START: &str = "wake.start";
+    pub const WAKE_STOP: &str = "wake.stop";
+    pub const WAKE_STATE: &str = "wake.state";
+    pub const WAKE_DETECTED: &str = "wake.detected";
+    pub const WAKE_ENDED: &str = "wake.ended";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -77,8 +83,10 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
+    ev::WAKE_START,
+    ev::WAKE_STOP,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,6 +102,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::WAKE_STATE,
+    ev::WAKE_DETECTED,
+    ev::WAKE_ENDED,
 ];
 
 /// Capabilities every Rust client implements. The CLI sends these only; the
@@ -109,6 +120,9 @@ pub const CAP_OPEN: &str = "open";
 pub const CAP_LIVE: &str = "live";
 /// The brain may send the Live model's voice (media kind 3).
 pub const CAP_VOICE_OUT: &str = "voice.out";
+/// Wake word listening (`wake.start`): the desktop app streams the microphone
+/// and the brain's local detector listens for the assistant's name.
+pub const CAP_WAKE: &str = "wake";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -561,6 +575,72 @@ pub struct LiveState {
     pub error: Option<String>,
 }
 
+/// `wake.start`: listen for the name. Until the brain hears it, the
+/// microphone stream reaches only its local detector (no speech-to-text, no
+/// cloud, nothing written, at most 1.5 s kept).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WakeStart {
+    /// One name: 2 to 20 Latin or Cyrillic letters.
+    pub words: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<WakeSensitivity>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WakeSensitivity {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl WakeSensitivity {
+    pub fn parse(s: &str) -> Option<WakeSensitivity> {
+        match s {
+            "low" => Some(WakeSensitivity::Low),
+            "normal" => Some(WakeSensitivity::Normal),
+            "high" => Some(WakeSensitivity::High),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeSensitivity::Low => "low",
+            WakeSensitivity::Normal => "normal",
+            WakeSensitivity::High => "high",
+        }
+    }
+}
+
+/// `wake.state`: the answer to `wake.start` / `wake.stop`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WakeState {
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
+    /// How the detector spells the name ("HEH-fee", "хеффи").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_as: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `wake.detected`: the name was heard; the request follows.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WakeDetected {
+    pub word: String,
+    pub at: f64,
+}
+
+/// `wake.ended`: the request after the name ended (`heard`: it is being transcribed).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeEnded {
+    pub heard: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Speaker {
@@ -604,6 +684,9 @@ pub enum BrainEvent {
     LiveState(LiveState),
     LiveTranscript(LiveTranscript),
     LiveActivity(LiveActivity),
+    WakeState(WakeState),
+    WakeDetected(WakeDetected),
+    WakeEnded(WakeEnded),
     Other(String),
 }
 
@@ -642,6 +725,9 @@ impl BrainEvent {
             ev::LIVE_STATE => lenient(&env, BrainEvent::LiveState),
             ev::LIVE_TRANSCRIPT => lenient(&env, BrainEvent::LiveTranscript),
             ev::LIVE_ACTIVITY => lenient(&env, BrainEvent::LiveActivity),
+            ev::WAKE_STATE => lenient(&env, BrainEvent::WakeState),
+            ev::WAKE_DETECTED => lenient(&env, BrainEvent::WakeDetected),
+            ev::WAKE_ENDED => lenient(&env, BrainEvent::WakeEnded),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

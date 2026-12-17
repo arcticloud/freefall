@@ -92,3 +92,30 @@ confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop
 or an uncertain acknowledgment ends the run. Guide never acts. Clients
 without this capability keep the ordinary task flow.
+
+## Wake word
+
+A client that can stream its microphone and show that it is listening
+advertises `wake` in `session.create` (the Windows app). `wake.start
+{words: [name], sensitivity}` turns listening on; the brain answers
+`wake.state {on, word, heard_as}` or `wake.state {on: false, error}`.
+
+From then on every media kind 2 chunk goes to the brain's local wake word
+detector and nowhere else: no speech-to-text, no early transcription, no
+cloud service, nothing written to disk, and at most 1.5 s kept in memory for
+the words said right after the name. The brain refuses `wake.start` when its
+detector does not run on this computer or its model is not downloaded
+(`freefall wake-model install`, Settings > Voice).
+
+When it hears the name the brain sends `wake.detected {word, at}`. What
+follows is recorded like push to talk until the speaker pauses (at most
+15 s), then `wake.ended {heard}`; with `heard: true` it is transcribed and
+handled exactly as after `input.audio.end` (a task, or a stop for "Heffy,
+stop"). The name alone, then a pause, then the request works the same way;
+nothing said within 6 s ends with `heard: false`.
+
+The client stops the stream, or sends `wake.stop`, while push to talk is
+held (push-to-talk audio must never reach the detector) and while its own
+voice plays, so the agent cannot wake itself. `wake.start` again with
+another name or sensitivity applies at once. Esc twice drops a request being
+said and keeps listening for the name.

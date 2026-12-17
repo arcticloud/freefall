@@ -791,7 +791,15 @@ impl Shell {
             BrainState::Starting => "Starting".into(),
             _ => "Not running".into(),
         };
-        let tip = format!("Heffy: {state}. Hold {} to talk.", self.extras.talk);
+        let tip = if self.view.wake.listening {
+            // Wake word on: the tray says the microphone is open for the name.
+            format!(
+                "Heffy: {state}. Listening for \u{201C}{}\u{201D}, or hold {} to talk.",
+                self.view.settings.wake_word, self.extras.talk
+            )
+        } else {
+            format!("Heffy: {state}. Hold {} to talk.", self.extras.talk)
+        };
         if tip != self.tray_tip {
             self.tray_tip = tip;
             if self.tray_added {

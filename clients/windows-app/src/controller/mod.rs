@@ -97,6 +97,21 @@ impl Speech for WinSpeech {
             v.flush();
         }
     }
+    fn speaking(&self) -> bool {
+        self.speaker.as_ref().is_some_and(|s| s.is_speaking())
+    }
+    fn chime(&mut self) {
+        if self.speaker.is_none() && !self.tried {
+            self.tried = true;
+            match crate::audio::Speaker::new(self.voice_name.as_deref(), self.rate) {
+                Ok(s) => self.speaker = Some(s),
+                Err(e) => log(&format!("speech: {e}")),
+            }
+        }
+        if let Some(s) = &self.speaker {
+            s.chime();
+        }
+    }
     fn configure(&mut self, s: &Settings) {
         // `openai` voices are not in this build yet: the Windows voice speaks.
         self.voice_name = s.voice_name.clone();

@@ -131,6 +131,12 @@ pub enum SessionEvent {
     LiveState(LiveState),
     LiveTranscript(LiveTranscript),
     LiveActivity(LiveActivity),
+    /// The brain's wake word detector is on or off (and why), with how it spells the name.
+    WakeState(WakeState),
+    /// The name was heard: show Listening; the request follows.
+    WakeDetected(WakeDetected),
+    /// The request after the name ended (`heard`: a transcript and task follow).
+    WakeEnded(WakeEnded),
     /// The safety gate is checking a line; `at` is where it would act.
     SafetyStarted {
         event: SafetyEvent,
@@ -673,6 +679,16 @@ impl<T: Transport> Client<T> {
         self.send(ev::LIVE_STOP, &json!({}))
     }
 
+    /// Listen for the name; the microphone chunks sent from now on go to the
+    /// brain's local wake word detector until it hears it.
+    pub fn start_wake(&mut self, wake: &WakeStart) -> Result<(), String> {
+        self.send(ev::WAKE_START, wake)
+    }
+
+    pub fn stop_wake(&mut self) -> Result<(), String> {
+        self.send(ev::WAKE_STOP, &json!({}))
+    }
+
     /// Planner context from the local memory; "" clears it on the brain.
     /// Cut to [`MAX_MEMORY_CHARS`] (the brain refuses longer).
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
@@ -1075,6 +1091,9 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::LiveTranscript(l) => self.emit(SessionEvent::LiveTranscript(l.clone())),
             BrainEvent::LiveActivity(l) => self.emit(SessionEvent::LiveActivity(l.clone())),
+            BrainEvent::WakeState(w) => self.emit(SessionEvent::WakeState(w.clone())),
+            BrainEvent::WakeDetected(w) => self.emit(SessionEvent::WakeDetected(w.clone())),
+            BrainEvent::WakeEnded(w) => self.emit(SessionEvent::WakeEnded(*w)),
             BrainEvent::Other(kind) => {
                 if self.events.is_some() {
                     self.note(format!("skipped a malformed {kind} from the brain"));
