@@ -48,14 +48,25 @@ pub fn system_dirs() -> SystemDirs {
 /// current folder becomes System32 (S2), so nothing started or loaded by a
 /// bare name can come from the folder the user ran Heffy in (a cloned
 /// repository, an unpacked archive, Downloads).
-pub fn harden_process() {
+pub fn harden_process() -> Result<(), String> {
     use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
     // SAFETY: a process-wide loader setting, made before other threads start.
-    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    let dirs = system_dirs();
-    if !dirs.system32.is_empty() {
-        let _ = std::env::set_current_dir(&dirs.system32);
+    let restricted = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok();
+    check_startup(restricted, &system_dirs().system32, |dir| std::env::set_current_dir(dir))
+}
+
+fn check_startup(
+    restricted: bool,
+    system32: &str,
+    change_dir: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<(), String> {
+    if !restricted {
+        return Err("Windows could not restrict DLL loading to System32.".into());
     }
+    if system32.is_empty() {
+        return Err("Windows could not locate System32.".into());
+    }
+    change_dir(system32).map_err(|e| format!("Could not set the working folder to System32: {e}"))
 }
 
 /// Once per process, on the thread that runs the session: per-monitor DPI
@@ -100,6 +111,18 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_startup_protections_must_succeed() {
+        let dir = r"C:\Windows\System32";
+        assert!(super::check_startup(false, dir, |_| panic!("loader failed")).is_err());
+        assert!(super::check_startup(true, "", |_| panic!("missing System32")).is_err());
+        assert!(super::check_startup(true, dir, |_| Err(std::io::ErrorKind::PermissionDenied.into())).is_err());
+        assert!(super::check_startup(true, dir, |path| {
+            assert_eq!(path, dir);
+            Ok(())
+        }).is_ok());
+    }
+
     #[test]
     fn windows_folders_come_from_the_system_and_hold_the_well_known_programs() {
         let d = super::system_dirs();

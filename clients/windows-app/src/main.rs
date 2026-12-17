@@ -31,7 +31,10 @@ fn harden() {
     // DLLs load from System32 only (S4b): WebView2Loader is linked in, so
     // the app's own folder is not needed either.
     #[cfg(windows)]
-    freefall_windows::win::harden_process();
+    if let Err(e) = freefall_windows::win::harden_process() {
+        ui::fatal(&e);
+        std::process::exit(1);
+    }
     let names: Vec<std::ffi::OsString> =
         std::env::vars_os().map(|(k, _)| k).filter(|k| is_webview2_env(&k.to_string_lossy())).collect();
     for k in names {

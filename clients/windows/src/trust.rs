@@ -14,14 +14,14 @@
 
 use std::path::Path;
 
-/// LocalSystem, BUILTIN\Administrators, TrustedInstaller and OWNER RIGHTS
-/// (which stands for the owner, checked on its own).
-pub const SYSTEM_SIDS: [&str; 4] = [
+/// LocalSystem, BUILTIN\Administrators and TrustedInstaller.
+pub const SYSTEM_SIDS: [&str; 3] = [
     "S-1-5-18",
     "S-1-5-32-544",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-    "S-1-3-4",
 ];
+/// An ACE for the checked owner, never an owner identity itself.
+const OWNER_RIGHTS: &str = "S-1-3-4";
 
 /// Rights that let a holder change the file or folder, or what it holds:
 /// write or append data (add a file or a folder), write extended attributes
@@ -79,7 +79,7 @@ pub fn decide(sd: &Security, user_sid: &str) -> bool {
         if a.kind != ACCESS_ALLOWED_ACE && a.kind != ACCESS_ALLOWED_CALLBACK_ACE {
             return false; // an object ACE: not expected on files, so not trusted
         }
-        if a.mask & WRITE_RIGHTS != 0 && !a.sid.as_deref().is_some_and(trusted) {
+        if a.mask & WRITE_RIGHTS != 0 && !a.sid.as_deref().is_some_and(|s| s == OWNER_RIGHTS || trusted(s)) {
             return false;
         }
     }
@@ -91,10 +91,7 @@ pub fn decide(sd: &Security, user_sid: &str) -> bool {
 pub fn only_trusted_can_write(path: &Path) -> bool {
     #[cfg(windows)]
     {
-        let Some(user) = win::current_user_sid() else {
-            return false;
-        };
-        win::security(path).is_some_and(|sd| decide(&sd, &user))
+        win::open(path, true).is_some()
     }
     #[cfg(not(windows))]
     {
@@ -103,11 +100,58 @@ pub fn only_trusted_can_write(path: &Path) -> bool {
     }
 }
 
+/// Only absolute drive paths without parent traversal. Skip UNC entries
+/// before testing whether a PATH candidate exists.
+#[cfg(windows)]
+pub fn local_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|p| matches!(p, Component::Normal(_)))
+}
+
+/// Keep the checked objects open through process creation. Walk from the
+/// drive towards the file without following reparse points. The install
+/// root (or PATH folder) and everything below it must pass the ACL rule.
+/// Higher directories such as Users need only stay in place.
+#[cfg(windows)]
+pub fn pin_program(program: &Path, bundled: bool) -> Result<Vec<std::fs::File>, String> {
+    let refuse = |p: &Path| format!("Could not verify and hold {} for launch. Reinstall Heffy.", p.display());
+    if !local_path(program) {
+        return Err(refuse(program));
+    }
+    let paths: Vec<_> = program.ancestors().collect();
+    let last_checked = if bundled { 3 } else { 1 };
+    if paths.len() <= last_checked + 1 {
+        return Err(refuse(program));
+    }
+    let mut held = Vec::new();
+    for (i, path) in paths.iter().enumerate().rev().skip(1) {
+        let file = win::open(path, i <= last_checked).ok_or_else(|| refuse(path))?;
+        if file.metadata().map_or(true, |m| m.is_dir() != (i > 0)) {
+            return Err(refuse(path));
+        }
+        held.push(file);
+    }
+    if bundled {
+        let folder = paths[1];
+        for path in crate::brain::python_code(folder).map_err(|_| refuse(folder))? {
+            if path != program {
+                held.push(win::open(&path, true).ok_or_else(|| refuse(&path))?);
+            }
+        }
+    }
+    Ok(held)
+}
+
 #[cfg(windows)]
 mod win {
     use super::{Ace, Security};
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
+    use std::fs::File;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::sync::OnceLock;
 
@@ -121,8 +165,8 @@ mod win {
     // does for job objects): plain advapi32 calls, no extra features.
     #[link(name = "advapi32")]
     unsafe extern "system" {
-        fn GetNamedSecurityInfoW(
-            name: *const u16,
+        fn GetSecurityInfo(
+            handle: *mut c_void,
             object_type: i32,
             info: u32,
             owner: *mut *mut c_void,
@@ -195,14 +239,35 @@ mod win {
         .clone()
     }
 
-    /// The owner and DACL of `path`, or None when they cannot be read.
-    pub(super) fn security(path: &Path) -> Option<Security> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    pub(super) fn open(path: &Path, check_acl: bool) -> Option<File> {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        };
+        let file = File::options()
+            // Attribute access alone does not participate in share checks.
+            // FILE_READ_DATA on a directory is FILE_LIST_DIRECTORY.
+            .access_mode(FILE_READ_DATA.0 | FILE_READ_ATTRIBUTES.0 | if check_acl { READ_CONTROL.0 } else { 0 })
+            .share_mode(FILE_SHARE_READ.0 | if check_acl { 0 } else { FILE_SHARE_WRITE.0 })
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .ok()?;
+        if file.metadata().ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return None;
+        }
+        if check_acl && !super::decide(&security(&file)?, &current_user_sid()?) {
+            return None;
+        }
+        Some(file)
+    }
+
+    /// Query the open object without resolving its name again.
+    fn security(file: &File) -> Option<Security> {
         let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: out pointers into the one security descriptor, freed below.
         unsafe {
-            let err = GetNamedSecurityInfoW(
-                wide.as_ptr(),
+            let err = GetSecurityInfo(
+                file.as_raw_handle(),
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 &mut owner,
@@ -284,6 +349,43 @@ mod tests {
             owner: Some(owner.into()),
             dacl: Some(aces),
         }
+    }
+
+    #[test]
+    fn profile_install_accepts_package_reads_and_rejects_untrusted_writers() {
+        let mut entries = vec![allow(ME, 0x1f01ff)];
+        for sid in ["S-1-15-2-1", "S-1-15-2-2", "S-1-15-3-1", "S-1-15-2-123-456"] {
+            let mut inherited = allow(sid, 0x1200a9);
+            inherited.flags = 0x10;
+            entries.push(inherited.clone());
+            assert!(decide(&sd(ME, entries.clone()), ME));
+            inherited.mask |= 0x2;
+            assert!(!decide(&sd(ME, vec![inherited]), ME));
+        }
+        let deny = Ace {
+            kind: 1,
+            ..allow(USERS, WRITE_RIGHTS)
+        };
+        assert!(decide(&sd(ME, vec![deny.clone(), allow(USERS, 0x1200a9)]), ME));
+        assert!(!decide(&sd(ME, vec![deny, allow(USERS, 2)]), ME));
+        assert!(decide(&sd(ME, vec![allow("S-1-3-4", WRITE_RIGHTS)]), ME));
+        assert!(!decide(&sd("S-1-3-4", vec![]), ME));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_paths_use_absolute_drive_components() {
+        for p in [r"bin\python.exe", r"\\server\share\python.exe", r"C:\bin\..\python.exe"] {
+            assert!(!local_path(Path::new(p)));
+        }
+        assert!(local_path(Path::new(
+            r"C:\Users\me\AppData\Local\Heffy\brain\python\python.exe"
+        )));
+        assert!(local_path(Path::new(
+            r"\\?\C:\Program Files\Heffy\brain\python\python.exe"
+        )));
+        let sys = crate::win::system_dirs();
+        let _guard = pin_program(&Path::new(&sys.system32).join("cmd.exe"), false).unwrap();
     }
 
     #[test]
@@ -435,10 +537,25 @@ mod tests {
         let file = dir.join("python.exe");
         std::fs::write(&file, b"").unwrap();
         assert!(only_trusted_can_write(&file));
+        let guard = pin_program(&file, false).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&file).is_err());
+        drop(guard);
+        assert!(std::fs::OpenOptions::new().write(true).open(&file).is_ok());
+        let folder = dir.join("brain").join("python");
+        std::fs::create_dir_all(folder.join("Lib").join("site-packages")).unwrap();
+        let python = folder.join("python.exe");
+        let library = folder.join("python313.zip");
+        std::fs::write(&python, b"fixture").unwrap();
+        std::fs::write(&library, b"fixture").unwrap();
+        let guard = pin_program(&python, true).unwrap();
+        assert!(std::fs::File::open(&python).is_ok());
+        assert!(std::fs::OpenOptions::new().write(true).open(&library).is_err());
+        drop(guard);
         // Everyone may modify: our own temporary folder only.
         icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)M", "/T", "/Q"]);
         assert!(!only_trusted_can_write(&dir));
         assert!(!only_trusted_can_write(&file), "inherited onto the file");
+        assert!(pin_program(&python, true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

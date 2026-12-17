@@ -89,7 +89,10 @@ pub fn trusted_bundled_python(
     // N8: what Python loads from its folder (its DLLs and extension modules,
     // the ._pth and zip that set its path) and the folders its code comes
     // from: an entry of their own could let others change them.
-    for p in python_code(folder) {
+    let Ok(code) = python_code(folder) else {
+        return refuse("the Python folder could not be checked");
+    };
+    for p in code {
         if !trusted(&p) {
             return refuse(&format!("other users can change {}", p.display()));
         }
@@ -100,31 +103,31 @@ pub fn trusted_bundled_python(
 /// The files in the bundled Python's folder that hold code or set where it
 /// comes from, and its Lib, Lib\site-packages and DLLs folders (those that
 /// exist).
-fn python_code(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn python_code(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     const CODE: [&str; 5] = ["dll", "pyd", "exe", "_pth", "zip"];
-    let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
-        })
-        .collect();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let p = entry?.path();
+        if p.extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| CODE.iter().any(|c| x.eq_ignore_ascii_case(c)))
+        {
+            out.push(p);
+        }
+    }
     out.sort();
     for d in [
         folder.join("Lib"),
         folder.join("Lib").join("site-packages"),
         folder.join("DLLs"),
     ] {
-        if d.is_dir() {
-            out.push(d);
+        match std::fs::symlink_metadata(&d) {
+            Ok(_) => out.push(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
-    out
+    Ok(out)
 }
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
@@ -445,14 +448,39 @@ mod job_win {
         fn GetExtendedTcpTable(table: *mut c_void, size: *mut u32, order: i32, af: u32, class: i32, reserved: u32) -> u32;
     }
 
+    fn complete_table(words: &[u32], af: u32) -> std::io::Result<()> {
+        let width = if af == AF_INET { 6 } else { 14 };
+        if let Some((&count, rows)) = words.split_first()
+            && count as usize <= rows.len() / width
+        {
+            return Ok(());
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete TCP table"))
+    }
+
+    // ERROR_NOT_SUPPORTED is the only case in which we can omit IPv6.
+    fn dual_stack(result: std::io::Result<Vec<u32>>) -> std::io::Result<Vec<u32>> {
+        match result {
+            Err(e) if e.raw_os_error() == Some(50) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+
     fn table(af: u32) -> std::io::Result<Vec<u32>> {
         let mut size = 0u32;
         let mut buf: Vec<u32> = Vec::new();
         for _ in 0..4 {
             let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0) };
             match r {
-                NO_ERROR => return Ok(buf),
-                ERROR_INSUFFICIENT_BUFFER => buf = vec![0u32; (size as usize).div_ceil(4) + 64],
+                NO_ERROR => {
+                    buf.truncate(size as usize / 4);
+                    complete_table(&buf, af)?;
+                    return Ok(buf);
+                }
+                ERROR_INSUFFICIENT_BUFFER => {
+                    buf = vec![0u32; (size as usize).div_ceil(4) + 64];
+                    size = (buf.len() * 4) as u32;
+                }
                 e => return Err(std::io::Error::from_raw_os_error(e as i32)),
             }
         }
@@ -494,11 +522,10 @@ mod job_win {
                 }
                 // A dual-stack [::] socket answers IPv4 too. Without an IPv6
                 // stack there is no such socket either.
-                if let Ok(t) = table(AF_INET6) {
-                    for (local, lport, pid) in v6_rows(&t) {
-                        if lport == port && local.is_unspecified() {
-                            found.push(Listener { pid, wildcard: true });
-                        }
+                let t = dual_stack(table(AF_INET6))?;
+                for (local, lport, pid) in v6_rows(&t) {
+                    if lport == port && local.is_unspecified() {
+                        found.push(Listener { pid, wildcard: true });
                     }
                 }
             }
@@ -517,6 +544,18 @@ mod job_win {
         found.sort_unstable();
         found.dedup();
         Ok(found)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn incomplete_listener_tables_are_errors() {
+        assert!(complete_table(&[], AF_INET).is_err());
+        assert!(complete_table(&[1, 0, 0, 0, 0, 0], AF_INET).is_err());
+        assert!(complete_table(&[1, 0, 0, 0, 0, 0, 0], AF_INET).is_ok());
+        assert!(complete_table(&[1, 0, 0, 0, 0, 0, 0], AF_INET6).is_err());
+        assert!(complete_table(&[0], AF_INET6).is_ok());
+        assert!(dual_stack(Err(std::io::Error::from_raw_os_error(5))).is_err());
+        assert!(dual_stack(Err(std::io::Error::from_raw_os_error(50))).unwrap().is_empty());
     }
 
     /// S7e: a listener on the any-address is told apart from one on the
@@ -675,6 +714,8 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBra
         return Ok(None);
     };
     eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
+    #[cfg(windows)]
+    let _held = (!dev_run()).then(|| crate::trust::pin_program(&python, true)).transpose()?;
     StartedBrain::start(command(&python, addr), addr, wait).map(Some)
 }
 

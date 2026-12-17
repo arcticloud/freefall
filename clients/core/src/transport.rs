@@ -82,12 +82,21 @@ impl Transport for WsTransport {
             .get_mut()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             return match self.ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),
-                Ok(_) => continue, // ping/pong: tungstenite answers on the next write
+                Ok(_) => {
+                    // Control frames do not restart the session creation deadline.
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Ok(None);
+                    }
+                    self.ws.get_mut().set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+                    continue;
+                }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     Ok(None)
                 }

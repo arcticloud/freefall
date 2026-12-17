@@ -577,6 +577,16 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        let started = self.create_session(timeout);
+        if started.is_err() && self.unproven() {
+            // Do not retain a half-open handshake during reconnect backoff.
+            self.broken = true;
+            self.t.close();
+        }
+        started
+    }
+
+    fn create_session(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);

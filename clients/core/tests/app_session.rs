@@ -713,6 +713,37 @@ fn the_driver_sends_nothing_to_a_listener_the_owner_source_refuses() {
 }
 
 #[test]
+fn a_timed_out_owner_handshake_closes_before_retry_and_the_next_start_succeeds() {
+    let (client, peer) = mem_pair();
+    let mut first = Brain(peer);
+    let mut cfg = app_config();
+    let auth = |digit: &str| OwnerAuth {
+        nonce: digit.repeat(64),
+        app_proof: "1".repeat(64),
+        expected_brain_proof: "2".repeat(64),
+    };
+    cfg.owner = Some(auth("a"));
+    let mut c = Client::new(cfg, client, fakes::backends(None).0);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.start(Duration::ZERO).is_err());
+    first.expect("session.create");
+    assert_eq!(first.0.recv(T).unwrap(), Some(Incoming::Closed));
+    assert!(c.link_broken() && c.session.is_none());
+    assert!(take(&events).is_empty());
+
+    let (next, peer) = mem_pair();
+    c.replace_transport(next);
+    c.cfg.owner = Some(auth("b"));
+    let mut second = Brain(peer);
+    second.say("session.created", json!({"session":"s_1", "brain":"freefall/0.2", "owner_proof":"2".repeat(64)}));
+    c.start(T).unwrap();
+    assert_eq!(second.expect("session.create")["owner_nonce"], "b".repeat(64));
+    assert!(matches!(&take(&events)[..], [SessionEvent::Connected(_)]));
+}
+
+#[test]
 fn the_driver_runs_a_request_asks_and_reconnects() {
     let (connect, brains) = connector();
     let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

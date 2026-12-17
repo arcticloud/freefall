@@ -73,7 +73,10 @@ pub fn disclosure(a: &Args) -> String {
 pub fn main() -> i32 {
     // The current folder is System32 before anything else runs (S2).
     #[cfg(windows)]
-    win::harden_process();
+    if let Err(e) = win::harden_process() {
+        eprintln!("{e}");
+        return 1;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match runner::parse_args(&args) {
         Ok(a) => a,

@@ -290,6 +290,7 @@ fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>
     if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
         cmd.current_dir(dir);
     }
+    let _held = launcher.pin()?;
     freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
         .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
 }
