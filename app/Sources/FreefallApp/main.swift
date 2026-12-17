@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$wakeListening)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -120,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         if state.modelOffer != nil { state.checkChatGPTPlan() }
         if !state.onboarded { show("onboarding") } else { state.connect() }
+        state.wakeLaunch()
     }
 
     /// Settings > General > Run onboarding again: a fresh flow from the welcome.
@@ -289,8 +290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
+        // S14e, H1c: the talk and open shortcuts pressed by Heffy's own agent
+        // (keys it posts) never open the microphone or the command box. Stop
+        // always counts.
         let h = Hotkey(id: 1, keyCode: UInt32(talk.keyCode), modifiers: talk.carbonModifiers,
-                       down: { [weak self] in self?.state.startListening() },
+                       down: { [weak self] in
+                           guard !InjectedInput.shared.posting else { NSLog("Heffy: talk shortcut from Heffy's own input ignored"); return }
+                           self?.state.startListening()
+                       },
                        up: { [weak self] in self?.state.stopListening() })
         if h.registered { hotkey = h } else { taken.append(talk.display) }
         if let stop = state.companion.stop {
@@ -305,7 +312,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                                          systemHeld: c.open.map(systemHolds) ?? false)
         if let open = c.open, openProblem == nil {
             let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
-                           down: { [weak self] in self?.openCommandBox() }, up: {})
+                           down: { [weak self] in
+                               guard !InjectedInput.shared.posting else { NSLog("Heffy: open shortcut from Heffy's own input ignored"); return }
+                               self?.openCommandBox()
+                           }, up: {})
             if o.registered {
                 openHotkey = o
             } else {
@@ -331,14 +341,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        b.image = StatusIcon.image(running: activity.isActive, wake: state.wakeListening)
         let label = activity.displayLabel
-        let word = label == .idle ? "" : ", \(label.word)"
+        let ear = state.wakeListening ? " Listening for \u{201C}\(state.wakeName)\u{201D}." : ""
+        let word = (label == .idle ? "" : ", \(label.word)") + (state.wakeListening ? ", listening for its name" : "")
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk.\(ear)"
             b.setAccessibilityLabel("Heffy\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
@@ -351,6 +362,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func togglePopover() {
         guard let b = statusItem?.button else { return }
+        // S14e: a click Heffy or another program posted never opens Heffy.
+        if let why = BuddyModel.injectedInputReason() {
+            NSLog("Heffy: menu bar click ignored: %@", why)
+            return
+        }
         if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
             popover.performClose(nil)
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
@@ -390,6 +406,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             m.addItem(about)
             m.addItem(.separator())
         }
+        // The wake word, on or off from the menu bar (Settings > Voice has the name).
+        let ear = NSMenuItem(title: "Listen for \u{201C}\(state.wakeName)\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
+        ear.target = self
+        ear.state = state.wakeOn ? .on : .off
+        m.addItem(ear)
+        m.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
@@ -398,6 +420,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func openSettingsWindow() { show("settings") }
+
+    @objc func toggleWake() { state.wakeOn.toggle() }
 
     /// Heffy does not update itself (Brand.selfUpdates): its releases page.
     @objc func openReleases() {

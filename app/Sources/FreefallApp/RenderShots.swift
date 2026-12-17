@@ -23,16 +23,37 @@ enum RenderShots {
             s.status = .off
             s.tasks = []
         },
-        Shot(name: "settings-general", window: "settings") { $0.settingsPane = "General" },
-        Shot(name: "settings-voice", window: "settings") { $0.settingsPane = "Voice" },
-        Shot(name: "settings-models", window: "settings") { $0.settingsPane = "Models" },
-        Shot(name: "settings-safety", window: "settings") { $0.settingsPane = "Safety" },
-        Shot(name: "settings-shortcuts", window: "settings") { $0.settingsPane = "Shortcuts" },
-        Shot(name: "settings-privacy", window: "settings") { $0.settingsPane = "Privacy" },
-        Shot(name: "settings-about", window: "settings") { $0.settingsPane = "About" },
+        Shot(name: "settings-general", window: "settings") { $0.settingsPane = "General"; $0.label = .idle },
+        Shot(name: "settings-voice", window: "settings") { $0.settingsPane = "Voice"; $0.label = .idle },
+        Shot(name: "settings-models", window: "settings") { $0.settingsPane = "Models"; $0.label = .idle },
+        Shot(name: "settings-safety", window: "settings") { $0.settingsPane = "Safety"; $0.label = .idle },
+        Shot(name: "settings-shortcuts", window: "settings") { $0.settingsPane = "Shortcuts"; $0.label = .idle },
+        Shot(name: "settings-privacy", window: "settings") { $0.settingsPane = "Privacy"; $0.label = .idle },
+        Shot(name: "settings-about", window: "settings") { $0.settingsPane = "About"; $0.label = .idle },
+        Shot(name: "settings-locked", window: "settings") { $0.settingsPane = "Safety"; $0.label = .working },
         Shot(name: "history", window: "history"),
         Shot(name: "disclosure", window: "disclosure"),
         Shot(name: "onboarding-voice", window: "onboarding-voice"),
+        Shot(name: "popover-wake-listening", window: "popover") { s in
+            s.quietSessions = true  // no brain tool runs for the model status
+            s.wakeOn = true
+            s.wakeModel = .ready
+            s.wakeListening = true
+            s.wakeHeardAs = ["HEH-fee"]
+        },
+        Shot(name: "settings-voice-wake-on", window: "wake-section") { s in
+            s.quietSessions = true
+            s.wakeOn = true
+            s.wakeModel = .ready
+            s.wakeListening = true
+            s.wakeHeardAs = ["HEH-fee"]
+        },
+        Shot(name: "settings-voice-wake-off", window: "wake-section") { s in
+            s.quietSessions = true
+            s.wakeModel = .missing
+        },
+        Shot(name: "confirm-pill-wake", window: "confirm-wake"),
+        Shot(name: "confirm-pill-long", window: "confirm-long"),
     ]
 
     static func run(to dir: String) -> Never {
@@ -92,9 +113,27 @@ enum RenderShots {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             return w
+        case "wake-section":
+            // The Wake word section of Settings > Voice as it sits in the pane.
+            return hosted(Form { WakeWordSection(state: state) }.formStyle(.grouped).frame(width: 520).fixedSize())
+        case "confirm-wake":
+            return hosted(ConfirmPill(summary: "Heard: open my calendar and add lunch with Anna on Friday", remaining: 8, total: 10,
+                                      wake: true, onApprove: { _ in }, onCancel: {}).padding(20))
+        case "confirm-long":
+            return hosted(ConfirmPill(summary: "Send the email to the whole team with the quarterly report attached", remaining: 3,
+                                      total: 3, detail: "Send the email \u{201C}Q3 report\u{201D} to team@example.com with report-q3.pdf",
+                                      onApprove: { _ in }, onCancel: {}).padding(20))
         default:
             return AppWindows.make(name, state: state)
         }
+    }
+
+    static func hosted<V: View>(_ view: V) -> NSWindow {
+        let host = NSHostingView(rootView: view.background(P.surface))
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+        w.contentView = host
+        return w
     }
 
     /// The window's content as the app draws it, at the screen's scale.

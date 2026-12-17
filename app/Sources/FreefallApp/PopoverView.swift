@@ -38,6 +38,9 @@ struct PopoverView: View {
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.wakeOn, let line = wakeLine {
+                wakeNotice(line).padding(.horizontal, 14).padding(.top, 6)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -201,6 +204,25 @@ struct PopoverView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+    }
+
+    /// The wake word in one line, while it is on: listening, heard, or why not.
+    var wakeLine: (text: String, problem: Bool)? {
+        if let why = state.wakeError { return ("Wake word: \(why)", true) }
+        if state.wakeHeard { return ("Heard the name. Listening to your request.", false) }
+        if state.wakeListening { return ("Say \u{201C}\(state.wakeName)\u{201D}, then what you want.", false) }
+        if state.wakePaused { return ("Wake word paused while the screen is locked.", false) }
+        return nil
+    }
+
+    func wakeNotice(_ line: (text: String, problem: Bool)) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Circle().fill(line.problem ? P.hold : P.cutaway).frame(width: 6, height: 6).padding(.top, 4)
+            Text(line.text).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if line.problem { Button("Settings") { state.settingsPane = "Voice"; openSettings() }.buttonStyle(LinkButton()) }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the

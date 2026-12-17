@@ -45,6 +45,10 @@ extension OnboardingView {
                 }
                 Text(voiceNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            OBSwitch(title: "Call Heffy by name",
+                     detail: "Off by default. Say \u{201C}\(state.wakeName)\u{201D}, then what you want, with no keys held. Before the name, the sound stays on this Mac. A 60 MB model downloads when you turn it on.",
+                     isOn: $state.wakeOn,
+                     hint: "Turns the wake word on or off. Change the name in Settings > Voice.")
         }
         .onAppear { if !isStatic { speech.refresh() } }
     }

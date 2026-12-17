@@ -82,6 +82,13 @@ enum Shots {
         s.settingsPane = nil
         s.updateNote = nil
         s.answer = nil
+        s.quietSessions = true  // no brain tool runs for the wake word model's status
+        s.wakeOn = false
+        s.wakeListening = false
+        s.wakeHeard = false
+        s.wakeHeardAs = []
+        s.wakeError = nil
+        s.wakeModel = .missing
     }
 
     /// Sample tasks shaped like the design mock. Never saved to disk.

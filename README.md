@@ -2,6 +2,17 @@
 
 Heffy is the Windows desktop app built on Freefall: it uses the Freefall brain and engine described below and adds a native tray app, hold-to-talk voice and an on-screen companion for Windows. You can read about it and download it at [heffy.dev](https://heffy.dev). How it installs and works is in [The Windows app](#the-windows-app-preview) section below.
 
+## Heffy, Freefall for macOS
+
+Heffy for macOS is the same Heffy on a Mac: the native menu bar app in [`app/`](app/) ships as **Heffy.app** with the bundle id `dev.heffy.app`, and it runs the same Freefall brain and engine as the Windows app. Everything a person sees says Heffy, the icon is the Heffy mark, and Settings > About credits the project it is built on: "Built on Freefall by Walid Boulanouar (MIT)".
+
+- **Where it keeps things.** Settings live under `dev.heffy.app`, files in `~/Library/Application Support/Heffy`, `~/Library/Caches/Heffy` and `~/Library/Logs/Heffy`, and API keys only in your login Keychain under the service `dev.heffy.app`.
+- **Getting it.** There is no published Heffy release for macOS yet. The [Heffy macOS workflow](.github/workflows/heffy-macos.yml) builds an unsigned `Heffy-<version>-macOS.dmg` on an Apple silicon runner and keeps it as a build artifact. Because it is not signed with an Apple Developer ID, the first open needs **Open Anyway** in System Settings > Privacy & Security, the same as the Freefall DMG below.
+- **From source.** `make app` builds the brain and `app/build/Heffy.app`; `scripts/build_dmg.sh` makes the DMG.
+- **Updates.** Heffy does not update itself. The upstream feed ships Freefall.app, which is a different app, so Heffy never asks it; the menu bar menu opens the Heffy releases page instead.
+- **Wake word.** Settings > Voice > Wake word lets you call Heffy by name, the same as on Windows. It is off by default. A small model on your Mac listens for the name (about 60 MB, downloaded when you turn it on), and only what you say after the name goes on to speech to text. A request heard this way never runs a key-press command at once: when something was playing on the Mac, or Heffy cannot tell, it shows what it heard and waits for your click.
+- **Own windows.** Heffy never clicks, scrolls or types in its own windows, never opens itself or its data folders, and its Settings are locked while the agent works or Live is on.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">

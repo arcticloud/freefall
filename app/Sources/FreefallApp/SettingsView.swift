@@ -56,10 +56,24 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
+            // H1d, M2, S18: nothing changes while the agent acts or Live is on,
+            // so nothing it does on screen can turn a safety setting off.
+            .disabled(state.settingsLocked && (pane ?? .general) != .about)
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                    if state.settingsLocked && (pane ?? .general) != .about {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(P.hold)
+                            Text(AppState.settingsLockedNote).font(T.callout).foregroundStyle(P.ink2)
+                            Spacer(minLength: 0)
+                            Button("Stop") { state.stop() }.buttonStyle(LinkButton())
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.top, 14)
             }
         }
         .tint(P.canopy)
@@ -364,7 +378,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone opens while you hold the talk keys, stays open while Live is on, and while Heffy listens for its name when the wake word is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
@@ -384,6 +398,7 @@ struct SettingsView: View {
                 Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Heffy starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            WakeWordSection(state: state)
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {

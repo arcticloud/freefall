@@ -244,6 +244,29 @@ final class AppState: ObservableObject {
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
+    // The wake word (Settings > Voice, AppState+Wake.swift). Off by default.
+    @Published var wakeOn: Bool { didSet { defaults.set(wakeOn, forKey: "wakeOn"); wakeSettingsChanged(turnedOn: wakeOn && !oldValue) } }
+    @Published var wakeName: String { didSet { defaults.set(wakeName, forKey: "wakeName"); wakeSettingsChanged(turnedOn: false) } }
+    @Published var wakeSensitivity: WakeSensitivity {
+        didSet { defaults.set(wakeSensitivity.rawValue, forKey: "wakeSensitivity"); wakeSettingsChanged(turnedOn: false) }
+    }
+    /// A short sound when the name is heard.
+    @Published var wakeChime: Bool { didSet { defaults.set(wakeChime, forKey: "wakeChime") } }
+    /// The brain's detector listens for the name now.
+    @Published var wakeListening = false { didSet { overlay.model.wakeListening = wakeListening } }
+    /// The name was heard and the request after it is being said.
+    @Published var wakeHeard = false
+    /// How the detector spells the name.
+    @Published var wakeHeardAs: [String] = []
+    /// Why it does not listen.
+    @Published var wakeError: String?
+    /// Not listening while the screen is locked or another user is active (S21).
+    @Published var wakePaused = false
+    /// The detector's model on this Mac.
+    @Published var wakeModel: WakeModelState = .checking
+    var wake = WakeRuntime()
+    let wakeSound: WakeSoundSource = OutputActivityMeter()
+
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
@@ -373,9 +396,9 @@ final class AppState: ObservableObject {
         return { timer.invalidate() }
     }
     private var audioWatch = MicrophoneAudioWatch()
-    private let audioWatchLock = NSLock()
+    let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
-    private var audioGeneration = 0
+    var audioGeneration = 0
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
@@ -434,6 +457,10 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        wakeOn = d.bool(forKey: "wakeOn")  // off unless turned on
+        wakeName = d.string(forKey: "wakeName") ?? WakeWord.defaultName
+        wakeSensitivity = WakeSensitivity(rawValue: d.string(forKey: "wakeSensitivity") ?? "") ?? .normal
+        wakeChime = d.object(forKey: "wakeChime") as? Bool ?? true
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -520,6 +547,14 @@ final class AppState: ObservableObject {
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
+
+    /// Settings take no change while the agent thinks, acts or waits for a
+    /// confirmation, or while Live is on (H1d, M2, S18), as on Windows.
+    var settingsLocked: Bool {
+        guard status == .connected else { return false }
+        return live || label == .thinking || label == .working || label == .waiting || (session?.inputUnfinished ?? false)
+    }
+    static let settingsLockedNote = "Settings are locked while Heffy works or Live is on. Stop it, or wait until it is done."
 
     var menuBarActivity: MenuBarActivity {
         MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
@@ -609,6 +644,7 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        wakeOff(notify: false)  // the next brain is asked again, once it proved itself
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -761,6 +797,7 @@ final class AppState: ObservableObject {
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
+        cfg.wake = true  // offered always; Settings > Voice decides whether it is used
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
@@ -772,6 +809,7 @@ final class AppState: ObservableObject {
             cfg.speakLive = false
             cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
             cfg.speechKey = { nil }
+            cfg.wake = false
         }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
@@ -807,6 +845,7 @@ final class AppState: ObservableObject {
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            self.wakeOff(notify: false)
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -843,6 +882,7 @@ final class AppState: ObservableObject {
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Heffy: %@", $0) }
+        wireWake(s)
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1053,6 +1093,7 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        wakeOff(notify: true)  // the microphone is Live's now; the name is listened for again after
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
@@ -1084,6 +1125,7 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
+        wakeOff(notify: true)  // the talk keys' audio is never the wake stream
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: false)
         do {
