@@ -62,9 +62,25 @@ pub fn display_at(point: (i32, i32), rects: &[[i32; 4]]) -> Option<usize> {
 /// the hit test that checks a point is on the target looks through them.
 pub const OVERLAY_CLASS: &str = "FreefallOverlay";
 
-/// The class is Freefall's overlay (exact match, as GetClassNameW reports it).
-pub fn is_overlay(class: &str) -> bool {
-    class == OVERLAY_CLASS
+/// A window of `pid` with class `class` is one of our overlays: the class
+/// matches exactly (as GetClassNameW reports it) and the window is this
+/// process's, which draws them. Any program can register the class name, and
+/// a Freefall left running from before the rename uses it too: in another
+/// process it is an ordinary window, listed, hit and masked (S11f).
+pub fn is_overlay(class: &str, pid: u32) -> bool {
+    class == OVERLAY_CLASS && pid == std::process::id()
+}
+
+/// Whether `image` is the same program file as `exe` (both full paths, any
+/// case or slash, with or without the `\\?\` prefix): another file of the
+/// same name elsewhere is not (S11f).
+pub fn same_program(image: &str, exe: &str) -> bool {
+    let norm = |p: &str| {
+        let p = p.replace('/', "\\").to_lowercase();
+        p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p)
+    };
+    let (image, exe) = (norm(image), norm(exe));
+    !image.is_empty() && image == exe
 }
 
 /// The top-level window a point hits, topmost first, looking through any
@@ -79,7 +95,7 @@ pub fn is_overlay(class: &str) -> bool {
 pub fn hit_top_level(windows: &[RawWindow], point: (i32, i32), all_overlays: bool) -> Option<isize> {
     windows
         .iter()
-        .filter(|w| w.on_screen() && !w.click_through && !(all_overlays && is_overlay(&w.class)))
+        .filter(|w| w.on_screen() && !w.click_through && !(all_overlays && is_overlay(&w.class, w.pid)))
         .find(|w| {
             let [l, t, r, b] = w.bounds;
             (l..r).contains(&point.0) && (t..b).contains(&point.1)
@@ -178,7 +194,7 @@ impl RawWindow {
 /// windows ([`OVERLAY_CLASS`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible && !is_overlay(&w.class))
+        .filter(|w| w.visible && !is_overlay(&w.class, w.pid))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -321,6 +337,25 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    /// S11f: a second launch hands over only to a running copy of this very
+    /// program file, never to another heffy.exe or a leftover freefall-app.exe.
+    #[test]
+    fn the_running_instance_is_this_very_program() {
+        let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
+        assert!(same_program(exe, exe));
+        assert!(same_program(r"\\?\c:/program files/heffy/bin/HEFFY.EXE", exe));
+        for other in [
+            r"C:\Users\x\AppData\Local\Temp\heffy.exe",
+            r"C:\Program Files\Heffy\bin\freefall-app.exe",
+            r"C:\Program Files\Freefall\bin\freefall-app.exe",
+            r"C:\Program Files\Heffy\bin\heffy.exe.bak",
+            "",
+        ] {
+            assert!(!same_program(other, exe), "{other}");
+        }
+        assert!(!same_program("", ""));
     }
 
     #[test]
@@ -633,22 +668,41 @@ mod overlay_tests {
 
     #[test]
     fn overlays_are_never_listed_as_windows() {
-        let mut overlay = raw(1, 77, [-2560, 0, 2560, 1440]);
+        let mut overlay = raw(1, std::process::id(), [-2560, 0, 2560, 1440]);
         overlay.class = OVERLAY_CLASS.into();
         overlay.click_through = true;
         let app = raw(2, 10, [100, 100, 500, 400]);
         let list = window_infos(&[overlay, app], &|pid| Some(pid as u64));
         assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![2]);
-        assert!(!is_overlay("FreefallOverlayX") && !is_overlay("freefalloverlay"));
+        let me = std::process::id();
+        assert!(!is_overlay("FreefallOverlayX", me) && !is_overlay("freefalloverlay", me));
+    }
+
+    /// S11f: an overlay is a window of this very process with the overlay
+    /// class. The same class in another process (a Freefall left running
+    /// from before the rename, or any program that registers the name) is an
+    /// ordinary window: listed, hit, masked.
+    #[test]
+    fn only_this_process_draws_overlays() {
+        let me = std::process::id();
+        assert!(is_overlay(OVERLAY_CLASS, me));
+        assert!(!is_overlay(OVERLAY_CLASS, me.wrapping_add(1)));
+        let mut squatter = raw(1, me.wrapping_add(1), [0, 0, 800, 800]);
+        squatter.class = OVERLAY_CLASS.into();
+        let target = raw(2, 10, [100, 100, 500, 400]);
+        let z = [squatter, target];
+        assert_eq!(hit_top_level(&z, (150, 150), true), Some(1), "not looked through");
+        let list = window_infos(&z, &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![1, 2], "listed");
     }
 
     #[test]
     fn the_hit_test_looks_through_overlays_and_click_through_windows() {
-        let mut overlay = raw(1, 77, [0, 0, 2560, 1440]);
+        let mut overlay = raw(1, std::process::id(), [0, 0, 2560, 1440]);
         overlay.class = OVERLAY_CLASS.into();
         overlay.click_through = true;
         // The confirmation pill takes clicks (not click-through) but is ours.
-        let mut pill = raw(2, 77, [200, 200, 300, 240]);
+        let mut pill = raw(2, std::process::id(), [200, 200, 300, 240]);
         pill.class = OVERLAY_CLASS.into();
         let mut ghost = raw(3, 55, [0, 0, 800, 800]);
         ghost.click_through = true;

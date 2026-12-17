@@ -110,7 +110,7 @@ mod imp {
     const FIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// None: another Heffy runs; it was asked to open its panel. When
-    /// the guard is taken but no Heffy window (of a `heffy.exe`)
+    /// the guard is taken but no Heffy window (of this very program file)
     /// answers within 2 s, something else squats the name: start anyway,
     /// with a notice, instead of quietly not starting at all.
     pub fn acquire() -> Option<Instance> {
@@ -149,8 +149,8 @@ mod imp {
         })
     }
 
-    /// The running Heffy's instance window, when a `heffy.exe`
-    /// owns it.
+    /// The running Heffy's instance window, when this very program file
+    /// owns it (S11f: not another heffy.exe, not a leftover freefall-app.exe).
     fn running_window() -> Option<HWND> {
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -169,8 +169,8 @@ mod imp {
                 return None;
             }
             let path = String::from_utf16_lossy(&buf[..len as usize]);
-            let name = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
-            (name == "heffy.exe").then_some(hwnd)
+            let exe = std::env::current_exe().ok()?;
+            freefall_windows::winlist::same_program(&path, &exe.to_string_lossy()).then_some(hwnd)
         }
     }
 

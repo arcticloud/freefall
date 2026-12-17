@@ -207,7 +207,7 @@ pub fn window_at(x: i32, y: i32, all_overlays: bool) -> HWND {
         let h = WindowFromPoint(p);
         (h, GetAncestor(h, GA_ROOT))
     };
-    if h.0.is_null() || !winlist::is_overlay(&class_name(root)) {
+    if h.0.is_null() || !winlist::is_overlay(&class_name(root), pid_of(root)) {
         return h;
     }
     if !all_overlays && !raw_window(root).click_through {

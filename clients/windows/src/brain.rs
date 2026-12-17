@@ -28,8 +28,14 @@ const KEEP_LINES: usize = 200;
 /// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
+    let python = bundled_python_path(exe)?;
     python.is_file().then_some(python)
+}
+
+/// Where the installer puts the bundled brain's Python for the client at
+/// `exe` (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`).
+pub fn bundled_python_path(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("brain").join("python").join("python.exe"))
 }
 
 /// A developer's run: a debug build with `FREEFALL_DEV=1`. It keeps the
@@ -626,6 +632,24 @@ mod tests {
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
         assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// S11f: the paths the checks use are the ones the Heffy installer lays
+    /// out: `<install>\bin\heffy.exe` and `<install>\brain\python\python.exe`,
+    /// and that brain is one of the app's own images.
+    #[test]
+    fn the_checks_use_the_layout_the_installer_makes() {
+        let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging");
+        let wxs = std::fs::read_to_string(pkg.join("Heffy.wxs")).unwrap();
+        let msi = std::fs::read_to_string(pkg.join("build-msi.ps1")).unwrap();
+        assert!(wxs.contains(r#"<Directory Id="INSTALLFOLDER" Name="Heffy">"#), "install folder");
+        assert!(wxs.contains(r#"<Directory Id="BINFOLDER" Name="bin" />"#), "bin folder");
+        assert!(wxs.contains("[BINFOLDER]heffy.exe"), "the app in bin");
+        assert!(msi.contains(r#"Join-Path $Stage "brain\python""#), "the brain's Python");
+        let exe = Path::new(r"C:\Program Files\Heffy\bin\heffy.exe");
+        let python = bundled_python_path(exe).unwrap();
+        assert_eq!(python, Path::new(r"C:\Program Files\Heffy\brain\python\python.exe"));
+        assert!(crate::winlist::is_own_image(&python.to_string_lossy(), &exe.to_string_lossy()));
     }
 
     /// S3: another user's `C:\brain\python\python.exe` two folders above a

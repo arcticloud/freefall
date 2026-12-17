@@ -679,6 +679,13 @@ mod tests {
     use super::*;
     use windows::Win32::UI::Input::{IMO_INJECTED, IMO_UNAVAILABLE};
 
+    /// S11f: the class the overlay registers is the one the window checks
+    /// look for (and they also want this process's id).
+    #[test]
+    fn the_overlay_class_is_the_one_the_checks_know() {
+        assert_eq!(unsafe { CLASS.to_string() }.unwrap(), freefall_windows::OVERLAY_CLASS);
+    }
+
     #[test]
     fn only_the_mouse_answers_the_pill() {
         assert!(origin_is_person(IMO_HARDWARE));

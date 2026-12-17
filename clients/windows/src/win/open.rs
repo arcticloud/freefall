@@ -527,7 +527,7 @@ fn app_windows() -> Vec<(isize, u32)> {
             w.visible
                 && !w.cloaked
                 && !w.tool
-                && !winlist::is_overlay(&w.class)
+                && !winlist::is_overlay(&w.class, w.pid)
                 && !rules::is_shell_window(&w.class)
                 && (w.iconic || w.bounds[2] > w.bounds[0] && w.bounds[3] > w.bounds[1])
         })

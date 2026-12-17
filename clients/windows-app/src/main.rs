@@ -86,6 +86,15 @@ fn main() {
 
 #[cfg(test)]
 mod harden_tests {
+    /// S11f: the program the checks call the app is the one this crate builds.
+    #[test]
+    fn the_app_is_built_as_heffy_exe() {
+        assert_eq!(env!("CARGO_BIN_NAME"), "heffy");
+        let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
+        assert!(freefall_windows::winlist::is_own_image(exe, exe));
+        assert!(freefall_windows::winlist::same_program(exe, exe));
+    }
+
     #[test]
     fn file_arguments_keep_pointing_where_they_did() {
         let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();

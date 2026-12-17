@@ -82,7 +82,7 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
     let own = std::process::id();
     let candidates: Vec<Candidate> = probe::raw_windows()
         .into_iter()
-        .filter(|w| w.on_screen() && !winlist::is_overlay(&w.class) && w.pid != own)
+        .filter(|w| w.on_screen() && !winlist::is_overlay(&w.class, w.pid) && w.pid != own)
         .map(|w| Candidate {
             hwnd: w.hwnd,
             rect: w.rect(),
