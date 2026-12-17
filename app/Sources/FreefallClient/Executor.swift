@@ -116,6 +116,50 @@ public final class Executor {
         }
         return out
     }
+    /// S14c: the agent never drives Heffy itself. True when the frontmost
+    /// window a HID click at `p` lands on is Heffy's own (Settings, the
+    /// popover, the menu bar icon, the pill, a drawing that takes clicks).
+    /// Heffy's click-through windows (the overlay, the drawing layer) do not
+    /// count; the parts of them that take clicks do.
+    static func ownWindowOnTop(_ info: [[String: Any]], at p: CGPoint, own: pid_t,
+                               ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> Bool {
+        if ownTakingClicks.contains(where: { $0.contains(p) }) { return true }
+        for w in info {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+            let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if r.contains(p) { return owner == own }
+        }
+        return false
+    }
+
+    /// Heffy's own window takes a click at this global point. Replaceable in tests.
+    public lazy var ownWindowAt: (CGPoint) -> Bool = { [unowned self] p in
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let own = OwnWindows.snapshot()
+        return Self.ownWindowOnTop(info, at: p, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+    }
+
+    static let ownWindowRefused = "own_window: Heffy never clicks or scrolls in its own windows; aim at another app"
+    static let ownKeysRefused = "own_window: Heffy is in front, and it never types into itself; click the app to type in first"
+
+    /// Drive: why these events would drive Heffy itself, or nil (S14c).
+    func ownRefusal(_ planned: [OSEvent]) -> String? {
+        for e in planned where e.kind == .mouseDown || e.kind == .scroll || (e.kind == .mouseUp && e.x != nil) {
+            let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
+            let p = at ?? { let l = pointerLocation(); return CGPoint(x: l.x, y: l.y) }()
+            if ownWindowAt(p) { return Self.ownWindowRefused }
+        }
+        if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), frontmostPID() == ownPID {
+            return Self.ownKeysRefused
+        }
+        return nil
+    }
+
     /// The `off_target_window` error line for the brain, plus a note for the
     /// user only. Another app's name never goes to the brain or a model: the
     /// error says just "blocked by another app's window", and the owner's name
@@ -295,6 +339,9 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if let why = ownRefusal(planned) {
+                return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+            }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
