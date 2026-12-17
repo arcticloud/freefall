@@ -40,12 +40,14 @@ import Testing
 
     @Test func aDetectionASecondAndTenAMinuteAtMost() {
         var r = WakeRate()
-        #expect(r.take(now: 100))
-        #expect(!r.take(now: 100.5))
-        #expect(r.take(now: 101.2))
-        for i in 2..<10 { #expect(r.take(now: 100 + Double(i) * 2)) }
-        #expect(!r.take(now: 130))  // the eleventh within the minute
-        #expect(r.take(now: 161))  // the first ones left the minute
+        // take(now:) is mutating, so each answer is read before #expect.
+        func take(_ t: Double) -> Bool { r.take(now: t) }
+        #expect(take(100))
+        #expect(!take(100.5))
+        #expect(take(101.2))
+        for i in 2..<10 { #expect(take(100 + Double(i) * 2)) }
+        #expect(!take(130))  // the eleventh within the minute
+        #expect(take(161))  // the first ones left the minute
     }
 
     @Test func modelLines() {

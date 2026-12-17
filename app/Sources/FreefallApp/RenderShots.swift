@@ -63,6 +63,10 @@ enum RenderShots {
         app.setActivationPolicy(.accessory)
         let out = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        // HEFFY_SHOTS_SKIP=history,...: windows a runner cannot draw (the
+        // Intel image has no Metal device for the History window).
+        let skip = Set((ProcessInfo.processInfo.environment["HEFFY_SHOTS_SKIP"] ?? "").split(separator: ",").map(String.init))
+        let shots = Self.shots.filter { !skip.contains($0.window) }
         var queue: [(Shot, String)] = []
         for theme in ["light", "dark"] { for s in shots { queue.append((s, theme)) } }
         var failed = 0

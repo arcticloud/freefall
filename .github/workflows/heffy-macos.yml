@@ -52,9 +52,11 @@ jobs:
         run: |
           swift build --product FreefallApp
           swift build --product FixtureApp
-      - name: Main windows and onboarding, light and dark
+      - name: Main windows and onboarding, light and dark (History needs Metal, not on this image)
         id: shots
         working-directory: app
+        env:
+          HEFFY_SHOTS_SKIP: history
         run: |
           .build/debug/FreefallApp --render-shots ../shots/windows
           .build/debug/FreefallApp --render-onboarding ../shots/onboarding
