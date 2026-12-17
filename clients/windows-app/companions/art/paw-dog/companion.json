@@ -1,0 +1,147 @@
+{
+  "id": "paw-dog",
+  "name": "Dog paw",
+  "blurb": "A fluffy dog paw. The tip of its claw is where it clicks.",
+  "size": 30,
+  "small_below": 72,
+  "max_tilt": 60,
+  "trail": "#7B93FF",
+  "states": {
+    "listening": {
+      "motion": [
+        {
+          "ch": "y",
+          "wave": [
+            5,
+            2.4,
+            0
+          ]
+        },
+        {
+          "ch": "rot",
+          "wave": [
+            2.5,
+            2.4,
+            0.25
+          ]
+        }
+      ]
+    },
+    "thinking": {
+      "motion": [
+        {
+          "ch": "x",
+          "wave": [
+            14,
+            1.8,
+            0
+          ]
+        },
+        {
+          "ch": "y",
+          "wave": [
+            10,
+            1.8,
+            0.25
+          ]
+        },
+        {
+          "ch": "rot",
+          "wave": [
+            6,
+            1.8,
+            0.5
+          ]
+        }
+      ]
+    },
+    "acting": {
+      "motion": [
+        {
+          "ch": "fwd",
+          "keys": [
+            [
+              0,
+              0
+            ],
+            [
+              0.16,
+              9
+            ],
+            [
+              0.6,
+              0
+            ]
+          ],
+          "loop": true
+        },
+        {
+          "ch": "rot",
+          "wave": [
+            1.5,
+            0.6,
+            0
+          ]
+        }
+      ]
+    },
+    "asking": {
+      "motion": [
+        {
+          "ch": "y",
+          "wave": [
+            4,
+            2.6,
+            0
+          ]
+        }
+      ]
+    },
+    "done": {
+      "motion": [
+        {
+          "ch": "y",
+          "keys": [
+            [
+              0,
+              -24
+            ],
+            [
+              0.3,
+              4
+            ],
+            [
+              0.44,
+              -1.5
+            ],
+            [
+              0.58,
+              0
+            ]
+          ]
+        },
+        {
+          "ch": "rot",
+          "keys": [
+            [
+              0,
+              -9
+            ],
+            [
+              0.3,
+              4
+            ],
+            [
+              0.44,
+              -1.5
+            ],
+            [
+              0.58,
+              0
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -11,7 +11,9 @@
 //! the model sends can load a drawing.
 //!
 //! Pure and unit tested: parsing, validation, the motion maths. The overlay
-//! (`overlay/render.rs`) and the pages (`ui/page.rs`, `ui/app.js`) draw it.
+//! (`overlay/render.rs`) and the pages (`ui/page.rs`, `ui/app.js`) draw it;
+//! a page gets the list in its HTML and each drawing over the bridge when
+//! it asks for a built-in id ([`art_message`]).
 #![allow(dead_code)]
 
 mod geom_impl {
@@ -273,7 +275,8 @@ pub struct Companion {
     pub max_tilt: f64,
     pub trail: Colour,
     pub art: BTreeMap<String, Art>,
-    /// The file it came from (the pages get it as is).
+    /// The file it came from (the pages get it in two parts: the list
+    /// without drawings in the HTML, the drawings over the bridge).
     pub json: &'static str,
 }
 
@@ -473,9 +476,32 @@ impl Companion {
 /// The built-in companions (default first) and the app mark, as JSON for
 /// the pages: `{"mark": {...}, "companions": [{...}, ...]}`. Every `<` is
 /// written `\u003c`, so the text can sit inside a `<script>` element.
+///
+/// Each companion comes without its drawings (`states`): a traced one
+/// weighs 400 to 700 KB and WebView2 loads about 1.4 MB of page, so the page
+/// asks for them (`ui_companion`) and gets [`art_message`] over the bridge.
 pub fn page_json(with_companions: bool) -> String {
-    let list: Vec<&str> = if with_companions { all().iter().map(|c| c.json).collect() } else { Vec::new() };
+    let list: Vec<String> = if with_companions { all().iter().map(|c| catalogue_entry(c.json)).collect() } else { Vec::new() };
     format!("{{\"mark\":{},\"companions\":[{}]}}", MARK.trim(), list.join(",")).replace('<', "\\u003c")
+}
+
+/// A companion's file without its drawings.
+fn catalogue_entry(json: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("states");
+    }
+    v.to_string()
+}
+
+/// The drawings of the built-in companion `id`, as the message the shell
+/// posts to a page that asked for them: `{"type": "companion", "id": ...,
+/// "states": {...}}`. Only a built-in id has one: a page names a companion,
+/// it never hands the app a drawing.
+pub fn art_message(id: &str) -> Option<String> {
+    let c = all().iter().find(|c| c.id == id)?;
+    let v: serde_json::Value = serde_json::from_str(c.json).ok()?;
+    Some(serde_json::json!({ "type": "companion", "id": c.id, "states": v.get("states")? }).to_string())
 }
 
 /// The built-in companions, the default first. A broken asset is left out
@@ -796,6 +822,67 @@ mod tests {
         assert_eq!(all()[0].id, DEFAULT_ID);
         assert_eq!(by_id("no-such-companion").id, DEFAULT_ID);
         assert!(known("paper-plane") && !known("drop"));
+        // The family the design shows in the picker, all built in.
+        for id in ["paper-plane", "paper-crane", "paper-arrow", "paw-cat", "paw-dog", "paw-gecko", "hedgehog"] {
+            assert!(known(id), "{id} is not built in");
+        }
+        assert_eq!(all().len(), BUILTIN.len(), "a built-in asset failed to load");
+    }
+
+    /// The pages carry the list without drawings (a traced companion is 400
+    /// to 700 KB, a page at most about 1.4 MB) and get each companion's
+    /// drawings over the bridge; only a built-in id has any.
+    #[test]
+    fn every_built_in_companion_reaches_the_pages_over_the_bridge() {
+        let page: serde_json::Value = serde_json::from_str(&page_json(true)).unwrap();
+        let list = page["companions"].as_array().unwrap();
+        assert_eq!(list.len(), all().len());
+        for (entry, c) in list.iter().zip(all()) {
+            assert_eq!(entry["id"], c.id.as_str());
+            assert!(entry.get("states").is_none(), "{}: the drawings stay out of the page", c.id);
+            assert!(entry["name"].is_string() && entry["box"].is_array() && entry["length"].is_number());
+            let m: serde_json::Value = serde_json::from_str(&art_message(&c.id).expect("a built-in has drawings")).unwrap();
+            assert_eq!(m["type"], "companion");
+            assert_eq!(m["id"], c.id.as_str());
+            for s in STATES {
+                for v in ["full", "small"] {
+                    assert!(m["states"][s][v].as_array().is_some_and(|a| !a.is_empty()), "{} {s} {v}", c.id);
+                }
+            }
+        }
+        for id in ["", "drop", "../paper-plane", "paper-plane.json", "PAPER-PLANE"] {
+            assert!(art_message(id).is_none(), "{id:?}");
+        }
+        assert!(serde_json::from_str::<serde_json::Value>(&page_json(false)).unwrap()["companions"].as_array().unwrap().is_empty());
+    }
+
+    /// Heffy has no violet anywhere (the owner). The cobalt set drew
+    /// thinking (#8B82F3) and the arrow's tear (#8282F9) in violet and
+    /// lavender; the import takes those states from the teal set, the same
+    /// drawings in sky blue, or keeps idle while thinking
+    /// (`svg2companion.py --no-violet`, companions/README.md). The inks
+    /// (near black with a blue cast) and the paper whites are not violet.
+    #[test]
+    fn no_companion_and_not_the_mark_draws_violet() {
+        let files: Vec<(&str, &str)> = BUILTIN.iter().map(|(f, j)| (*f, *j)).chain([("mark.json", MARK)]).collect();
+        for (file, json) in files {
+            let b = json.as_bytes();
+            for i in 0..b.len().saturating_sub(6) {
+                if b[i] != b'#' || !b[i + 1..i + 7].iter().all(u8::is_ascii_hexdigit) {
+                    continue;
+                }
+                let px = |k: usize| f64::from(u8::from_str_radix(&json[i + k..i + k + 2], 16).unwrap()) / 255.0;
+                let (r, g, bl) = (px(1), px(3), px(5));
+                let (hi, lo) = (r.max(g).max(bl), r.min(g).min(bl));
+                let light = (hi + lo) / 2.0;
+                if hi <= lo || light <= 0.2 || light >= 0.95 {
+                    continue;
+                }
+                let sat = (hi - lo) / (1.0 - (2.0 * light - 1.0).abs());
+                let hue = hue_of(r, g, bl);
+                assert!(!(sat > 0.35 && (236.0..=300.0).contains(&hue)), "{file}: {} is violet (hue {hue:.0})", &json[i..i + 7]);
+            }
+        }
     }
 
     #[test]

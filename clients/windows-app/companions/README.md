@@ -154,8 +154,13 @@ many small pieces. The tool takes such a set as it is:
 
 ```
 cd clients/windows-app/companions
-PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-plane paper-plane.json --art art/paper-plane
-PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-arrow paper-arrow.json --art art/paper-arrow
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paper-plane paper-plane.json --art art/paper-plane --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paper-crane paper-crane.json --art art/paper-crane --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paper-arrow paper-arrow.json --art art/paper-arrow --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paw-cat paw-cat.json --art art/paw-cat --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paw-dog paw-dog.json --art art/paw-dog --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json paw-gecko paw-gecko.json --art art/paw-gecko --no-violet C:\path\to\teal
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\cobalt\manifest.json hedgehog hedgehog.json --art art/hedgehog --no-violet C:\path\to\teal
 PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.json paper-plane mark.json
 ```
 
@@ -179,13 +184,25 @@ PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.js
   pixel at the largest size each is drawn: the full drawing at most about
   1.7 px per unit (the big preview in Settings on a 200 % display), the
   cursor-size one below 72 px, about 0.3 px per unit.
-- Every companion rides inline in the Settings and onboarding pages, and
-  WebView2 loads about 1.4 MB of page. The app's own code and style take
-  about 220 KB and the mark 85 KB; a traced character takes 390 to 700 KB.
-  The cobalt plane (390 KB) and arrow (440 KB) fit; a third character from
-  the same set (the crane, 426 KB, is the lightest) takes Settings to
-  1.59 MB and does not. `cargo test` (`every_page_fits_what_webview2_can_load`)
-  fails before a heavier set reaches anyone.
+- Heffy has no violet anywhere. `--no-violet OTHER_SET` checks every
+  state's drawing: one with violet or lavender in it (hue 236 to 300
+  degrees, coloured, neither ink nor paper) is taken from the other set when
+  that set has the same file, without violet, in the same place on the
+  canvas (within 2 units, so the tip does not move). The approved cobalt set
+  draws thinking with violet dots and fold, and the arrow's error tear in
+  lavender; the approved teal set has the same drawings in sky blue, so
+  those come from it. Thinking with no such drawing keeps the idle one (the
+  cat paw: its teal thinking is drawn smaller and further left); any other
+  violet state is refused. Nothing is recoloured. `cargo test`
+  (`no_companion_and_not_the_mark_draws_violet`) checks the files.
+- The pages carry the list of companions (name, blurb, sizes) in their HTML
+  and get the drawings over the bridge: the page asks `ui_companion` with a
+  built-in id and the shell posts that companion's states back. A traced
+  character takes 390 to 600 KB and WebView2 loads about 1.4 MB of page, so
+  the drawings stay out of it, and a page can only name a built-in
+  companion, never hand the app a drawing. `cargo test`
+  (`every_page_fits_what_webview2_can_load`,
+  `every_built_in_companion_reaches_the_pages_over_the_bridge`) checks both.
 
 Then look before you ship, through the app's own renderer, without replacing
 anything:

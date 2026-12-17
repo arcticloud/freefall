@@ -1308,6 +1308,15 @@ impl Shell {
                 self.extras.apps = running_apps();
                 self.push_view();
             }
+            PageMsg::Companion(id) => {
+                // The pages that draw companions get a built-in one's
+                // drawings; an unknown id gets nothing.
+                if matches!(kind, PageKind::Settings | PageKind::Onboarding) {
+                    if let Some(m) = crate::companion::art_message(&id) {
+                        self.post(i, &m);
+                    }
+                }
+            }
             PageMsg::Action(mut a) => {
                 if let UiAction::ConfirmReply { id, injected, .. } = &mut a {
                     // Only the panel shows the request, only for the request

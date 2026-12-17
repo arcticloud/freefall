@@ -183,6 +183,9 @@ pub enum PageMsg {
     Close,
     /// Refresh the running apps for the Private mode picker.
     RefreshApps,
+    /// Send the drawings of the built-in companion with this id
+    /// ([`crate::companion::art_message`]).
+    Companion(String),
     /// A script error in the page, for the log.
     Error(String),
     Unknown(String),
@@ -204,6 +207,7 @@ pub fn parse_message(json: &str) -> PageMsg {
         "ui_open_licences" => PageMsg::OpenLicences,
         "ui_close" => PageMsg::Close,
         "ui_apps" => PageMsg::RefreshApps,
+        "ui_companion" => PageMsg::Companion(s("id")),
         "ui_error" => PageMsg::Error(s("message")),
         _ => match serde_json::from_value::<UiAction>(v) {
             Ok(a) => PageMsg::Action(a),
@@ -333,6 +337,10 @@ mod tests {
             if matches!(k, PageKind::Settings | PageKind::Onboarding) {
                 assert_eq!(n, crate::companion::all().len());
                 assert_eq!(v["companions"][0]["id"], crate::companion::DEFAULT_ID);
+                // The drawings come over the bridge, never inside the page.
+                for c in v["companions"].as_array().unwrap() {
+                    assert!(c.get("states").is_none(), "{k:?} carries the drawings of {}", c["id"]);
+                }
             } else {
                 assert_eq!(n, 0, "{k:?} needs only the mark");
             }
@@ -657,6 +665,7 @@ mod tests {
         assert_eq!(parse_message(r#"{"type":"ui_size","height":512.5}"#), PageMsg::Size(512.5));
         assert_eq!(parse_message(r#"{"type":"ui_record","on":true}"#), PageMsg::Record(true));
         assert_eq!(parse_message(r#"{"type":"ui_ready"}"#), PageMsg::Ready);
+        assert_eq!(parse_message(r#"{"type":"ui_companion","id":"paw-cat"}"#), PageMsg::Companion("paw-cat".into()));
         assert!(matches!(parse_message("not json"), PageMsg::Unknown(_)));
         assert!(matches!(parse_message(r#"{"type":"format_disk"}"#), PageMsg::Unknown(_)));
         // A whole settings object round-trips (the Settings page posts it).

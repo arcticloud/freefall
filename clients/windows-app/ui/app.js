@@ -110,8 +110,32 @@
   const CD = (() => {
     try { return JSON.parse(document.getElementById('companion-data').textContent) || {}; } catch (e) { return {}; }
   })();
-  const COMPANIONS = Array.isArray(CD.companions) ? CD.companions : [];
+  // The picker's order: the family as the design shows it, any other after.
+  const ORDER = ['paper-plane', 'paper-crane', 'paper-arrow', 'paw-cat', 'paw-dog', 'paw-gecko', 'hedgehog'];
+  const rank = (id) => { const i = ORDER.indexOf(id); return i < 0 ? ORDER.length : i; };
+  const COMPANIONS = (Array.isArray(CD.companions) ? CD.companions : []).slice().sort((a, b) => rank(a.id) - rank(b.id));
   const companionOf = (id) => COMPANIONS.find((c) => c.id === id) || COMPANIONS[0] || null;
+  // The drawings are not in the page: a traced companion weighs 400 to 700
+  // KB and WebView2 loads about 1.4 MB of page. Each is asked for once
+  // (ui_companion, a built-in id) and comes back over the bridge.
+  const ART = new Map();
+  const WAITING = new Map();
+  function artOf(c, then) {
+    if (ART.has(c.id)) return ART.get(c.id);
+    if (!WAITING.has(c.id)) {
+      WAITING.set(c.id, []);
+      send({ type: 'ui_companion', id: c.id });
+    }
+    WAITING.get(c.id).push(then);
+    return null;
+  }
+  function gotArt(m) {
+    if (typeof m.id !== 'string' || !m.states || typeof m.states !== 'object' || !COMPANIONS.some((c) => c.id === m.id)) return;
+    ART.set(m.id, m.states);
+    const list = WAITING.get(m.id) || [];
+    WAITING.delete(m.id);
+    for (const then of list) then();
+  }
   const SVGNS = 'http://www.w3.org/2000/svg';
   function sv(tag, attrs, kids) {
     const el = document.createElementNS(SVGNS, tag);
@@ -217,9 +241,13 @@
         svg.replaceChildren();
         layers = [];
         if (!c) return f;
-        art = c.states[o.state] || c.states.idle;
         svg.setAttribute('viewBox', viewOf().join(' '));
         size();
+        // Until the drawings arrive the figure keeps its size, empty.
+        const want = c;
+        const states = artOf(c, () => { if (c === want && !layers.length) f.set(want.id, o.state); });
+        if (!states) return f;
+        art = states[o.state] || states.idle;
         for (const l of (o.small ? art.small : art.full)) {
           const g = sv('g', null, shapeEls(l.shapes));
           svg.append(g);
@@ -3027,6 +3055,8 @@
       window.dispatchEvent(new Event('ff-shown'));
     } else if (m.type === 'ui_nav') {
       window.dispatchEvent(new CustomEvent('ff-nav', { detail: m.to }));
+    } else if (m.type === 'companion') {
+      gotArt(m);
     }
   }
 
