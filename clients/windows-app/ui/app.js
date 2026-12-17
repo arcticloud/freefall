@@ -2483,6 +2483,9 @@
     if (w.paused) return { kind: 'busy', text: 'Paused while Windows is locked. It listens again when you are back.' };
     if (m.checking) return { kind: 'busy', text: 'Checking the name detector' };
     if (!m.installed) return { kind: 'bad', text: 'The name detector is not on this PC yet.', fix: 'retry' };
+    // The brain step was skipped (connect): the wake word stays on and the
+    // brain starts listening once one is connected, so this is not a failure.
+    if (v.connect && v.connect.needed && v.brain.state !== 'ready') return { kind: 'wait', text: 'Ready. Heffy starts listening for \u201C' + (s.wake_word || 'Heffy') + '\u201D once a brain is connected.' };
     if (v.brain.state === 'failed' || v.brain.state === 'foreign' || v.brain.state === 'stopped') return { kind: 'bad', text: 'Heffy\u2019s brain is not running, so nothing listens yet. ' + (v.brain.detail || ''), fix: 'brain' };
     if (v.brain.state !== 'ready') return { kind: 'busy', text: 'Starting Heffy\u2019s brain' };
     return { kind: 'busy', text: 'Starting to listen' };
@@ -2523,6 +2526,8 @@
           if (pct != null) kids.push(h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })));
         } else if (st.kind === 'ok') {
           kids = [icon('check'), h('span', { class: 'grow' }, st.text)];
+        } else if (st.kind === 'wait') {
+          kids = [icon('clock'), h('span', { class: 'grow' }, st.text)];
         } else if (st.kind === 'bad') {
           const fix = st.fix === 'mic' ? button('Open Windows Settings', 'small', () => openUrl('ms-settings:privacy-microphone'))
             : st.fix === 'brain' ? button('Try again', 'small', () => send({ type: 'retry_brain' }))

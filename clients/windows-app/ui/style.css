@@ -689,6 +689,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 .wake-status.before { background: none; padding: 0; margin-top: 8px; }
 .wake-status.ok { color: var(--ink); background: rgba(56, 201, 139, 0.1); }
 .wake-status.ok .icon { color: #5fdca5; }
+.wake-status.wait { color: var(--ink); }
+.wake-status.wait .icon { color: var(--hold); }
 .wake-status.bad { color: var(--ink); background: rgba(255, 85, 119, 0.08); border: 1px solid rgba(255, 85, 119, 0.22); }
 .wake-status.bad .icon { color: var(--cutaway); }
 .wake-card .wake-audio { margin-left: 34px; }

@@ -2818,3 +2818,32 @@ fn a_deepseek_brain_is_speech_to_text_without_a_second_key() {
     let problem = &js[js.find("function sttProblem").unwrap()..];
     assert!(problem[..problem.find("\n  }").unwrap()].contains("V.speech_by_model"));
 }
+
+/// Connect x voice: the brain step skipped, the wake word the voice step
+/// set up stays on, nothing listens without a brain, and it starts
+/// listening by itself once a brain is connected. The voice step says that
+/// instead of a failure that only offered to turn the wake word off.
+#[test]
+fn a_skipped_brain_keeps_the_wake_word_until_a_brain_is_connected() {
+    let dir = crate::settings::temp_dir("controller-skip-brain-wake");
+    let mut h = harness_at(dir, Rc::default());
+    h.ctl.start();
+    h.act(UiAction::AcceptDisclosure);
+    assert!(h.ctl.view().connect.needed.is_some(), "no brain is connected");
+    h.act(UiAction::WakeSetup);
+    h.internal.send(Internal::Speech(SpeechMsg::Installed { spec: WAKE_MODEL.into() })).unwrap();
+    h.ctl.tick();
+    h.act(UiAction::FinishOnboarding);
+    assert!(h.ctl.settings().wake_on && h.ctl.view().wake.armed);
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0, "no brain, no microphone");
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    h.ctl.tick();
+    assert!(h.sent().contains(&wake_start("Heffy")), "a brain connected later listens for the name");
+    // The voice step reads a missing brain as waiting, before the failure line.
+    let js = include_str!("../../ui/app.js");
+    let f = &js[js.find("function wakeStepState").unwrap()..];
+    let f = &f[..f.find("\n  }").unwrap()];
+    assert!(f.find("v.connect.needed").unwrap() < f.find("brain is not running").unwrap());
+}
