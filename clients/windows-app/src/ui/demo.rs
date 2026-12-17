@@ -85,6 +85,7 @@ pub fn base_view() -> AppView {
                  &["Opened Slack", "Stopped: Esc twice"], None),
         ],
         keys,
+        key_links: crate::contracts::key_links(),
         speech_models: crate::controller::speech::CATALOG
             .iter()
             .map(|m| SpeechModelView {

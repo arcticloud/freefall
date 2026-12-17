@@ -144,15 +144,34 @@
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
   const PROVIDERS = [
-    { v: 'openrouter', t: 'OpenRouter', model: 'google/gemini-3.1-flash-lite', key: 'OPENROUTER_API_KEY', url: 'https://openrouter.ai/keys', host: 'openrouter.ai/keys', co: 'OpenRouter', d: 'One key, many models' },
-    { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', url: 'https://platform.openai.com/api-keys', host: 'platform.openai.com', co: 'OpenAI', d: 'GPT models' },
-    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://console.anthropic.com/settings/keys', host: 'console.anthropic.com', co: 'Anthropic', d: 'Claude models' },
-    { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', url: 'https://aistudio.google.com/apikey', host: 'aistudio.google.com', co: 'Google', d: 'Google AI Studio' },
-    { v: 'deepseek', t: 'DeepSeek', model: 'deepseek-flash', key: 'DEEPSEEK_API_KEY', url: 'https://platform.deepseek.com/api_keys', host: 'platform.deepseek.com', co: 'DeepSeek', d: 'DeepSeek models' },
+    { v: 'openrouter', t: 'OpenRouter', model: 'google/gemini-3.1-flash-lite', key: 'OPENROUTER_API_KEY', co: 'OpenRouter', d: 'One key, many models' },
+    { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', co: 'OpenAI', d: 'GPT models' },
+    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', co: 'Anthropic', d: 'Claude models' },
+    { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', co: 'Google', d: 'Google AI Studio' },
+    { v: 'deepseek', t: 'DeepSeek', model: 'deepseek-flash', key: 'DEEPSEEK_API_KEY', co: 'DeepSeek', d: 'DeepSeek models' },
     { v: 'ollama', t: 'Ollama', model: 'qwen2.5vl:7b', key: null, url: 'https://ollama.com/download', host: 'ollama.com', co: null, d: 'On this PC, no key' },
     { v: 'lmstudio', t: 'LM Studio', model: 'qwen2.5-vl-7b-instruct', key: null, url: 'https://lmstudio.ai', host: 'lmstudio.ai', co: null, d: 'On this PC, no key' },
   ];
-  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek' };
+  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq', ASSEMBLYAI_API_KEY: 'AssemblyAI' };
+  // Where to get a key: one table in the app (contracts.rs KEY_LINKS), sent with every view.
+  const keyLink = (env) => (env && ((V && V.key_links) || []).find((l) => l.env === env)) || null;
+  // Cloud speech to text (Settings > Voice, onboarding). Live keeps its own model.
+  const STT_CLOUD = [
+    { v: 'openai', t: 'OpenAI', spec: 'openai:gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY',
+      note: 'Your voice goes to OpenAI when you let go of the talk keys, and comes back as text. It uses your OpenAI key.' },
+    { v: 'groq', t: 'Groq', spec: 'groq:whisper-large-v3-turbo', key: 'GROQ_API_KEY',
+      note: 'Your voice goes to Groq when you let go of the talk keys. Groq runs Whisper Large v3 Turbo, which is very fast. It uses your Groq key.' },
+    { v: 'assemblyai', t: 'AssemblyAI', spec: 'assemblyai:assemblyai-stt-3-7-realtime-agent', key: 'ASSEMBLYAI_API_KEY',
+      note: 'Your voice streams to AssemblyAI while you talk, so the text is ready when you let go. Nothing is sent until it hears sound, and the stream opens with a one-minute token instead of your key.' },
+  ];
+  const sttOf = (spec) => STT_CLOUD.find((p) => p.v === String(spec || '').split(':')[0]) || null;
+  // The company that hears your voice for a cloud speech-to-text spec.
+  const STT_COMPANY = { openai: 'OpenAI', groq: 'Groq', assemblyai: 'AssemblyAI', gemini: 'Google', google: 'Google', deepseek: 'DeepSeek', openrouter: 'OpenRouter', deepgram: 'Deepgram' };
+  function sttCompany(spec) {
+    const v = String(spec || '').trim().split(':')[0];
+    if (!v || v === 'fake' || v === 'openai-compatible' || v === 'whisper-local') return null;
+    return STT_COMPANY[v] || v;
+  }
   const LANGUAGES = [
     ['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],
     ['pt', 'Portuguese (Brazil)'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['ru', 'Russian'],
@@ -215,7 +234,7 @@
     const out = [];
     const add = (c) => { if (c && !out.includes(c)) out.push(c); };
     add(providerOf(s.provider).preset ? providerOf(s.provider).preset.co : (providerOf(s.provider).vendor === 'fake' ? null : providerOf(s.provider).vendor));
-    if (!s.voice_local && String(s.stt).startsWith('openai')) add('OpenAI');
+    if (!s.voice_local) add(sttCompany(s.stt));
     if (live) add(String(s.live_provider).startsWith('gemini') ? 'Google' : 'OpenAI');
     return out;
   }
@@ -913,7 +932,7 @@
     const rowsBox = h('div', { class: 'rows' });
     const made = {};
     function keyRow(env) {
-      const p = PROVIDERS.find((x) => x.key === env);
+      const p = keyLink(env);
       const input = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the key', autocomplete: 'off', spellcheck: 'false', 'aria-label': (KEY_NAMES[env] || env) + ' key', style: { width: '220px' } });
       const saveKey = () => {
         const value = input.value.trim();
@@ -935,7 +954,7 @@
       const ctl = h('div', { class: 'ctl' });
       const desc = h('div', { class: 'd' }, h('div', { class: 'mono' }, env));
       if (p) desc.append(h('div', { style: { 'margin-top': '3px' } }, link('Get a key at ' + p.host, () => openUrl(p.url), 'accent')));
-      const el = h('div', { class: 'r' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc), ctl);
+      const el = h('div', { class: 'r' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || (p && p.name) || env), desc), ctl);
       return {
         el,
         update(k) {
@@ -952,8 +971,48 @@
       }
     });
     const note = h('div', { class: 'rows' }, h('div', { class: 'r note' },
-      'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the selected model\u2019s key (and the OpenAI key, for voice) only to the brain it starts on this PC, as that process\u2019s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
+      'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the selected model\u2019s key, the key of the speech to text you picked and the OpenAI key only to the brain it starts on this PC, as that process\u2019s environment: never to files or logs. Saving a key restarts that brain.'));
     return h('div', null, h('div', { class: 'group' }, h('h3', null, 'API keys'), rowsBox), h('div', { class: 'group' }, note));
+  }
+
+  // The key of the cloud speech to text in use: saved, or a field to paste
+  // it into Credential Manager (a saved key is never shown again).
+  function sttKeyBox() {
+    const box = h('div', { class: 'stt-key' });
+    const input = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the key', autocomplete: 'off', spellcheck: 'false', style: { flex: '1 1 auto', 'min-width': '0' } });
+    const saveKey = () => {
+      const p = sttOf(S().stt);
+      const value = input.value.trim();
+      if (!p || !value) return;
+      send({ type: 'save_key', env: p.key, value });
+      input.value = '';
+      saveBtn.disabled = true;
+    };
+    const saveBtn = button('Save key', 'small primary', saveKey, { disabled: true });
+    input.addEventListener('input', () => { saveBtn.disabled = !input.value.trim(); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); if (!saveBtn.disabled) saveKey(); } });
+    input.addEventListener('click', (e) => e.stopPropagation());
+    on((v) => {
+      const s = S();
+      const p = s.voice_local ? null : sttOf(s.stt);
+      const k = p && (v.keys || []).find((x) => x.env === p.key);
+      const l = p && keyLink(p.key);
+      const sig = JSON.stringify([p && p.v, !!(k && k.set), l]);
+      if (box.dataset.sig === sig) return;
+      box.dataset.sig = sig;
+      if (!p) { box.replaceChildren(); return; }
+      input.setAttribute('aria-label', p.t + ' key');
+      const uses = h('span', null, ' Kept in Credential Manager as ', h('span', { class: 'mono' }, p.key), '.');
+      if (k && k.set) {
+        box.replaceChildren(h('div', null, h('span', { class: 'tag ok' }, icon('check'), p.t + ' key saved'), uses));
+      } else {
+        box.replaceChildren(
+          h('div', null, h('span', { class: 'tag warn' }, 'No ' + p.t + ' key yet'), ' Speech to text needs it. ',
+            l ? link('Get one at ' + l.host, (e) => { if (e) e.stopPropagation(); openUrl(l.url); }, 'accent') : null),
+          h('div', { class: 'row', style: { gap: '8px', 'margin-top': '8px' } }, input, saveBtn));
+      }
+    });
+    return box;
   }
 
   function Voice() {
@@ -1095,13 +1154,24 @@
       if (v.speech_problem) rows.unshift(h('div', { class: 'r note' }, v.speech_problem));
       models.replaceChildren(...rows);
     });
-    const sttRow = row('Cloud speech to text', 'Used when your voice does not stay on this PC.', textField('Cloud speech to text', () => S().stt, (x) => save({ stt: x }), { class: 'field mono', style: { width: '280px' } }));
-    on(() => show(sttRow, !S().voice_local));
+    const sttDesc = h('div', { class: 'd' });
+    on(() => {
+      const p = sttOf(S().stt);
+      setText(sttDesc, p ? p.note : 'Your voice goes to ' + (sttCompany(S().stt) || 'the service') + ' (' + S().stt + '). Pick one of these to switch.');
+    });
+    const sttRow = h('div', { class: 'r stack' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Cloud speech to text'), sttDesc),
+      segments('Cloud speech to text', STT_CLOUD.map((p) => ({ v: p.v, t: p.t })), () => (sttOf(S().stt) || {}).v,
+        (x) => save({ voice_local: false, stt: STT_CLOUD.find((p) => p.v === x).spec })));
+    const specRow = row('Speech model', 'The whole spec, vendor:model. Change it only to use another model of the same service.',
+      textField('Speech model', () => S().stt, (x) => save({ stt: x }), { class: 'field mono', style: { width: '280px' } }));
+    const sttKey = h('div', { class: 'r note' }, sttKeyBox());
+    const liveNote = h('div', { class: 'r note' }, 'Live mode does not use this choice. While Live is on, your voice streams to the Live model you picked in Settings > Models.');
+    on(() => [sttRow, specRow, sttKey, liveNote].forEach((r) => show(r, !S().voice_local)));
     const stt = h('div', { class: 'group', 'data-anchor': 'models' }, h('h3', null, 'Speech to text'),
       h('div', { class: 'rows' },
         toggleRow('Voice stays on this PC', 'A speech model on this PC turns your voice into text. The text of your request still goes to your model. Live stays off while this is on.', 'voice_local'),
         row('Language', 'The language you speak. Helps speech to text and the model.', selectEl('Language', () => LANGUAGES, () => S().voice_language || 'auto', (x) => save({ voice_language: x }))),
-        sttRow),
+        sttRow, specRow, sttKey, liveNote),
       h('div', { style: { height: '10px' } }), models);
 
     const off = () => !S().voice_on;
@@ -1346,7 +1416,7 @@
       if (pre && pre.key) {
         const k = (v.keys || []).find((x) => x.env === pre.key);
         kids.push(h('div', { class: 'row', style: { 'margin-bottom': '10px' } }, h('span', { class: 'ob-label grow' }, pre.t + ' key'),
-          k && k.set ? h('span', { class: 'tag ok' }, icon('check'), 'Saved in Credential Manager') : link('Get one at ' + pre.host, () => openUrl(pre.url), 'accent')));
+          k && k.set ? h('span', { class: 'tag ok' }, icon('check'), 'Saved in Credential Manager') : (keyLink(pre.key) ? link('Get one at ' + keyLink(pre.key).host, () => openUrl(keyLink(pre.key).url), 'accent') : null)));
         if (!(k && k.set)) kids.push(h('div', { class: 'row' }, keyInput, keySave));
       } else if (pre) {
         kids.push(h('div', { class: 'callout', style: { 'margin-bottom': '10px', color: '#b4b9c4' } }, pre.t + ' on this PC. No key, no cloud. Install it and download the model once; Heffy never downloads it for you. ',
@@ -1355,7 +1425,7 @@
         kids.push(h('div', { class: 'callout', style: { color: '#b4b9c4' } }, 'Demo runs on this PC and never acts. It shows a plan and where it would act. Pick a real model to get work done.'));
       }
       if (pre) kids.push(h('div', { class: 'ob-label', style: { margin: '12px 0 6px' } }, 'Model'), model);
-      const sig = JSON.stringify([p.vendor, pre && pre.key && (v.keys || []).find((x) => x.env === pre.key)]);
+      const sig = JSON.stringify([p.vendor, pre && pre.key && (v.keys || []).find((x) => x.env === pre.key), pre && keyLink(pre.key)]);
       if (keyBox.dataset.sig !== sig) { keyBox.dataset.sig = sig; keyBox.replaceChildren(...kids); }
     });
     return h('div', null, grid, keyBox);
@@ -1462,7 +1532,7 @@
     const models = h('div', { style: { display: 'flex', 'flex-direction': 'column', gap: '8px', 'margin-top': '8px' } });
     on((v) => {
       const s = S();
-      const sig = JSON.stringify([v.speech_models, s.speech_model, s.voice_local]);
+      const sig = JSON.stringify([v.speech_models, s.speech_model, s.voice_local, s.stt]);
       if (models.dataset.sig === sig) return;
       models.dataset.sig = sig;
       const busy = modelsBusy(v);
@@ -1478,13 +1548,22 @@
           h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' }, h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, speechName(m.spec)),
             h('div', { class: 'callout', style: { color: '#b4b9c4' } }, speechNote(m.spec) + '. Your voice stays on this PC.')), right));
       });
-      const cloud = !s.voice_local;
-      opts.push(h('div', { class: 'ob-card' + (cloud ? ' on' : ''), style: { cursor: 'pointer' }, onclick: () => save({ voice_local: false }) },
-        h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' }, h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, 'Cloud'),
-          h('div', { class: 'callout', style: { color: '#b4b9c4' } }, 'No download. Your voice goes with your request, to the companies you agreed to.')),
-          cloud ? h('span', { class: 'tag ok' }, icon('check'), 'Selected') : null)));
+      for (const p of STT_CLOUD) {
+        const chosen = !s.voice_local && (sttOf(s.stt) || {}).v === p.v;
+        opts.push(h('div', { class: 'ob-card' + (chosen ? ' on' : ''), style: { cursor: 'pointer' }, role: 'radio', 'aria-checked': String(chosen), tabindex: '0',
+          onclick: () => save({ voice_local: false, stt: p.spec }),
+          onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); save({ voice_local: false, stt: p.spec }); } } },
+          h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' },
+            h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, p.t, h('span', { class: 'caption', style: { 'font-weight': '400', 'margin-left': '8px' } }, 'Cloud, no download')),
+            h('div', { class: 'callout', style: { color: '#b4b9c4' } }, p.note)),
+            chosen ? h('span', { class: 'tag ok' }, icon('check'), 'Selected') : null)));
+      }
       models.replaceChildren(...opts);
     });
+    const obKey = sttKeyBox();
+    obKey.style.margin = '10px 2px 0';
+    const obLive = h('div', { class: 'callout', style: { color: '#b4b9c4', margin: '8px 2px 0' } }, 'Live mode does not use this choice. While Live is on, your voice streams to the Live model instead.');
+    on(() => show(obLive, !S().voice_local));
     const speak = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } }, h('div', { class: 'sw-row' },
       h('div', { class: 'grow' }, h('div', { class: 't' }, 'Also speak replies'), h('div', { class: 'd' }, 'Off by default. Answers are always written on screen; this reads them out loud too.')),
       switchEl('Also speak replies', () => S().voice_on, (x) => save({ voice_on: x }))));
@@ -1499,7 +1578,7 @@
     const wake = h('div', { class: 'ob-card', style: { 'margin-top': '10px' } }, h('div', { class: 'sw-row' },
       h('div', { class: 'grow' }, h('div', { class: 't' }, 'Wake me with \u201CHeffy\u201D'), h('div', { class: 'd' }, WAKE_LINE)),
       switchEl('Wake me with Heffy', () => S().wake_on, (x) => save({ wake_on: x }))), obWakeAudio);
-    return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, speak, wake);
+    return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, obKey, obLive, speak, wake);
   }
 
   // The practice run: Background mode on a directory drawn in the window.

@@ -839,6 +839,8 @@ pub fn key_env(vendor: &str) -> Option<&'static str> {
         "gemini" => "GEMINI_API_KEY",
         "deepseek" => "DEEPSEEK_API_KEY",
         "vercel" => "AI_GATEWAY_API_KEY",
+        "groq" => "GROQ_API_KEY",
+        "assemblyai" => "ASSEMBLYAI_API_KEY",
         _ => return None,
     })
 }
@@ -851,6 +853,8 @@ fn vendor_name(vendor: &str) -> &str {
         "gemini" => "Gemini",
         "deepseek" => "DeepSeek",
         "vercel" => "Vercel AI Gateway",
+        "groq" => "Groq",
+        "assemblyai" => "AssemblyAI",
         other => other,
     }
 }
@@ -1343,6 +1347,43 @@ mod tests {
         assert_eq!(
             key_envs_for(&s),
             ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+        );
+    }
+
+    /// Groq and AssemblyAI speech to text: the spec reaches the brain, and
+    /// so does that company's key (and only the keys the settings use).
+    #[test]
+    fn cloud_speech_choices_reach_the_brain_with_their_key() {
+        let mut s = settings();
+        s.stt = "groq:whisper-large-v3-turbo".into();
+        let a = serve_args(&s, addr()).unwrap();
+        assert!(a.windows(2).any(|w| w == ["--stt", "groq:whisper-large-v3-turbo"]), "{a:?}");
+        assert_eq!(key_vendor(&s.stt).as_deref(), Some("groq"));
+        assert_eq!(
+            key_envs_for(&s),
+            ["OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"]
+        );
+        s.stt = "assemblyai:assemblyai-stt-3-7-realtime-agent".into();
+        let a = serve_args(&s, addr()).unwrap();
+        assert!(
+            a.windows(2).any(|w| w == ["--stt", "assemblyai:assemblyai-stt-3-7-realtime-agent"]),
+            "{a:?}"
+        );
+        assert_eq!(key_vendor(&s.stt).as_deref(), Some("assemblyai"));
+        assert!(key_envs_for(&s).contains(&"ASSEMBLYAI_API_KEY"));
+        assert!(!key_envs_for(&s).contains(&"GROQ_API_KEY"));
+        // Voice on this PC: no speech key goes to the brain.
+        s.voice_local = true;
+        assert!(!key_envs_for(&s).contains(&"ASSEMBLYAI_API_KEY"));
+        // Every speech key can be saved in Credential Manager.
+        for env in ["GROQ_API_KEY", "ASSEMBLYAI_API_KEY"] {
+            assert!(crate::contracts::KEY_ENVS.contains(&env), "{env}");
+        }
+        assert_eq!(key_env("groq"), Some("GROQ_API_KEY"));
+        assert_eq!(key_env("assemblyai"), Some("ASSEMBLYAI_API_KEY"));
+        assert_eq!(
+            missing_key_line("assemblyai:x", &[]).as_deref(),
+            Some("Add your AssemblyAI key in Settings")
         );
     }
 

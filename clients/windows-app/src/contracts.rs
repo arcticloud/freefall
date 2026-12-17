@@ -261,7 +261,63 @@ pub const KEY_ENVS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "DEEPSEEK_API_KEY",
+    // Speech to text only (Settings > Voice): audio goes to Groq or AssemblyAI.
+    "GROQ_API_KEY",
+    "ASSEMBLYAI_API_KEY",
 ];
+
+/// OWNER: paste your AssemblyAI referral link here (their program:
+/// assemblyai.com/referral), e.g. "https://assemblyai.com/referral?...".
+/// Empty: the panel links to AssemblyAI's sign-up page instead.
+pub const ASSEMBLYAI_REFERRAL: &str = "";
+/// AssemblyAI's own sign-up page, where a new account gets its key.
+pub const ASSEMBLYAI_SIGNUP: &str = "https://www.assemblyai.com/dashboard/signup";
+const ASSEMBLYAI_KEY_URL: &str = if ASSEMBLYAI_REFERRAL.is_empty() {
+    ASSEMBLYAI_SIGNUP
+} else {
+    ASSEMBLYAI_REFERRAL
+};
+
+/// Where to get each key, the one table every "Get a key" link in the panel
+/// and onboarding reads (sent as [`AppView::key_links`]). Change a URL here,
+/// for example to a referral link, and every page follows. Each URL must
+/// pass `ui::page::allowed_url` (a test checks).
+pub const KEY_LINKS: &[(&str, &str, &str)] = &[
+    ("OPENROUTER_API_KEY", "OpenRouter", "https://openrouter.ai/keys"),
+    ("OPENAI_API_KEY", "OpenAI", "https://platform.openai.com/api-keys"),
+    ("ANTHROPIC_API_KEY", "Anthropic", "https://console.anthropic.com/settings/keys"),
+    ("GEMINI_API_KEY", "Gemini", "https://aistudio.google.com/apikey"),
+    ("DEEPSEEK_API_KEY", "DeepSeek", "https://platform.deepseek.com/api_keys"),
+    ("GROQ_API_KEY", "Groq", "https://console.groq.com/keys"),
+    ("ASSEMBLYAI_API_KEY", "AssemblyAI", ASSEMBLYAI_KEY_URL),
+];
+
+/// One row of [`KEY_LINKS`] for the panel: the key's env name, the company,
+/// the page, and that page's host as people read it (`console.groq.com`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyLink {
+    pub env: String,
+    pub name: String,
+    pub url: String,
+    pub host: String,
+}
+
+/// [`KEY_LINKS`] as the panel gets it.
+pub fn key_links() -> Vec<KeyLink> {
+    KEY_LINKS
+        .iter()
+        .map(|(env, name, url)| {
+            let rest = url.strip_prefix("https://").unwrap_or(url);
+            let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            KeyLink {
+                env: (*env).into(),
+                name: (*name).into(),
+                url: (*url).into(),
+                host: host.strip_prefix("www.").unwrap_or(host).into(),
+            }
+        })
+        .collect()
+}
 
 /// A key value typed in Settings: the plain string on the wire, never in a
 /// debug print or a log (S7h).
@@ -482,6 +538,9 @@ pub struct AppView {
     pub transcript: Option<String>,
     pub recent: Vec<HistoryItem>,
     pub keys: Vec<KeyStatus>,
+    /// Where to get each key ([`KEY_LINKS`]).
+    #[serde(default)]
+    pub key_links: Vec<KeyLink>,
     pub speech_models: Vec<SpeechModelView>,
     pub wake: WakeView,
     /// Why no speech model can run on this PC (the brain has no local speech).
@@ -577,5 +636,24 @@ mod secret_tests {
         let json = serde_json::to_string(&a).unwrap();
         assert_eq!(json, r#"{"type":"save_key","env":"OPENAI_API_KEY","value":"sk-abc123secret"}"#);
         assert_eq!(serde_json::from_str::<UiAction>(&json).unwrap(), a);
+    }
+
+    /// One "get a key" page per key the app stores, read from KEY_LINKS.
+    #[test]
+    fn every_stored_key_has_one_page_to_get_it() {
+        let links = key_links();
+        for env in KEY_ENVS {
+            assert_eq!(links.iter().filter(|l| l.env == *env).count(), 1, "{env}");
+        }
+        let host = |env: &str| links.iter().find(|l| l.env == env).unwrap().host.clone();
+        assert_eq!(host("GROQ_API_KEY"), "console.groq.com");
+        assert_eq!(host("OPENROUTER_API_KEY"), "openrouter.ai");
+        let assembly = links.iter().find(|l| l.env == "ASSEMBLYAI_API_KEY").unwrap();
+        if ASSEMBLYAI_REFERRAL.is_empty() {
+            assert_eq!(assembly.url, ASSEMBLYAI_SIGNUP);
+            assert_eq!(assembly.host, "assemblyai.com");
+        } else {
+            assert_eq!(assembly.url, ASSEMBLYAI_REFERRAL);
+        }
     }
 }

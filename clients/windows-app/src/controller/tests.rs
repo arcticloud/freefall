@@ -2091,6 +2091,47 @@ fn settings_name_who_gets_the_audio_after_the_name() {
     assert!(h.ctl.view().wake.audio_to.is_empty());
 }
 
+/// Groq and AssemblyAI as speech to text: Settings names the company that
+/// hears the audio after the name, and saving that company's key restarts
+/// the brain with it (the key goes to the brain, never to the view).
+#[test]
+fn a_cloud_speech_choice_names_its_company_and_gets_its_key() {
+    let mut h = harness_with(Settings {
+        stt: "assemblyai:assemblyai-stt-3-7-realtime-agent".into(),
+        ..wake_on()
+    });
+    h.ctl.start();
+    h.act(UiAction::Ask { text: "x".into() });
+    h.ctl.tick();
+    let w = h.ctl.view().wake.clone();
+    assert!(w.cloud && w.audio_to.contains("AssemblyAI (assemblyai-stt-3-7-realtime-agent)"), "{}", w.audio_to);
+    let generation = h.last_ensure_gen();
+    h.act(UiAction::SaveKey { env: "ASSEMBLYAI_API_KEY".into(), value: "aai-secret-key".into() });
+    assert!(h.last_ensure_gen() > generation, "a new ensure after the speech key");
+    let keys = h
+        .rec
+        .borrow()
+        .brain
+        .iter()
+        .rev()
+        .find_map(|r| match r {
+            BrainReq::Ensure { keys, .. } => Some(keys.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(keys.iter().any(|(k, v)| k == "ASSEMBLYAI_API_KEY" && v == "aai-secret-key"));
+    assert!(h.ctl.view().keys.iter().any(|k| k.env == "ASSEMBLYAI_API_KEY" && k.set));
+    let json = serde_json::to_string(h.ctl.view()).unwrap();
+    assert!(!json.contains("aai-secret-key"), "never a key value in the view");
+    assert!(json.contains("https://console.groq.com/keys"), "the key pages come with the view");
+
+    let mut s = h.ctl.settings().clone();
+    s.stt = "groq:whisper-large-v3-turbo".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    let w = h.ctl.view().wake.clone();
+    assert!(w.audio_to.contains("Groq (whisper-large-v3-turbo)"), "{}", w.audio_to);
+}
+
 // ------------------------------------------------------------------ S24: names and retries
 
 /// S24: a name with no vowel cannot be heard ("Ъъ", "Hmm"): refused in the

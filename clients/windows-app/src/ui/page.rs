@@ -208,6 +208,9 @@ pub fn allowed_url(url: &str) -> bool {
         "console.anthropic.com",
         "aistudio.google.com",
         "platform.deepseek.com",
+        "console.groq.com",
+        "www.assemblyai.com",
+        "assemblyai.com",
         "ollama.com",
         "lmstudio.ai",
         "github.com",
@@ -377,6 +380,18 @@ mod tests {
         ] {
             assert!(!allowed_url(url), "{url}");
         }
+        // Every "Get a key" page, and AssemblyAI's sign-up page the referral
+        // link falls back to, opens; look-alike hosts do not.
+        for (env, _, url) in crate::contracts::KEY_LINKS {
+            assert!(allowed_url(url), "{env}: {url}");
+        }
+        assert!(allowed_url(crate::contracts::ASSEMBLYAI_SIGNUP));
+        assert!(allowed_url("https://console.groq.com/keys"));
+        assert!(allowed_url("https://assemblyai.com/referral?code=abc"));
+        assert!(!allowed_url("https://groq.com.evil.com/keys"));
+        assert!(!allowed_url("https://evilassemblyai.com/dashboard/signup"));
+        assert!(!allowed_url("https://api.assemblyai.com/v2"));
+        assert!(!allowed_url("http://www.assemblyai.com/dashboard/signup"));
         // The pages link only where this list lets them.
         let js = include_str!("../../ui/app.js");
         for url in js.split('\'').filter(|s| s.starts_with("https://")) {
