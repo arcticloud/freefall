@@ -16,6 +16,7 @@
 use freefall_client_core::backend::{Accessibility, AxAction, Focused};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -28,7 +29,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
 use windows::core::BSTR;
 use windows::core::Interface;
 
@@ -335,48 +336,90 @@ impl Accessibility for WinAx {
                 }
                 _ => {}
             }
-            let control_type = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
-            // Unknown: treat as a password field.
-            let is_password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
-            let name = bstr(e.CurrentName());
-            let help = bstr(e.CurrentHelpText());
-            let mut ancestors = Vec::new();
-            if let (Ok(walker), Ok(root)) = (uia.ControlViewWalker(), uia.GetRootElement()) {
-                let mut at = walker.GetParentElement(&e).ok();
-                while let Some(p) = at {
-                    if ancestors.len() >= uia::FOCUS_ANCESTORS
-                        || uia.CompareElements(&p, &root).is_ok_and(|b| b.as_bool())
-                    {
-                        break;
-                    }
-                    // Only the same app's ancestors (a Store app's frame is the host's).
-                    if p.CurrentProcessId().ok() != Some(pid as i32) {
-                        break;
-                    }
-                    let dialog = is_dialog(&p);
-                    let found_dialog = ancestors.iter().any(|a: &FocusAncestor| a.dialog);
-                    ancestors.push(FocusAncestor {
-                        control_type: p.CurrentControlType().map(|c| c.0).unwrap_or(0),
-                        name: bstr(p.CurrentName()),
-                        dialog,
-                        texts: if dialog && !found_dialog {
-                            dialog_texts(&uia, &p)
-                        } else {
-                            Vec::new()
-                        },
-                    });
-                    at = walker.GetParentElement(&p).ok();
-                }
-            }
-            let mut focused = uia::focus_report(control_type, is_password, &name, &help, &ancestors);
-            // The focused element's own process (Windows Terminal's text area
-            // is WindowsTerminal.exe's; a classic console's is conhost.exe's),
-            // else the program whose window is in front.
-            focused.program = probe::image_path(pid)
-                .or_else(|| probe::image_path(probe::pid_of(GetForegroundWindow())))
-                .as_deref()
-                .and_then(uia::program_name);
-            Some(focused)
+            Some(report(&uia, &e, pid, GetForegroundWindow()))
         }
+    }
+
+    fn at(&mut self, at: [f64; 2], target: Option<TargetBinding>) -> Option<Focused> {
+        let uia = self.quick.clone().unwrap_or_else(|| self.uia.clone());
+        if !(at[0].is_finite() && at[1].is_finite()) {
+            return None;
+        }
+        let pt = POINT {
+            x: at[0].round() as i32,
+            y: at[1].round() as i32,
+        };
+        // SAFETY: UIA client calls on this thread (COM initialized by win::init).
+        unsafe {
+            // Never Freefall's own: its panel, overlay or a page in its WebView2.
+            let window = WindowFromPoint(pt);
+            if probe::is_own_window(window) {
+                return None;
+            }
+            let e = uia.ElementFromPoint(pt).ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            match target {
+                Some(t) if pid != t.pid || probe::start_time(pid) != Some(t.start_time) => return None,
+                None if pid == 0 || probe::is_own_pid(pid) => return None,
+                _ => {}
+            }
+            Some(report(&uia, &e, pid, window))
+        }
+    }
+
+    fn names_points(&self) -> bool {
+        true
+    }
+}
+
+/// What `focused` and `at` report about element `e` of process `pid`: its
+/// role and name (else its nearest named ancestor's), the dialog around it,
+/// and its program (else the program of `window`). Never a value.
+///
+/// # Safety
+/// UIA client calls on this thread (COM initialized by win::init).
+unsafe fn report(uia: &IUIAutomation, e: &IUIAutomationElement, pid: u32, window: HWND) -> Focused {
+    unsafe {
+        let control_type = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
+        // Unknown: treat as a password field.
+        let is_password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+        let name = bstr(e.CurrentName());
+        let help = bstr(e.CurrentHelpText());
+        let mut ancestors = Vec::new();
+        if let (Ok(walker), Ok(root)) = (uia.ControlViewWalker(), uia.GetRootElement()) {
+            let mut at = walker.GetParentElement(e).ok();
+            while let Some(p) = at {
+                if ancestors.len() >= uia::FOCUS_ANCESTORS || uia.CompareElements(&p, &root).is_ok_and(|b| b.as_bool())
+                {
+                    break;
+                }
+                // Only the same app's ancestors (a Store app's frame is the host's).
+                if p.CurrentProcessId().ok() != Some(pid as i32) {
+                    break;
+                }
+                let dialog = is_dialog(&p);
+                let found_dialog = ancestors.iter().any(|a: &FocusAncestor| a.dialog);
+                ancestors.push(FocusAncestor {
+                    control_type: p.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                    name: bstr(p.CurrentName()),
+                    dialog,
+                    texts: if dialog && !found_dialog {
+                        dialog_texts(uia, &p)
+                    } else {
+                        Vec::new()
+                    },
+                });
+                at = walker.GetParentElement(&p).ok();
+            }
+        }
+        let mut focused = uia::focus_report(control_type, is_password, &name, &help, &ancestors);
+        // The element's own process (Windows Terminal's text area is
+        // WindowsTerminal.exe's; a classic console's is conhost.exe's), else
+        // the program of `window` (the one in front, or under the point).
+        focused.program = probe::image_path(pid)
+            .or_else(|| probe::image_path(probe::pid_of(window)))
+            .as_deref()
+            .and_then(uia::program_name);
+        focused
     }
 }

@@ -5,6 +5,7 @@ import math
 import unicodedata
 import uuid
 from contextlib import suppress
+from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
@@ -13,6 +14,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
+from ..decide.local import LocalDecider
 from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
@@ -231,6 +233,49 @@ def describe_focus(key: tuple) -> str:
     return f'{role} "{title[:60]}"' if title else role
 
 
+# S12: a pixel click, double click (right click included) or drag lands on
+# whatever is under the point. With an element table the gate reads the
+# element there (Brain._plan); a whole-screen session has none, so before
+# such a line goes out the brain asks the client to name the control under
+# the point (`ax.query` with `at`, capability `ax.at`) and the gate floors
+# on that report as on a table entry. A report can only add a confirmation.
+# When nothing names the control (an older client, the macOS app, a
+# timeout, nothing there, a click outside a truncated table) and the
+# checker does not see the screenshot, the line asks.
+POINTER_VERBS = frozenset({"click", "double", "drag"})
+UNKNOWN_UNDER_POINTER = "the target under the pointer is unknown"
+CUT_TABLE = "; the list of controls Freefall read was cut short"
+
+
+def pointer_point(cmd) -> tuple[int, int] | None:
+    """Where a pixel click, double click or drag lands (a drag: its drop)."""
+    if cmd.verb not in POINTER_VERBS:
+        return None
+    a = cmd.args
+    if cmd.verb == "drag":
+        return a["x2"], a["y2"]
+    return (a["x"], a["y"]) if "x" in a else None
+
+
+def reported_element(report) -> dict | None:
+    """A client's report of one control ({role, title, context?, program?})
+    as an element dict the gate reads; None when it names nothing."""
+    if not isinstance(report, dict):
+        return None
+    role, title, context = (_clean_text(report.get(k)) for k in ("role", "title", "context"))
+    if not (role or title):
+        return None
+    el = {"role": (role or "element")[:64]}
+    if title:
+        el["title"] = title
+    if context:
+        el["dialog"] = context
+    program = _clean_text(report.get("program"))
+    if program:
+        el["program"] = program[:64]
+    return el
+
+
 def _reported_name(name: str) -> str:
     """A client's held-key name as the gate names it: mouse_left -> mouse,
     ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
@@ -300,6 +345,8 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
+        if verdict.reason.startswith(UNKNOWN_UNDER_POINTER):
+            target = verdict.reason
         if not target and (el := element_text(cmd)):
             target = el
         before, asked_t = focus_report(s.state), s.clock.now()
@@ -327,8 +374,39 @@ class WireGate(SafetyGate):
                 return False
         return approved is True
 
+    def sees_screen(self, v) -> bool:
+        """Did a checker that sees the screenshot score this line? Not the
+        keyword heuristic (`local`), a text-only decider, or a decider that
+        failed and left the line to the heuristic."""
+        d = self.decider
+        if d is None or isinstance(d, LocalDecider) or getattr(d, "text_only", False):
+            return False
+        return not (v.backend or "").startswith("local")
+
+    async def check_pointer(self, cmd, v):
+        """S12: an allowed pixel click, double click or drag whose target no
+        table entry named. The client names the control under the point and
+        the gate floors on it; nothing named asks unless a checker that sees
+        the screenshot scored the line. Only ever adds a confirmation."""
+        s = self.s
+        pointing = getattr(s, "pointing", None)
+        if v.action != "allow" or self.mode == "off" or not pointing or pointing[0] != s.cmd_id:
+            return v
+        _, point, frame_seq, seen = pointing
+        if point is None or seen in ("hit", "miss"):
+            # A table entry is under it (assess floored on it), or the point
+            # is on no control of a complete table: as before.
+            return v
+        el = reported_element(await s.ax_at(point[0], point[1], frame_seq))
+        if el is not None:
+            floor = self.floor(cmd, "", [el])
+            return replace(v, action="confirm", reason=floor) if floor else v
+        if self.sees_screen(v):
+            return v
+        return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
+
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
         # S14a: computer.safety.started goes out once the gate decided, and
         # names where the line will act only when the gate lets it through
@@ -705,6 +783,9 @@ class SessionBrain(Brain):
         # point only for a line it allowed unasked (WireGate.finalize, S14a).
         s.preview = (cmd_id, preview, frame.seq)
         s.preview_shown = None
+        # S12: where a pixel click lands and what this turn's table saw there
+        # (WireGate.check_pointer).
+        s.pointing = (cmd_id, *self._pointing(cmd, frame))
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
@@ -757,6 +838,21 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def _pointing(self, cmd, frame):
+        """(point, frame seq, what this turn's table saw there) for a pixel
+        click, double click or drag: "hit" (an entry is under it), "miss" (a
+        complete table has none), "cut" (a truncated table has none) or
+        "none" (no table). (None, seq, "") for any other line."""
+        point = pointer_point(cmd)
+        if point is None:
+            return None, frame.seq, ""
+        table = self.table
+        if table is None:
+            return point, frame.seq, "none"
+        if self._hit(*point) is not None:
+            return point, frame.seq, "hit"
+        return point, frame.seq, "cut" if table.truncated else "miss"
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused

@@ -103,6 +103,22 @@ pub trait Accessibility {
         let _ = target;
         None
     }
+    /// The control under global point `at`, reported like [`focused`]
+    /// (role, name else its nearest named ancestor, the dialog around it,
+    /// the program), never a value (S12). None on one of Freefall's own
+    /// windows, on another app than `target` when one is bound, on nothing,
+    /// or when the backend cannot tell (the default).
+    ///
+    /// [`focused`]: Accessibility::focused
+    fn at(&mut self, at: [f64; 2], target: Option<TargetBinding>) -> Option<Focused> {
+        let _ = (at, target);
+        None
+    }
+    /// Whether [`at`](Accessibility::at) can answer: the client then sends
+    /// the `ax.at` capability.
+    fn names_points(&self) -> bool {
+        false
+    }
 }
 
 pub trait Input {

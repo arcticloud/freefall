@@ -1,0 +1,268 @@
+"""S12: a pixel click in a session without an element table.
+
+A whole-screen session has no table, so the gate had nothing to read under
+`click X Y`, and the default Windows checker (`local`, the keyword
+heuristic) scores only the task text: a click on Send, Delete or Pay in a
+neutral task ran unasked. Now, before such a line goes out, the brain asks a
+client with the `ax.at` capability to name the control under the point and
+floors on it like on a table entry; when nothing names it and the checker
+does not see the screenshot, the line asks. A report only ever adds a
+confirmation. No real input: a scripted websocket client."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+import pytest
+from test_elements import payload
+from test_server import frame, send, until
+
+from freefall.commands import parse_line
+from freefall.config import Config
+from freefall.providers.fake import FakeProvider
+from freefall.server import Hub, session as session_mod
+from freefall.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, pointer_point, reported_element
+from freefall.safety.gate import SafetyGate
+from brain_host import as_brain_host
+from ws_test_server import socket_dir, ws_connection
+
+UNKNOWN = f"({UNKNOWN_UNDER_POINTER})"
+SEND = {"role": "button", "title": "Send"}
+DOCS = {"role": "link", "title": "Docs"}
+
+
+@pytest.fixture(autouse=True)
+def _windows_brain(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
+
+@asynccontextmanager
+async def client(*, decider="local", capabilities=("ax.query", "ax.at"), mode="background"):
+    hub = Hub(Config(provider="fake", decider=decider, stt="fake:search"))
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+            await send(
+                ws,
+                "session.create",
+                mode=mode,
+                modes=["dry-run", "background", "drive"],
+                target_app="FixtureApp",
+                platform="windows",
+                capabilities=list(capabilities),
+            )
+            await until(ws, "session.created")
+            await ws.send(frame())
+            await send(ws, "media.frame.meta", seq=17, display=7)
+            s = next(iter(hub.sessions))
+            await s.ring.wait_first()
+            yield ws, s
+
+
+async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None):
+    """Run one line: an owner line, or with `planner` (monkeypatch) a task
+    whose scripted planner writes it (a turn with the element table). The
+    client names `at` for any `ax.query` with a point (None: names nothing;
+    answer=False: never answers). Returns (the lines sent, the confirmation
+    summaries, the point queries)."""
+    if planner is not None:
+        script = FakeProvider(script=[f"{line}\n", 'done "ok"'])
+        planner.setattr("freefall.server.session.get_provider", lambda *_: script)
+        await send(ws, "input.text.append", text="do it")
+        work = None
+    else:
+        work = asyncio.create_task(s.call("act", lines=[line]))
+    sent, asked, queries = [], [], []
+    async with asyncio.timeout(8):
+        while True:
+            if work is not None and work.done():
+                await work
+                break
+            try:
+                async with asyncio.timeout(0.1):
+                    e = json.loads(await ws.recv())
+            except TimeoutError:
+                continue
+            d = e["data"]
+            if e["type"] == "ax.query" and "at" in d:
+                queries.append(d["at"])
+                if answer:
+                    reply = {"query_id": d["query_id"], "app": None, "elements": []}
+                    if at is not None:
+                        reply["at"] = at
+                    await send(ws, "ax.result", **reply)
+            elif e["type"] == "confirm.request":
+                asked.append(d["summary"])
+                await send(ws, "confirm.reply", confirm_id=d["confirm_id"], approved=approve)
+            elif e["type"] == "computer.commands":
+                for c in d["cmds"]:
+                    sent.append(c["line"])
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            elif work is None and e["type"] == "task.updated" and d.get("state") in ("done", "stopped", "failed"):
+                break
+    return sent, asked, queries
+
+
+def run(coro):
+    asyncio.run(coro)
+
+
+# ------------------------------------------------------------ the client names it
+@pytest.mark.parametrize("line", ["click 4 6", "double 4 6", "click 4 6 right", "drag 50 50 4 6"])
+def test_a_click_on_a_named_send_button_asks(line):
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, queries = await act(ws, s, line, SEND)
+            assert asked == [f'{line} (button "Send")'], asked
+            assert queries == [{"x": 4, "y": 6, "frame_seq": 17}]  # a drag: its drop
+            assert sent == [line]  # approved
+
+    run(go())
+
+
+def test_a_named_harmless_control_runs_as_before():
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, queries = await act(ws, s, "click 4 6", DOCS)
+            assert asked == [] and sent == ["click 4 6"] and len(queries) == 1
+
+    run(go())
+
+
+def test_ok_in_a_dialog_that_deletes_asks_and_cancel_does_not():
+    dialog = "Delete 3 files? This cannot be undone."
+
+    async def go():
+        async with client() as (ws, s):
+            _, asked, _ = await act(ws, s, "click 4 6", {"role": "button", "title": "OK", "context": dialog})
+            assert len(asked) == 1 and 'button "OK"' in asked[0]
+            _, asked, _ = await act(ws, s, "click 4 6", {"role": "button", "title": "Cancel", "context": dialog})
+            assert asked == []
+
+    run(go())
+
+
+def test_a_declined_click_on_send_is_not_sent():
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, _ = await act(ws, s, "click 4 6", SEND, approve=False)
+            assert len(asked) == 1 and sent == []
+
+    run(go())
+
+
+# ------------------------------------------------------------ nothing names it
+def test_nothing_named_under_a_text_only_checker_asks():
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, _ = await act(ws, s, "click 4 6", None)
+            assert asked == [f"click 4 6 {UNKNOWN}"], asked
+
+    run(go())
+
+
+def test_an_old_client_is_not_asked_and_the_click_asks():
+    async def go():
+        async with client(capabilities=("ax.query",)) as (ws, s):
+            sent, asked, queries = await act(ws, s, "click 4 6", SEND)
+            assert queries == []  # an old client gets no ax.query with a point
+            assert asked == [f"click 4 6 {UNKNOWN}"], asked
+
+    run(go())
+
+
+def test_a_client_that_does_not_answer_in_time_asks(monkeypatch):
+    monkeypatch.setattr(session_mod, "AX_AT_S", 0.2)
+
+    async def go():
+        async with client() as (ws, s):
+            sent, asked, queries = await act(ws, s, "click 4 6", SEND, answer=False)
+            assert len(queries) == 1 and asked == [f"click 4 6 {UNKNOWN}"], asked
+
+    run(go())
+
+
+def test_a_checker_that_sees_the_screenshot_keeps_todays_behaviour():
+    async def go():
+        async with client(decider="fake", capabilities=("ax.query",)) as (ws, s):
+            sent, asked, _ = await act(ws, s, "click 4 6", None)
+            assert asked == [] and sent == ["click 4 6"]
+        # It still floors on a named Send button, like on a table entry.
+        async with client(decider="fake") as (ws, s):
+            _, asked, _ = await act(ws, s, "click 4 6", SEND)
+            assert asked == ['click 4 6 (button "Send")'], asked
+
+    run(go())
+
+
+def test_a_report_never_takes_a_confirmation_away(monkeypatch):
+    async def risky(self, *a, **kw):
+        return 0.95, 1.0, "local"
+
+    monkeypatch.setattr(SafetyGate, "risk", risky)
+
+    async def go():
+        async with client() as (ws, s):
+            # The checker asks; a harmless report cannot undo that, and the
+            # client is not even asked.
+            sent, asked, queries = await act(ws, s, "click 4 6", DOCS)
+            assert asked == ["click 4 6"] and queries == []
+
+    run(go())
+
+
+def test_other_lines_are_not_queried():
+    async def go():
+        async with client() as (ws, s):
+            _, _, queries = await act(ws, s, "move 4 6", None)
+            assert queries == []
+            _, _, queries = await act(ws, s, "scroll 4 6 0 3", None)
+            assert queries == []
+
+    run(go())
+
+
+# ------------------------------------------------------------ element tables
+def test_a_complete_table_decides_without_a_query(monkeypatch):
+    other = dict(n=1, role="AXButton", title="Search", x=90, y=10, w=30, h=16)
+
+    async def go():
+        async with client(capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
+            await send(ws, "ax.elements", **payload(other))
+            await asyncio.sleep(0.05)
+            sent, asked, queries = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
+            assert queries == [] and asked == [] and "click 4 60" in sent
+
+    run(go())
+
+
+def test_a_click_outside_a_truncated_table_is_unknown(monkeypatch):
+    other = dict(n=1, role="AXButton", title="Search", x=90, y=10, w=30, h=16)
+
+    async def go():
+        async with client(capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
+            await send(ws, "ax.elements", **payload(other), truncated=True)
+            await asyncio.sleep(0.05)
+            _, asked, queries = await act(ws, s, "click 4 60", None, planner=monkeypatch)
+            assert len(queries) == 1
+            assert asked == [f"click 4 60 ({UNKNOWN_UNDER_POINTER}{CUT_TABLE})"], asked
+            # The client still names what the table left out.
+            _, asked, _ = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
+            assert asked == ['click 4 60 (button "Send")'], asked
+
+    run(go())
+
+
+# ------------------------------------------------------------ helpers
+def test_pointer_point_and_reported_element():
+    assert pointer_point(parse_line("click 4 6")) == (4, 6)
+    assert pointer_point(parse_line("drag 1 2 3 4")) == (3, 4)
+    assert pointer_point(parse_line("move 4 6")) is None
+    assert reported_element({"role": "", "title": ""}) is None
+    assert reported_element(None) is None
+    assert reported_element({"role": "button", "title": "Pay", "context": "Checkout", "value": "x"}) == {
+        "role": "button",
+        "title": "Pay",
+        "dialog": "Checkout",
+    }

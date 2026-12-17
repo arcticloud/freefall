@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "open"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -370,9 +370,13 @@
         "app": {"type": ["string", "null"]},
         "elements": {"type": "array", "items": {"$ref": "#/$defs/AXElement"}},
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
-        "frame": {"$ref": "#/$defs/Size"}
+        "frame": {"$ref": "#/$defs/Size"},
+        "at": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
+               "description": "Only in the answer to an ax.query with `at` (capability ax.at): the control under that point, as ax_focus names a focused one (role, name else its nearest named ancestor, the dialog around it, the program's file name). Never a value, never one of Freefall's own windows, never another app than the bound target. Absent when nothing can be named. The safety gate reads it only to ask before a pixel click: it can add a confirmation, never remove one.",
+               "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "program": {"type": "string", "maxLength": 64}}}
       },
-      "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
+      "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]},
+                   {"query_id": "at_1", "app": null, "elements": [], "at": {"role": "button", "title": "Send", "program": "olk.exe"}}]
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
@@ -548,10 +552,13 @@
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
-      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
+      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target. With `at` (only to clients with the ax.at capability) the answer names the one control under that point instead (AXResult.at) and holds no elements.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
-      "examples": [{"query_id": "ax_1"}]
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]},
+                     "at": {"type": "object", "required": ["x", "y", "frame_seq"], "additionalProperties": false,
+                            "description": "A point in pixels of frame frame_seq, where a pixel click, double click or drag (its drop) will land.",
+                            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}}}},
+      "examples": [{"query_id": "ax_1"}, {"query_id": "at_1", "at": {"x": 640, "y": 400, "frame_seq": 12}}]
     }
   }
 }

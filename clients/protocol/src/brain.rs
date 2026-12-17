@@ -291,6 +291,9 @@ pub struct AxResult {
     pub windows: Option<Vec<[i64; 4]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
+    /// The control under the point of an `ax.query` with `at` (S12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<AxFocus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

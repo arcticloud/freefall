@@ -69,6 +69,15 @@ on one side and not here fails the tests.
   program (`WindowsTerminal.exe`, never a path): the brain asks before Return,
   Control+M or Control+J into a terminal. It only ever adds a confirmation, and
   it is optional, so older clients and the macOS and Linux ones need not send it.
+- `ax.query` with `at` (capability `ax.at`, the Windows client): before a pixel
+  click, double click or drag goes out in a session without an element table
+  (or outside a truncated one), the brain asks the client to name the control
+  under the point (`ax.result.at`: role, name, dialog text, program; never a
+  value, never Freefall's own windows, never another app than the target). The
+  safety gate asks before a click on Send, Pay, Delete or OK in such a dialog;
+  when nothing names the control and the checker does not see the screenshot,
+  it asks too ("the target under the pointer is unknown"). It only ever adds a
+  confirmation; a client without the capability is never sent such a query.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).

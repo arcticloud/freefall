@@ -550,6 +550,9 @@ impl<T: Transport> Client<T> {
         if self.b.input.can_open() {
             capabilities.push(CAP_OPEN.to_string());
         }
+        if self.b.ax.names_points() {
+            capabilities.push(CAP_AX_AT.to_string());
+        }
         for c in &self.cfg.extra_capabilities {
             if !capabilities.contains(c) {
                 capabilities.push(c.clone());
@@ -1021,6 +1024,33 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            BrainEvent::AxQuery(q) if q.at.is_some() => {
+                // S12: the control under the point of a pixel click, for the
+                // gate (never a value; only the target's when one is bound).
+                let p = q.at.unwrap();
+                let at = self
+                    .mapping_for(Some(p.frame_seq))
+                    .and_then(|m| Self::to_global(&m, p.x, p.y))
+                    .and_then(|g| self.b.ax.at(g, self.binding()))
+                    .filter(|f| !(f.role.is_empty() && f.title.is_empty()))
+                    .map(|f| brain::AxFocus {
+                        role: f.role,
+                        title: f.title,
+                        context: f.context.filter(|c| !c.is_empty()),
+                        after_cmd: None,
+                        program: f.program.filter(|p| !p.is_empty()),
+                    });
+                self.send(
+                    ev::AX_RESULT,
+                    &AxResult {
+                        query_id: q.query_id.clone(),
+                        app: None,
+                        elements: Vec::new(),
+                        frame: None,
+                        at,
+                    },
+                )?;
+            }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
@@ -1041,6 +1071,7 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        at: None,
                     },
                 )?;
             }

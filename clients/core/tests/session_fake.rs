@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, Focused, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
@@ -1280,4 +1280,80 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn a_point_query_names_the_control_under_a_pixel_click() {
+    // S12: ax.at only from a backend that can name a point; the answer is the
+    // control under the point of the frame the click was planned on.
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    *h.points.borrow_mut() = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let caps = brain.expect("session.create")["capabilities"].clone();
+    assert!(caps.as_array().unwrap().contains(&json!("ax.at")), "{caps}");
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let seq = brain.expect("media.frame.meta")["seq"].clone();
+
+    *h.under.borrow_mut() = Some(Focused {
+        role: "button".into(),
+        title: "Send".into(),
+        context: Some("".into()),
+        program: Some("olk.exe".into()),
+    });
+    brain.say(
+        "ax.query",
+        json!({"query_id": "at_1", "at": {"x": 640.0, "y": 360.0, "frame_seq": seq}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("ax.result"),
+        json!({"query_id": "at_1", "app": null, "elements": [],
+               "at": {"role": "button", "title": "Send", "program": "olk.exe"}})
+    );
+    assert_eq!(h.under_reads.borrow().len(), 1);
+    assert!(h.ax_reads.borrow().is_empty(), "no element table is read for a point");
+
+    // A frame the client no longer knows, or nothing named there: no `at`.
+    brain.say(
+        "ax.query",
+        json!({"query_id": "at_2", "at": {"x": 1.0, "y": 1.0, "frame_seq": 999}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("ax.result"),
+        json!({"query_id": "at_2", "app": null, "elements": []})
+    );
+    assert_eq!(h.under_reads.borrow().len(), 1);
+    *h.under.borrow_mut() = Some(Focused {
+        role: "".into(),
+        title: "".into(),
+        context: None,
+        program: None,
+    });
+    brain.say(
+        "ax.query",
+        json!({"query_id": "at_3", "at": {"x": 1.0, "y": 1.0, "frame_seq": seq}}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result").get("at"), None);
+}
+
+#[test]
+fn a_backend_that_cannot_name_points_does_not_say_ax_at() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(
+        ClientConfig::new("freefall-test/0.1"),
+        client_end,
+        fakes::backends(None).0,
+    );
+    c.start(Duration::from_secs(1)).unwrap();
+    let caps = brain.expect("session.create")["capabilities"].clone();
+    assert!(!caps.as_array().unwrap().contains(&json!("ax.at")), "{caps}");
 }

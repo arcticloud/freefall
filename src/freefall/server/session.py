@@ -216,6 +216,10 @@ def failure_note(result, message: str) -> str:
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
+# S12: how long the gate waits for a client to name the control under a
+# pixel click (`ax.query` with `at`). The Windows client reads it with UI
+# Automation timeouts of 0.3 s; no answer in time counts as unknown.
+AX_AT_S = 1.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -262,6 +266,7 @@ class Session:
         # (dispatch.WireGate.finalize, S14a).
         self.preview = None
         self.preview_shown = None
+        self.pointing = None
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
@@ -1404,6 +1409,20 @@ class Session:
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def ax_at(self, x, y, frame_seq):
+        """The control under point (x, y) of frame `frame_seq` (frame px) as
+        the client names it: {role, title, context?, program?}, never a value.
+        None from a client without the `ax.at` capability (older clients, the
+        macOS app), on a timeout, or when it could not name one (nothing
+        there, one of Freefall's own windows, another app than the target).
+        Untrusted app text, read only by the safety gate (S12)."""
+        if "ax.at" not in self.capabilities or self.local:
+            return None
+        key = "at_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", AX_AT_S, query_id=key, at={"x": x, "y": y, "frame_seq": frame_seq})
+        at = reply.get("at") if isinstance(reply, dict) else None
+        return at if isinstance(at, dict) else None
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

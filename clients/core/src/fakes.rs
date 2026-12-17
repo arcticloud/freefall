@@ -92,6 +92,11 @@ pub struct FakeAccessibility {
     /// What `focused` answers, and every target it was asked about.
     pub focus: Rc<RefCell<Option<Focused>>>,
     pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    /// What `at` answers, every point it was asked about, and whether it
+    /// can answer at all (the `ax.at` capability; off by default).
+    pub under: Rc<RefCell<Option<Focused>>>,
+    pub under_reads: PointReads,
+    pub points: Rc<RefCell<bool>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -112,7 +117,17 @@ impl Accessibility for FakeAccessibility {
         self.focus_reads.borrow_mut().push(target);
         self.focus.borrow().clone()
     }
+    fn at(&mut self, at: [f64; 2], target: Option<TargetBinding>) -> Option<Focused> {
+        self.under_reads.borrow_mut().push((at, target));
+        self.under.borrow().clone()
+    }
+    fn names_points(&self) -> bool {
+        *self.points.borrow()
+    }
 }
+
+/// Every point `at` was asked about, with the target it was asked for.
+pub type PointReads = Rc<RefCell<Vec<([f64; 2], Option<TargetBinding>)>>>;
 
 /// What the fake launcher answers to `open`: Some makes the input backend
 /// say it can open (`open` capability), and every request is recorded as
@@ -224,6 +239,9 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub focus: Rc<RefCell<Option<Focused>>>,
     pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    pub under: Rc<RefCell<Option<Focused>>>,
+    pub under_reads: PointReads,
+    pub points: Rc<RefCell<bool>>,
     pub opener: FakeOpener,
     pub opened: FakeOpened,
     /// What the fake capture reports as the pointer (None: no state of its own).
@@ -258,6 +276,9 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
+        under: ax.under.clone(),
+        under_reads: ax.under_reads.clone(),
+        points: ax.points.clone(),
         opener: input.opener.clone(),
         opened: input.opened.clone(),
         pointer: capture.pointer.clone(),
