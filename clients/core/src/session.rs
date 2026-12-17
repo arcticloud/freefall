@@ -160,6 +160,20 @@ pub type EventSink = Box<dyn FnMut(SessionEvent)>;
 /// Receives the brain's voice: PCM16 24 kHz mono (media kind 3).
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
+/// What a [`LineHook`] gets with a command: the mapping of its frame and, for
+/// a `#N` line, the element's frame-pixel rectangle `[x, y, w, h]` from the
+/// table the command names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineContext {
+    pub mapping: Option<Mapping>,
+    pub element: Option<[i64; 4]>,
+}
+
+/// Lines the client handles itself (the app's `x-draw` lines). Called on the
+/// session thread before the line is parsed as input; `None` leaves the
+/// line to the session, `Some` is its result (`observed` or the error).
+pub type LineHook = Box<dyn FnMut(&WireCommand, &LineContext) -> Option<Result<Value, String>> + Send>;
+
 /// The memory the brain keeps at most, in characters (`memory.set`).
 pub const MAX_MEMORY_CHARS: usize = 2000;
 /// The longest answer the brain types (`answer.insert`).
@@ -280,6 +294,8 @@ pub struct Client<T: Transport> {
     /// Where events go in a long-lived app; None in the CLI.
     events: Option<EventSink>,
     voice: Option<VoiceSink>,
+    /// Lines the client handles itself (see [`LineHook`]).
+    line_hook: Option<LineHook>,
     /// Asked confirmations not answered yet, with when each one denies.
     confirms: Vec<(String, Instant)>,
     /// Microphone frames have their own sequence (media kind 2).
@@ -352,6 +368,7 @@ impl<T: Transport> Client<T> {
             refusals: Vec::new(),
             events: None,
             voice: None,
+            line_hook: None,
             confirms: Vec::new(),
             audio_seq: 0,
             live: false,
@@ -372,6 +389,24 @@ impl<T: Transport> Client<T> {
     /// Play the brain's voice (Live with `speak`) through `sink`.
     pub fn set_voice_sink(&mut self, sink: VoiceSink) {
         self.voice = Some(sink);
+    }
+
+    /// Let `hook` answer the lines the client handles itself (drawing).
+    pub fn set_line_hook(&mut self, hook: LineHook) {
+        self.line_hook = Some(hook);
+    }
+
+    /// The hook's result for `c`, when it handles the line.
+    fn client_line(&mut self, c: &WireCommand) -> Option<Result<Value, String>> {
+        self.line_hook.as_ref()?;
+        let mapping = self.mapping_for(c.frame_seq.or(c.seq));
+        let element = c.element.as_ref().and_then(|r| {
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let e = table.iter().find(|e| e.n == Some(r.n))?;
+            Some([e.x, e.y, e.w, e.h])
+        });
+        let ctx = LineContext { mapping, element };
+        self.line_hook.as_mut().and_then(|h| h(c, &ctx))
     }
 
     fn emit(&mut self, e: SessionEvent) {
@@ -1121,6 +1156,9 @@ impl<T: Transport> Client<T> {
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        if let Some(r) = self.client_line(c) {
+            return r;
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {

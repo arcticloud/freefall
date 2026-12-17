@@ -1,0 +1,1504 @@
+//! The shell on Windows: a message-only window (wakes, hotkeys, the tick
+//! timer), a hidden window for the tray icon, the panel (a borderless,
+//! top-most acrylic popup) and the Settings, History and Onboarding windows
+//! (Mica), each hosting one WebView2 controller. Everything runs on the UI
+//! thread; window procedures only queue events, which `run` handles with
+//! `&mut Shell` after every dispatched message.
+
+use super::geom::{self, Rect};
+use super::icon;
+use super::page::{self, PageKind, PageMsg, UiExtras};
+use crate::contracts::{AppView, BrainState, Shortcut, UiAction, Waker};
+use crate::hotkeys;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
+    take_pwstr,
+};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BLACK_BRUSH, GetMonitorInfoW, GetStockObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForSystem,
+    GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, w};
+
+const WM_APP_WAKE: u32 = WM_APP + 1;
+const WM_APP_TRAY: u32 = WM_APP + 2;
+const TIMER_TICK: usize = 1;
+const HOTKEY_OPEN: i32 = 1;
+const TRAY_UID: u32 = 1;
+/// NIN_SELECT | NINF_KEY: the icon chosen with the keyboard.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+
+const ROLE_MSG: isize = 1;
+const ROLE_TRAY: isize = 2;
+const ROLE_PANEL: isize = 3;
+const ROLE_WINDOW: isize = 4;
+
+const MENU_OPEN: usize = 10;
+const MENU_SETTINGS: usize = 11;
+const MENU_HISTORY: usize = 12;
+const MENU_QUIT: usize = 13;
+
+/// Panel width and the gap to the taskbar and screen edges, in DIP.
+const PANEL_WIDTH: f64 = 376.0;
+const PANEL_GAP: f64 = 12.0;
+
+/// What window procedures and WebView2 callbacks tell the shell.
+enum Ev {
+    TrayClick,
+    TrayMenu,
+    TrayRecreate,
+    Hotkey(i32),
+    Deactivated,
+    Close(isize),
+    Env(Result<ICoreWebView2Environment, String>),
+    Controller(isize, Result<ICoreWebView2Controller, String>),
+    Message(isize, String),
+    Crashed(isize),
+}
+
+impl Ev {
+    fn name(&self) -> &'static str {
+        match self {
+            Ev::TrayClick => "tray click",
+            Ev::TrayMenu => "tray menu",
+            Ev::TrayRecreate => "tray recreate",
+            Ev::Hotkey(_) => "hotkey",
+            Ev::Deactivated => "deactivated",
+            Ev::Close(_) => "close",
+            Ev::Env(_) => "environment",
+            Ev::Controller(_, _) => "controller",
+            Ev::Message(_, _) => "message",
+            Ev::Crashed(_) => "crashed",
+        }
+    }
+}
+
+thread_local! {
+    static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+    static TICK_DUE: Cell<bool> = const { Cell::new(false) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    /// hwnd -> controller, for resizing during the modal size loop.
+    static CONTROLLERS: RefCell<Vec<(isize, ICoreWebView2Controller)>> = const { RefCell::new(Vec::new()) };
+    /// hwnd -> minimum client size in DIP.
+    static MIN_SIZE: RefCell<Vec<(isize, (i32, i32))>> = const { RefCell::new(Vec::new()) };
+}
+
+fn push(ev: Ev) {
+    QUEUE.with(|q| q.borrow_mut().push_back(ev));
+}
+
+fn pop() -> Option<Ev> {
+    QUEUE.with(|q| q.borrow_mut().pop_front())
+}
+
+fn controller_for(hwnd: HWND) -> Option<ICoreWebView2Controller> {
+    CONTROLLERS.with(|c| c.try_borrow().ok().and_then(|c| c.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, c)| c.clone())))
+}
+
+fn client_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+    }
+    r
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    match msg {
+        WM_APP_WAKE => {
+            TICK_DUE.set(true);
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_TICK => {
+            TICK_DUE.set(true);
+            return LRESULT(0);
+        }
+        WM_APP_TRAY => {
+            match (lp.0 as u32) & 0xFFFF {
+                NIN_SELECT | NIN_KEYSELECT => push(Ev::TrayClick),
+                WM_CONTEXTMENU => push(Ev::TrayMenu),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_HOTKEY => {
+            push(Ev::Hotkey(wp.0 as i32));
+            return LRESULT(0);
+        }
+        WM_ACTIVATE if role == ROLE_PANEL => {
+            if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                push(Ev::Deactivated);
+            }
+        }
+        WM_SIZE if role == ROLE_PANEL || role == ROLE_WINDOW => {
+            if let Some(c) = controller_for(hwnd) {
+                unsafe {
+                    let _ = c.SetBounds(client_rect(hwnd));
+                }
+            }
+        }
+        WM_SETFOCUS if role == ROLE_PANEL || role == ROLE_WINDOW => {
+            if let Some(c) = controller_for(hwnd) {
+                unsafe {
+                    let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_GETMINMAXINFO if role == ROLE_WINDOW => {
+            let min = MIN_SIZE.with(|m| m.borrow().iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, s)| *s));
+            if let Some((w, h)) = min {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let style = WINDOW_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32);
+                let mut r = RECT { left: 0, top: 0, right: geom::scale(w as f64, dpi), bottom: geom::scale(h as f64, dpi) };
+                unsafe {
+                    let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE::default(), dpi);
+                    let info = &mut *(lp.0 as *mut MINMAXINFO);
+                    info.ptMinTrackSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_DPICHANGED if role == ROLE_WINDOW => {
+            let r = unsafe { &*(lp.0 as *const RECT) };
+            unsafe {
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return LRESULT(0);
+        }
+        WM_DPICHANGED if role == ROLE_PANEL => return LRESULT(0),
+        WM_DPICHANGED if role == ROLE_TRAY => {
+            push(Ev::TrayRecreate);
+            return LRESULT(0);
+        }
+        WM_CLOSE if role == ROLE_WINDOW => {
+            push(Ev::Close(hwnd.0 as isize));
+            return LRESULT(0);
+        }
+        WM_CLOSE if role == ROLE_PANEL => {
+            push(Ev::Deactivated);
+            return LRESULT(0);
+        }
+        m if m != 0 && m == TASKBAR_CREATED.get() => {
+            push(Ev::TrayRecreate);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+struct WakeHandle {
+    hwnd: isize,
+    pending: Arc<AtomicBool>,
+}
+
+impl Waker for WakeHandle {
+    fn wake(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.hwnd as *mut _)), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+struct Host {
+    kind: PageKind,
+    hwnd: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    /// The page's script runs and has the view.
+    ready: bool,
+    /// The page has drawn its first view.
+    painted: bool,
+    /// The last view JSON posted.
+    sent: String,
+    /// Show the window once the page has drawn.
+    show_when_painted: bool,
+    /// A `ui_nav` to post once the page is ready.
+    nav: Option<String>,
+}
+
+/// Owns the UI thread: a hidden message window, the tray icon, the WebView2
+/// panel and windows, the talk-key hook and the open-panel hotkey.
+pub struct Shell {
+    actions: Sender<UiAction>,
+    msg_hwnd: HWND,
+    tray_hwnd: HWND,
+    env: Option<ICoreWebView2Environment>,
+    env_error: Option<String>,
+    hosts: Vec<Host>,
+    view: AppView,
+    extras: UiExtras,
+    backdrop: bool,
+    devtools: bool,
+    tray_icon: Option<HICON>,
+    tray_added: bool,
+    tray_tip: String,
+    talk: Shortcut,
+    open: Shortcut,
+    hook: Option<hotkeys::TalkHook>,
+    open_registered: bool,
+    recording: bool,
+    panel_visible: bool,
+    panel_hidden_at: Option<Instant>,
+    panel_anchor: Option<Rect>,
+    /// The panel page's natural height, CSS px.
+    panel_css_height: f64,
+    wake_pending: Arc<AtomicBool>,
+    quitting: bool,
+    cleaned: bool,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn copy_wide(dst: &mut [u16], s: &str) {
+    let n = dst.len() - 1;
+    let mut i = 0;
+    for u in s.encode_utf16() {
+        if i >= n {
+            break;
+        }
+        dst[i] = u;
+        i += 1;
+    }
+    dst[i] = 0;
+}
+
+fn instance() -> Option<HINSTANCE> {
+    unsafe { GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)) }
+}
+
+/// Dark context menus (Windows 10 1903+): uxtheme's SetPreferredAppMode
+/// (ordinal 135, ForceDark = 2) and FlushMenuThemes (136). Not in the
+/// headers, used by Explorer, Notepad++ and Terminal; absent means light.
+fn force_dark_menus() {
+    unsafe {
+        let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        if let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
+            let set: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set(2);
+        }
+        if let Some(f) = GetProcAddress(ux, PCSTR(136 as *const u8)) {
+            let flush: extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
+fn register_class(name: PCWSTR, brush: Option<HBRUSH>) {
+    unsafe {
+        let dpi = GetDpiForSystem();
+        let big = icon::drop_icon(GetSystemMetricsForDpi(SM_CXICON, dpi) as u32);
+        let small = icon::drop_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance().unwrap_or_default(),
+            hIcon: big.unwrap_or_default(),
+            hIconSm: small.unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: brush.unwrap_or_default(),
+            lpszClassName: name,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+}
+
+fn set_role(hwnd: HWND, role: isize) {
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, role);
+    }
+}
+
+/// Dark title bar, rounded corners and the system backdrop (Mica for
+/// windows, acrylic for the panel). False when Windows has no backdrop.
+fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
+    unsafe {
+        let dark = BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+        if !want_backdrop {
+            return false;
+        }
+        let kind = if panel { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_MAINWINDOW };
+        let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as _, 4).is_ok();
+        if ok {
+            let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        }
+        ok
+    }
+}
+
+/// The monitor under a point: (monitor, work area, DPI).
+fn monitor_at(x: i32, y: i32) -> (Rect, Rect, u32) {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let r = |r: RECT| Rect::new(r.left, r.top, r.right, r.bottom);
+        (r(mi.rcMonitor), r(mi.rcWork), dx.max(96))
+    }
+}
+
+fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// Copies text to the clipboard as Unicode.
+pub(crate) fn set_clipboard(owner: HWND, text: &str) -> bool {
+    let w = wide(text);
+    unsafe {
+        if OpenClipboard(Some(owner)).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = (|| {
+            let mem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2).ok()?;
+            let p = GlobalLock(mem) as *mut u16;
+            if p.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+            let _ = GlobalUnlock(mem);
+            SetClipboardData(13 /* CF_UNICODETEXT */, Some(HANDLE(mem.0))).ok()
+        })()
+        .is_some();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Running apps with a window on screen, by executable name, for the
+/// Private mode picker.
+fn running_apps() -> Vec<String> {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let out = &mut *(lp.0 as *mut Vec<u32>);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if IsWindowVisible(hwnd).as_bool()
+                && GetWindowTextLengthW(hwnd) > 0
+                && ex & WS_EX_TOOLWINDOW.0 == 0
+                && GetWindow(hwnd, GW_OWNER).map(|h| h.is_invalid()).unwrap_or(true)
+            {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                out.push(pid);
+            }
+        }
+        BOOL(1)
+    }
+    let mut pids: Vec<u32> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut pids as *mut _ as isize));
+    }
+    let own = unsafe { GetCurrentProcessId() };
+    let skip = [
+        "applicationframehost", "textinputhost", "shellexperiencehost", "searchhost", "startmenuexperiencehost",
+        "lockapp", "freefall-app", "freefall-brain", "systemsettingsbroker",
+    ];
+    let mut names: Vec<String> = Vec::new();
+    for pid in pids {
+        if pid == own {
+            continue;
+        }
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue };
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let low = stem.to_lowercase();
+                if !stem.is_empty() && !skip.contains(&low.as_str()) && !names.iter().any(|n| n.eq_ignore_ascii_case(&stem)) {
+                    names.push(low);
+                }
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Windows voices for spoken replies (Settings > Time & language > Speech).
+fn system_voices() -> Vec<String> {
+    use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+    let Ok(all) = SpeechSynthesizer::AllVoices() else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Ok(n) = all.Size() {
+        for i in 0..n {
+            if let Ok(v) = all.GetAt(i) {
+                if let Ok(name) = v.DisplayName() {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Settings > Privacy & security > Microphone: `allowed`, `denied` or `unknown`.
+fn mic_access() -> String {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let read = |key: &str| -> Option<String> {
+        let mut buf = [0u16; 32];
+        let mut size = (buf.len() * 2) as u32;
+        let k = HSTRING::from(key);
+        let r = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, &k, w!("Value"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size))
+        };
+        if r.is_ok() {
+            let n = (size as usize / 2).saturating_sub(1);
+            Some(String::from_utf16_lossy(&buf[..n]))
+        } else {
+            None
+        }
+    };
+    let base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+    let all = read(base);
+    let desktop = read(&format!(r"{base}\NonPackaged"));
+    match (all.as_deref(), desktop.as_deref()) {
+        (Some("Deny"), _) | (_, Some("Deny")) => "denied".into(),
+        (None, None) => "unknown".into(),
+        _ => "allowed".into(),
+    }
+}
+
+impl Shell {
+    /// Must run on the thread that will call [`Shell::run`] (STA).
+    pub fn new(actions: Sender<UiAction>) -> Result<Shell, String> {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        force_dark_menus();
+        let black = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
+        register_class(w!("FreefallShellMsg"), None);
+        register_class(w!("FreefallPanel"), Some(black));
+        register_class(w!("FreefallWindow"), Some(black));
+        TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+
+        let make = |class: PCWSTR, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>| unsafe {
+            CreateWindowExW(ex, class, w!("Freefall"), style, 0, 0, 0, 0, parent, None, instance(), None)
+                .map_err(|e| format!("could not create a window: {e}"))
+        };
+        let msg_hwnd = make(w!("FreefallShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
+        set_role(msg_hwnd, ROLE_MSG);
+        let tray_hwnd = make(w!("FreefallShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
+        set_role(tray_hwnd, ROLE_TRAY);
+        let panel = make(w!("FreefallPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
+        set_role(panel, ROLE_PANEL);
+
+        let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
+        let backdrop = style_window(panel, true, !solid);
+        let devtools = std::env::var("FREEFALL_DEVTOOLS").is_ok_and(|v| v == "1");
+
+        let (talk, talk_note) = hotkeys::platform_default_talk();
+        let mut shell = Shell {
+            actions,
+            msg_hwnd,
+            tray_hwnd,
+            env: None,
+            env_error: None,
+            hosts: vec![Host::new(PageKind::Panel, panel)],
+            view: AppView::default(),
+            extras: UiExtras {
+                talk: hotkeys::format(&talk),
+                open: hotkeys::format(&Shortcut::ALT_SHIFT_SPACE),
+                talk_note,
+                mic_access: "unknown".into(),
+                ..Default::default()
+            },
+            backdrop,
+            devtools,
+            tray_icon: None,
+            tray_added: false,
+            tray_tip: "Freefall".into(),
+            talk,
+            open: Shortcut::ALT_SHIFT_SPACE,
+            hook: None,
+            open_registered: false,
+            recording: false,
+            panel_visible: false,
+            panel_hidden_at: None,
+            panel_anchor: None,
+            panel_css_height: 560.0,
+            wake_pending: Arc::new(AtomicBool::new(false)),
+            quitting: false,
+            cleaned: false,
+        };
+        shell.add_tray();
+        shell.start_environment();
+        Ok(shell)
+    }
+
+    /// Wakes the UI thread so `run`'s tick closure runs soon.
+    pub fn waker(&self) -> Arc<dyn Waker> {
+        Arc::new(WakeHandle { hwnd: self.msg_hwnd.0 as isize, pending: self.wake_pending.clone() })
+    }
+
+    /// The message loop. `tick` runs on the UI thread after every wake and
+    /// at least every 100 ms. Returns when `quit` was called.
+    pub fn run(&mut self, mut tick: impl FnMut(&mut Shell)) -> Result<(), String> {
+        unsafe {
+            SetTimer(Some(self.msg_hwnd), TIMER_TICK, 100, None);
+        }
+        let mut msg = MSG::default();
+        let mut result = Ok(());
+        while !self.quitting {
+            let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+            if r == 0 {
+                break;
+            }
+            if r == -1 {
+                result = Err(format!("the message loop failed: {}", windows::core::Error::from_thread()));
+                break;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            self.drain();
+            if TICK_DUE.replace(false) {
+                self.wake_pending.store(false, Ordering::Release);
+                tick(self);
+                self.drain();
+            }
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.msg_hwnd), TIMER_TICK);
+        }
+        self.cleanup();
+        result
+    }
+
+    pub fn render(&mut self, view: &AppView) {
+        if *view == self.view {
+            return;
+        }
+        self.view = view.clone();
+        // Only while a confirmation waits: is a click on its buttons real?
+        super::clicks::watch(view.confirm.is_some());
+        self.update_tip();
+        self.push_view();
+    }
+
+    pub fn show_panel(&mut self) {
+        let anchor = self.tray_rect();
+        self.show_panel_at(anchor);
+    }
+
+    pub fn hide_panel(&mut self) {
+        if !self.panel_visible {
+            return;
+        }
+        self.panel_visible = false;
+        self.panel_hidden_at = Some(Instant::now());
+        let hwnd = self.hosts[0].hwnd;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        if let Some(c) = &self.hosts[0].controller {
+            unsafe {
+                let _ = c.SetIsVisible(false);
+            }
+        }
+    }
+
+    pub fn show_settings(&mut self) {
+        self.open_window(PageKind::Settings, None);
+    }
+
+    pub fn show_history(&mut self) {
+        self.open_window(PageKind::History, None);
+    }
+
+    pub fn show_onboarding(&mut self) {
+        self.open_window(PageKind::Onboarding, None);
+    }
+
+    /// Opens a page window on a tab or step (`settings` + `keys`).
+    pub fn show_page(&mut self, kind: PageKind, nav: Option<&str>) {
+        if kind == PageKind::Panel {
+            self.show_panel();
+        } else {
+            self.open_window(kind, nav.map(|t| serde_json::json!({"type": "ui_nav", "to": t}).to_string()));
+        }
+    }
+
+    /// Registers the talk (press and release) and open-panel shortcuts.
+    /// Err names the shortcut another program holds. A talk key that clashes
+    /// still works (the hook sees it first); the error says what it hides.
+    pub fn set_shortcuts(&mut self, talk: Shortcut, open: Shortcut) -> Result<(), String> {
+        hotkeys::check_pair(&talk, &open)?;
+        let mut problems: Vec<String> = Vec::new();
+        if let Some(e) = hotkeys::held_elsewhere(self.msg_hwnd, &talk) {
+            problems.push(format!("{} While Freefall runs, holding it talks to Freefall instead.", e));
+        }
+        if talk == Shortcut::CTRL_SPACE && hotkeys::installed_langids().iter().any(|&l| hotkeys::is_cjk_langid(l)) {
+            problems.push("Ctrl+Space also switches the input method on this PC. Ctrl+Shift+Space avoids that.".into());
+        }
+        self.talk = talk;
+        match &self.hook {
+            Some(h) => h.set_combo(Some(talk)),
+            None => match hotkeys::TalkHook::start(self.actions.clone(), self.msg_hwnd, WM_APP_WAKE, Some(talk)) {
+                Ok(h) => self.hook = Some(h),
+                Err(e) => problems.push(e),
+            },
+        }
+        if self.open_registered {
+            hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
+            self.open_registered = false;
+        }
+        self.open = open;
+        if !self.recording {
+            match hotkeys::register(self.msg_hwnd, HOTKEY_OPEN, &open) {
+                Ok(()) => self.open_registered = true,
+                Err(e) => problems.push(e),
+            }
+        }
+        self.extras.talk = hotkeys::format(&talk);
+        self.extras.open = hotkeys::format(&open);
+        self.extras.hook_ok = self.hook.is_some();
+        if talk != Shortcut::CTRL_SHIFT_SPACE {
+            self.extras.talk_note = None;
+        }
+        self.extras.shortcut_error = if problems.is_empty() { None } else { Some(problems.join(" ")) };
+        self.update_tip();
+        self.push_view();
+        match problems.is_empty() {
+            true => Ok(()),
+            false => Err(problems.join(" ")),
+        }
+    }
+
+    /// A tray notification.
+    pub fn notify(&mut self, title: &str, body: &str) {
+        if !self.tray_added {
+            return;
+        }
+        let mut nid = self.nid();
+        nid.uFlags = NIF_INFO;
+        copy_wide(&mut nid.szInfoTitle, title);
+        copy_wide(&mut nid.szInfo, body);
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        let big = icon::drop_icon(unsafe { GetSystemMetricsForDpi(SM_CXICON, GetDpiForSystem()) } as u32);
+        if let Some(b) = big {
+            nid.hBalloonIcon = b;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+            if let Some(b) = big {
+                let _ = DestroyIcon(b);
+            }
+        }
+    }
+
+    pub fn quit(&mut self) {
+        self.quitting = true;
+        unsafe {
+            let _ = PostMessageW(Some(self.msg_hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn update_tip(&mut self) {
+        let state = match self.view.brain.state {
+            BrainState::Ready => {
+                if self.view.label.is_empty() {
+                    "Ready".to_string()
+                } else {
+                    self.view.label.clone()
+                }
+            }
+            BrainState::Starting => "Starting".into(),
+            _ => "Not running".into(),
+        };
+        let tip = format!("Freefall: {state}. Hold {} to talk.", self.extras.talk);
+        if tip != self.tray_tip {
+            self.tray_tip = tip;
+            if self.tray_added {
+                let mut nid = self.nid();
+                nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+                copy_wide(&mut nid.szTip, &self.tray_tip);
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                }
+            }
+        }
+    }
+
+    fn nid(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.tray_hwnd,
+            uID: TRAY_UID,
+            ..Default::default()
+        }
+    }
+
+    fn add_tray(&mut self) {
+        unsafe {
+            if self.tray_added {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid());
+                self.tray_added = false;
+            }
+            if let Some(i) = self.tray_icon.take() {
+                let _ = DestroyIcon(i);
+            }
+            let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) as u32;
+            self.tray_icon = icon::drop_icon(size);
+            let mut nid = self.nid();
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+            nid.uCallbackMessage = WM_APP_TRAY;
+            nid.hIcon = self.tray_icon.unwrap_or_default();
+            copy_wide(&mut nid.szTip, &self.tray_tip);
+            if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+                self.tray_added = true;
+            }
+        }
+    }
+
+    fn tray_rect(&self) -> Option<Rect> {
+        if !self.tray_added {
+            return None;
+        }
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: self.tray_hwnd,
+            uID: TRAY_UID,
+            ..Default::default()
+        };
+        let r = unsafe { Shell_NotifyIconGetRect(&id) }.ok()?;
+        let r = Rect::new(r.left, r.top, r.right, r.bottom);
+        (!r.is_empty()).then_some(r)
+    }
+
+    fn start_environment(&mut self) {
+        let folder = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Freefall")
+            .join("WebView2");
+        let _ = std::fs::create_dir_all(&folder);
+        let folder = HSTRING::from(folder.as_os_str());
+        let options = CoreWebView2EnvironmentOptions::default();
+        unsafe {
+            // No background traffic: no SmartScreen lookups, no component updates.
+            options.set_additional_browser_arguments(
+                "--disable-features=msSmartScreenProtection,msWebOOUI,msPdfOOUI --disable-background-networking --disable-component-update"
+                    .into(),
+            );
+        }
+        let options: ICoreWebView2EnvironmentOptions = options.into();
+        let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
+            push(Ev::Env(match (hr, env) {
+                (Ok(()), Some(e)) => Ok(e),
+                (Err(e), _) => Err(e.message().to_string()),
+                _ => Err("no environment".into()),
+            }));
+            Ok(())
+        }));
+        let r = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler) };
+        if let Err(e) = r {
+            self.env_error = Some(format!(
+                "Freefall needs the Microsoft Edge WebView2 Runtime, which comes with Windows 11. Install it from Microsoft and start Freefall again. ({e})"
+            ));
+        }
+    }
+
+    fn create_controller(&mut self, idx: usize) {
+        let Some(env) = self.env.clone() else { return };
+        let hwnd = self.hosts[idx].hwnd;
+        let key = hwnd.0 as isize;
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c| {
+            push(Ev::Controller(
+                key,
+                match (hr, c) {
+                    (Ok(()), Some(c)) => Ok(c),
+                    (Err(e), _) => Err(e.message().to_string()),
+                    _ => Err("no controller".into()),
+                },
+            ));
+            Ok(())
+        }));
+        unsafe {
+            if let Err(e) = env.CreateCoreWebView2Controller(hwnd, &handler) {
+                eprintln!("freefall-app: WebView2 controller: {e}");
+            }
+        }
+    }
+
+    fn setup_controller(&mut self, idx: usize, c: ICoreWebView2Controller) -> windows::core::Result<()> {
+        let hwnd = self.hosts[idx].hwnd;
+        let kind = self.hosts[idx].kind;
+        let key = hwnd.0 as isize;
+        unsafe {
+            if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
+                let bg = if self.backdrop {
+                    COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 }
+                } else {
+                    COREWEBVIEW2_COLOR { A: 255, R: 0x1D, G: 0x1F, B: 0x26 }
+                };
+                let _ = c2.SetDefaultBackgroundColor(bg);
+            }
+            c.SetBounds(client_rect(hwnd))?;
+            let wv = c.CoreWebView2()?;
+            let s = wv.Settings()?;
+            s.SetAreDefaultContextMenusEnabled(self.devtools)?;
+            s.SetAreDevToolsEnabled(self.devtools)?;
+            s.SetIsZoomControlEnabled(false)?;
+            s.SetIsStatusBarEnabled(false)?;
+            s.SetAreDefaultScriptDialogsEnabled(false)?;
+            s.SetIsBuiltInErrorPageEnabled(false)?;
+            s.SetAreHostObjectsAllowed(false)?;
+            if let Ok(s3) = s.cast::<ICoreWebView2Settings3>() {
+                let _ = s3.SetAreBrowserAcceleratorKeysEnabled(self.devtools);
+            }
+            if let Ok(s4) = s.cast::<ICoreWebView2Settings4>() {
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
+                let _ = s4.SetIsGeneralAutofillEnabled(false);
+            }
+            if let Ok(s5) = s.cast::<ICoreWebView2Settings5>() {
+                let _ = s5.SetIsPinchZoomEnabled(false);
+            }
+            if let Ok(s6) = s.cast::<ICoreWebView2Settings6>() {
+                let _ = s6.SetIsSwipeNavigationEnabled(false);
+            }
+            let mut token = 0i64;
+            wv.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut p = PWSTR::null();
+                        if args.WebMessageAsJson(&mut p).is_ok() {
+                            push(Ev::Message(key, take_pwstr(p)));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Only the page we load: no links, no form posts, no drops.
+            wv.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        let mut p = PWSTR::null();
+                        if args.Uri(&mut p).is_ok() {
+                            let uri = take_pwstr(p);
+                            if !(uri.starts_with("about:") || uri.starts_with("data:")) {
+                                let _ = args.SetCancel(true);
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            wv.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        let _ = args.SetHandled(true);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
+                let _ = wv2; // (no resources are requested: the CSP blocks them)
+            }
+            wv.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                    push(Ev::Crashed(key));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            if kind == PageKind::Panel {
+                // Esc is handled by the page; Alt+F4 by WM_CLOSE.
+                c.SetIsVisible(self.panel_visible)?;
+            }
+            let html = HSTRING::from(page::html(kind, &page::nonce(), self.backdrop));
+            wv.NavigateToString(&html)?;
+            self.hosts[idx].webview = Some(wv);
+        }
+        CONTROLLERS.with(|m| m.borrow_mut().push((key, c.clone())));
+        self.hosts[idx].controller = Some(c);
+        Ok(())
+    }
+
+    fn host_index(&self, key: isize) -> Option<usize> {
+        self.hosts.iter().position(|h| h.hwnd.0 as isize == key)
+    }
+
+    fn drain(&mut self) {
+        while let Some(ev) = pop() {
+            self.handle(ev);
+        }
+    }
+
+    fn handle(&mut self, ev: Ev) {
+        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+            eprintln!("freefall-app: event {}", ev.name());
+        }
+        match ev {
+            Ev::TrayClick => self.toggle_panel(true),
+            Ev::TrayMenu => self.tray_menu(),
+            Ev::TrayRecreate => self.add_tray(),
+            Ev::Hotkey(HOTKEY_OPEN) => {
+                if !self.panel_visible {
+                    let _ = self.actions.send(UiAction::OpenPanel);
+                }
+                self.toggle_panel(false);
+            }
+            Ev::Hotkey(_) => {}
+            Ev::Deactivated => {
+                if self.panel_visible {
+                    self.hide_panel();
+                    let _ = self.actions.send(UiAction::HidePanel);
+                }
+            }
+            Ev::Close(key) => {
+                if let Some(i) = self.host_index(key) {
+                    self.close_host(i);
+                }
+            }
+            Ev::Env(Ok(env)) => {
+                self.env = Some(env);
+                for i in 0..self.hosts.len() {
+                    if self.hosts[i].controller.is_none() {
+                        self.create_controller(i);
+                    }
+                }
+            }
+            Ev::Env(Err(e)) => {
+                self.env_error = Some(format!("WebView2 could not start: {e}"));
+                eprintln!("freefall-app: {}", self.env_error.as_deref().unwrap_or(""));
+            }
+            Ev::Controller(key, r) => match (self.host_index(key), r) {
+                (Some(i), Ok(c)) => {
+                    if let Err(e) = self.setup_controller(i, c) {
+                        eprintln!("freefall-app: WebView2 setup: {e}");
+                    }
+                }
+                (None, Ok(c)) => unsafe {
+                    let _ = c.Close();
+                },
+                (_, Err(e)) => eprintln!("freefall-app: WebView2 controller: {e}"),
+            },
+            Ev::Message(key, json) => {
+                if let Some(i) = self.host_index(key) {
+                    self.on_page(i, &json);
+                }
+            }
+            Ev::Crashed(key) => {
+                // The page's renderer died: start it over in the same window.
+                if let Some(i) = self.host_index(key) {
+                    self.drop_controller(i);
+                    self.hosts[i].ready = false;
+                    self.hosts[i].painted = false;
+                    self.hosts[i].sent.clear();
+                    self.create_controller(i);
+                }
+            }
+        }
+    }
+
+    fn on_page(&mut self, i: usize, json: &str) {
+        let kind = self.hosts[i].kind;
+        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+            eprintln!("freefall-app: {} page -> {}", kind.name(), json.chars().take(160).collect::<String>());
+        }
+        match page::parse_message(json) {
+            PageMsg::Ready => {
+                self.hosts[i].ready = true;
+                self.hosts[i].sent.clear();
+                self.push_view();
+                if let Some(nav) = self.hosts[i].nav.take() {
+                    self.post(i, &nav);
+                }
+                if kind == PageKind::Panel && self.panel_visible {
+                    self.post(i, r#"{"type":"ui_shown"}"#);
+                }
+            }
+            PageMsg::Size(h) if kind == PageKind::Panel => {
+                let h = h.clamp(120.0, 4000.0);
+                if (h - self.panel_css_height).abs() >= 0.5 {
+                    self.panel_css_height = h;
+                    if self.panel_visible {
+                        self.place_panel(false);
+                    }
+                }
+                if !self.hosts[i].painted {
+                    self.hosts[i].painted = true;
+                }
+            }
+            PageMsg::Size(_) => {}
+            PageMsg::Record(on) => self.set_recording(on),
+            PageMsg::Copy(text) => {
+                set_clipboard(self.msg_hwnd, &text);
+            }
+            PageMsg::OpenUrl(url) => {
+                if page::allowed_url(&url) {
+                    let u = HSTRING::from(url);
+                    unsafe {
+                        ShellExecuteW(None, w!("open"), &u, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                    }
+                }
+            }
+            PageMsg::Close => {
+                if kind == PageKind::Panel {
+                    self.hide_panel();
+                } else {
+                    self.close_host(i);
+                }
+            }
+            PageMsg::RefreshApps => {
+                self.extras.apps = running_apps();
+                self.push_view();
+            }
+            PageMsg::Action(mut a) => {
+                if let UiAction::ConfirmReply { injected, .. } = &mut a {
+                    // Only the panel shows the request, and only a click
+                    // from the mouse (not SendInput) answers it there.
+                    if kind != PageKind::Panel || !super::clicks::last_click_real() {
+                        *injected = true;
+                    }
+                }
+                self.local(&a);
+                let _ = self.actions.send(a);
+            }
+            PageMsg::Painted => {
+                self.hosts[i].painted = true;
+                if self.hosts[i].show_when_painted {
+                    self.hosts[i].show_when_painted = false;
+                    self.reveal(i);
+                }
+            }
+            PageMsg::Error(e) => eprintln!("freefall-app: {} page: {e}", kind.name()),
+            PageMsg::Unknown(s) => eprintln!("freefall-app: the page sent something unknown: {s}"),
+        }
+    }
+
+    /// What the shell does itself with an action, before the controller
+    /// sees it: windows open and close here, so the controller only has to
+    /// keep state.
+    fn local(&mut self, a: &UiAction) {
+        match a {
+            UiAction::Ask { .. } | UiAction::InsertAnswer | UiAction::HidePanel => self.hide_panel(),
+            UiAction::OpenPanel => self.show_panel(),
+            UiAction::OpenSettings => {
+                self.hide_panel();
+                self.show_settings();
+            }
+            UiAction::OpenHistory => {
+                self.hide_panel();
+                self.show_history();
+            }
+            UiAction::OpenOnboarding => {
+                self.hide_panel();
+                self.show_onboarding();
+            }
+            UiAction::CopyAnswer => {
+                if let Some(t) = self.view.answer.clone() {
+                    set_clipboard(self.msg_hwnd, &t);
+                }
+            }
+            UiAction::FinishOnboarding => {
+                if let Some(i) = self.hosts.iter().position(|h| h.kind == PageKind::Onboarding) {
+                    self.close_host(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_recording(&mut self, on: bool) {
+        self.recording = on;
+        if let Some(h) = &self.hook {
+            h.set_paused(on);
+        }
+        if on {
+            if self.open_registered {
+                hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
+                self.open_registered = false;
+            }
+        } else if !self.open_registered {
+            self.open_registered = hotkeys::register(self.msg_hwnd, HOTKEY_OPEN, &self.open).is_ok();
+        }
+    }
+
+    fn post(&self, i: usize, json: &str) {
+        if let Some(wv) = &self.hosts[i].webview {
+            let s = HSTRING::from(json);
+            unsafe {
+                let _ = wv.PostWebMessageAsJson(&s);
+            }
+        }
+    }
+
+    fn push_view(&mut self) {
+        let json = page::view_message(&self.view, &self.extras);
+        for i in 0..self.hosts.len() {
+            if self.hosts[i].ready && self.hosts[i].sent != json {
+                self.post(i, &json);
+                self.hosts[i].sent = json.clone();
+            }
+        }
+    }
+
+    fn toggle_panel(&mut self, from_tray: bool) {
+        if self.panel_visible {
+            self.hide_panel();
+            return;
+        }
+        // The click on the tray icon that took focus from the panel hid it a
+        // moment ago: that click meant "close".
+        if from_tray && self.panel_hidden_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+            return;
+        }
+        let anchor = self.tray_rect();
+        let anchor = if from_tray {
+            anchor
+        } else {
+            // By shortcut: next to the tray when it is on the monitor in use.
+            let (cx, cy) = cursor();
+            let (mon, _, _) = monitor_at(cx, cy);
+            anchor.filter(|a| {
+                let (x, y) = a.center();
+                mon.contains(x, y)
+            })
+        };
+        self.show_panel_at(anchor);
+    }
+
+    fn show_panel_at(&mut self, anchor: Option<Rect>) {
+        if let Some(e) = &self.env_error {
+            fatal(e);
+            return;
+        }
+        self.panel_anchor = anchor;
+        let was = self.panel_visible;
+        self.panel_visible = true;
+        self.place_panel(true);
+        let hwnd = self.hosts[0].hwnd;
+        unsafe {
+            if let Some(c) = &self.hosts[0].controller {
+                let _ = c.SetIsVisible(true);
+            }
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            if let Some(c) = &self.hosts[0].controller {
+                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+        if !was && self.hosts[0].ready {
+            self.post(0, r#"{"type":"ui_shown"}"#);
+        }
+    }
+
+    fn place_panel(&mut self, raise: bool) {
+        let point = match self.panel_anchor {
+            Some(a) => a.center(),
+            None => cursor(),
+        };
+        let (mon, work, dpi) = monitor_at(point.0, point.1);
+        let anchor = self.panel_anchor.filter(|a| {
+            let (x, y) = a.center();
+            mon.contains(x, y)
+        });
+        let w = geom::scale(PANEL_WIDTH, dpi);
+        let h = geom::scale(self.panel_css_height, dpi);
+        let (x, y, h) = geom::place_panel(w, h, anchor, mon, work, geom::scale(PANEL_GAP, dpi));
+        let flags = if raise { SWP_NOACTIVATE } else { SWP_NOACTIVATE | SWP_NOZORDER };
+        unsafe {
+            let _ = SetWindowPos(self.hosts[0].hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
+        }
+    }
+
+    fn open_window(&mut self, kind: PageKind, nav: Option<String>) {
+        if kind != PageKind::Panel {
+            if matches!(kind, PageKind::Settings | PageKind::Onboarding) {
+                self.extras.apps = running_apps();
+                self.extras.mic_access = mic_access();
+                if self.extras.voices.is_empty() {
+                    self.extras.voices = system_voices();
+                }
+            }
+        }
+        if let Some(i) = self.hosts.iter().position(|h| h.kind == kind) {
+            let hwnd = self.hosts[i].hwnd;
+            if let Some(nav) = nav {
+                if self.hosts[i].ready {
+                    self.post(i, &nav);
+                } else {
+                    self.hosts[i].nav = Some(nav);
+                }
+            }
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+            self.push_view();
+            return;
+        }
+        if let Some(e) = &self.env_error {
+            fatal(e);
+            return;
+        }
+        let (w, h, minw, minh, resizable) = match kind {
+            PageKind::Settings => (800, 600, 660, 460, true),
+            PageKind::History => (880, 600, 640, 420, true),
+            _ => (760, 720, 760, 720, false),
+        };
+        let (cx, cy) = cursor();
+        let (_, work, dpi) = monitor_at(cx, cy);
+        let style = if resizable { WS_OVERLAPPEDWINDOW } else { WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX };
+        let mut r = RECT { left: 0, top: 0, right: geom::scale(w as f64, dpi), bottom: geom::scale(h as f64, dpi) };
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE::default(), dpi);
+        }
+        let (ww, wh) = ((r.right - r.left).min(work.width()), (r.bottom - r.top).min(work.height()));
+        let x = work.left + (work.width() - ww) / 2;
+        let y = work.top + (work.height() - wh) / 2;
+        let title = HSTRING::from(kind.title());
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("FreefallWindow"),
+                &title,
+                style | WS_CLIPCHILDREN,
+                x,
+                y,
+                ww,
+                wh,
+                None,
+                None,
+                instance(),
+                None,
+            )
+        };
+        let Ok(hwnd) = hwnd else { return };
+        set_role(hwnd, ROLE_WINDOW);
+        MIN_SIZE.with(|m| m.borrow_mut().push((hwnd.0 as isize, (minw, minh))));
+        let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
+        style_window(hwnd, false, !solid && self.backdrop);
+        let mut host = Host::new(kind, hwnd);
+        host.show_when_painted = true;
+        host.nav = nav;
+        self.hosts.push(host);
+        let i = self.hosts.len() - 1;
+        if self.env.is_some() {
+            self.create_controller(i);
+        }
+    }
+
+    /// Shows a window whose page has drawn.
+    fn reveal(&mut self, i: usize) {
+        let hwnd = self.hosts[i].hwnd;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            // A controller made in a hidden window starts occluded: wake it.
+            if let Some(c) = &self.hosts[i].controller {
+                let _ = c.SetBounds(client_rect(hwnd));
+                let _ = c.SetIsVisible(true);
+                let _ = c.NotifyParentWindowPositionChanged();
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    fn drop_controller(&mut self, i: usize) {
+        let key = self.hosts[i].hwnd.0 as isize;
+        CONTROLLERS.with(|m| m.borrow_mut().retain(|(h, _)| *h != key));
+        self.hosts[i].webview = None;
+        if let Some(c) = self.hosts[i].controller.take() {
+            unsafe {
+                let _ = c.Close();
+            }
+        }
+    }
+
+    fn close_host(&mut self, i: usize) {
+        if self.hosts[i].kind == PageKind::Panel {
+            self.hide_panel();
+            return;
+        }
+        if self.recording {
+            self.set_recording(false);
+        }
+        self.drop_controller(i);
+        let host = self.hosts.remove(i);
+        let key = host.hwnd.0 as isize;
+        MIN_SIZE.with(|m| m.borrow_mut().retain(|(h, _)| *h != key));
+        unsafe {
+            let _ = DestroyWindow(host.hwnd);
+        }
+    }
+
+    fn tray_menu(&mut self) {
+        self.hide_panel();
+        let status = match self.view.brain.state {
+            BrainState::Ready if self.view.label.is_empty() => "Ready".to_string(),
+            BrainState::Ready => self.view.label.clone(),
+            BrainState::Starting => "Starting the brain".into(),
+            _ => "The brain is not running".into(),
+        };
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let status = HSTRING::from(format!("Freefall: {status}"));
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &status);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Freefall"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History..."));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Freefall"));
+            let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
+            let (x, y) = cursor();
+            let _ = SetForegroundWindow(self.tray_hwnd);
+            let cmd = TrackPopupMenuEx(
+                menu,
+                (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN).0,
+                x,
+                y,
+                self.tray_hwnd,
+                None,
+            );
+            let _ = PostMessageW(Some(self.tray_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            match cmd.0 as usize {
+                MENU_OPEN => {
+                    let _ = self.actions.send(UiAction::OpenPanel);
+                    self.show_panel();
+                }
+                MENU_SETTINGS => {
+                    let _ = self.actions.send(UiAction::OpenSettings);
+                    self.show_settings();
+                }
+                MENU_HISTORY => {
+                    let _ = self.actions.send(UiAction::OpenHistory);
+                    self.show_history();
+                }
+                MENU_QUIT => {
+                    let _ = self.actions.send(UiAction::Quit);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn cleanup(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.cleaned = true;
+        super::clicks::watch(false);
+        if let Some(mut h) = self.hook.take() {
+            h.stop();
+        }
+        if self.open_registered {
+            hotkeys::unregister(self.msg_hwnd, HOTKEY_OPEN);
+            self.open_registered = false;
+        }
+        unsafe {
+            if self.tray_added {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid());
+                self.tray_added = false;
+            }
+            if let Some(i) = self.tray_icon.take() {
+                let _ = DestroyIcon(i);
+            }
+        }
+        while self.hosts.len() > 1 {
+            let i = self.hosts.len() - 1;
+            self.close_host(i);
+        }
+        self.drop_controller(0);
+        unsafe {
+            let _ = DestroyWindow(self.hosts[0].hwnd);
+            let _ = DestroyWindow(self.tray_hwnd);
+            let _ = DestroyWindow(self.msg_hwnd);
+        }
+    }
+
+    /// The panel window (for UI automation in tests and the demo).
+    pub fn panel_hwnd(&self) -> isize {
+        self.hosts[0].hwnd.0 as isize
+    }
+
+    pub fn panel_visible(&self) -> bool {
+        self.panel_visible
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+impl Host {
+    fn new(kind: PageKind, hwnd: HWND) -> Host {
+        Host { kind, hwnd, controller: None, webview: None, ready: false, painted: false, sent: String::new(), show_when_painted: false, nav: None }
+    }
+}
+
+/// Shows a fatal start-up error to someone who has no console.
+pub fn fatal(message: &str) {
+    eprintln!("freefall-app: {message}");
+    let text = HSTRING::from(message);
+    unsafe {
+        MessageBoxW(None, &text, w!("Freefall"), MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
+    }
+}

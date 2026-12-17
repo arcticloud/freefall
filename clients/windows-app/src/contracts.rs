@@ -212,6 +212,8 @@ pub enum UiAction {
     RetryBrain,
     InstallSpeechModel { spec: String },
     RemoveSpeechModel { spec: String },
+    /// Stop the running download.
+    CancelSpeechModel,
     AcceptDisclosure,
     FinishOnboarding,
     OpenPanel,
@@ -271,12 +273,33 @@ pub struct KeyStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpeechModelView {
     pub spec: String,
+    /// `Parakeet v3`.
+    pub name: String,
+    /// One line on what it is good at.
+    pub note: String,
     pub installed: bool,
     pub size_mb: Option<f64>,
     /// 0..1 while downloading.
     pub progress: Option<f64>,
+    /// Being removed.
+    pub removing: bool,
+    /// Not known yet (the first status check runs).
+    pub checking: bool,
+    /// Why the last download or removal failed.
+    pub error: Option<String>,
+}
+
+/// A confirmation the brain is waiting for (`confirm.request`), shown in the
+/// panel as well as on the overlay's pill. Only a real click answers it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmView {
+    pub id: String,
+    pub summary: String,
+    /// Whole seconds until it denies by itself.
+    pub seconds_left: f64,
 }
 
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON
@@ -293,6 +316,8 @@ pub struct AppView {
     pub live_on: bool,
     pub mode: String,
     pub task: Option<TaskView>,
+    /// The confirmation the brain waits for, if any.
+    pub confirm: Option<ConfirmView>,
     /// Last `say` text, shown in the answer card.
     pub answer: Option<String>,
     /// What the user said, as transcribed.
@@ -300,6 +325,8 @@ pub struct AppView {
     pub recent: Vec<HistoryItem>,
     pub keys: Vec<KeyStatus>,
     pub speech_models: Vec<SpeechModelView>,
+    /// Why no speech model can run on this PC (the brain has no local speech).
+    pub speech_problem: Option<String>,
     pub microphones: Vec<(String, String)>,
     pub settings: Settings,
     /// Short notices (shortcut taken, update ready, mic blocked).

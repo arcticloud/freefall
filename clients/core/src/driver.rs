@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::backend::Backends;
 use crate::privacy::TargetBinding;
 use crate::protocol::Point;
-use crate::session::{Client, ClientConfig, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
+use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
 use crate::transport::{Transport, WsTransport, loopback_addr};
 
 /// What the UI asks of the session.
@@ -90,6 +90,8 @@ pub struct DriverOptions {
     /// First wait before a reconnect; it doubles up to `retry_max`.
     pub retry_first: Duration,
     pub retry_max: Duration,
+    /// Lines the client handles itself (drawing); runs on the session thread.
+    pub line_hook: Option<LineHook>,
 }
 
 impl Default for DriverOptions {
@@ -97,6 +99,7 @@ impl Default for DriverOptions {
         DriverOptions {
             owner: None,
             voice: None,
+            line_hook: None,
             waker: None,
             create_timeout: Duration::from_secs(10),
             retry_first: Duration::from_millis(500),
@@ -330,6 +333,9 @@ where
             c.set_event_sink(Box::new(move |e| sink.send(e)));
             if let Some(voice) = opts.voice.take() {
                 c.set_voice_sink(voice);
+            }
+            if let Some(hook) = opts.line_hook.take() {
+                c.set_line_hook(hook);
             }
             client.insert(c)
         }
