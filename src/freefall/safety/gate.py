@@ -2511,7 +2511,15 @@ class SafetyGate:
             return self._combo(keys)
         return None
 
-    def needs_risk_check(self, cmd: Command, held: Iterable[str] = ()) -> bool:
+    def needs_risk_check(self, cmd: Command, held: Iterable[str] = (), mode: str | None = None) -> bool:
+        """Would the decider score this line: a mutating line, with the risk
+        check on (`mode`: as if set so; default the gate's own)."""
+        if mode is not None and mode != self.mode:
+            saved, self.mode = self.mode, mode
+            try:
+                return self.needs_risk_check(cmd, held)
+            finally:
+                self.mode = saved
         if self.mode != "off" and cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse":
             # A button press, same risk as a click; the release is where a
             # button fires (hold on one spot, move, release on Delete).
@@ -2720,42 +2728,18 @@ class SafetyGate:
             # score (S1), also with the risk check off (a rule, like the close
             # shortcuts), and ordered_verdict shows the line.
             return Verdict("confirm", self.terminal_reason(seen.where, cmd), terminal=seen.where)
+        if v is None and self.mode == "off" and self.needs_risk_check(cmd, held, mode="mutating"):
+            # The risk check is off (S1 review, F12): no score, but the floors
+            # are rules, like the deny list, and still ask.
+            floor = self.floors(cmd, under, targets, held, enters, app)
+            if floor:
+                v = Verdict("confirm", floor, None, 0.0, "rules")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and cmd.verb == "open":
-                floor = opens_shell(cmd.args["text"])
-            if not floor and (presses_focus(cmd) or enters) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and enters:
-                # A known text field with focus is no reason to trust the
-                # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
-                # the field is a single-line search or address field, or a
-                # plain Return (Shift at most) in a document or text area of
-                # an editor app the client named. Control+M and Control+J are
-                # Return in a terminal and many text boxes: the same floors.
-                plain = cmd.verb in ("press", "hold") and self.keys_down(cmd, held) <= {"return", "shift"}
-                editor = app if plain and self.platform == "macos" else None
-                els = self._elements(cmd, targets)
-                field = next((el for el in els if return_may_send(el, editor)), None)
-                if field is not None:
-                    # Worded so the confirmation names it (dispatch.ask).
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
-                elif self.platform == "windows":
-                    odd = next((el for el in els if unreadable_on_windows(el)), None)
-                    if odd is not None:
-                        floor = (
-                            f"the focused element is {element_describe(odd)}, which is not a control"
-                            " Freefall can read; Return may run a command there"
-                        )
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
+            floor = self.floors(cmd, under, targets, held, enters, app)
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
@@ -2772,6 +2756,53 @@ class SafetyGate:
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
+
+    def floors(
+        self,
+        cmd: Command,
+        under: str,
+        targets: Sequence[dict],
+        held: Iterable[str],
+        enters: bool,
+        app: str | None,
+    ) -> str:
+        """Why the line asks whatever its risk score, or "": a risky target
+        (floor), `open` of a shell or system tool, Space or Return with no
+        known focus, Return in a field where it may send, or on Windows on a
+        control the gate cannot read, typed text whose Tab moves focus before
+        a space or line break."""
+        floor = self.floor(cmd, under, targets)
+        if not floor and cmd.verb == "open":
+            floor = opens_shell(cmd.args["text"])
+        if not floor and (presses_focus(cmd) or enters) and not command_element(cmd) and not targets and not under:
+            floor = "the focused element is unknown"
+        if not floor and enters:
+            # A known text field with focus is no reason to trust the
+            # score: Return in a chat composer sends, and a low score let
+            # it run (dev #353). It asks like unknown focus does, unless
+            # the field is a single-line search or address field, or a
+            # plain Return (Shift at most) in a document or text area of
+            # an editor app the client named. Control+M and Control+J are
+            # Return in a terminal and many text boxes: the same floors.
+            plain = cmd.verb in ("press", "hold") and self.keys_down(cmd, held) <= {"return", "shift"}
+            editor = app if plain and self.platform == "macos" else None
+            els = self._elements(cmd, targets)
+            field = next((el for el in els if return_may_send(el, editor)), None)
+            if field is not None:
+                # Worded so the confirmation names it (dispatch.ask).
+                floor = f"the focused element is {element_describe(field)}, where Return may send"
+            elif self.platform == "windows":
+                odd = next((el for el in els if unreadable_on_windows(el)), None)
+                if odd is not None:
+                    floor = (
+                        f"the focused element is {element_describe(odd)}, which is not a control"
+                        " Freefall can read; Return may run a command there"
+                    )
+        if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            # Tab moves focus mid-text; the space or line break after it
+            # presses whatever took focus.
+            floor = "the focused element is unknown"
+        return floor
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
