@@ -271,9 +271,13 @@ public struct ConfirmPill: View {
                 .fixedSize()
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
+            // Hidden from Accessibility: its AXPress could be sent by any
+            // program with that permission. VoiceOver uses the pill's named
+            // action below, which approves only while VoiceOver runs.
             Button(wake ? "Start it" : "Now") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
                 .fixedSize()
+                .accessibilityHidden(true)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
@@ -287,11 +291,18 @@ public struct ConfirmPill: View {
         .accessibilityAction(named: wake ? "Start it" : "Do it now") { onApprove(.accessibility) }
     }
 
-    /// A click, or a key on the focused button (full keyboard access).
+    /// A click, or a key on the focused button (full keyboard access), only
+    /// when it is a fresh one from the hardware in the pill's own window.
+    /// Anything else (an AXPress, a posted event, an old event) counts as an
+    /// accessibility action, which approves only while VoiceOver runs.
     static func buttonSource() -> BuddyModel.ConfirmSource {
-        switch (NSApp as NSApplication?)?.currentEvent?.type {
-        case .keyDown?, .keyUp?: return .key
-        default: return .click
+        source(of: RealPress.current(in: { $0 is OverlayPanel }))
+    }
+
+    static func source(of verdict: RealPress.Verdict) -> BuddyModel.ConfirmSource {
+        switch verdict {
+        case .person(let key): return key ? .key : .click
+        case .posted, .notAPress: return .accessibility
         }
     }
 }

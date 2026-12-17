@@ -30,3 +30,17 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(!closed.isActive)
     #expect(open.isActive)
 }
+
+/// S14e: the menu bar icon opens Heffy only for the person's click. A posted
+/// click never counts; an AXPress (no real click being handled) counts only
+/// while VoiceOver runs. The agent acting does not matter.
+@Test func theMenuBarIconAnswersOnlyThePersonsClick() {
+    for voiceOver in [false, true] {
+        #expect(AppDelegate.statusClickRefusal(.person(key: false), voiceOver: voiceOver) == nil)
+        #expect(AppDelegate.statusClickRefusal(.posted("the event was posted by Heffy"), voiceOver: voiceOver)
+            == "the event was posted by Heffy")
+    }
+    let ax = RealPress.Verdict.notAPress("no click or key is being handled (an accessibility action)")
+    #expect(AppDelegate.statusClickRefusal(ax, voiceOver: false) == "no click or key is being handled (an accessibility action)")
+    #expect(AppDelegate.statusClickRefusal(ax, voiceOver: true) == nil)
+}

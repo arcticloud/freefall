@@ -362,8 +362,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc func togglePopover() {
         guard let b = statusItem?.button else { return }
-        // S14e: a click Heffy or another program posted never opens Heffy.
-        if let why = BuddyModel.injectedInputReason() {
+        // S14e: only the person's click opens Heffy. A click Heffy or another
+        // program posted never does, and neither does an AXPress any program
+        // with Accessibility can send, unless VoiceOver runs (its user opens
+        // the menu bar item that way). Decided by the event itself, so a real
+        // click counts while the agent acts.
+        let live = NSWorkspace.shared.isVoiceOverEnabled
+        if let why = Self.statusClickRefusal(RealPress.current(in: { $0 === b.window }), voiceOver: live) {
             NSLog("Heffy: menu bar click ignored: %@", why)
             return
         }
@@ -378,6 +383,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             p.close()
         } else {
             showCommandBox()
+        }
+    }
+
+    /// Why a press of the menu bar icon does not count, or nil.
+    static func statusClickRefusal(_ v: RealPress.Verdict, voiceOver: Bool) -> String? {
+        switch v {
+        case .person: return nil
+        case .posted(let why): return why
+        case .notAPress(let why): return voiceOver ? nil : why
         }
     }
 
