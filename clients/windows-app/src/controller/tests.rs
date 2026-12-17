@@ -2561,6 +2561,10 @@ fn the_panel_knows_when_no_model_can_run() {
     h.internal.send(Internal::Connect(ConnectMsg::Local(Ok(local.clone())))).unwrap();
     h.ctl.tick();
     assert!(h.ctl.view().connect.needed.as_deref().unwrap().starts_with("LM Studio is not running"));
+    // Retry in the panel looks at LM Studio again.
+    h.rec.borrow_mut().connect.clear();
+    h.act(UiAction::RetryBrain);
+    assert!(h.rec.borrow().connect.contains(&ConnectReq::Local), "Retry looks at the server again");
     local.insert(
         "lmstudio".into(),
         LocalServer { running: true, models: vec![ModelEntry { id: "qwen2.5-vl-7b-instruct".into(), ..Default::default() }], message: None },

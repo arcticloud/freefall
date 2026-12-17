@@ -578,9 +578,14 @@
 
     on((v) => {
       const b = v.brain || {};
-      const ready = b.state === 'ready';
+      // A brain can start while its model cannot run (LM Studio closed):
+      // that is not Ready.
+      const needs = !!(v.connect || {}).needed;
+      const ready = b.state === 'ready' && !needs;
       let word, color, pulse = false;
-      if (!ready) {
+      if (needs) {
+        word = 'No model'; color = 'var(--cutaway)';
+      } else if (!ready) {
         word = { starting: 'Starting', foreign: 'Port busy', failed: 'Not running', stopped: 'Stopped' }[b.state] || 'Not connected';
         color = b.state === 'starting' || b.state === 'foreign' ? 'var(--hold)' : b.state === 'stopped' ? 'var(--ink3)' : 'var(--cutaway)';
         pulse = b.state === 'starting';
@@ -612,8 +617,8 @@
       }
       [connectBtn, retryBtn, otherLink].forEach((x) => show(x, false));
       if (!ready) {
-        const starting = b.state === 'starting';
-        const needed = !starting && (v.connect || {}).needed;
+        const needed = (v.connect || {}).needed;
+        const starting = b.state === 'starting' && !needed;
         problem.classList.toggle('starting', starting);
         probIcon.replaceWith(probIcon);
         probIcon.className = starting ? 'spinner' : '';
