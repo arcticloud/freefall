@@ -1761,14 +1761,23 @@ pub fn ink_event(ink: &InkDraw, mapping: Option<&Mapping>) -> Option<Value> {
     let sy = m.region[3] / f64::from(m.frame[1].max(1));
     let params = v.get_mut("params")?.as_object_mut()?;
     let num = |p: &serde_json::Map<String, Value>, k: &str| p.get(k).and_then(Value::as_f64);
+    // A mark far off every screen (a hostile brain) is dropped whole.
+    let sane = |v: f64| v.is_finite() && v.abs() <= freefall_client_core::session::MAX_GLOBAL;
     for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
         if let (Some(x), Some(y)) = (num(params, kx), num(params, ky)) {
-            params.insert(kx.into(), json!((m.region[0] + x * sx).round() as i64));
-            params.insert(ky.into(), json!((m.region[1] + y * sy).round() as i64));
+            let (gx, gy) = (m.region[0] + x * sx, m.region[1] + y * sy);
+            if !sane(gx) || !sane(gy) {
+                return None;
+            }
+            params.insert(kx.into(), json!(gx.round() as i64));
+            params.insert(ky.into(), json!(gy.round() as i64));
         }
     }
     for (k, s) in [("w", sx), ("h", sy), ("r", sx)] {
         if let Some(val) = num(params, k) {
+            if !sane(val * s) {
+                return None;
+            }
             params.insert(k.into(), json!((val * s).round() as i64));
         }
     }

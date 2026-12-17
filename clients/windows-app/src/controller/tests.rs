@@ -869,6 +869,16 @@ fn ink_is_mapped_to_screen_pixels() {
     };
     let v = ink_event(&ink, Some(&m)).unwrap();
     assert_eq!(v["params"], json!({"x": 2120, "y": 100, "r": 20}));
+    // M4: a mark far off every screen is dropped, never drawn.
+    for params in [
+        json!({"x": 1e308, "y": 50, "r": 10}),
+        json!({"x": 100, "y": 50, "r": 1e300}),
+        json!({"x1": 0, "y1": 0, "x2": -5e6, "y2": 10}),
+    ] {
+        let ink: freefall_client_core::protocol::InkDraw =
+            serde_json::from_value(json!({"shape": "arrow", "params": params})).unwrap();
+        assert_eq!(ink_event(&ink, Some(&m)), None, "{params}");
+    }
 }
 
 #[test]
