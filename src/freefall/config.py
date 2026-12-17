@@ -35,6 +35,11 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
+    # Speech-to-text only: Groq's and AssemblyAI's transcription, and the
+    # user's own OpenAI-compatible speech server (its key is optional).
+    "groq": ["GROQ_API_KEY"],
+    "assemblyai": ["ASSEMBLYAI_API_KEY"],
+    "custom-stt": ["CUSTOM_STT_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
@@ -47,6 +52,10 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    # Speech-to-text services (audio/stt.py).
+    "groq": "https://api.groq.com/openai/v1",
+    "assemblyai": "https://api.assemblyai.com",
+    "deepgram": "https://api.deepgram.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
@@ -100,6 +109,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        # The user's own speech server (custom-stt): where the voice goes.
+        "stt_base_url",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -384,6 +395,11 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # The user's own OpenAI-compatible speech server for `stt = "custom-stt:<model>"`
+    # (--stt-base-url): https, or http to this computer only (check_base_url).
+    # Not settable from a working-directory file or by an app-started
+    # brain's config: it decides where the voice goes.
+    stt_base_url: str = ""
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner

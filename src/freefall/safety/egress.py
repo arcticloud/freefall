@@ -74,6 +74,9 @@ def stt_is_local(spec: str, cfg: Config) -> bool:
     if vendor in OFFLINE_STT or vendor == LOCAL_VENDOR or local_speech.is_local(spec):
         # whisper-local only ever talks to a loopback server (stt.loopback_url).
         return True
+    if vendor == "custom-stt":
+        # The user's own speech server: local only at a loopback address.
+        return _is_loopback(urlsplit(getattr(cfg, "stt_base_url", "") or "").hostname)
     return vendor == "openai-compatible" and _loopback_server(cfg, vendor)
 
 

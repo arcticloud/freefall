@@ -1,7 +1,11 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
-  groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
+  groq:<model>            Groq's OpenAI-compatible endpoint (whisper-large-v3-turbo)
+  assemblyai:<model>      AssemblyAI: upload, transcribe, poll, then delete (assemblyai-stt-3-7)
+  deepgram:<model>        Deepgram /v1/listen, pre-recorded (nova-3)
+  custom-stt:<model>      an OpenAI-compatible transcription server the user names with
+                          stt_base_url (--stt-base-url); its key is optional
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
@@ -19,6 +23,7 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
@@ -79,7 +84,28 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {
+    "openai": "OpenAI",
+    "groq": "Groq",
+    "deepseek": "DeepSeek",
+    "gemini": "Gemini",
+    "assemblyai": "AssemblyAI",
+    "deepgram": "Deepgram",
+    "custom-stt": "your speech server",
+}
+# The model a vendor gets when the spec names none ("groq" alone).
+DEFAULT_MODELS = {
+    "openai": "gpt-4o-mini-transcribe",
+    "groq": "whisper-large-v3-turbo",
+    "assemblyai": "assemblyai-stt-3-7",
+    "deepgram": "nova-3",
+}
+# The most audio a service takes in one request, as its own documentation
+# states it (checked before anything is sent; push to talk can run long):
+# OpenAI and Groq's free tier take files up to 25 MB, AssemblyAI audio up to
+# 10 hours (capped here at what a spoken request can be), Deepgram 2 GB.
+MAX_BYTES = {"openai": 25 * 1000 * 1000, "groq": 25 * 1000 * 1000}
+MAX_SECONDS = 600.0  # ten minutes: longer is not a request said to Heffy
 
 
 class MissingSTTKey(RuntimeError):
@@ -117,7 +143,7 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 
 # Local OpenAI-compatible servers (LiteLLM, vLLM, faster-whisper-server, ...)
 # often run without a key, like the openai-compatible planner provider.
-KEYLESS_VENDORS = {"openai-compatible"}
+KEYLESS_VENDORS = {"openai-compatible", "custom-stt"}
 
 
 class OpenAITranscription:
@@ -144,6 +170,10 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
+        wav = pcm_to_wav(pcm, rate)
+        limit = MAX_BYTES.get(self.vendor)
+        if limit and len(wav) > limit:
+            raise AudioTooLong(VENDOR_LABELS.get(self.vendor, self.vendor), pcm_seconds(pcm, rate), limit / (2 * rate))
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
@@ -151,7 +181,7 @@ class OpenAITranscription:
             f"{self.base_url}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"} if self._key else {},
             data=data,
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            files={"file": ("audio.wav", wav, "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
@@ -380,6 +410,155 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class AssemblyAITranscription:
+    """AssemblyAI's pre-recorded API (docs: assemblyai.com/docs, December
+    2026): POST /v2/upload with the raw WAV, POST /v2/transcript with its
+    upload_url, then GET /v2/transcript/{id} until `completed` or `error`.
+    The transcript, and with it the uploaded audio, is deleted right after
+    (DELETE /v2/transcript/{id}); AssemblyAI would otherwise keep the audio
+    for a day or two and the text for 30 days. The key goes in the
+    `authorization` header as it is, with no "Bearer"."""
+
+    MIN_SECONDS = 0.16  # shorter audio is refused as "too short"
+    POLL_S = 1.0  # the API allows 60 polls a minute per transcript
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        self.model = model or DEFAULT_MODELS["assemblyai"]
+        self.name = f"assemblyai:{self.model}"
+        self._key = api_key
+        self.base_url = base_url
+        self.language = normalize_language(language)
+        self.last_ms = 0.0
+        self.last_request: dict = {}  # the transcript request of the last call; never the key
+        self.sleep = asyncio.sleep  # tests
+        self.clock = time.monotonic  # tests
+
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
+    def request(self, audio_url: str) -> dict:
+        body: dict = {"audio_url": audio_url, "speech_models": [self.model]}
+        if self.language:
+            body["language_code"] = self.language
+        else:
+            body["language_detection"] = True
+        return body
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
+        seconds = pcm_seconds(pcm, rate)
+        if seconds > MAX_SECONDS:
+            raise AudioTooLong("AssemblyAI", seconds, MAX_SECONDS)
+        if seconds < self.MIN_SECONDS:
+            return ""
+        http = client(self.base_url)
+        auth = {"authorization": self._key}
+        t0 = time.perf_counter()
+        resp = await http.post(
+            f"{self.base_url}/v2/upload",
+            headers={**auth, "content-type": "application/octet-stream"},
+            content=pcm_to_wav(pcm, rate),
+            timeout=httpx.Timeout(30.0),
+        )
+        _raise_for(resp, self._key)
+        upload_url = _json_field(resp, "upload_url")
+        self.last_request = self.request(upload_url)
+        resp = await http.post(
+            f"{self.base_url}/v2/transcript", headers=auth, json=self.last_request, timeout=httpx.Timeout(30.0)
+        )
+        _raise_for(resp, self._key)
+        tid = _json_field(resp, "id")
+        try:
+            deadline = self.clock() + 30.0 + seconds
+            while True:
+                resp = await http.get(f"{self.base_url}/v2/transcript/{tid}", headers=auth, timeout=httpx.Timeout(30.0))
+                _raise_for(resp, self._key)
+                body = resp.json()
+                status = body.get("status")
+                if status == "completed":
+                    self.last_ms = (time.perf_counter() - t0) * 1000
+                    return (body.get("text") or "").strip()
+                if status == "error":
+                    why = _safe_error_text(str(body.get("error") or "").encode(), 200)
+                    raise RuntimeError(f"STT error: {why.replace(self._key or '', '[redacted]')}")
+                if self.clock() > deadline:
+                    raise RuntimeError("STT timed out: AssemblyAI did not finish the transcript in time")
+                await self.sleep(self.POLL_S)
+        finally:
+            await self._delete(http, tid, auth)
+
+    async def _delete(self, http: httpx.AsyncClient, tid: str, auth: dict) -> None:
+        """Best effort: a failure here never hides the transcript or its error."""
+        try:
+            await http.delete(f"{self.base_url}/v2/transcript/{tid}", headers=auth, timeout=httpx.Timeout(10.0))
+        except httpx.HTTPError:
+            pass
+
+
+class DeepgramTranscription:
+    """Deepgram's pre-recorded API (docs: developers.deepgram.com, December
+    2026): POST /v1/listen with the WAV as the body, `Authorization: Token
+    <key>`. `language=multi` lets nova-3 pick the language (and switch
+    within one request) when none is set."""
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        self.model = model or DEFAULT_MODELS["deepgram"]
+        self.name = f"deepgram:{self.model}"
+        self._key = api_key
+        self.base_url = base_url
+        self.language = normalize_language(language)
+        self.last_ms = 0.0
+        self.last_request: dict[str, str] = {}
+
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
+    def params(self) -> dict[str, str]:
+        return {"model": self.model, "smart_format": "true", "language": self.language or "multi"}
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
+        if (seconds := pcm_seconds(pcm, rate)) > MAX_SECONDS:
+            raise AudioTooLong("Deepgram", seconds, MAX_SECONDS)
+        self.last_request = self.params()
+        t0 = time.perf_counter()
+        resp = await client(self.base_url).post(
+            f"{self.base_url}/v1/listen",
+            params=self.last_request,
+            headers={"authorization": f"Token {self._key}", "content-type": "audio/wav"},
+            content=pcm_to_wav(pcm, rate),
+            timeout=httpx.Timeout(30.0),
+        )
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        _raise_for(resp, self._key)
+        try:
+            alt = resp.json()["results"]["channels"][0]["alternatives"][0]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise RuntimeError("STT answer unreadable: no transcript in Deepgram's reply") from None
+        return (alt.get("transcript") or "").strip()
+
+
+def _raise_for(resp: httpx.Response, key: str | None) -> None:
+    """A short error that never carries the key, even when a server echoes it."""
+    if resp.status_code >= 400:
+        text = _safe_error_text(resp.content, 200)
+        raise RuntimeError(f"STT HTTP {resp.status_code}: {text.replace(key, '[redacted]') if key else text}")
+
+
+def _json_field(resp: httpx.Response, key: str) -> str:
+    try:
+        value = resp.json()[key]
+    except (ValueError, KeyError, TypeError):
+        value = None
+    if not isinstance(value, str) or not value:
+        raise RuntimeError(f"STT answer unreadable: no {key} in the reply")
+    return value
+
+
 class SpeechOff(RuntimeError):
     """Push to talk is off: the planner runs on this computer and no speech
     model was picked for it (public #1220, safety/egress.keep_local)."""
@@ -416,6 +595,18 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
+def custom_stt_url(config: Config) -> str:
+    """The user's own speech server (stt_base_url, --stt-base-url), checked
+    like every provider URL: https, or http to this computer only."""
+    from ..config import check_base_url
+
+    url = (getattr(config, "stt_base_url", "") or "").strip().rstrip("/")
+    if not url:
+        raise ValueError("custom-stt needs the server's address: set stt_base_url (--stt-base-url)")
+    check_base_url("custom-stt", url)
+    return url
+
+
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
@@ -426,7 +617,14 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
+        model = model or DEFAULT_MODELS.get(vendor, "")
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+    if vendor == "custom-stt":
+        return OpenAITranscription(model, config.api_key(vendor), custom_stt_url(config), vendor, language)
+    if vendor == "assemblyai":
+        return AssemblyAITranscription(model, config.api_key(vendor), config.base_url(vendor), language)
+    if vendor == "deepgram":
+        return DeepgramTranscription(model, config.api_key(vendor), config.base_url(vendor), language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):
