@@ -7,12 +7,6 @@ name: Heffy macOS
 
 on:
   workflow_dispatch:
-    inputs:
-      runner:
-        description: "Apple silicon runner image (macos-latest, macos-15, macos-14)"
-        default: macos-latest
-        type: choice
-        options: [macos-latest, macos-15, macos-14]
   push:
     branches: ["arcticloud/МАК"]
 
@@ -20,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: heffy-macos-${{ github.ref }}-${{ inputs.runner || 'push' }}
+  group: heffy-macos-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -33,7 +27,7 @@ jobs:
   # screenshots together; the last step fails the job if any of them failed.
   heffy:
     name: heffy-macos
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: macos-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
