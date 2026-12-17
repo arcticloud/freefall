@@ -304,6 +304,119 @@ pub fn confirm_home(monitors: &[(Rect, f64)], place: Option<(Vec2, f64, f64)>) -
     }
 }
 
+/// The random spots for the pill's top centre, fractions of its monitor
+/// (U3-4); [`random_place`](super::model::random_place) draws from them.
+pub const PLACE_X: (f64, f64) = (0.30, 0.70);
+pub const PLACE_Y: (f64, f64) = (0.30, 0.55);
+/// Where the pill may go when the companion fills the middle: still not the
+/// top quarter (a browser's tabs and address bar) and never off the monitor.
+const WIDE_X: (f64, f64) = (0.08, 0.92);
+const WIDE_Y: (f64, f64) = (0.25, 0.92);
+/// Points kept clear between the pill and the companion.
+pub const PILL_KEEP: f64 = 16.0;
+
+impl ConfirmHome {
+    /// The monitor, global px.
+    pub fn monitor(&self) -> Rect {
+        self.to_px(self.bounds)
+    }
+
+    /// The same monitor with the pill's top centre at `origin` (global px).
+    fn at(&self, origin: Vec2) -> ConfirmHome {
+        let mon = self.monitor();
+        let s = self.s;
+        ConfirmHome { origin, s, bounds: Rect::new((mon.x - origin.x) / s, (mon.y - origin.y) / s, mon.w / s, mon.h / s) }
+    }
+
+    /// Global px rect a pill of `w` x `h` points takes here (kept on the
+    /// monitor as [`confirm_pill`] keeps it).
+    fn pill_at(&self, w: f64, h: f64) -> Rect {
+        self.to_px(clamp_x(Rect::new(-w / 2.0, 0.0, w, h), &self.bounds))
+    }
+}
+
+/// The pill's home moved off the companion (`avoid`, global px: everything
+/// the companion draws where it rests while the question waits), for a pill
+/// of `w` x `h` points. The spot stays random (U3-4): a spot that is clear
+/// already is kept; one that is not is carried, by its own position, to a
+/// spot spread evenly over the rest of the random middle (the middle minus
+/// every spot too close to the companion). Only when the companion leaves no
+/// such spot is the wider monitor used, the same way, and on a monitor too
+/// small even for that the pill goes under or over the companion.
+pub fn clear_of(home: ConfirmHome, w: f64, h: f64, avoid: Rect) -> ConfirmHome {
+    let s = home.s;
+    let keep = PILL_KEEP * s;
+    let hits = |c: &ConfirmHome| c.pill_at(w, h).inset(-keep, -keep).intersects(&avoid);
+    if !hits(&home) {
+        return home;
+    }
+    let mon = home.monitor();
+    let (pw, ph) = (w * s, h * s);
+    // Top centres whose pill comes within `keep` of the companion (one px
+    // wider, so a spot on its edge is clear).
+    let no = Rect::new(avoid.x - keep - pw / 2.0 - 1.0, avoid.y - keep - ph - 1.0, avoid.w + 2.0 * keep + pw + 2.0, avoid.h + 2.0 * keep + ph + 2.0);
+    let region = |fx: (f64, f64), fy: (f64, f64)| {
+        let x0 = (mon.x + fx.0 * mon.w).max(mon.x + PILL_EDGE * s + pw / 2.0);
+        let x1 = (mon.x + fx.1 * mon.w).min(mon.right() - PILL_EDGE * s - pw / 2.0);
+        let y0 = mon.y + fy.0 * mon.h;
+        let y1 = (mon.y + fy.1 * mon.h).min(mon.bottom() - PILL_EDGE * s - ph);
+        Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    };
+    // The sampled spot, as two even fractions: its place in the part of
+    // the region it fell in that is too close.
+    let o = home.origin;
+    let frac = |v: f64, a: f64, b: f64| if b - a > 1e-9 { ((v - a) / (b - a)).clamp(0.0, 1.0) } else { 0.5 };
+    for (fx, fy) in [(PLACE_X, PLACE_Y), (WIDE_X, WIDE_Y)] {
+        let r = region(fx, fy);
+        let cut = (no.x.max(r.x), no.y.max(r.y), no.right().min(r.right()), no.bottom().min(r.bottom()));
+        let u = frac(o.x, cut.0, cut.2);
+        let v = frac(o.y, cut.1, cut.3);
+        let parts = free_parts(r, no);
+        let total: f64 = parts.iter().map(|p| p.w * p.h).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        // `u` picks the part by area and the place across it, `v` the
+        // place down it: even over every free spot.
+        let mut t = u * total;
+        for p in &parts {
+            let a = p.w * p.h;
+            if t <= a || std::ptr::eq(p, parts.last().unwrap_or(p)) {
+                let across = if a > 0.0 { (t / a).clamp(0.0, 1.0) } else { 0.5 };
+                let c = home.at(Vec2::new(p.x + across * p.w, p.y + v * p.h));
+                if !hits(&c) {
+                    return c;
+                }
+                break;
+            }
+            t -= a;
+        }
+    }
+    // A monitor too small for both: right under the companion, else over it.
+    let x = avoid.center().x.clamp(mon.x + pw / 2.0, (mon.right() - pw / 2.0).max(mon.x + pw / 2.0));
+    let under = home.at(Vec2::new(x, avoid.bottom() + keep));
+    if under.pill_at(w, h).bottom() <= mon.bottom() {
+        return under;
+    }
+    home.at(Vec2::new(x, (avoid.y - keep - ph).max(mon.y)))
+}
+
+/// `r` minus `cut`, as up to four rectangles that do not overlap (above,
+/// below, left, right), the empty ones left out.
+fn free_parts(r: Rect, cut: Rect) -> Vec<Rect> {
+    if !r.intersects(&cut) {
+        return if r.w > 0.0 && r.h > 0.0 { vec![r] } else { vec![] };
+    }
+    let (top, bottom) = (cut.y.max(r.y), cut.bottom().min(r.bottom()));
+    let parts = [
+        Rect::new(r.x, r.y, r.w, top - r.y),
+        Rect::new(r.x, bottom, r.w, r.bottom() - bottom),
+        Rect::new(r.x, top, cut.x.min(r.right()) - r.x, bottom - top),
+        Rect::new(cut.right().max(r.x), top, r.right() - cut.right().max(r.x), bottom - top),
+    ];
+    parts.into_iter().filter(|p| p.w > 0.0 && p.h > 0.0).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BubbleLayout {
     /// The whole shape including the tail.
@@ -428,6 +541,49 @@ pub mod tests {
     /// S14a, U3-4: the pill's place is the question's random spot on the
     /// monitor the pointer was on. The companion, a model `point`, the
     /// pointer later on: none of them moves it.
+    #[test]
+    fn the_pill_keeps_clear_of_the_companion_and_its_spot_stays_random() {
+        let mon = Rect::new(0.0, 0.0, 2560.0, 1440.0);
+        let desk = [(mon, 1.5)];
+        let s = 1.5;
+        let size = |h: &ConfirmHome| confirm_pill(&Fake, "Press Return in Mail", true, look(), h.s, &h.bounds).rect;
+        // The companion right in the middle of the random region.
+        let avoid = Rect::new(1230.0, 560.0, 100.0 * s, 70.0 * s);
+        let keep = PILL_KEEP * s;
+        let mut spots = Vec::new();
+        for _ in 0..400 {
+            let (fx, fy) = super::super::model::random_place();
+            let home = confirm_home(&desk, Some((Vec2::new(10.0, 10.0), fx, fy)));
+            let r = size(&home);
+            let clear = clear_of(home, r.w, r.h, avoid);
+            let px = clear.to_px(confirm_pill(&Fake, "Press Return in Mail", true, look(), clear.s, &clear.bounds).rect);
+            assert!(!px.inset(-keep + 1e-6, -keep + 1e-6).intersects(&avoid), "{px:?}");
+            assert!(px.x >= mon.x && px.right() <= mon.right() && px.bottom() <= mon.bottom(), "{px:?}");
+            // Still the random middle: the room around the companion is enough.
+            let (ox, oy) = ((clear.origin.x - mon.x) / mon.w, (clear.origin.y - mon.y) / mon.h);
+            assert!((PLACE_X.0 - 1e-9..=PLACE_X.1 + 1e-9).contains(&ox) && (PLACE_Y.0 - 1e-9..=PLACE_Y.1 + 1e-9).contains(&oy), "{ox} {oy}");
+            if !home.pill_at(r.w, r.h).inset(-keep, -keep).intersects(&avoid) {
+                assert_eq!(clear, home, "a clear spot is kept");
+            }
+            spots.push(clear.origin);
+        }
+        // Spread over what is left: above, below, left and right of the
+        // companion, and no spot taken twice.
+        let c = avoid.center();
+        assert!(spots.iter().any(|p| p.y < avoid.y - 100.0) && spots.iter().any(|p| p.y > avoid.bottom()));
+        assert!(spots.iter().any(|p| p.x < c.x - 400.0) && spots.iter().any(|p| p.x > c.x + 400.0));
+        let distinct: std::collections::HashSet<(i64, i64)> = spots.iter().map(|p| (p.x as i64, p.y as i64)).collect();
+        assert!(distinct.len() > 300, "{}", distinct.len());
+        // A small monitor the companion fills: under it, never on it.
+        let small = [(Rect::new(0.0, 0.0, 460.0, 260.0), 1.0)];
+        let home = confirm_home(&small, Some((Vec2::new(1.0, 1.0), 0.5, 0.4)));
+        let r = size(&home);
+        let body = Rect::new(150.0, 60.0, 70.0, 50.0);
+        let clear = clear_of(home, r.w, r.h, body);
+        let px = clear.to_px(confirm_pill(&Fake, "Press Return in Mail", true, look(), clear.s, &clear.bounds).rect);
+        assert!(!px.intersects(&body) && px.bottom() <= 260.0 && px.x >= 0.0 && px.right() <= 460.0, "{px:?}");
+    }
+
     #[test]
     fn the_confirmation_pill_stands_where_the_question_put_it() {
         let desk = [

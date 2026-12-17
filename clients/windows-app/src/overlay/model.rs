@@ -62,7 +62,8 @@ pub fn random_place() -> (f64, f64) {
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     let r = h.finish();
     let unit = |bits: u64| (bits & 0xffff) as f64 / 65535.0;
-    (0.30 + 0.40 * unit(r), 0.30 + 0.25 * unit(r >> 16))
+    let (x, y) = (super::layout::PLACE_X, super::layout::PLACE_Y);
+    (x.0 + (x.1 - x.0) * unit(r), y.0 + (y.1 - y.0) * unit(r >> 16))
 }
 
 /// A landing settles for this long, tilting this many degrees past level.
@@ -143,6 +144,9 @@ pub struct Confirm {
     /// monitor) and a random spot in that monitor's middle (fractions of
     /// its width and height), so no page can say where Yes will be.
     pub place: (Vec2, f64, f64),
+    /// What the companion covers (global px) where it rests while the
+    /// question waits; the pill keeps clear of it. None while it is hidden.
+    pub avoid: Option<Rect>,
     /// The question has more text than the summary, shown only in the
     /// panel: the pill offers the panel, never Yes.
     pub more: bool,
@@ -360,6 +364,7 @@ impl Model {
                     settle_from: now + FADE_IN,
                     away: false,
                     place: (pointer, fx, fy),
+                    avoid: self.visible.then(|| self.rest_extent(scale)),
                     more,
                 });
                 self.set_state(BuddyState::Waiting, None, now);
@@ -442,6 +447,10 @@ impl Model {
         let Some(first) = points.first().copied() else {
             return 0.0;
         };
+        if self.confirm.is_some() {
+            // The companion stays clear of the question (the ink still shows).
+            return 0.0;
+        }
         self.fly(first, now, scale, false);
         let begin = self.flight.map_or(now, |f| f.end_time()) + 0.05;
         self.trace = Some(Trace {
@@ -454,6 +463,12 @@ impl Model {
     }
 
     pub fn fly(&mut self, target: Vec2, now: f64, scale: f64, ripple: bool) {
+        if self.confirm.is_some() {
+            // While a question waits the companion stays where it was when
+            // it came, clear of the pill (the pill was placed around it).
+            self.log.push("flight held: a question waits".into());
+            return;
+        }
         if !anim::sane(target) {
             self.log.push("flight refused: not a screen position".into());
             return;
@@ -469,6 +484,24 @@ impl Model {
         let d = target.sub(self.tip);
         let points_right = self.companion.heading.to_radians().cos() > 0.0;
         self.facing = if d.x.abs() > 0.3 * d.len() && d.len() > 1.0 && (d.x > 0.0) != points_right { -1.0 } else { 1.0 };
+    }
+
+    /// Where the companion comes to rest: the end of the path it traces or
+    /// the flight it is on, else where it is.
+    pub fn rest_point(&self) -> Vec2 {
+        if let Some(p) = self.trace.as_ref().and_then(|t| t.points.last()) {
+            return *p;
+        }
+        self.flight.map_or(self.tip, |f| f.end)
+    }
+
+    /// What every drawing of the companion covers at [`Self::rest_point`],
+    /// global px at `scale` px per pt.
+    pub fn rest_extent(&self, scale: f64) -> Rect {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let (l, t, r, b) = self.companion.extent();
+        let p = self.rest_point();
+        Rect::new(p.x + l * s, p.y + t * s, (r - l) * s, (b - t) * s)
     }
 
     /// Where the hotspot points, degrees, mirrored while it flies mirrored.
@@ -711,6 +744,7 @@ impl Model {
 
     fn follows(&self, now: f64) -> bool {
         self.follow
+            && self.confirm.is_none()
             && self.state != BuddyState::Working
             && self.state != BuddyState::Waiting
             && !self.hold_until.is_some_and(|h| now < h)

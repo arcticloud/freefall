@@ -354,6 +354,11 @@ impl Scene<'_> {
         )
     }
 
+    /// Global px rect of everything the companion draws where it rests.
+    pub fn companion_px(&self) -> Option<Rect> {
+        self.model.visible.then(|| self.model.rest_extent(self.s))
+    }
+
     /// Global px rects of the question pill, its No (only beside a question
     /// that fits) and its primary button (Yes, or "Open the panel").
     pub fn confirm_px(&self) -> Option<(Rect, Option<Rect>, Rect)> {
@@ -1609,7 +1614,17 @@ pub fn build_scene<'a>(
         mon.h / s,
     );
     if let Some(c) = &model.confirm {
-        sc.confirm = Some(layout::confirm_pill(text, &c.summary, !c.more, model.look, sc.home.s, &sc.home.bounds));
+        let lay = |h: &ConfirmHome| layout::confirm_pill(text, &c.summary, !c.more, model.look, h.s, &h.bounds);
+        let mut pill = lay(&sc.home);
+        // Clear of the companion: still a random spot, just not on it.
+        if let Some(avoid) = c.avoid {
+            let home = layout::clear_of(sc.home, pill.rect.w, pill.rect.h, avoid);
+            if home != sc.home {
+                sc.home = home;
+                pill = lay(&sc.home);
+            }
+        }
+        sc.confirm = Some(pill);
     }
     // While a question waits, the pill and the companion's asking drawing
     // say so: no status capsule beside them (the prototype), and with it no
@@ -1717,6 +1732,69 @@ mod tests {
         m.apply(OverlayCmd::Confirm { id: "c1".into(), summary: "Send it?".into(), seconds: 8.0, more: false }, 0.1, p, 1.0);
         let sc = build_scene(&m, &text, Palette::new(false), mons.clone(), p, None);
         assert!(sc.pill.is_none() && sc.confirm.is_some());
+    }
+
+    /// While a question waits nothing of Heffy's own touches the pill: the
+    /// companion (every drawing it has, where it rests), its status capsule
+    /// and its bubbles. At 1x, 1.5x and 2x, in every text size and font,
+    /// with the companion anywhere in the middle where the pill may go
+    /// (or anywhere else), for pills that fit and pills that hand over; and
+    /// the pointer going to Yes does not bring the companion along.
+    #[test]
+    fn nothing_of_heffys_overlaps_the_question_pill() {
+        use crate::contracts::OverlayCmd;
+        let text = Text::new().expect("DirectWrite");
+        let mut placed = std::collections::HashSet::new();
+        let (mut moved, mut kept) = (0usize, 0usize);
+        for s in [1.0, 1.5, 2.0] {
+            let mon = Rect::new(0.0, 0.0, 1366.0 * s, 768.0 * s);
+            let mons = vec![(mon, s)];
+            for look in Appearance::all() {
+                // The companion at the middle, at the pill's default spot,
+                // over the random region's corners and near an edge.
+                for (cx, cy) in [(0.5, 0.42), (0.5, 0.3), (0.32, 0.55), (0.68, 0.3), (0.05, 0.9)] {
+                    for (i, (fx, fy)) in [(0.5, 0.42), (0.3, 0.3), (0.7, 0.55), (0.45, 0.5)].into_iter().enumerate() {
+                        let q = if i % 2 == 0 { QUESTIONS[0] } else { QUESTIONS[5] };
+                        let p = Vec2::new(cx * mon.w, cy * mon.h);
+                        let mut m = Model::new();
+                        m.fixed_place = Some((fx, fy));
+                        let set = OverlayCmd::Appearance { text_size: look.size.key().into(), font: look.font.key().into() };
+                        m.apply(set, 0.0, p, s);
+                        m.apply(OverlayCmd::State { state: BuddyState::Working, text: Some("Clicking Send".into()) }, 0.0, p, s);
+                        m.apply(OverlayCmd::Say { text: "Sending it now.".into() }, 0.0, p, s);
+                        m.apply(OverlayCmd::Confirm { id: "c1".into(), summary: q.into(), seconds: 30.0, more: false }, 0.1, p, s);
+                        let tip = m.tip;
+                        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+                        let (pill, _, yes) = sc.confirm_px().expect("the pill");
+                        // The person takes the pointer to Yes; the companion stays.
+                        let mut t = 0.1;
+                        while t < 3.0 {
+                            t += 1.0 / 60.0;
+                            m.advance(yes.center(), s, t);
+                        }
+                        m.apply(OverlayCmd::Point { x: pill.center().x, y: pill.center().y }, t, yes.center(), s);
+                        m.advance(yes.center(), s, t + 1.0);
+                        assert_eq!(m.tip, tip, "the companion stays where it was");
+                        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), yes.center(), None);
+                        let (again, _, _) = sc.confirm_px().expect("the pill");
+                        assert_eq!(again, pill, "the pill stands still");
+                        let at = format!("{s}x {look:?} companion {cx},{cy} spot {fx},{fy}");
+                        assert!(within(pill, mon), "{at}: off the monitor {pill:?}");
+                        let body = sc.companion_px().expect("shown");
+                        assert!(!pill.intersects(&body), "{at}: pill {pill:?} on the companion {body:?}");
+                        assert!(sc.pill.is_none(), "{at}: no status capsule");
+                        assert!(sc.bubble.is_none(), "{at}: no bubble");
+                        placed.insert(((pill.x / s).round() as i64, (pill.y / s).round() as i64));
+                        // Moved off its sampled spot only when that spot was on the companion.
+                        let sampled = (pill.y - fy * mon.h).abs() < 0.5 && (pill.center().x - fx * mon.w).abs() < 0.5;
+                        moved += usize::from(!sampled);
+                        kept += usize::from(sampled);
+                    }
+                }
+            }
+        }
+        assert!(placed.len() > 40, "still many places: {}", placed.len());
+        assert!(moved > 100 && kept > 100, "moved {moved}, kept {kept}");
     }
 
     use super::super::layout::{HANDOVER, NO, PANEL, PILL_EDGE, PILL_MAX_W, UNBOUNDED, YES, confirm_pill, pill};

@@ -281,6 +281,10 @@ fn pills(dir: &Path) -> Result<(), String> {
                 ("handover", Appearance::default()),
                 ("fits-xlarge-lexend", Appearance { size: TextSize::XLarge, font: FontChoice::Lexend }),
                 ("listening", Appearance::default()),
+                // The plane right where the pill's random spot fell: the pill
+                // takes another random spot clear of it.
+                ("clear-of-the-plane", Appearance::default()),
+                ("clear-of-the-plane-xlarge-lexend", Appearance { size: TextSize::XLarge, font: FontChoice::Lexend }),
             ] {
                 let name = format!("desk_{kind}_{bg}_{s}x.png");
                 desk(&mut g, kind, look, s, bg == "dark", back, &dir.join(&name))?;
@@ -353,7 +357,9 @@ fn desk(g: &mut Gfx, kind: &str, look: Appearance, s: f64, dark: bool, back: Rgb
         run(&mut m, Some(OverlayCmd::MicLevel { level: 0.7 }), 0.4, &mut now);
         run(&mut m, Some(OverlayCmd::Transcript { text: "forward the March invoice to Anna".into() }), 0.4, &mut now);
     } else {
-        run(&mut m, Some(OverlayCmd::Point { x: 400.0 * s, y: 420.0 * s }), 1.4, &mut now);
+        // On the Send button; for "clear-of-the-plane", on the pill's spot.
+        let (x, y) = if kind.starts_with("clear") { (560.0, 500.0) } else { (400.0, 420.0) };
+        run(&mut m, Some(OverlayCmd::Point { x: x * s, y: y * s }), 1.4, &mut now);
         let q = if kind == "handover" { LONG_Q } else { SHORT_Q };
         run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: q.into(), seconds: 30.0, more: false }), 6.0, &mut now);
     }

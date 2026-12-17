@@ -464,6 +464,24 @@ impl Companion {
         ((self.center.0 - self.hotspot.0) * k, (self.center.1 - self.hotspot.1) * k)
     }
 
+    /// Everything any of its drawings covers, props included, full and
+    /// cursor-size, in points around the hotspot: (left, top, right, bottom).
+    pub fn extent(&self) -> (f64, f64, f64, f64) {
+        let k = self.pt_per_unit();
+        let (hx, hy) = self.hotspot;
+        let mut e = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for art in self.art.values() {
+            for small in [false, true] {
+                let b = art.bounds(small);
+                e = (e.0.min(b.0), e.1.min(b.1), e.2.max(b.2), e.3.max(b.3));
+            }
+        }
+        if !e.0.is_finite() {
+            e = (0.0, 0.0, self.box_size.0, self.box_size.1);
+        }
+        ((e.0 - hx) * k, (e.1 - hy) * k, (e.2 - hx) * k, (e.3 - hy) * k)
+    }
+
     /// How far right of the centre the drawing for `key` reaches, points.
     pub fn reach_right(&self, key: &str, small: bool) -> f64 {
         (self.art(key).bounds(small).2 - self.center.0) * self.pt_per_unit()
