@@ -149,6 +149,22 @@ pub struct Settings {
     pub wake_sensitivity: String,
     /// A short soft sound when the name is heard.
     pub wake_chime: bool,
+    /// Where an `openai-compatible:` planner is (a custom endpoint the
+    /// person added): `--base-url` for the brain. In the protected copy,
+    /// since screen frames and the key go there. Empty: the brain's default.
+    pub provider_base_url: String,
+    /// The custom OpenAI-compatible endpoints the person added, to switch
+    /// between them. Only `provider_base_url` decides where frames go.
+    pub custom_providers: Vec<CustomProvider>,
+}
+
+/// A custom OpenAI-compatible endpoint (Settings > Models, "Custom").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomProvider {
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
 }
 
 impl Default for Settings {
@@ -189,6 +205,8 @@ impl Default for Settings {
             wake_word: WAKE_WORD_DEFAULT.into(),
             wake_sensitivity: "normal".into(),
             wake_chime: true,
+            provider_base_url: String::new(),
+            custom_providers: Vec::new(),
         }
     }
 }
@@ -263,6 +281,7 @@ pub const KEY_ENVS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "DEEPSEEK_API_KEY",
+    "GROQ_API_KEY",
 ];
 
 /// A key value typed in Settings: the plain string on the wire, never in a
@@ -338,9 +357,116 @@ pub enum UiAction {
     OpenSettings,
     OpenHistory,
     OpenOnboarding,
+    /// The model step on its own ("Connect a brain" in the panel, or the
+    /// model name there): the onboarding window on that step.
+    OpenConnect,
+    /// Check a provider and list its models (the model step). `key`: one
+    /// typed now, saved in Credential Manager only when the check passes;
+    /// None uses the saved one. `model` empty: list only. `ping` false:
+    /// no request to the model. A passing check with a model switches
+    /// Heffy to it.
+    ConnectCheck {
+        vendor: String,
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        key: Option<Secret>,
+        /// The custom endpoint (`openai-compatible` only).
+        #[serde(default)]
+        base_url: String,
+        /// Its name, kept with it in Settings.
+        #[serde(default)]
+        name: String,
+        #[serde(default = "yes")]
+        ping: bool,
+    },
+    /// Which agent CLIs are signed in (the ChatGPT plan through Codex).
+    ConnectAccounts,
+    /// Ollama and LM Studio on this PC and their models.
+    ConnectLocal,
+    /// `codex login` in a window of its own, then the sign-in state.
+    ConnectLogin,
+    /// Use the signed-in ChatGPT plan (`chatgpt:` and its model).
+    UseSubscription {
+        #[serde(default)]
+        model: String,
+    },
+    /// Forget a custom endpoint and its key.
+    RemoveCustom { base_url: String },
     /// The panel lost focus / Esc in the panel.
     HidePanel,
     Quit,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One model in a provider's list (`freefall connect check`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelEntry {
+    pub id: String,
+    pub name: String,
+    /// Takes images; None when the provider's list does not say.
+    pub vision: Option<bool>,
+    /// USD per million tokens, when the provider's list gives it.
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+    pub context: u64,
+    /// In `tested_models.json`: passed Heffy's benchmark.
+    pub tested: bool,
+}
+
+/// The result of one check (`ConnectCheck`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CheckView {
+    /// `openai`, `ollama`, or `custom:<base url>`.
+    pub target: String,
+    pub model: String,
+    pub ok: bool,
+    /// key, credit, model, network, not-running, url, rate, region, timeout, other.
+    pub problem: Option<String>,
+    /// For people: what is wrong and what to do.
+    pub message: String,
+    /// The model was checked with a request (not only listed).
+    pub pinged: bool,
+}
+
+/// A local model server (Ollama, LM Studio) as `freefall connect local` found it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalServer {
+    pub running: bool,
+    pub models: Vec<ModelEntry>,
+    pub message: Option<String>,
+}
+
+/// The model step: what is being checked, what was found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectView {
+    /// What is being checked now: a target, `accounts`, `local` or `login`.
+    pub busy: Vec<String>,
+    /// The last check of each target.
+    pub checks: std::collections::BTreeMap<String, CheckView>,
+    /// Each target's model list from its last check.
+    pub models: std::collections::BTreeMap<String, Vec<ModelEntry>>,
+    /// codex, claude, antigravity: signed-in, signed-out, missing, ... (`accounts.py`).
+    pub accounts: std::collections::BTreeMap<String, String>,
+    /// ollama, lmstudio.
+    pub local: std::collections::BTreeMap<String, LocalServer>,
+    /// The planner in Settings passed a check in this run (or is the
+    /// ChatGPT plan, signed in): the model step may end.
+    pub verified: Option<String>,
+    /// No model can run: no key, no sign-in, nothing picked, or the server
+    /// on this PC is not running. The panel offers "Connect a brain".
+    pub needed: Option<String>,
+    /// Custom endpoints (their base URLs) with a key saved.
+    pub custom_keys: Vec<String>,
+    /// The helper could not run at all (a broken install).
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -489,6 +615,9 @@ pub struct AppView {
     /// Why no speech model can run on this PC (the brain has no local speech).
     pub speech_problem: Option<String>,
     pub microphones: Vec<(String, String)>,
+    /// The model step (onboarding, Settings > Models, the panel's button).
+    #[serde(default)]
+    pub connect: ConnectView,
     pub settings: Settings,
     /// Short notices (shortcut taken, update ready, mic blocked).
     pub notices: Vec<String>,
@@ -579,5 +708,34 @@ mod secret_tests {
         let json = serde_json::to_string(&a).unwrap();
         assert_eq!(json, r#"{"type":"save_key","env":"OPENAI_API_KEY","value":"sk-abc123secret"}"#);
         assert_eq!(serde_json::from_str::<UiAction>(&json).unwrap(), a);
+    }
+
+    /// The model step's messages, as `ui/app.js` sends them.
+    #[test]
+    fn the_model_step_messages_parse() {
+        let parse = |s: &str| serde_json::from_str::<UiAction>(s).unwrap();
+        let a = parse(r#"{"type":"connect_check","vendor":"openai","model":"gpt-6-luna","key":"sk-typed123","ping":true}"#);
+        assert!(!format!("{a:?}").contains("sk-typed123"), "a typed key never prints");
+        match a {
+            UiAction::ConnectCheck { vendor, model, key, base_url, name, ping } => {
+                assert_eq!((vendor.as_str(), model.as_str(), base_url.as_str(), name.as_str(), ping), ("openai", "gpt-6-luna", "", "", true));
+                assert_eq!(key.map(|k| k.0), Some("sk-typed123".to_string()));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Listing with the saved key: no key, no request to a model.
+        let a = parse(r#"{"type":"connect_check","vendor":"openrouter","model":"","key":null,"ping":false}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { key: None, ping: false, .. }), "{a:?}");
+        // A pick from the list: ping is on unless the page says otherwise.
+        let a = parse(r#"{"type":"connect_check","vendor":"lmstudio","model":"qwen2.5-vl-7b-instruct"}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { key: None, ping: true, .. }), "{a:?}");
+        let a = parse(r#"{"type":"connect_check","vendor":"openai-compatible","base_url":"https://llm.example.com/v1","name":"Work","model":"m","key":null,"ping":true}"#);
+        assert!(matches!(a, UiAction::ConnectCheck { ref base_url, ref name, .. } if base_url == "https://llm.example.com/v1" && name == "Work"), "{a:?}");
+        assert_eq!(parse(r#"{"type":"use_subscription","model":""}"#), UiAction::UseSubscription { model: String::new() });
+        assert_eq!(parse(r#"{"type":"remove_custom","base_url":"https://x.example/v1"}"#), UiAction::RemoveCustom { base_url: "https://x.example/v1".into() });
+        assert_eq!(parse(r#"{"type":"open_connect"}"#), UiAction::OpenConnect);
+        assert_eq!(parse(r#"{"type":"connect_login"}"#), UiAction::ConnectLogin);
+        assert_eq!(parse(r#"{"type":"connect_local"}"#), UiAction::ConnectLocal);
+        assert_eq!(parse(r#"{"type":"connect_accounts"}"#), UiAction::ConnectAccounts);
     }
 }

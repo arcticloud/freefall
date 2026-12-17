@@ -134,6 +134,8 @@ pub enum Effect {
     ShowSettings,
     ShowHistory,
     ShowOnboarding,
+    /// The onboarding window on the model step alone ("Connect a brain").
+    ShowConnect,
     SetShortcuts { talk: Shortcut, open: Shortcut },
     /// "Open Freefall when I sign in": set or remove the Run value.
     LaunchAtLogin(bool),
@@ -250,7 +252,15 @@ pub struct Controller {
     confirm: Option<Pending>,
     models: Models,
     wake_word: WakeWord,
+    /// The model step: a key typed for a check that runs, by target, kept
+    /// only until its result (saved when it passed), and a custom
+    /// endpoint's name.
+    connect_typed: HashMap<String, crate::contracts::Secret>,
+    connect_names: HashMap<String, String>,
 }
+
+#[path = "model_step.rs"]
+mod model_step;
 
 /// Wake word listening, as the controller drives it.
 #[derive(Clone, Debug, Default)]
@@ -358,6 +368,7 @@ pub fn private_app(s: &Settings) -> Option<String> {
 /// Settings whose change needs a fresh session (and maybe a new brain).
 fn session_relevant(a: &Settings, b: &Settings) -> bool {
     a.provider != b.provider
+        || a.provider_base_url != b.provider_base_url
         || a.decider != b.decider
         || a.brain_url != b.brain_url
         || a.auto_start_brain != b.auto_start_brain
@@ -388,7 +399,11 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("\u{201C}Ask before risky actions\u{201D}")
     } else if !old.drive_consent && new.drive_consent || old.mode.trim() != "drive" && new.mode.trim() == "drive" {
         Some("Drive mode")
-    } else if old.provider != new.provider || old.decider != new.decider || old.live_provider != new.live_provider {
+    } else if old.provider != new.provider
+        || old.provider_base_url != new.provider_base_url
+        || old.decider != new.decider
+        || old.live_provider != new.live_provider
+    {
         Some("the model")
     } else if old.brain_url != new.brain_url || old.auto_start_brain != new.auto_start_brain {
         Some("the brain")
@@ -603,8 +618,11 @@ impl Controller {
             confirm: None,
             models: Models::default(),
             wake_word: WakeWord::default(),
+            connect_typed: HashMap::new(),
+            connect_names: HashMap::new(),
         };
         ctl.view.settings_ask = ctl.ask_view();
+        ctl.refresh_custom_keys();
         ctl
     }
 
@@ -961,7 +979,8 @@ impl Controller {
             return;
         }
         if s.provider.trim().is_empty() {
-            self.brain_failed("Pick a model in Settings.".into());
+            self.view.connect.needed = Some("No brain is connected yet.".into());
+            self.brain_failed("No brain is connected yet.".into());
             return;
         }
         self.conn = Conn::Starting;
@@ -978,6 +997,9 @@ impl Controller {
         } else {
             Vec::new()
         };
+        if s.auto_start_brain {
+            self.note_model_needed(&s, &keys);
+        }
         log(&format!("connect #{}: {}", self.generation, s.brain_url));
         // app.log redacts what brain.log redacts (S7c).
         applog::set_secrets(keys.iter().map(|(_, v)| v.clone()).collect());
@@ -1043,11 +1065,18 @@ impl Controller {
                 }
             }
             Internal::Speech(m) => self.on_speech(m),
+            Internal::Connect(m) => self.on_connect(m),
         }
     }
 
     fn brain_done(&mut self, view: BrainView, d: BrainDone) {
-        log(&format!("brain: {:?} (ours: {})", view.state, d.owned));
+        // "ours" means something only for a brain that runs: a brain that
+        // was not started (no key, no model) is not "not ours" (owner's
+        // log, 17.12.2026). The reason follows on its own line.
+        match view.state {
+            BrainState::Ready => log(&format!("brain: ready ({})", if d.owned { "started by Heffy" } else { "not started by Heffy" })),
+            ref other => log(&format!("brain: {other:?}, not started")),
+        }
         if let Some(spec) = self.models.remove_after_brain.take() {
             self.remove_model_now(spec);
         }
@@ -1243,13 +1272,22 @@ impl Controller {
             UiAction::OpenSettings => {
                 self.view.microphones = (self.ports.microphones)();
                 self.check_models();
+                self.probe_model_step();
                 self.page(Effect::ShowSettings);
             }
             UiAction::OpenHistory => self.page(Effect::ShowHistory),
             UiAction::OpenOnboarding => {
                 self.check_models();
+                self.probe_model_step();
                 self.page(Effect::ShowOnboarding);
             }
+            a @ (UiAction::OpenConnect
+            | UiAction::ConnectCheck { .. }
+            | UiAction::ConnectAccounts
+            | UiAction::ConnectLocal
+            | UiAction::ConnectLogin
+            | UiAction::UseSubscription { .. }
+            | UiAction::RemoveCustom { .. }) => self.on_connect_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit => {
                 log("quit");

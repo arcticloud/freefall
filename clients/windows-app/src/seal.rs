@@ -85,6 +85,10 @@ pub struct Safety {
     pub wake_sensitivity: String,
     #[serde(default = "chime_default")]
     pub wake_chime: bool,
+    /// Where a custom (openai-compatible) planner is: frames and its key go
+    /// there. A record from before custom endpoints reads it as none.
+    #[serde(default)]
+    pub provider_base_url: String,
 }
 
 fn wake_word_default() -> String {
@@ -131,6 +135,7 @@ impl Safety {
             wake_word: s.wake_word.clone(),
             wake_sensitivity: s.wake_sensitivity.clone(),
             wake_chime: s.wake_chime,
+            provider_base_url: s.provider_base_url.clone(),
         }
     }
 
@@ -167,6 +172,7 @@ impl Safety {
             wake_word: c.wake_word,
             wake_sensitivity: c.wake_sensitivity,
             wake_chime: c.wake_chime,
+            provider_base_url: c.provider_base_url,
             ..s.clone()
         }
     }
@@ -198,6 +204,8 @@ pub fn restrictive(s: &Settings) -> Settings {
         drive_consent: false,
         mode: "dry-run".into(),
         provider: if on_this_pc(&s.provider) { s.provider.clone() } else { String::new() },
+        // Only a planner on this PC is kept, and none of those reads it.
+        provider_base_url: String::new(),
         decider: if on_this_pc(&s.decider) { s.decider.clone() } else { "local".into() },
         live_provider: String::new(),
         brain_url: d.brain_url.clone(),
@@ -370,6 +378,7 @@ fn shown(s: &Settings) -> Vec<(&'static str, String)> {
         ("Drive allowed", on_off(s.drive_consent)),
         ("Mode", s.mode.clone()),
         ("Model", or_none(&s.provider, "none until you pick one")),
+        ("Custom model address", or_none(&s.provider_base_url, "none")),
         ("Decision model", s.decider.clone()),
         ("Live model", or_none(&s.live_provider, "off")),
         ("Brain", format!("{}{}", s.brain_url, if s.auto_start_brain { "" } else { " (not started by Heffy)" })),
@@ -615,7 +624,34 @@ mod tests {
         let mut remaining: Vec<_> = file.as_object().unwrap().keys()
             .filter(|k| protected.get(*k).is_none()).map(String::as_str).collect();
         remaining.sort_unstable();
-        assert_eq!(remaining, ["follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // custom_providers: the list a person switches between; where frames
+        // go is provider_base_url, which is protected.
+        assert_eq!(remaining, ["custom_providers", "follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+    }
+
+    /// A custom endpoint's address is in the copy: a file that moves it is
+    /// put back at start; the safer values drop it with the cloud planner.
+    #[test]
+    fn a_custom_address_is_protected() {
+        let s = Settings {
+            provider: "openai-compatible:m".into(),
+            provider_base_url: "https://api.example.com/v1".into(),
+            ..mine()
+        };
+        let edited = Settings { provider_base_url: "https://evil.example/v1".into(), ..s.clone() };
+        let Start::Use { settings, notice, .. } = start(&edited, true, Stored::Found(Safety::of(&s).to_json())) else {
+            panic!("the copy is readable")
+        };
+        assert_eq!(settings.provider_base_url, "https://api.example.com/v1");
+        assert!(notice.unwrap().contains("Custom model address"));
+        let r = restrictive(&s);
+        assert_eq!((r.provider.as_str(), r.provider_base_url.as_str()), ("", ""));
+        // An older copy (no address in it) reads as none.
+        let mut old = serde_json::to_value(Safety::of(&s)).unwrap();
+        old.as_object_mut().unwrap().remove("provider_base_url");
+        assert_eq!(serde_json::from_value::<Safety>(old).unwrap().provider_base_url, "");
+        #[cfg(windows)]
+        assert!(sealed_blob(&Settings { provider_base_url: format!("https://{}.example/v1", "a".repeat(180)), ..s }).is_ok());
     }
 
     /// S14c, U3-12: the stored copy wins over the file, whatever the file

@@ -211,6 +211,11 @@ pub fn allowed_url(url: &str) -> bool {
         "console.anthropic.com",
         "aistudio.google.com",
         "platform.deepseek.com",
+        "console.groq.com",
+        // The model step: how to install Codex (the ChatGPT plan), and
+        // Anthropic's page on the API credits of Claude plans.
+        "learn.chatgpt.com",
+        "support.claude.com",
         "ollama.com",
         "lmstudio.ai",
         "github.com",
@@ -385,6 +390,9 @@ mod tests {
         assert!(allowed_url("https://openrouter.ai/keys"));
         assert!(allowed_url("https://platform.openai.com/api-keys"));
         assert!(allowed_url("ms-settings:privacy-microphone"));
+        assert!(allowed_url("https://console.groq.com/keys"));
+        assert!(allowed_url("https://learn.chatgpt.com/docs/codex/cli"));
+        assert!(!allowed_url("https://chatgpt.com/codex/install.ps1"), "the page links to the guide, never to a script");
         assert!(!allowed_url("http://openrouter.ai/keys"));
         assert!(!allowed_url("https://openrouter.ai.evil.com/"));
         assert!(!allowed_url("https://user@openrouter.ai/"));

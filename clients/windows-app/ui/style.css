@@ -565,3 +565,111 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-confirm .a-name { opacity: .75; }
 .p-confirm .a-file { text-decoration: line-through; opacity: .7; overflow-wrap: anywhere; }
 .p-confirm .a-now { font-weight: 600; overflow-wrap: anywhere; }
+
+/* The model step: onboarding, "Connect a model" and Settings > Models. */
+.cn { display: flex; flex-direction: column; gap: 14px; }
+.cn-now { display: flex; align-items: center; gap: 9px; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.4; background: rgba(255, 255, 255, 0.05); }
+.cn-now .icon { width: 15px; height: 15px; flex: none; }
+.cn-now .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--landed); flex: none; }
+.cn-now.ok { background: rgba(56, 201, 139, 0.1); border: 1px solid rgba(56, 201, 139, 0.28); }
+.cn-now.warn { background: rgba(255, 187, 46, 0.08); border: 1px solid rgba(255, 187, 46, 0.26); }
+.cn-now.warn .icon { color: var(--hold); }
+.cn-now.bad { background: rgba(255, 85, 119, 0.08); border: 1px solid rgba(255, 85, 119, 0.26); }
+.cn-now.bad .icon { color: var(--cutaway); }
+.cn-groups { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.cn-group { min-height: 0; padding: 12px 13px 13px; gap: 4px; }
+.cn-group[aria-checked="true"] { padding: 11px 12px 12px; }
+.cn-group .nm { font-size: 14.5px; }
+.cn-gic { width: 28px; height: 28px; margin-bottom: 4px; border-radius: 8px; background: rgba(255, 255, 255, 0.07); color: var(--ink2); display: inline-flex; align-items: center; justify-content: center; }
+.cn-gic .icon { width: 15px; height: 15px; }
+.cn-group[aria-checked="true"] .cn-gic { background: rgba(255, 114, 70, 0.2); color: var(--canopy-hi); }
+.cn-choose { padding: 18px; border: 1px dashed #3a3e48; border-radius: 14px; text-align: center; font-size: 13.5px; color: #b4b9c4; }
+.cn-stack { display: flex; flex-direction: column; gap: 10px; }
+.cn-card { display: flex; flex-direction: column; gap: 12px; }
+.cn-body, .cn-sub-body { display: flex; flex-direction: column; gap: 12px; }
+.cn-head { display: flex; align-items: flex-start; gap: 12px; }
+.cn-head .callout { margin-top: 3px; line-height: 1.45; color: #b4b9c4; }
+.cn-title { font-size: 15px; font-weight: 600; }
+.cn-title.small { font-size: 13.5px; }
+.cn-get { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 13px; margin-top: 1px; }
+.cn-get .icon { width: 13px; height: 13px; }
+.cn-card p, .cn-other p { margin: 0; font-size: 13px; line-height: 1.5; color: #c9cdd6; }
+.cn-key .row { gap: 8px; }
+.cn-key .field, .cn-form .field { height: 34px; }
+.cn-key .btn, .cn-form .btn { height: 34px; }
+.cn-form { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 8px 12px; }
+.cn-form .row > .field { flex: 1 1 auto; }
+.cn-hint { font-size: 12.5px; line-height: 1.45; color: #b4b9c4; }
+.cn-hint.warn { color: var(--hold); }
+.cn-wait { display: flex; align-items: center; gap: 9px; font-size: 13px; color: #c9cdd6; line-height: 1.45; }
+.cn-check { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border-radius: 10px; font-size: 13px; line-height: 1.45; background: rgba(255, 255, 255, 0.04); color: #c9cdd6; }
+.cn-check .spinner { margin-top: 3px; }
+.cn-check .icon { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.cn-check.ok { background: rgba(56, 201, 139, 0.1); color: #bdf0d7; }
+.cn-check.ok .icon { color: #5fdca5; }
+.cn-check.bad { background: rgba(255, 85, 119, 0.09); color: #ffd0d9; }
+.cn-check.bad .icon { color: var(--cutaway); }
+.cn-ml { margin-bottom: -4px; }
+.cn-picker { display: flex; flex-direction: column; gap: 6px; }
+.cn-search { display: flex; align-items: center; position: relative; }
+.cn-search .icon { position: absolute; left: 10px; width: 14px; height: 14px; color: var(--ink3); pointer-events: none; }
+.cn-search .field { width: 100%; height: 34px; padding-left: 31px; }
+.cn-list { max-height: 228px; overflow-y: auto; border: 1px solid #3a3e48; border-radius: 10px; background: #1b1d23; }
+.cn-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); background: transparent; color: var(--ink); text-align: left; }
+.cn-row:last-child { border-bottom: 0; }
+.cn-row:hover { background: rgba(255, 255, 255, 0.05); }
+.cn-row.on { background: rgba(255, 114, 70, 0.1); box-shadow: inset 3px 0 0 var(--canopy); }
+.cn-row.free { color: var(--canopy-text); }
+.cn-row.free > .icon { width: 14px; height: 14px; flex: none; }
+.cn-nm { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cn-nm .t { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-nm .id { font-size: 11.5px; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-tags { display: flex; gap: 5px; flex: none; }
+.cn-tags .tag { height: 20px; padding: 0 7px; font-size: 11px; }
+.cn-tags .tag .icon { width: 11px; height: 11px; }
+.tag.sky { background: rgba(126, 175, 255, 0.13); color: var(--sky); }
+.tag.pick { background: rgba(255, 114, 70, 0.16); color: var(--canopy-text); }
+.tag.faint { background: transparent; color: var(--ink3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
+.cn-price { flex: none; width: 104px; text-align: right; font-size: 11.5px; color: #b4b9c4; }
+.cn-empty { display: flex; align-items: center; gap: 9px; padding: 14px; font-size: 12.5px; line-height: 1.45; color: #b4b9c4; }
+.cn-pinfo { font-size: 11.5px; color: var(--ink3); line-height: 1.4; }
+.cn-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cn-chip { min-height: 54px; padding: 9px 11px; gap: 2px; }
+.cn-chip[aria-checked="true"] { padding: 8px 10px; }
+.cn-chip .ds { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.cn-chip .ds.ok { color: #5fdca5; font-weight: 600; }
+.cn-other { padding: 12px 16px; border-radius: 14px; border: 1px solid #33363f; background: #1c1e24; display: flex; flex-direction: column; gap: 6px; }
+.cn-other .row { gap: 14px; margin-top: 2px; }
+.cn-again { justify-content: flex-end; }
+.cn-demo { font-size: 12.5px; color: #8c919c; }
+.cn-demo .link { font-size: 12.5px; }
+.ob-foot .note.warn { color: var(--hold); max-width: 330px; line-height: 1.35; }
+/* In Settings: the same parts, a little tighter. */
+.cn-rows { overflow: visible; }
+.cn-in-settings { padding: 12px 14px 14px; border-top: 1px solid var(--hair); }
+.cn.compact { gap: 12px; }
+.cn.compact .cn-groups .ds { font-size: 11px; }
+.cn.compact .cn-chips { grid-template-columns: repeat(3, 1fr); }
+.cn.compact .ob-card { padding: 12px 13px; border-radius: 11px; }
+.cn.compact .ob-card.on { padding: 11px 12px; }
+.cn.compact .cn-row { flex-wrap: wrap; row-gap: 5px; padding: 8px 12px; }
+.cn.compact .cn-nm { flex: 1 1 100%; }
+.cn.compact .cn-price { width: auto; margin-left: auto; }
+/* The panel: the model in use, and the way back to the model step. */
+.p-model { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 168px; }
+.p-model .icon { width: 13px; height: 13px; flex: none; }
+.p-connect { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.p-connect:not(:has(> :not(.hidden))) { display: none; }
+/* The brain step: the welcome line, and what a brain needs. */
+.ob-kick { margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--canopy-text); }
+.cn-step { display: flex; flex-direction: column; gap: 14px; }
+.cn-needs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.cn-need { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border-radius: 12px; border: 1px solid #33363f; background: #1c1e24; }
+.cn-need .cn-gic { flex: none; margin: 0; }
+.cn-need .nm { font-size: 13.5px; font-weight: 600; }
+.cn-need .ds { margin-top: 2px; font-size: 12.5px; line-height: 1.4; color: #b4b9c4; }
+.cn-row.no .cn-nm { opacity: 0.62; }
+.cn-ask { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.05); background: rgba(255, 187, 46, 0.08); }
+.cn-ask > .icon { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--hold); }
+.cn-ask p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.45; color: #e6dcc4; }
+.cn-ask .row { gap: 14px; }

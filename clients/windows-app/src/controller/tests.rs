@@ -63,6 +63,7 @@ struct Recorder {
     keys: HashMap<String, String>,
     copied: Vec<String>,
     speech: Vec<SpeechReq>,
+    connect: Vec<ConnectReq>,
     plans: Vec<(Vec<String>, bool)>,
     speaking: bool,
     chimes: usize,
@@ -90,6 +91,7 @@ impl Default for Recorder {
             keys: HashMap::new(),
             copied: Vec::new(),
             speech: Vec::new(),
+            connect: Vec::new(),
             plans: Vec::new(),
             speaking: false,
             chimes: 0,
@@ -154,6 +156,13 @@ struct FakeModels(Shared);
 impl SpeechPort for FakeModels {
     fn send(&mut self, req: SpeechReq) {
         self.0.borrow_mut().speech.push(req);
+    }
+}
+
+struct FakeConnect(Shared);
+impl ConnectPort for FakeConnect {
+    fn send(&mut self, req: ConnectReq) {
+        self.0.borrow_mut().connect.push(req);
     }
 }
 
@@ -232,6 +241,9 @@ impl KeyPort for FakeKeys {
         r.safety_writes += 1;
         Ok(())
     }
+    fn get(&self, env: &str) -> Option<String> {
+        self.0.borrow().keys.get(env).cloned()
+    }
     fn brain_keys(&self, _: &Settings) -> Vec<(String, String)> {
         self.0
             .borrow()
@@ -299,6 +311,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         },
         microphones: Box::new(Vec::new),
         speech_models: Box::new(FakeModels(rec.clone())),
+        connect: Box::new(FakeConnect(rec.clone())),
         data_dir: dir.clone(),
         local_dir: dir.join("local"),
     };
@@ -2352,4 +2365,234 @@ fn a_wake_task_is_marked_in_history_and_not_remembered() {
     let item = hist.items().iter().find(|i| i.title == "open the bank site").expect("in History").clone();
     assert_eq!(item.origin.as_deref(), Some("wake"));
     assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Memory(t) if t.contains("bank"))));
+}
+
+// ------------------------------------------------------------ the model step
+
+impl Harness {
+    /// The worker's answer to the last check it was asked for.
+    fn check_answer(&mut self, ok: bool, problem: Option<&str>, message: &str, models: &[&str]) {
+        let req = self
+            .rec
+            .borrow()
+            .connect
+            .iter()
+            .rev()
+            .find(|r| matches!(r, ConnectReq::Check { .. }))
+            .cloned()
+            .expect("a check");
+        let req = match req {
+            ConnectReq::Check { target, vendor, model, base_url, ping, .. } => {
+                ConnectReq::Check { target, vendor, model, base_url, key: None, ping }
+            }
+            other => other,
+        };
+        let result = super::connect::Checked {
+            ok,
+            problem: problem.map(str::to_string),
+            message: message.into(),
+            models: models.iter().map(|m| ModelEntry { id: (*m).into(), ..ModelEntry::default() }).collect(),
+        };
+        self.internal.send(Internal::Connect(ConnectMsg::Checked { req, result })).unwrap();
+        self.ctl.tick();
+    }
+
+    fn check(&mut self, vendor: &str, model: &str, key: Option<&str>) {
+        self.act(UiAction::ConnectCheck {
+            vendor: vendor.into(),
+            model: model.into(),
+            key: key.map(Secret::from),
+            base_url: String::new(),
+            name: String::new(),
+            ping: true,
+        });
+    }
+}
+
+/// The owner's run (17.12.2026): Anthropic picked, no key, onboarding
+/// finished, nothing connected. Now a typed key is checked first, saved only
+/// when the provider accepted it, and the model it was checked with is the
+/// planner from then on; the brain restarts with it.
+#[test]
+fn a_key_is_saved_only_after_the_provider_accepted_it() {
+    let mut h = Harness::connected(accepted());
+    let gen0 = h.last_ensure_gen();
+    h.check("anthropic", "claude-haiku-5-5", Some("sk-ant-wrong"));
+    {
+        let r = h.rec.borrow();
+        let ConnectReq::Check { vendor, model, key, ping, .. } = r.connect.last().unwrap() else { panic!() };
+        assert_eq!((vendor.as_str(), model.as_str(), *ping), ("anthropic", "claude-haiku-5-5", true));
+        let (var, value) = key.as_ref().unwrap();
+        assert_eq!((var.as_str(), &**value), ("ANTHROPIC_API_KEY", "sk-ant-wrong"));
+    }
+    assert_eq!(h.ctl.view().connect.busy, ["anthropic"]);
+    h.check_answer(false, Some("key"), "Anthropic did not accept this key.", &[]);
+    assert!(h.rec.borrow().keys.is_empty(), "a key the provider refused is not saved");
+    let c = &h.ctl.view().connect;
+    assert!(c.busy.is_empty() && !c.checks["anthropic"].ok);
+    assert_eq!(c.checks["anthropic"].problem.as_deref(), Some("key"));
+    assert_eq!(h.last_ensure_gen(), gen0, "nothing restarted");
+    let json = serde_json::to_string(h.ctl.view()).unwrap();
+    assert!(!json.contains("sk-ant-wrong"), "never a key value in the view");
+
+    h.check("anthropic", "claude-sonnet-5-5", Some("sk-ant-right"));
+    h.check_answer(true, None, "", &["claude-haiku-5-5", "claude-sonnet-5-5"]);
+    assert_eq!(h.rec.borrow().keys.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-right"));
+    assert_eq!(h.ctl.settings().provider, "anthropic:claude-sonnet-5-5");
+    let c = &h.ctl.view().connect;
+    assert_eq!(c.verified.as_deref(), Some("anthropic:claude-sonnet-5-5"));
+    assert!(c.checks["anthropic"].ok && c.checks["anthropic"].pinged);
+    assert_eq!(c.models["anthropic"].len(), 2);
+    assert!(h.last_ensure_gen() > gen0, "the brain restarts with the new model and key");
+}
+
+/// A model picked from the list of a provider whose key is saved: checked
+/// with the saved key, then it is the planner. Listing alone changes nothing.
+#[test]
+fn picking_another_model_checks_it_with_the_saved_key() {
+    let mut h = Harness::connected(accepted());
+    h.rec.borrow_mut().keys.insert("OPENROUTER_API_KEY".into(), "sk-or-saved".into());
+    h.act(UiAction::ConnectCheck { vendor: "openrouter".into(), model: String::new(), key: None, base_url: String::new(), name: String::new(), ping: false });
+    h.check_answer(true, None, "", &["a/b", "c/d"]);
+    assert_eq!(h.ctl.settings().provider, Settings::default().provider, "a list changes nothing");
+    assert_eq!(h.ctl.view().connect.models["openrouter"].len(), 2);
+    h.check("openrouter", "c/d", None);
+    {
+        let r = h.rec.borrow();
+        let ConnectReq::Check { key, .. } = r.connect.last().unwrap() else { panic!() };
+        assert_eq!(key.as_ref().map(|(_, v)| v.to_string()).as_deref(), Some("sk-or-saved"));
+    }
+    h.check_answer(true, None, "", &["a/b", "c/d"]);
+    assert_eq!(h.ctl.settings().provider, "openrouter:c/d");
+}
+
+#[test]
+fn a_provider_with_no_key_at_all_asks_for_one_without_running_anything() {
+    let mut h = harness_with(accepted());
+    h.check("openai", "gpt-6-luna", None);
+    assert!(h.rec.borrow().connect.is_empty());
+    let c = &h.ctl.view().connect.checks["openai"];
+    assert_eq!((c.ok, c.problem.as_deref()), (false, Some("key")));
+}
+
+/// A custom endpoint: its address is checked first, its key is saved under
+/// a name made from the address, and the address goes into the protected
+/// copy and to the brain as --base-url, with the key as the brain reads it.
+#[test]
+fn a_custom_endpoint_is_checked_saved_and_used() {
+    let mut h = Harness::connected(accepted());
+    for bad in ["http://api.example.com/v1", "https://u:p@x.example/v1", "https://x.example/v1?key=abc"] {
+        h.act(UiAction::ConnectCheck { vendor: "openai-compatible".into(), model: "m".into(), key: Some("k".into()), base_url: bad.into(), name: "X".into(), ping: true });
+    }
+    assert!(h.rec.borrow().connect.is_empty(), "a bad address never reaches the worker");
+    h.act(UiAction::ConnectCheck {
+        vendor: "openai-compatible".into(),
+        model: "my-model".into(),
+        key: Some("sk-custom".into()),
+        base_url: "https://api.example.com/v1/".into(),
+        name: "Together".into(),
+        ping: true,
+    });
+    {
+        let r = h.rec.borrow();
+        let ConnectReq::Check { target, base_url, key, .. } = r.connect.last().unwrap() else { panic!() };
+        assert_eq!((target.as_str(), base_url.as_str()), ("custom:https://api.example.com/v1", "https://api.example.com/v1"));
+        assert_eq!(key.as_ref().unwrap().0, "OPENAI_COMPATIBLE_API_KEY");
+    }
+    h.check_answer(true, None, "", &["my-model"]);
+    let s = h.ctl.settings().clone();
+    assert_eq!((s.provider.as_str(), s.provider_base_url.as_str()), ("openai-compatible:my-model", "https://api.example.com/v1"));
+    assert_eq!(s.custom_providers, [CustomProvider { name: "Together".into(), base_url: "https://api.example.com/v1".into(), model: "my-model".into() }]);
+    let env = crate::brainhost::custom_key_env("https://api.example.com/v1");
+    assert_eq!(h.rec.borrow().keys.get(&env).map(String::as_str), Some("sk-custom"));
+    assert_eq!(h.ctl.view().connect.custom_keys, ["https://api.example.com/v1"]);
+    // The protected copy has the address: a file edit cannot move it.
+    let stored = match &h.rec.borrow().safety {
+        crate::seal::Stored::Found(j) => j.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(stored.contains("https://api.example.com/v1"));
+    let args = crate::brainhost::serve_args(&s, "127.0.0.1:8765".parse().unwrap()).unwrap();
+    assert!(args.windows(2).any(|w| w[0] == "--base-url" && w[1] == "https://api.example.com/v1"), "{args:?}");
+    let keys = crate::brainhost::custom_key(&s, |e| h.rec.borrow().keys.get(e).cloned());
+    assert_eq!(keys, Some(("OPENAI_COMPATIBLE_API_KEY".into(), "sk-custom".into())));
+    // Another address is another key: a key never goes to an address it
+    // was not saved for.
+    assert_ne!(crate::brainhost::custom_key_env("https://evil.example/v1"), env);
+
+    h.act(UiAction::RemoveCustom { base_url: "https://api.example.com/v1".into() });
+    assert!(h.ctl.settings().custom_providers.is_empty() && h.ctl.settings().provider.is_empty());
+    assert!(!h.rec.borrow().keys.contains_key(&env));
+}
+
+#[test]
+fn the_model_and_its_address_change_only_when_the_agent_is_idle() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "read the page"));
+    h.check("openai", "gpt-6", Some("sk-x"));
+    assert!(h.rec.borrow().connect.is_empty());
+    let before = h.ctl.settings().clone();
+    let mut w = before.clone();
+    w.provider_base_url = "https://evil.example/v1".into();
+    assert_eq!(weakens_safety(&before, &w), Some("the model"));
+    h.act(UiAction::SaveSettings { settings: w });
+    assert_eq!(h.ctl.settings(), &before);
+}
+
+/// Nothing to plan with: the panel gets one reason and offers the model
+/// step; a planner on this PC whose server is closed counts too (the
+/// owner's LM Studio "Ready").
+#[test]
+fn the_panel_knows_when_no_model_can_run() {
+    let mut s = accepted();
+    s.provider = String::new();
+    let mut h = harness_with(s);
+    h.ctl.start();
+    assert_eq!(h.ctl.view().connect.needed.as_deref(), Some("No brain is connected yet."));
+
+    let mut s = accepted();
+    s.provider = "lmstudio:qwen2.5-vl-7b-instruct".into();
+    let mut h = harness_with(s);
+    h.ctl.start();
+    assert!(h.rec.borrow().connect.contains(&ConnectReq::Local), "the server on this PC is looked at");
+    h.brain_ready();
+    let mut local = std::collections::BTreeMap::new();
+    local.insert("lmstudio".to_string(), LocalServer { running: false, models: vec![], message: None });
+    h.internal.send(Internal::Connect(ConnectMsg::Local(Ok(local.clone())))).unwrap();
+    h.ctl.tick();
+    assert!(h.ctl.view().connect.needed.as_deref().unwrap().starts_with("LM Studio is not running"));
+    // Retry in the panel looks at LM Studio again.
+    h.rec.borrow_mut().connect.clear();
+    h.act(UiAction::RetryBrain);
+    assert!(h.rec.borrow().connect.contains(&ConnectReq::Local), "Retry looks at the server again");
+    local.insert(
+        "lmstudio".into(),
+        LocalServer { running: true, models: vec![ModelEntry { id: "qwen2.5-vl-7b-instruct".into(), ..Default::default() }], message: None },
+    );
+    h.internal.send(Internal::Connect(ConnectMsg::Local(Ok(local)))).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().connect.needed, None);
+}
+
+#[test]
+fn the_chatgpt_plan_is_used_only_when_codex_is_signed_in() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::OpenConnect);
+    assert!(h.rec.borrow().connect.contains(&ConnectReq::Accounts));
+    let mut acc = std::collections::BTreeMap::new();
+    acc.insert("codex".to_string(), "signed-out".to_string());
+    h.internal.send(Internal::Connect(ConnectMsg::Accounts(Ok(acc.clone())))).unwrap();
+    h.ctl.tick();
+    h.act(UiAction::UseSubscription { model: String::new() });
+    assert_ne!(vendor(&h.ctl.settings().provider), "chatgpt");
+    acc.insert("codex".into(), "signed-in".into());
+    h.internal.send(Internal::Connect(ConnectMsg::LoggedIn(Ok(acc)))).unwrap();
+    h.ctl.tick();
+    h.act(UiAction::UseSubscription { model: "gpt-6".into() });
+    assert_eq!(h.ctl.settings().provider, "chatgpt:gpt-6");
+    assert_eq!(h.ctl.view().connect.verified.as_deref(), Some("chatgpt:gpt-6"));
+}
+
+fn vendor(spec: &str) -> &str {
+    spec.split(':').next().unwrap_or("")
 }

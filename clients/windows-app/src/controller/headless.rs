@@ -373,10 +373,15 @@ impl KeyPort for MemKeys {
             .collect()
     }
     fn brain_keys(&self, s: &Settings) -> Vec<(String, String)> {
-        crate::brainhost::key_envs_for(s)
+        let mut keys: Vec<(String, String)> = crate::brainhost::key_envs_for(s)
             .iter()
             .filter_map(|e| self.keys.get(*e).map(|v| ((*e).to_string(), v.clone())))
-            .collect()
+            .collect();
+        keys.extend(crate::brainhost::custom_key(s, |env| self.keys.get(env).cloned()));
+        keys
+    }
+    fn get(&self, env: &str) -> Option<String> {
+        self.keys.get(env).cloned()
     }
     fn safety_read(&self) -> crate::seal::Stored {
         match &self.safety {

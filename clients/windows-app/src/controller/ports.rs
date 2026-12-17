@@ -13,6 +13,7 @@ use freefall_client_core::session::{ClientConfig, SessionEvent};
 
 use freefall_client_core::session::LineHook;
 
+pub use super::connect::{ConnectMsg, ConnectPort, ConnectReq};
 pub use super::speech::{SpeechMsg, SpeechPort, SpeechReq};
 use crate::contracts::{BrainView, KeyStatus, MicSource, OverlayCmd, Settings};
 
@@ -38,6 +39,8 @@ pub enum Internal {
     Overlay { serial: u64, cmd: OverlayCmd },
     /// From the speech model worker.
     Speech(SpeechMsg),
+    /// From the model step's worker (`freefall connect`).
+    Connect(ConnectMsg),
 }
 
 #[derive(Debug)]
@@ -148,6 +151,8 @@ pub trait KeyPort {
     fn status(&self) -> Vec<KeyStatus>;
     /// The keys handed to the brain for `s`.
     fn brain_keys(&self, s: &Settings) -> Vec<(String, String)>;
+    /// One saved key, for a check of that provider ([`ConnectReq`]).
+    fn get(&self, env: &str) -> Option<String>;
     /// The stored copy of the safety settings (U3-2, [`crate::seal`]).
     fn safety_read(&self) -> crate::seal::Stored;
     /// Stores the copy of `s`'s safety settings.
@@ -166,6 +171,9 @@ impl KeyPort for crate::keys::KeyStore {
     }
     fn brain_keys(&self, s: &Settings) -> Vec<(String, String)> {
         crate::brainhost::brain_keys(s, self)
+    }
+    fn get(&self, env: &str) -> Option<String> {
+        crate::keys::KeyStore::get(self, env)
     }
     fn safety_read(&self) -> crate::seal::Stored {
         crate::seal::vault::read(self.service())
@@ -213,6 +221,8 @@ pub struct Ports {
     pub microphones: Box<dyn Fn() -> Vec<(String, String)>>,
     /// The brain's `speech-model` command.
     pub speech_models: Box<dyn SpeechPort>,
+    /// The brain's `connect` command (the model step).
+    pub connect: Box<dyn ConnectPort>,
     /// settings.json (`%APPDATA%\Heffy`).
     pub data_dir: PathBuf,
     /// history.json, memory.json (`%LOCALAPPDATA%\Heffy`, S10).

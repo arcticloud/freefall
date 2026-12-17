@@ -20,6 +20,7 @@
 pub mod applog;
 pub mod book;
 pub mod brain;
+pub mod connect;
 pub mod drawing;
 pub mod headless;
 pub mod platform;
@@ -195,7 +196,8 @@ pub fn ports_in(
 ) -> Result<Ports, String> {
     let host = crate::brainhost::BrainHost::new().with_log_path(store.brain_log);
     let brain = brain::BrainWorker::spawn(host, internal.clone(), wake.clone())?;
-    let speech_models = speech::SpeechWorker::spawn(internal, wake.clone())?;
+    let speech_models = speech::SpeechWorker::spawn(internal.clone(), wake.clone())?;
+    let connect = connect::ConnectWorker::spawn(internal, wake.clone())?;
     let fake = opts.fake;
     Ok(Ports {
         brain: Box::new(brain),
@@ -209,6 +211,7 @@ pub fn ports_in(
         clipboard: Box::new(platform::copy_text),
         microphones: Box::new(crate::audio::list_inputs),
         speech_models: Box::new(speech_models),
+        connect: Box::new(connect),
         data_dir: store.data_dir,
         local_dir: store.local_dir,
     })
@@ -376,6 +379,7 @@ fn apply(shell: &mut crate::ui::Shell, overlay: Option<&crate::overlay::OverlayH
         Effect::ShowSettings => shell.show_settings(),
         Effect::ShowHistory => shell.show_history(),
         Effect::ShowOnboarding => shell.show_onboarding(),
+        Effect::ShowConnect => shell.show_page(crate::ui::page::PageKind::Onboarding, Some("connect")),
         Effect::SetShortcuts { talk, open } => {
             if let Err(e) = shell.set_shortcuts(talk, open) {
                 return Some(e);

@@ -10,11 +10,15 @@
   // What changes the agent's own safety (settings, keys, mode, the screen
   // sharing consent) goes only from a person's own input event: never from
   // an event a script made (isTrusted false) or from no event at all.
-  const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure']);
+  // The model step: picking the ChatGPT plan, signing in, forgetting a
+  // server, and a check that carries a key or switches the model.
+  const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
+    'use_subscription', 'connect_login', 'remove_custom']);
+  const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
   const send = (o) => {
-    if (GUARDED.has(o.type) && !byPerson()) { post({ type: 'ui_error', message: 'ignored ' + o.type + ': not from a real click or key' }); return; }
+    if (guarded(o) && !byPerson()) { post({ type: 'ui_error', message: 'ignored ' + o.type + ': not from a real click or key' }); return; }
     post(o);
   };
   const root = document.getElementById('app');
@@ -75,8 +79,10 @@
     hand: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.6 2.2c.6 0 1 .4 1 1V7h.6V2.1c0-.6.4-1 1-1s1 .4 1 1V7h.6V2.9c0-.6.4-1 1-1s1 .4 1 1V8l.6-1c.3-.5 1-.7 1.5-.4.5.3.6.9.3 1.4l-2.3 4.2A4.5 4.5 0 0 1 9 14.8H8a4 4 0 0 1-4-4V3.2c0-.6.4-1 1-1z"/></svg>',
     lock: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 7V5.2a3.5 3.5 0 0 1 7 0V7h.3c.7 0 1.2.5 1.2 1.2v5c0 .7-.5 1.3-1.2 1.3H4.2c-.7 0-1.2-.6-1.2-1.3v-5C3 7.5 3.5 7 4.2 7zm1.6 0h3.8V5.2a1.9 1.9 0 0 0-3.8 0z"/></svg>',
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.6"/></svg>',
+    bolt: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9.2 1.5L3.6 9h4l-.8 5.5L12.4 7h-4l.8-5.5z"/></svg>',
     eye: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
     arrow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>',
+    plan: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8"/><path d="M1.8 6.6h12.4M4.4 10h2.6" stroke-linecap="round"/></svg>',
     ext: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 10v2.5c0 .6-.4 1-1 1H3.5c-.6 0-1-.4-1-1V5c0-.6.4-1 1-1H6"/></svg>',
   };
   const icon = (name, cls) => {
@@ -143,16 +149,28 @@
     { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
+  // `model`: the one suggested until the person picks from the provider's list.
   const PROVIDERS = [
-    { v: 'openrouter', t: 'OpenRouter', model: 'google/gemini-3.1-flash-lite', key: 'OPENROUTER_API_KEY', url: 'https://openrouter.ai/keys', host: 'openrouter.ai/keys', co: 'OpenRouter', d: 'One key, many models' },
-    { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', url: 'https://platform.openai.com/api-keys', host: 'platform.openai.com', co: 'OpenAI', d: 'GPT models' },
-    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://console.anthropic.com/settings/keys', host: 'console.anthropic.com', co: 'Anthropic', d: 'Claude models' },
-    { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', url: 'https://aistudio.google.com/apikey', host: 'aistudio.google.com', co: 'Google', d: 'Google AI Studio' },
-    { v: 'deepseek', t: 'DeepSeek', model: 'deepseek-flash', key: 'DEEPSEEK_API_KEY', url: 'https://platform.deepseek.com/api_keys', host: 'platform.deepseek.com', co: 'DeepSeek', d: 'DeepSeek models' },
-    { v: 'ollama', t: 'Ollama', model: 'qwen2.5vl:7b', key: null, url: 'https://ollama.com/download', host: 'ollama.com', co: null, d: 'On this PC, no key' },
-    { v: 'lmstudio', t: 'LM Studio', model: 'qwen2.5-vl-7b-instruct', key: null, url: 'https://lmstudio.ai', host: 'lmstudio.ai', co: null, d: 'On this PC, no key' },
+    { v: 'openrouter', t: 'OpenRouter', model: 'google/gemini-3.1-flash-lite', key: 'OPENROUTER_API_KEY', url: 'https://openrouter.ai/keys', host: 'openrouter.ai/keys', co: 'OpenRouter', d: 'One key, many models',
+      about: 'One key for models from many companies, with prices shown for each.' },
+    { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', url: 'https://platform.openai.com/api-keys', host: 'platform.openai.com', co: 'OpenAI', d: 'GPT models',
+      about: 'GPT models, billed to your OpenAI API account. This is separate from a ChatGPT plan.' },
+    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://console.anthropic.com/settings/keys', host: 'console.anthropic.com', co: 'Anthropic', d: 'Claude models',
+      about: 'Claude models, billed to your Claude Console account. The monthly API credits of Max, Ultra and Team plans are spent here too.' },
+    { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', url: 'https://aistudio.google.com/apikey', host: 'aistudio.google.com', co: 'Google', d: 'Has a free tier',
+      about: 'Google\u2019s models, with a key from Google AI Studio.',
+      note: 'Google AI Studio has a free tier. On it, Google may use what you send, your screen included, to improve its products.' },
+    { v: 'deepseek', t: 'DeepSeek', model: 'deepseek-flash', key: 'DEEPSEEK_API_KEY', url: 'https://platform.deepseek.com/api_keys', host: 'platform.deepseek.com', co: 'DeepSeek', d: 'DeepSeek models',
+      about: 'DeepSeek\u2019s models, billed to your DeepSeek account.' },
+    { v: 'groq', t: 'Groq', model: 'qwen/qwen3.8-27b', key: 'GROQ_API_KEY', url: 'https://console.groq.com/keys', host: 'console.groq.com', co: 'Groq', d: 'Very fast answers',
+      about: 'Open models that answer very fast.',
+      note: 'Only Groq\u2019s preview models read images, and Heffy needs one that does. Groq may change or remove preview models at short notice.' },
+    { v: 'ollama', t: 'Ollama', model: 'qwen2.5vl:7b', key: null, url: 'https://ollama.com/download', host: 'ollama.com', co: null, d: 'On this PC, no key',
+      about: 'A free app that runs open models on this PC. You download each model once in Ollama.' },
+    { v: 'lmstudio', t: 'LM Studio', model: 'qwen2.5-vl-7b-instruct', key: null, url: 'https://lmstudio.ai', host: 'lmstudio.ai', co: null, d: 'On this PC, no key',
+      about: 'A free app that runs open models on this PC. Load a model in LM Studio and turn on its local server.' },
   ];
-  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek' };
+  const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq' };
   const LANGUAGES = [
     ['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],
     ['pt', 'Portuguese (Brazil)'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['ru', 'Russian'],
@@ -359,7 +377,13 @@
     const probIcon = h('span');
     const probText = h('p', { class: 'sel' });
     const retry = link('Retry', () => send({ type: 'retry_brain' }), 'accent');
-    const problem = h('div', { class: 'p-problem', role: 'alert' }, probIcon, h('div', { class: 'grow' }, probText), retry);
+    // No model can run: one way back to the brain step.
+    const connectBtn = button('Connect a brain', 'small primary', () => send({ type: 'open_connect' }));
+    // A model on this PC whose app is closed: start it and retry, or pick another.
+    const retryBtn = button('Retry', 'small primary', () => send({ type: 'retry_brain' }));
+    const otherLink = link('Pick another model', () => send({ type: 'open_connect' }), 'accent');
+    const problem = h('div', { class: 'p-problem', role: 'alert' }, probIcon, h('div', { class: 'grow' }, probText,
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink)), retry);
 
     const sendingText_ = h('span');
     const sending = h('div', { class: 'p-sending' }, h('span', { class: 'dot' }), sendingText_);
@@ -504,9 +528,18 @@
       recentList);
     const actInner = h('div', null, answer, now, recent);
     const activity = h('div', { class: 'p-activity' }, actInner);
+    // The model Heffy plans with; a click opens the model step.
+    const modelText = h('span', { class: 'ell' });
+    const modelLink = h('button', { class: 'link p-model', type: 'button', onclick: () => send({ type: 'open_connect' }) }, icon('cpu'), modelText);
+    on((v) => {
+      const t = modelLabel(v.settings || {});
+      setText(modelText, t);
+      modelLink.title = 'Planning with ' + t + '. Click to change the model.';
+    });
     const foot = h('div', { class: 'p-foot' },
       link('History', () => send({ type: 'open_history' })),
       link('Settings', () => send({ type: 'open_settings' })),
+      modelLink,
       h('span', { class: 'grow' }),
       link('Quit', () => send({ type: 'quit' })));
     const panel = h('div', { class: 'panel' }, top, activity, foot);
@@ -546,9 +579,14 @@
 
     on((v) => {
       const b = v.brain || {};
-      const ready = b.state === 'ready';
+      // A brain can start while its model cannot run (LM Studio closed):
+      // that is not Ready.
+      const needs = !!(v.connect || {}).needed;
+      const ready = b.state === 'ready' && !needs;
       let word, color, pulse = false;
-      if (!ready) {
+      if (needs) {
+        word = 'No brain'; color = 'var(--cutaway)';
+      } else if (!ready) {
         word = { starting: 'Starting', foreign: 'Port busy', failed: 'Not running', stopped: 'Stopped' }[b.state] || 'Not connected';
         color = b.state === 'starting' || b.state === 'foreign' ? 'var(--hold)' : b.state === 'stopped' ? 'var(--ink3)' : 'var(--cutaway)';
         pulse = b.state === 'starting';
@@ -578,14 +616,20 @@
         setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
         show(retry, false);
       }
+      [connectBtn, retryBtn, otherLink].forEach((x) => show(x, false));
       if (!ready) {
-        const starting = b.state === 'starting';
+        const needed = (v.connect || {}).needed;
+        const starting = b.state === 'starting' && !needed;
         problem.classList.toggle('starting', starting);
         probIcon.replaceWith(probIcon);
         probIcon.className = starting ? 'spinner' : '';
         probIcon.replaceChildren(starting ? '' : icon('warn'));
-        setText(probText, b.detail || (starting ? 'Starting the brain on this PC' : 'The brain is not running.'));
-        show(retry, !starting);
+        setText(probText, needed || b.detail || (starting ? 'Starting the brain on this PC' : 'The brain is not running.'));
+        const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
+        show(connectBtn, !!needed && !onPc);
+        show(retryBtn, onPc);
+        show(otherLink, onPc);
+        show(retry, !starting && !needed);
       }
       const sa = v.settings_ask;
       show(askCard, !!sa);
@@ -833,45 +877,11 @@
   }
 
   function Models() {
-    const chips = h('div', { class: 'presets', role: 'radiogroup', 'aria-label': 'Provider' });
-    const chipEls = PROVIDERS.map((p) => {
-      const c = h('button', { class: 'chip', type: 'button', role: 'radio', onclick: () => save({ provider: p.v + ':' + p.model }) }, p.t);
-      chips.append(c);
-      return c;
-    });
-    const other = h('button', { class: 'chip', type: 'button', role: 'radio', onclick: () => { if (providerOf(S().provider).preset) save({ provider: 'openai-compatible:' }); } }, 'Other');
-    chips.append(other);
-    const modelField = textField('Model', () => {
-      const p = providerOf(S().provider);
-      return p.preset ? p.model : S().provider;
-    }, (val) => {
-      const p = providerOf(S().provider);
-      save({ provider: p.preset ? p.preset.v + ':' + val : val });
-    }, { class: 'field mono', style: { width: '100%' } });
-    const modelLbl = h('div', { class: 'd' });
-    const keyLine = h('div', { class: 'r note' });
-    on(() => {
-      const p = providerOf(S().provider);
-      chipEls.forEach((c, i) => c.setAttribute('aria-checked', String(p.preset === PROVIDERS[i])));
-      other.setAttribute('aria-checked', String(!p.preset));
-      modelField.placeholder = p.preset ? p.preset.model : 'vendor:model';
-      setText(modelLbl, p.preset ? 'Any ' + p.preset.t + ' model name. Sent as ' + S().provider : 'The whole spec, vendor:model. For example openai-compatible:my-model');
-      keyLine.replaceChildren();
-      if (p.preset && p.preset.key) {
-        const k = (V.keys || []).find((x) => x.env === p.preset.key);
-        keyLine.append(k && k.set ? h('span', { class: 'tag ok' }, icon('check'), 'Key saved') : h('span', { class: 'tag warn' }, 'No key yet'), ' ',
-          h('span', null, ' Uses ', h('span', { class: 'mono' }, p.preset.key), '. '),
-          link(k && k.set ? 'Manage keys' : 'Add the key', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'keys' })), 'accent'));
-      } else if (p.preset) {
-        keyLine.append('Runs on this PC with ' + p.preset.t + '. No key, nothing leaves the PC. ', link('Get ' + p.preset.t, () => openUrl(p.preset.url), 'accent'));
-      } else {
-        keyLine.append('A custom provider uses the keys and settings of the brain you run.');
-      }
-    });
-    const planner = group('Planner',
-      h('div', { class: 'r stack' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Provider'), h('div', { class: 'd' }, 'The model that plans every step. Changing it restarts the brain.')), chips),
-      h('div', { class: 'r stack' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Model'), modelLbl), modelField),
-      keyLine);
+    // The same parts as the model step: connect, switch between the
+    // providers whose keys are saved, pick from each one's own list.
+    const planner = h('div', { class: 'group' }, h('h3', null, 'Brain'),
+      h('div', { class: 'rows cn-rows' }, h('div', { class: 'r note' }, 'The brain is the AI model that sees your screen and plans every step. It must read images, because Heffy shows it screenshots. It does not need audio or video, because Heffy turns your speech into text on its own. A small, fast model makes each step quicker. A change takes effect as soon as the new model passes Heffy\u2019s check.'),
+        h('div', { class: 'cn-in-settings' }, ConnectBox({ compact: true }))));
 
     const deciderSel = selectEl('Decider', () => {
       const opts = [['local', 'On this PC (no key)'], ['openai:gpt-6-luna', 'OpenAI gpt-6-luna'], ['structured:' + S().provider, 'The planner model']];
@@ -1210,40 +1220,603 @@
     window.addEventListener('ff-nav', () => search.focus());
   }
 
+  // ---------------------------------------------------------------- Connect a model
+  // The model step: onboarding, the "Connect a model" window and Settings >
+  // Models share these parts. A key typed here goes only to `connect_check`;
+  // the shell keeps it in memory, and saves it in Credential Manager only
+  // once the provider accepted it.
+
+  const KEY_GROUP = ['openrouter', 'openai', 'anthropic', 'gemini', 'deepseek', 'groq'];
+  const LOCAL_GROUP = ['ollama', 'lmstudio'];
+  const CUSTOM = 'openai-compatible';
+  const CODEX_INSTALL = 'https://learn.chatgpt.com/docs/codex/cli';
+  const CLAUDE_CREDITS = 'https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans';
+  const CX = () => (V && V.connect) || {};
+  const busyWith = (t) => (CX().busy || []).includes(t);
+  const keySet = (env) => !!((V && V.keys) || []).find((k) => k.env === env && k.set);
+  const trimUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+  const targetOf = (vendor, url) => (vendor === CUSTOM ? 'custom:' + trimUrl(url) : vendor);
+  const customOf = (url) => (S().custom_providers || []).find((c) => trimUrl(c.base_url) === trimUrl(url)) || null;
+  function vendorName(vendor) {
+    if (vendor === 'chatgpt' || vendor === 'codex') return 'ChatGPT plan';
+    if (vendor === 'fake') return 'Demo';
+    if (vendor === CUSTOM) return 'Your own server';
+    const p = PROVIDERS.find((x) => x.v === vendor);
+    return p ? p.t : vendor;
+  }
+  // "OpenAI, gpt-6-luna": what the panel and the step show as connected.
+  function modelLabel(s) {
+    const p = providerOf(s.provider || '');
+    if (!s.provider) return 'No brain';
+    if (p.vendor === 'fake') return 'Demo model';
+    if (p.vendor === 'chatgpt' || p.vendor === 'codex') return 'ChatGPT plan, ' + (p.model || 'Codex\u2019s default model');
+    if (p.vendor === CUSTOM) return ((customOf(s.provider_base_url) || {}).name || 'Your own server') + ', ' + (p.model || 'no model');
+    return vendorName(p.vendor) + ', ' + (p.model || 'no model');
+  }
+  // A model runs now: it passed a check in this run, or the brain started
+  // with it and nothing says it cannot plan.
+  function isConnected(v) {
+    const s = S();
+    if (!s.provider) return false;
+    const c = (v && v.connect) || {};
+    if (providerOf(s.provider).vendor === 'fake') return true;
+    if (c.verified === s.provider) return true;
+    return !!(v && v.brain && v.brain.state === 'ready' && !c.needed && !v.brain_unverified);
+  }
+  // The model in use as its provider's list describes it, if the list has it.
+  function modelInUse(s) {
+    const p = providerOf(s.provider || '');
+    const c = CX();
+    const list = LOCAL_GROUP.includes(p.vendor) ? ((c.local || {})[p.vendor] || {}).models
+      : (c.models || {})[p.vendor === CUSTOM ? targetOf(CUSTOM, s.provider_base_url) : p.vendor];
+    return (list || []).find((m) => m.id === p.model) || null;
+  }
+  function money(x) {
+    if (x == null) return '';
+    if (x === 0) return 'free';
+    return '$' + (x < 0.1 ? String(+x.toFixed(3)) : x.toFixed(2));
+  }
+
+  // What a check of `target` says: being checked, connected, or what is wrong.
+  function checkLine(target, name, local, models) {
+    const el = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
+    on((v) => {
+      const c = v.connect || {};
+      const busy = (c.busy || []).includes(target());
+      const r = (c.checks || {})[target()];
+      const sig = JSON.stringify([busy, r, ((models && models()) || []).length]);
+      if (el.dataset.sig === sig) return;
+      el.dataset.sig = sig;
+      let kids = null, cls = '';
+      if (busy) {
+        kids = [h('span', { class: 'spinner' }), h('span', null, local
+          ? 'Asking ' + name() + '. The first answer can take a minute while the model loads.'
+          : 'Checking with ' + name() + '. This takes a few seconds.')];
+      } else if (r && r.ok && r.pinged) {
+        cls = 'ok';
+        const m = ((models && models()) || []).find((x) => x.id === r.model);
+        kids = [icon('check'), h('span', null, 'Connected. Heffy now plans every step with ', h('b', { class: 'mono' }, r.model), '.',
+          m && m.vision === false ? ' This model cannot read images, so it will not see your screen. Pick one marked Sees images if tasks go wrong.' : '')];
+      } else if (r && !r.ok) {
+        cls = 'bad';
+        kids = [icon('warn'), h('span', { class: 'sel' }, r.message || 'That did not work.')];
+      }
+      el.className = 'cn-check' + (cls ? ' ' + cls : '');
+      el.replaceChildren(...(kids || []));
+      show(el, !!kids);
+    });
+    return el;
+  }
+
+  // A provider's own list of models: search, the tested and image-reading
+  // ones first, prices where the list has them, and any name typed in.
+  function ModelPicker(o) {
+    const search = h('input', { class: 'field', type: 'text', placeholder: 'Search the list, or type any model name', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Search models' });
+    const list = h('div', { class: 'cn-list', role: 'listbox', 'aria-label': 'Models' });
+    const info = h('div', { class: 'cn-pinfo' });
+    const el = h('div', { class: 'cn-picker' }, h('label', { class: 'cn-search' }, icon('search'), search), list, info);
+    let sig = '';
+    // A model that cannot read images cannot see the screen, so picking one
+    // asks first instead of connecting it.
+    let asking = null;
+    function pick(id) {
+      const m = (o.models() || []).find((x) => x.id === id);
+      if (m && m.vision === false && asking !== id) {
+        asking = id;
+        draw(true);
+        const q = list.querySelector('.cn-ask');
+        if (q) q.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      asking = null;
+      o.onPick(id);
+    }
+    const matches = (m, q) => !q || m.id.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q);
+    function draw(force) {
+      const all = o.models() || [];
+      const q = search.value.trim().toLowerCase();
+      const cur = o.current();
+      const used = o.inUse();
+      const busy = o.busy();
+      const s = JSON.stringify([all.length, all[0] && all[0].id, q, cur, used, busy, o.empty(), asking]);
+      if (!force && s === sig) return;
+      sig = s;
+      let shown = all.filter((m) => matches(m, q));
+      if (!q) {
+        const top = shown.findIndex((m) => m.id === cur);
+        if (top > 0) shown = [shown[top]].concat(shown.slice(0, top), shown.slice(top + 1));
+      }
+      const rows = shown.slice(0, 150).flatMap((m) => {
+        const tags = [];
+        if (m.id === used) tags.push(h('span', { class: 'tag ok' }, icon('check'), 'In use'));
+        else if (m.id === cur) tags.push(h('span', { class: 'tag pick' }, 'Chosen'));
+        if (m.id === o.suggested && m.id !== used && m.id !== cur) tags.push(h('span', { class: 'tag' }, 'Suggested'));
+        if (m.tested) tags.push(h('span', { class: 'tag ok', title: 'Passed Heffy\u2019s own test of real tasks' }, 'Tested'));
+        if (m.vision === true) tags.push(h('span', { class: 'tag sky', title: 'Takes images, so it can see your screen' }, icon('eye'), 'Sees images'));
+        if (m.vision === false) tags.push(h('span', { class: 'tag warn', title: 'Takes text only, so it cannot see your screen. Heffy needs a model that reads images.' }, 'Cannot read images'));
+        const price = m.price_in != null && m.price_out != null
+          ? h('span', { class: 'cn-price mono', title: 'US dollars per million tokens, in / out, from ' + o.name() + '\u2019s list' },
+            m.price_in === 0 && m.price_out === 0 ? 'free' : money(m.price_in) + ' / ' + money(m.price_out)) : null;
+        const label = m.name && m.name !== m.id ? m.name : m.id;
+        const row = h('button', { class: 'cn-row' + (m.id === cur ? ' on' : '') + (m.vision === false ? ' no' : ''), type: 'button', role: 'option', 'aria-selected': String(m.id === cur), title: m.id, onclick: () => pick(m.id) },
+          h('span', { class: 'cn-nm' }, h('span', { class: 't' }, label), label !== m.id ? h('span', { class: 'id mono' }, m.id) : null),
+          h('span', { class: 'cn-tags' }, tags), price);
+        if (asking !== m.id) return [row];
+        const ask = h('div', { class: 'cn-ask', role: 'alert' }, icon('warn'),
+          h('div', { class: 'grow' }, h('p', null, h('b', null, label), ' cannot read images, so it will not see your screen, and Heffy plans every step from what is on the screen. Pick a model marked Sees images.'),
+            h('div', { class: 'row' }, button('Pick another model', 'small primary', () => { asking = null; draw(true); search.focus(); }),
+              link('Use it anyway', () => { asking = null; o.onPick(m.id); }, 'accent'))));
+        return [row, ask];
+      });
+      const typed = search.value.trim();
+      if (typed && !all.some((m) => m.id.toLowerCase() === typed.toLowerCase())) {
+        rows.push(h('button', { class: 'cn-row free', type: 'button', role: 'option', onclick: () => pick(typed) },
+          icon('arrow'), h('span', { class: 'cn-nm' }, h('span', { class: 't' }, 'Use \u201C' + typed + '\u201D'), h('span', { class: 'id' }, 'A model name that is not in the list'))));
+      }
+      if (!rows.length) {
+        rows.push(h('div', { class: 'cn-empty' }, busy ? [h('span', { class: 'spinner' }), 'Loading ' + o.name() + '\u2019s list of models'] : o.empty()));
+      }
+      list.replaceChildren(...rows);
+      const notes = [];
+      if (shown.length > 150) notes.push('Showing 150 of ' + shown.length + '. Search to find the others.');
+      else if (all.length) notes.push(all.length + (all.length === 1 ? ' model' : ' models') + ' in ' + o.name() + '\u2019s list.');
+      if (all.some((m) => m.price_in != null)) notes.push('Prices are US dollars per million tokens, in / out.');
+      if (all.length && all.every((m) => m.vision == null)) notes.push(o.name() + '\u2019s list does not say which models read images. Heffy needs one that does.');
+      else if (all.some((m) => m.vision === false)) notes.push('Models marked Cannot read images will not see your screen, so Heffy asks before it uses one.');
+      if (cur && all.length && !all.some((m) => m.id === cur)) notes.push(cur + ' is not in the list, so it may not work.');
+      setText(info, notes.join(' '));
+      show(info, notes.length > 0);
+    }
+    search.addEventListener('input', () => draw(true));
+    search.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const typed = search.value.trim();
+      if (!typed) return;
+      const all = o.models() || [];
+      const exact = all.find((m) => m.id.toLowerCase() === typed.toLowerCase());
+      const shown = all.filter((m) => matches(m, typed.toLowerCase()));
+      pick(exact ? exact.id : shown.length === 1 ? shown[0].id : typed);
+    });
+    on(() => draw(false));
+    return el;
+  }
+
+  const GROUPS = [
+    { id: 'sub', t: 'Your subscription', d: 'Use the ChatGPT plan you already pay for. No key needed.', ic: 'plan' },
+    { id: 'key', t: 'An API key', d: 'OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq or your own server.', ic: 'key' },
+    { id: 'local', t: 'On this PC', d: 'Ollama or LM Studio. Free, and nothing leaves your computer.', ic: 'cpu' },
+  ];
+
+  function ConnectBox(opts) {
+    const compact = !!(opts && opts.compact);
+    const p0 = providerOf(S().provider);
+    const groupOf = (vendor) => (vendor === 'chatgpt' || vendor === 'codex' ? 'sub' : LOCAL_GROUP.includes(vendor) ? 'local'
+      : KEY_GROUP.includes(vendor) || vendor === CUSTOM ? 'key' : null);
+    const st = {
+      // A first run starts with nothing picked: the person chooses the way.
+      group: !S().onboarded && !isConnected(V) ? null : groupOf(p0.vendor),
+      vendor: KEY_GROUP.includes(p0.vendor) || p0.vendor === CUSTOM ? p0.vendor : 'openrouter',
+      custom: p0.vendor === CUSTOM && customOf(S().provider_base_url) ? trimUrl(S().provider_base_url) : 'new',
+      asked: {},
+    };
+
+    const nowLine = h('div', { class: 'cn-now', role: 'status' });
+    on((v) => {
+      const s = S();
+      const c = v.connect || {};
+      let cls = '', kids = null;
+      if (c.error) {
+        cls = 'bad';
+        kids = [icon('warn'), h('span', { class: 'sel' }, 'Heffy could not run its model check: ' + c.error)];
+      } else if (isConnected(v) && (modelInUse(s) || {}).vision === false) {
+        cls = 'warn';
+        kids = [icon('warn'), h('span', null, 'Connected: ', h('b', null, modelLabel(s)), '. This model cannot read images, so it will not see your screen.')];
+      } else if (isConnected(v)) {
+        cls = 'ok';
+        kids = [h('span', { class: 'dot' }), h('span', null, 'Connected: ', h('b', null, modelLabel(s)))];
+      } else if (c.needed && (compact || S().onboarded)) {
+        cls = 'warn';
+        kids = [icon('warn'), h('span', null, c.needed)];
+      }
+      const sig = JSON.stringify([cls, kids && kids.map((k) => k.textContent)]);
+      if (nowLine.dataset.sig === sig) return;
+      nowLine.dataset.sig = sig;
+      nowLine.className = 'cn-now' + (cls ? ' ' + cls : '');
+      nowLine.replaceChildren(...(kids || []));
+      show(nowLine, !!kids);
+    });
+
+    const groups = h('div', { class: 'cn-groups', role: 'radiogroup', 'aria-label': 'How to connect a brain' });
+    const groupEls = GROUPS.map((g) => {
+      const b = h('button', { class: 'prov cn-group', type: 'button', role: 'radio', onclick: () => pickGroup(g.id) },
+        h('span', { class: 'cn-gic' }, icon(g.ic)), h('span', { class: 'nm' }, g.t), h('span', { class: 'ds' }, g.d));
+      groups.append(b);
+      return b;
+    });
+    const panes = { sub: SubPane(), key: KeyPane(), local: LocalPane() };
+    const paneBox = h('div', { class: 'cn-pane' });
+    const choose = h('div', { class: 'cn-choose' }, 'Pick one of the three ways above to start.');
+    const demo = h('div', { class: 'cn-demo' }, 'Just looking around? ',
+      link('Try the demo model', () => save({ provider: 'fake:demo' }), 'accent'), ', which shows a plan and never acts.');
+
+    function pickGroup(id) {
+      st.group = id;
+      if (id === 'local' && !busyWith('local')) send({ type: 'connect_local' });
+      if (id === 'sub' && !busyWith('accounts') && !Object.keys(CX().accounts || {}).length) send({ type: 'connect_accounts' });
+      render();
+    }
+    on(() => {
+      groupEls.forEach((b, i) => b.setAttribute('aria-checked', String(GROUPS[i].id === st.group)));
+      const want = st.group ? panes[st.group] : choose;
+      if (paneBox.firstChild !== want) paneBox.replaceChildren(want);
+    });
+
+    // ---- Your subscription
+    function SubPane() {
+      const modelIn = h('input', { class: 'field mono', type: 'text', placeholder: 'Codex\u2019s default model', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'ChatGPT model' });
+      const useBtn = button('Use my ChatGPT plan', 'primary', () => send({ type: 'use_subscription', model: modelIn.value.trim() }));
+      modelIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); useBtn.click(); } });
+      const tag = h('span');
+      const state = h('div', { class: 'cn-sub-body' });
+      const modelRow = h('div', { class: 'cn-form' }, h('span', { class: 'ob-label' }, 'Model'),
+        h('div', { class: 'row' }, modelIn, useBtn),
+        h('span'), h('div', { class: 'cn-hint' }, 'Leave it empty to use the model Codex picks. Each step counts toward your plan\u2019s Codex usage.'));
+      const card = h('div', { class: 'ob-card cn-card' },
+        h('div', { class: 'cn-head' }, h('div', { class: 'grow' }, h('div', { class: 'cn-title' }, 'ChatGPT plan'),
+          h('div', { class: 'callout' }, 'Works through OpenAI\u2019s Codex app on this PC. You sign in with OpenAI, so Heffy never sees your password or a key.')), tag),
+        state, modelRow);
+      let filled = false;
+      on((v) => {
+        const c = v.connect || {};
+        const acc = (c.accounts || {}).codex;
+        const login = busyWith('login');
+        const looking = busyWith('accounts') && !acc;
+        const p = providerOf(S().provider);
+        const onPlan = p.vendor === 'chatgpt' || p.vendor === 'codex';
+        if (!filled && onPlan) { modelIn.value = p.model; filled = true; }
+        const sig = JSON.stringify([acc, login, looking, onPlan && isConnected(v), busyWith('accounts')]);
+        if (state.dataset.sig === sig) return;
+        state.dataset.sig = sig;
+        const again = link('Check again', () => send({ type: 'connect_accounts' }), 'accent');
+        const signIn = button('Sign in with ChatGPT', 'primary', () => send({ type: 'connect_login' }));
+        let t = null, kids = [];
+        if (login) {
+          t = h('span', { class: 'tag warn' }, 'Signing in');
+          kids = [h('div', { class: 'cn-wait' }, h('span', { class: 'spinner' }), 'A Codex window opened. Sign in with your ChatGPT account there, and this page updates by itself when you finish.')];
+        } else if (looking) {
+          kids = [h('div', { class: 'cn-wait' }, h('span', { class: 'spinner' }), 'Looking for the Codex app on this PC.')];
+        } else if (!acc) {
+          kids = [h('p', null, 'Heffy has not looked for the Codex app yet.'), h('div', { class: 'row' }, again)];
+        } else if (acc === 'signed-in') {
+          t = h('span', { class: 'tag ok' }, icon('check'), 'Signed in');
+        } else if (acc === 'missing') {
+          t = h('span', { class: 'tag warn' }, 'Codex not installed');
+          kids = [h('p', null, 'Codex is not on this PC yet. Install it, then come back here and press Check again.'),
+            h('div', { class: 'row' }, button([icon('ext'), 'How to install Codex'], 'primary', () => openUrl(CODEX_INSTALL)), again)];
+        } else if (acc === 'api-key-only') {
+          t = h('span', { class: 'tag warn' }, 'Signed in with a key');
+          kids = [h('p', null, 'Codex is signed in with an API key, so it would bill that key instead of your plan. Sign in with your ChatGPT account to use the plan.'), h('div', { class: 'row' }, signIn, again)];
+        } else if (acc === 'timed-out' || acc === 'unknown') {
+          t = h('span', { class: 'tag warn' }, 'No answer');
+          kids = [h('p', null, 'Codex did not say whether it is signed in. Sign in again, or press Check again in a moment.'), h('div', { class: 'row' }, signIn, again)];
+        } else {
+          t = h('span', { class: 'tag' }, 'Not signed in');
+          kids = [h('p', null, 'Codex is on this PC. Sign in with your ChatGPT account to use your plan.'), h('div', { class: 'row' }, signIn, again)];
+        }
+        tag.replaceChildren(...(t ? [t] : []));
+        state.replaceChildren(...kids);
+        show(state, kids.length > 0);
+        show(modelRow, acc === 'signed-in' && !login);
+      });
+      on((v) => {
+        const p = providerOf(S().provider);
+        const using = (p.vendor === 'chatgpt' || p.vendor === 'codex') && isConnected(v);
+        setText(useBtn, using ? 'Save the model' : 'Use my ChatGPT plan');
+        useBtn.classList.toggle('primary', !using || modelIn.value.trim() !== p.model);
+        useBtn.disabled = using && modelIn.value.trim() === p.model;
+      });
+      modelIn.addEventListener('input', () => render());
+      const other = (title, text, more, btn) => h('div', { class: 'cn-other' },
+        h('div', { class: 'cn-title small' }, title), h('p', null, text), h('div', { class: 'row' }, btn, more));
+      const claude = other('Claude Pro, Max or Ultra',
+        'Anthropic does not let other apps use a Claude plan, so Heffy cannot sign in with one. Max, Ultra and Team plans come with monthly API credits, though: make an API key in the Claude Console, and Heffy spends those credits.',
+        link('How the API credits work', () => openUrl(CLAUDE_CREDITS), 'accent'),
+        button('Use an Anthropic key', 'small', () => { st.group = 'key'; st.vendor = 'anthropic'; render(); }));
+      const gemini = other('Google AI Pro or Ultra',
+        'Google does not let other apps use these plans either. A Gemini API key from Google AI Studio works, and it has a free tier.',
+        null,
+        button('Use a Gemini key', 'small', () => { st.group = 'key'; st.vendor = 'gemini'; render(); }));
+      return h('div', { class: 'cn-stack' }, card, claude, gemini);
+    }
+
+    // ---- An API key
+    function KeyPane() {
+      const chips = h('div', { class: 'cn-chips', role: 'radiogroup', 'aria-label': 'Provider' });
+      const cards = {};
+      const body = h('div', { class: 'ob-card cn-card' });
+      const cardFor = (k) => cards[k] || (cards[k] = k.startsWith('c:') ? CustomCard(k.slice(2)) : VendorCard(PROVIDERS.find((p) => p.v === k.slice(2))));
+      const curKey = () => (st.vendor === CUSTOM ? 'c:' + st.custom : 'v:' + st.vendor);
+      on((v) => {
+        const s = S();
+        const c = v.connect || {};
+        // A new server that passed its check is now in the list: show it as
+        // that entry (its name, a saved key, Remove), and an empty form next time.
+        if (st.vendor === CUSTOM && st.custom === 'new' && cards['c:new']) {
+          const u = cards['c:new'].url();
+          if (u && customOf(u) && c.verified && trimUrl(s.provider_base_url) === u) {
+            delete cards['c:new'];
+            delete cards['c:' + u];
+            st.custom = u;
+          }
+        }
+        const p = providerOf(s.provider);
+        const inUse = (vendor, url) => isConnected(v) && p.vendor === vendor && (vendor !== CUSTOM || trimUrl(s.provider_base_url) === url);
+        const sig = JSON.stringify([st.vendor, st.custom, s.custom_providers, (v.keys || []).map((k) => k.set), c.custom_keys, s.provider, s.provider_base_url, isConnected(v)]);
+        if (chips.dataset.sig !== sig) {
+          chips.dataset.sig = sig;
+          const chip = (label, sub, on_, click) => h('button', { class: 'prov cn-chip', type: 'button', role: 'radio', 'aria-checked': String(on_), onclick: click },
+            h('span', { class: 'nm' }, label), h('span', { class: 'ds' + (sub && sub.ok ? ' ok' : '') }, sub ? sub.t : '\u00A0'));
+          const kids = PROVIDERS.filter((x) => KEY_GROUP.includes(x.v)).map((x) => chip(x.t,
+            inUse(x.v) ? { t: 'In use', ok: true } : keySet(x.key) ? { t: 'Key saved' } : { t: x.d },
+            st.vendor === x.v, () => { st.vendor = x.v; render(); }));
+          for (const e of s.custom_providers || []) {
+            const u = trimUrl(e.base_url);
+            kids.push(chip(e.name || u, inUse(CUSTOM, u) ? { t: 'In use', ok: true } : { t: 'Your server' },
+              st.vendor === CUSTOM && st.custom === u, () => { st.vendor = CUSTOM; st.custom = u; render(); }));
+          }
+          kids.push(chip('+ Your own server', { t: 'Any OpenAI-compatible address' }, st.vendor === CUSTOM && st.custom === 'new',
+            () => { st.vendor = CUSTOM; st.custom = 'new'; render(); }));
+          chips.replaceChildren(...kids);
+        }
+        if (st.vendor === CUSTOM && st.custom !== 'new' && !customOf(st.custom)) { delete cards['c:' + st.custom]; st.custom = 'new'; }
+        const card = cardFor(curKey());
+        if (card && body.firstChild !== card.el) body.replaceChildren(card.el);
+        if (card && card.wake) card.wake();
+      });
+      return h('div', { class: 'cn-stack' }, chips, body);
+    }
+
+    function keyBox(label, isSaved, onSubmit, placeholder) {
+      const input = h('input', { class: 'field mono grow', type: 'password', placeholder, autocomplete: 'off', spellcheck: 'false', 'aria-label': label });
+      const go = button('Check and connect', 'primary', () => onSubmit());
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); onSubmit(); } });
+      let replacing = false;
+      const saved = h('div', { class: 'row' }, h('span', { class: 'tag ok' }, icon('check'), 'Key saved in Windows Credential Manager'), h('span', { class: 'grow' }),
+        link('Replace the key', () => { replacing = true; render(); input.focus(); }, 'accent'));
+      const cancel = link('Cancel', () => { replacing = false; input.value = ''; render(); });
+      const typing = h('div', { class: 'row' }, input, go, cancel);
+      const el = h('div', { class: 'cn-key' });
+      on(() => {
+        const has = isSaved();
+        if (has && replacing && !input.value && document.activeElement !== input) replacing = false;
+        const editing = !has || replacing;
+        if (has && !replacing && input.value) input.value = '';
+        show(cancel, has);
+        const want = editing ? typing : saved;
+        if (el.firstChild !== want) el.replaceChildren(want);
+      });
+      return { el, value: () => input.value.trim(), focus: () => input.focus(), button: go };
+    }
+
+    function VendorCard(p) {
+      let chosen = null;
+      const current = () => {
+        const pv = providerOf(S().provider);
+        return chosen || (pv.vendor === p.v && pv.model ? pv.model : p.model);
+      };
+      const submit = (model) => {
+        const key = kb.value();
+        if (!key && !keySet(p.key)) { kb.focus(); return; }
+        send({ type: 'connect_check', vendor: p.v, model: model || current(), key: key || null, ping: true });
+      };
+      const kb = keyBox(p.t + ' key', () => keySet(p.key), () => submit(), 'Paste your ' + p.t + ' key');
+      const picker = ModelPicker({
+        name: () => p.t,
+        models: () => (CX().models || {})[p.v] || [],
+        busy: () => busyWith(p.v),
+        current,
+        inUse: () => { const pv = providerOf(S().provider); return pv.vendor === p.v && isConnected(V) ? pv.model : null; },
+        suggested: p.model,
+        empty: () => (keySet(p.key) ? 'No list yet. Type a model name above, or press Check and connect.'
+          : 'Paste your key above and press Check and connect. Heffy then loads ' + p.t + '\u2019s own list of models here.'),
+        onPick: (id) => { chosen = id; if (kb.value() || keySet(p.key)) submit(id); else { render(); kb.focus(); } },
+      });
+      const el = h('div', { class: 'cn-body' },
+        h('div', { class: 'cn-head' }, h('div', { class: 'grow' }, h('div', { class: 'cn-title' }, p.t + ' API key'), h('div', { class: 'callout' }, p.about)),
+          link([icon('ext'), 'Get a key'], () => openUrl(p.url), 'accent cn-get')),
+        kb.el, checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v]),
+        p.note ? h('div', { class: 'cn-hint warn' }, p.note) : null,
+        h('div', { class: 'ob-label cn-ml' }, 'Model'), picker);
+      return {
+        el,
+        // A saved key and no list yet: load the provider's list once.
+        wake() {
+          const c = CX();
+          if (keySet(p.key) && !st.asked[p.v] && !((c.models || {})[p.v] || []).length && !busyWith(p.v) && !(c.checks || {})[p.v]) {
+            st.asked[p.v] = true;
+            send({ type: 'connect_check', vendor: p.v, model: '', ping: false });
+          }
+        },
+      };
+    }
+
+    function CustomCard(url) {
+      const entry = url === 'new' ? null : customOf(url);
+      const nameIn = h('input', { class: 'field', type: 'text', placeholder: 'For example: Work server', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name', value: entry ? entry.name : '' });
+      const urlIn = h('input', { class: 'field mono', type: 'text', placeholder: 'For example, https://api.example.com/v1', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Address', value: entry ? entry.base_url : '' });
+      if (entry) urlIn.readOnly = true;
+      const modelIn = h('input', { class: 'field mono', type: 'text', placeholder: 'Model name, or load the list first', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Model', value: entry ? entry.model : '' });
+      const target = () => targetOf(CUSTOM, urlIn.value);
+      const hasKey = () => !!entry && (CX().custom_keys || []).map(trimUrl).includes(trimUrl(urlIn.value));
+      const submit = (model) => {
+        const m = model != null ? model : modelIn.value.trim();
+        if (!urlIn.value.trim()) { urlIn.focus(); return; }
+        send({ type: 'connect_check', vendor: CUSTOM, base_url: urlIn.value.trim(), name: nameIn.value.trim(), model: m, key: kb.value() || null, ping: !!m });
+      };
+      const kb = keyBox('Key', hasKey, () => submit(), 'Paste the key, or leave it empty if your server needs none');
+      [nameIn, urlIn, modelIn].forEach((x) => x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); submit(); } }));
+      const go = button('Check and connect', 'primary', () => submit());
+      on(() => {
+        // Its key box hides the button once a key is saved, so the form has its own.
+        setText(go, modelIn.value.trim() ? 'Check and connect' : 'Check and load the models');
+        show(kb.button, false);
+      });
+      modelIn.addEventListener('input', () => render());
+      const picker = ModelPicker({
+        name: () => nameIn.value.trim() || 'the server',
+        models: () => (CX().models || {})[target()] || [],
+        busy: () => busyWith(target()),
+        current: () => modelIn.value.trim(),
+        inUse: () => {
+          const s = S(); const pv = providerOf(s.provider);
+          return pv.vendor === CUSTOM && trimUrl(s.provider_base_url) === trimUrl(urlIn.value) && isConnected(V) ? pv.model : null;
+        },
+        suggested: null,
+        empty: () => 'Fill in the address and press Check and load the models. The models your server lists show up here.',
+        onPick: (id) => { modelIn.value = id; submit(id); },
+      });
+      const remove = entry ? button('Remove this server', 'small danger', () => send({ type: 'remove_custom', base_url: entry.base_url })) : null;
+      const el = h('div', { class: 'cn-body' },
+        h('div', { class: 'cn-head' }, h('div', { class: 'grow' }, h('div', { class: 'cn-title' }, entry ? entry.name || entry.base_url : 'Your own server'),
+          h('div', { class: 'callout' }, 'Any service that speaks the OpenAI API: a company gateway, vLLM, LiteLLM and the like. The address must start with https://, or with http:// for a server on this PC.')), remove),
+        h('div', { class: 'cn-form' },
+          h('span', { class: 'ob-label' }, 'Name'), nameIn,
+          h('span', { class: 'ob-label' }, 'Address'), urlIn,
+          h('span', { class: 'ob-label' }, 'Key'), kb.el,
+          h('span', { class: 'ob-label' }, 'Model'), h('div', { class: 'row' }, modelIn, go)),
+        checkLine(target, () => nameIn.value.trim() || 'your server', false, () => (CX().models || {})[target()]),
+        h('div', { class: 'ob-label cn-ml' }, 'Models on this server'), picker);
+      return { el, url: () => trimUrl(urlIn.value) };
+    }
+
+    // ---- On this PC
+    function LocalPane() {
+      const intro = h('div', { class: 'cn-hint' }, 'The model runs on your own computer, so nothing leaves it and it costs nothing. A model on a PC is usually slower and makes more mistakes than the big cloud ones.');
+      const servers = PROVIDERS.filter((p) => LOCAL_GROUP.includes(p.v)).map((p) => {
+        const tag = h('span');
+        const body = h('div', { class: 'cn-body' });
+        let chosen = null;
+        const picker = ModelPicker({
+          name: () => p.t,
+          models: () => ((CX().local || {})[p.v] || {}).models || [],
+          busy: () => busyWith('local'),
+          current: () => { const pv = providerOf(S().provider); return chosen || (pv.vendor === p.v ? pv.model : ''); },
+          inUse: () => { const pv = providerOf(S().provider); return pv.vendor === p.v && isConnected(V) ? pv.model : null; },
+          suggested: p.model,
+          empty: () => p.t + ' has no models yet. Download one that reads images in ' + p.t + ', for example ' + p.model + ', then press Check again.',
+          onPick: (id) => { chosen = id; send({ type: 'connect_check', vendor: p.v, model: id, ping: true }); },
+        });
+        const check = checkLine(() => p.v, () => p.t, true, () => ((CX().local || {})[p.v] || {}).models);
+        const again = link('Check again', () => send({ type: 'connect_local' }), 'accent');
+        const running = h('div', { class: 'cn-body' }, check, h('div', { class: 'ob-label cn-ml' }, 'Pick a model'), picker);
+        on((v) => {
+          const srv = ((v.connect || {}).local || {})[p.v];
+          const looking = busyWith('local');
+          const sig = JSON.stringify([srv && srv.running, srv && srv.message, looking && !srv]);
+          if (body.dataset.sig === sig) return;
+          body.dataset.sig = sig;
+          let t, kids;
+          if (!srv) {
+            t = null;
+            kids = [h('div', { class: 'cn-wait' }, h('span', { class: 'spinner' }), 'Looking for ' + p.t + ' on this PC.')];
+          } else if (!srv.running) {
+            t = h('span', { class: 'tag' }, 'Not running');
+            kids = [h('p', null, p.t + ' is not running on this PC. Start it, then press Check again. If you do not have it yet, you can get it for free.'),
+              h('div', { class: 'row' }, button([icon('ext'), 'Get ' + p.t], 'small', () => openUrl(p.url)), again)];
+          } else {
+            const n = (srv.models || []).length;
+            t = h('span', { class: 'tag ok' }, icon('check'), 'Running, ' + n + (n === 1 ? ' model' : ' models'));
+            kids = [running, h('div', { class: 'row cn-again' }, again)];
+          }
+          tag.replaceChildren(...(t ? [t] : []));
+          body.replaceChildren(...kids);
+        });
+        return h('div', { class: 'ob-card cn-card' },
+          h('div', { class: 'cn-head' }, h('div', { class: 'grow' }, h('div', { class: 'cn-title' }, p.t), h('div', { class: 'callout' }, p.about)), tag), body);
+      });
+      return h('div', { class: 'cn-stack' }, intro, ...servers);
+    }
+
+    // What the step shows needs the sign-ins and the servers on this PC.
+    if (!Object.keys(CX().accounts || {}).length && !busyWith('accounts')) send({ type: 'connect_accounts' });
+    if (!Object.keys(CX().local || {}).length && !busyWith('local')) send({ type: 'connect_local' });
+    return h('div', { class: 'cn' + (compact ? ' compact' : '') }, nowLine, groups, paneBox, demo);
+  }
+
+  // What a brain needs for Heffy's job, on the brain step.
+  function BrainNeeds() {
+    const item = (ic, t, d) => h('div', { class: 'cn-need' }, h('span', { class: 'cn-gic' }, icon(ic)),
+      h('div', null, h('div', { class: 'nm' }, t), h('div', { class: 'ds' }, d)));
+    return h('div', { class: 'cn-needs', role: 'group', 'aria-label': 'What the brain needs' },
+      item('eye', 'It must read images', 'Heffy shows it a screenshot of your screen at every step.'),
+      item('mic', 'No audio or video', 'Heffy turns your speech into text on its own, before the brain sees it.'),
+      item('bolt', 'Small models are quicker', 'Each step waits for the brain, so a small, fast model saves time.'));
+  }
+
   // ---------------------------------------------------------------- Onboarding
 
   function OnboardingPage() {
     const STEPS = ['agent', 'share', 'permissions', 'voice', 'practice'];
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, practice: -1 };
-    const TABS = ['Agent', 'Permissions', 'Voice'];
+    const TABS = ['Brain', 'Permissions', 'Voice'];
     let step = 'agent';
     const pills = h('div', { class: 'pills', role: 'img' });
     const top = h('div', { class: 'ob-top' }, drop(22), h('span', { class: 'name' }, 'Heffy'), pills);
     const hero = h('div', { class: 'ob-hero', 'aria-hidden': 'true' });
+    const kick = h('div', { class: 'ob-kick' }, 'Welcome to Heffy');
     const h1 = h('h1');
     const sub = h('div', { class: 'sub' });
     const body = h('div', { class: 'ob-body' });
-    const scroll = h('div', { class: 'ob-scroll' }, h('div', { class: 'ob-step' }, h1, sub, body));
+    const scroll = h('div', { class: 'ob-scroll' }, h('div', { class: 'ob-step' }, kick, h1, sub, body));
     const back = h('button', { class: 'btn', type: 'button', onclick: () => move(-1) }, icon('back'), 'Back');
     const note = h('span', { class: 'note' });
-    const skip = h('button', { class: 'link', type: 'button', style: { 'font-size': '13.5px' }, onclick: () => move(1, true) }, 'Skip');
+    const skip = h('button', { class: 'link', type: 'button', style: { 'font-size': '13.5px' }, onclick: () => skipStep() }, 'Skip');
     const primary = h('button', { class: 'btn primary big', type: 'button', onclick: () => next() });
     const foot = h('div', { class: 'ob-foot' }, back, h('span', { class: 'grow' }), note, skip, primary);
     root.append(h('div', { class: 'ob' }, top, hero, scroll, foot));
 
     const COPY = {
-      agent: ['Pick your agent', 'It plans every step. Any provider works, or a model on this PC.'],
+      agent: ['Connect a brain', 'The brain is the AI model that sees your screen and decides every click. Heffy cannot do anything without one.'],
       share: ['What is sent, and to whom', 'Nothing leaves your PC until you agree.'],
       permissions: ['Let Heffy hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
       voice: ['Talk to it', 'Pick a speech model to keep your voice on this PC. Answers appear written on screen.'],
       practice: ['Try it safely', 'Optional. A practice app, right here; nothing on your PC is touched.'],
     };
-    const bodies = { agent: AgentStep(), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
-    const heroes = { agent: AgentHero(), share: ShareHero(), permissions: PermHero(), voice: null, practice: practice.hero };
+    const bodies = { agent: h('div', { class: 'cn-step' }, BrainNeeds(), ConnectBox()), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
+    const heroes = { agent: null, share: ShareHero(), permissions: PermHero(), voice: null, practice: practice.hero };
+    // `solo`: the brain step alone, opened from the panel or Settings after
+    // the first run ("Connect a brain").
+    let solo = false;
+    // Skipping the model step asks once more: nothing works without a model.
+    let skipArmed = false;
     function draw() {
       const i = STEPS.indexOf(step);
       const tab = TAB_OF[step];
       pills.setAttribute('aria-label', tab < 0 ? 'All three steps done. Practice, optional.' : 'Step ' + (tab + 1) + ' of 3: ' + TABS[tab]);
+      show(pills, !solo);
+      skipArmed = false;
       pills.replaceChildren(...TABS.map((t, k) => {
         const done = tab < 0 || k < tab;
         return h('span', { class: 'pill' + (k === tab ? ' cur' : '') }, done && k !== tab ? icon('check') : h('b', null, String(k + 1)), t);
@@ -1252,22 +1825,46 @@
       hero.replaceChildren(...(hr ? [hr.el || hr] : []));
       hero.style.height = hr ? (step === 'practice' ? '196px' : step === 'share' ? '150px' : '132px') : '0px';
       show(hero, !!hr);
+      show(kick, step === 'agent' && !solo);
       setText(h1, COPY[step][0]);
       setText(sub, COPY[step][1]);
       body.replaceChildren(bodies[step]);
       const stepEl = scroll.firstChild;
       stepEl.classList.remove('ob-step'); void stepEl.offsetWidth; stepEl.classList.add('ob-step');
       scroll.scrollTop = 0;
-      show(back, i > 0);
-      show(skip, step !== 'share' && step !== 'practice');
+      primary.classList.add('primary');
+      show(back, i > 0 && !solo);
+      show(skip, step !== 'share' && step !== 'practice' && !solo);
+      setText(skip, 'Skip');
       primary.textContent = step === 'share' ? 'I understand' : step === 'practice' ? 'Done' : 'Continue';
       render();
     }
-    on(() => {
-      if (step === 'share') primary.disabled = S().capture_mode === 'private' && !S().private_app;
+    on((v) => {
+      if (solo) {
+        primary.disabled = false;
+        setText(primary, isConnected(v) ? 'Done' : 'Close');
+        primary.classList.toggle('primary', isConnected(v));
+      } else if (step === 'share') primary.disabled = S().capture_mode === 'private' && !S().private_app;
+      else if (step === 'agent') primary.disabled = !isConnected(v);
       else primary.disabled = false;
-      setText(note, step === 'practice' && !S().disclosure_accepted ? 'Agree to what is sent first' : '');
+      // Connected: Continue does it, there is nothing to skip.
+      if (step === 'agent' && !solo) show(skip, !isConnected(v));
+      note.classList.toggle('warn', skipArmed);
+      let n = '';
+      if (step === 'practice' && !S().disclosure_accepted) n = 'Agree to what is sent first';
+      else if (step === 'agent' && skipArmed) n = 'Heffy will not work until a brain is connected. You can connect one later from the Heffy panel.';
+      else if (step === 'agent' && !solo && !isConnected(v)) n = 'Connect a brain to continue';
+      setText(note, n);
     });
+    function skipStep() {
+      if (step === 'agent' && !isConnected(V) && !skipArmed) {
+        skipArmed = true;
+        setText(skip, 'Skip anyway');
+        render();
+        return;
+      }
+      move(1, true);
+    }
     function move(d, skipping) {
       let i = STEPS.indexOf(step) + d;
       // Skip never passes the disclosure.
@@ -1277,6 +1874,7 @@
       draw();
     }
     function next() {
+      if (solo) { send({ type: 'ui_close' }); return; }
       if (step === 'share') send({ type: 'accept_disclosure' });
       if (step === 'practice') {
         save({ onboarded: true });
@@ -1286,80 +1884,16 @@
       move(1);
     }
     document.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
-      if (e.key === 'Escape' && STEPS.indexOf(step) > 0) move(-1);
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'BUTTON')) return;
+      if (e.key === 'Escape' && STEPS.indexOf(step) > 0 && !solo) move(-1);
       if (e.key === 'Enter' && !primary.disabled) next();
     });
-    window.addEventListener('ff-nav', (e) => { if (STEPS.includes(e.detail)) { step = e.detail; draw(); } });
+    window.addEventListener('ff-nav', (e) => {
+      // The model step alone; during the first run it is just that step.
+      if (e.detail === 'connect') { solo = !!S().onboarded; step = 'agent'; draw(); return; }
+      if (STEPS.includes(e.detail)) { solo = false; step = e.detail; draw(); }
+    });
     draw();
-  }
-
-  function AgentHero() {
-    const el = h('div', { style: { position: 'absolute', inset: '0' } });
-    const spots = [[150, 22], [330, 14], [520, 26], [70, 78], [250, 84], [430, 76], [600, 82]];
-    const pills = PROVIDERS.map((p, i) => {
-      const x = h('span', { class: 'hero-pill', style: { left: spots[i][0] + 'px', top: spots[i][1] + 'px' } }, p.t);
-      el.append(x);
-      return x;
-    });
-    const d = h('span', { class: 'hero-drop', style: { left: '0px', top: '0px', transition: 'left .6s var(--ease), top .6s var(--ease)' } }, drop(30));
-    el.append(d);
-    on(() => {
-      const p = providerOf(S().provider).preset;
-      const i = PROVIDERS.indexOf(p);
-      pills.forEach((x, k) => x.classList.toggle('on', k === i));
-      if (i >= 0) { d.style.left = (spots[i][0] - 18) + 'px'; d.style.top = (spots[i][1] + 22) + 'px'; d.style.opacity = '1'; } else d.style.opacity = '0';
-    });
-    return el;
-  }
-
-  function AgentStep() {
-    const grid = h('div', { class: 'ob-grid', role: 'radiogroup', 'aria-label': 'Provider' });
-    const cards = PROVIDERS.map((p) => {
-      const c = h('button', { class: 'prov', type: 'button', role: 'radio', onclick: () => save({ provider: p.v + ':' + p.model }) },
-        h('span', { class: 'nm' }, p.t), h('span', { class: 'ds' }, p.d));
-      grid.append(c);
-      return c;
-    });
-    const demo = h('button', { class: 'prov', type: 'button', role: 'radio', onclick: () => save({ provider: 'fake:demo' }) },
-      h('span', { class: 'nm' }, 'Demo'), h('span', { class: 'ds' }, 'Just looking: no key'));
-    grid.append(demo);
-    const keyBox = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } });
-    const keyInput = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the key', autocomplete: 'off', spellcheck: 'false', style: { flex: '1 1 auto', height: '34px' } });
-    const saveObKey = () => {
-      const p = providerOf(S().provider).preset;
-      if (!p || !p.key || !keyInput.value.trim()) return;
-      send({ type: 'save_key', env: p.key, value: keyInput.value.trim() });
-      keyInput.value = '';
-    };
-    const keySave = button('Save key', 'primary', saveObKey);
-    keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); if (!keySave.disabled) saveObKey(); } });
-    const model = textField('Model', () => providerOf(S().provider).model, (m) => {
-      const p = providerOf(S().provider);
-      save({ provider: p.vendor + ':' + m });
-    }, { class: 'field mono', style: { width: '100%', height: '34px' } });
-    on((v) => {
-      const p = providerOf(S().provider);
-      cards.forEach((c, i) => c.setAttribute('aria-checked', String(p.preset === PROVIDERS[i])));
-      demo.setAttribute('aria-checked', String(p.vendor === 'fake'));
-      const pre = p.preset;
-      const kids = [];
-      if (pre && pre.key) {
-        const k = (v.keys || []).find((x) => x.env === pre.key);
-        kids.push(h('div', { class: 'row', style: { 'margin-bottom': '10px' } }, h('span', { class: 'ob-label grow' }, pre.t + ' key'),
-          k && k.set ? h('span', { class: 'tag ok' }, icon('check'), 'Saved in Credential Manager') : link('Get one at ' + pre.host, () => openUrl(pre.url), 'accent')));
-        if (!(k && k.set)) kids.push(h('div', { class: 'row' }, keyInput, keySave));
-      } else if (pre) {
-        kids.push(h('div', { class: 'callout', style: { 'margin-bottom': '10px', color: '#b4b9c4' } }, pre.t + ' on this PC. No key, no cloud. Install it and download the model once; Heffy never downloads it for you. ',
-          link('Get ' + pre.t, () => openUrl(pre.url), 'accent')));
-      } else {
-        kids.push(h('div', { class: 'callout', style: { color: '#b4b9c4' } }, 'Demo runs on this PC and never acts. It shows a plan and where it would act. Pick a real model to get work done.'));
-      }
-      if (pre) kids.push(h('div', { class: 'ob-label', style: { margin: '12px 0 6px' } }, 'Model'), model);
-      const sig = JSON.stringify([p.vendor, pre && pre.key && (v.keys || []).find((x) => x.env === pre.key)]);
-      if (keyBox.dataset.sig !== sig) { keyBox.dataset.sig = sig; keyBox.replaceChildren(...kids); }
-    });
-    return h('div', null, grid, keyBox);
   }
 
   function ShareHero() {
