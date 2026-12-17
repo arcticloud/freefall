@@ -30,7 +30,12 @@ const MAX_FIELDS: usize = 200;
 const TIMEOUT_MS: u32 = 300;
 const FRONT_TIMEOUT_MS: u32 = 800;
 
+/// UI Automation clients made at the same moment on two threads of one
+/// process can fail (E_FAIL from their first calls): made one at a time.
+static MAKING: Mutex<()> = Mutex::new(());
+
 fn client2() -> Option<IUIAutomation2> {
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: COM is initialized on the calling thread; plain setters.
     unsafe {
         let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -322,10 +327,18 @@ fn scan_loop(rx: Receiver<Ask>, cache: Arc<(Mutex<Cache>, Condvar)>) {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
     }
-    let Some(uia) = client2() else {
-        return;
-    };
-    let Some(query) = Query::new(&uia) else {
+    // Tried a few times: without this thread every window is blacked out.
+    let mut made = None;
+    for _ in 0..10 {
+        if let Some(uia) = client2()
+            && let Ok(query) = Query::new(&uia)
+        {
+            made = Some((uia, query));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let Some((uia, query)) = made else {
         return;
     };
     let budget = Duration::from_millis(SCAN_BUDGET_MS);
@@ -404,15 +417,14 @@ struct Query {
 }
 
 impl Query {
-    fn new(uia: &IUIAutomation) -> Option<Query> {
+    fn new(uia: &IUIAutomation) -> windows::core::Result<Query> {
+        let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: UIA client calls on this thread's client.
         unsafe {
-            let cond = uia
-                .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
-                .ok()?;
-            let cache = uia.CreateCacheRequest().ok()?;
-            cache.AddProperty(UIA_BoundingRectanglePropertyId).ok()?;
-            Some(Query { cond, cache })
+            let cond = uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))?;
+            let cache = uia.CreateCacheRequest()?;
+            cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            Ok(Query { cond, cache })
         }
     }
 
