@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, Interface, PCWSTR, PWSTR};
 
 use super::probe;
-use crate::open::{self as rules, AppEntry, HomeFolder, Launch, Resolved};
+use crate::open::{self as rules, AppEntry, HomeFolder, Launch, Resolved, in_block};
 use crate::winlist;
 
 /// Where `open` looks for apps.
@@ -644,7 +644,8 @@ pub fn bring_forward(h: HWND) -> bool {
 /// version resource.
 pub fn file_description(image: &str) -> Option<String> {
     let path = wide(image);
-    // SAFETY: the version block is sized by the first call and read in place.
+    // SAFETY: the version block is sized by the first call and read in place;
+    // a value is sliced only after `in_block` puts it wholly inside the block.
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
         if size == 0 {
@@ -652,6 +653,7 @@ pub fn file_description(image: &str) -> Option<String> {
         }
         let mut block = vec![0u8; size as usize];
         GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, block.as_mut_ptr() as *mut _).ok()?;
+        let bounds = (block.as_ptr() as usize, block.len());
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         let translation = wide(r"\VarFileInfo\Translation");
@@ -663,6 +665,7 @@ pub fn file_description(image: &str) -> Option<String> {
         )
         .as_bool()
             && len >= 4
+            && in_block(bounds, ptr as usize, len as usize, 2)
         {
             std::slice::from_raw_parts(ptr as *const u16, (len / 2) as usize)
                 .chunks_exact(2)
@@ -673,7 +676,9 @@ pub fn file_description(image: &str) -> Option<String> {
         };
         for (lang, cp) in langs.into_iter().chain([(0x0409, 0x04B0), (0x0409, 0x04E4)]) {
             let key = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\FileDescription"));
-            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool() && len > 1
+            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool()
+                && len > 1
+                && in_block(bounds, ptr as usize, (len as usize).saturating_mul(2), 2)
             {
                 let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
                 let n = s.iter().position(|c| *c == 0).unwrap_or(s.len());

@@ -423,6 +423,17 @@ pub fn private_open<'a>(
     }
 }
 
+/// Whether `bytes` bytes at `ptr` lie wholly inside `block` (start, length
+/// in bytes) and `ptr` is aligned to `align` (S11e: VerQueryValueW hands back
+/// a pointer and a length taken from the file's own version resource).
+pub fn in_block(block: (usize, usize), ptr: usize, bytes: usize, align: usize) -> bool {
+    let (start, len) = block;
+    let Some(end) = ptr.checked_add(bytes) else {
+        return false;
+    };
+    ptr != 0 && ptr >= start && end <= start.saturating_add(len) && ptr % align.max(1) == 0
+}
+
 /// A web browser by its program file: a web link opens in a target that is one.
 pub fn is_browser(image_path: &str) -> bool {
     matches!(
@@ -781,6 +792,21 @@ mod tests {
         for other in [None, Some(&slack), Some(&folder)] {
             assert_eq!(private_open(false, other, &is_edge), Err(OFF_TARGET), "{other:?}");
         }
+    }
+
+    /// S11e: a version resource's lengths are the file's to choose; a value
+    /// is read only when it lies wholly inside the block, aligned.
+    #[test]
+    fn version_values_are_read_only_inside_their_block() {
+        let block = (1000usize, 200usize); // start, length in bytes
+        assert!(in_block(block, 1000, 200, 2));
+        assert!(in_block(block, 1100, 100, 2));
+        assert!(!in_block(block, 1100, 101, 2), "one byte past the end");
+        assert!(!in_block(block, 998, 4, 2), "before the start");
+        assert!(!in_block(block, 1101, 2, 2), "unaligned");
+        assert!(!in_block(block, 1100, usize::MAX, 2), "an overflowing length");
+        assert!(!in_block(block, 0, 0, 2), "a null pointer");
+        assert!(in_block(block, 1200, 0, 2), "empty at the very end");
     }
 
     #[test]

@@ -13,7 +13,10 @@ pub mod secure;
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext,
+};
 
 use crate::open::SystemDirs;
 use crate::winlist;
@@ -56,11 +59,15 @@ pub fn harden_process() {
 
 /// Once per process, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
+/// Fails, and so no frame is ever captured, when the thread did not end up
+/// per-monitor aware (S11e).
 pub fn init() -> Result<(), String> {
     // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
-        // Fails when already set (by a manifest): fine either way.
+        // Fails when already set (by a manifest or the app's UI); what counts
+        // is the awareness this thread really has, checked next.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::frame::require_per_monitor(GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()).0)?;
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
@@ -102,5 +109,18 @@ mod tests {
             let crate::open::Launch::Shell(f) = e.launch else { panic!("{n}") };
             assert!(std::path::Path::new(&f).is_file(), "{n}: {f}");
         }
+    }
+
+    /// S11e: after init the session thread is per-monitor aware, or init fails.
+    #[test]
+    fn init_leaves_the_thread_per_monitor_aware() {
+        super::init().unwrap();
+        // SAFETY: plain queries of this thread's DPI context.
+        let a = unsafe {
+            windows::Win32::UI::HiDpi::GetAwarenessFromDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::GetThreadDpiAwarenessContext(),
+            )
+        };
+        assert_eq!(a.0, 2);
     }
 }
