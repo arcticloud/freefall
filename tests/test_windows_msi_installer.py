@@ -156,10 +156,21 @@ def test_heffy_wxs_defines_nothing_wixui_minimal_defines():
 
 
 def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_icon():
-    assert '$UiExt = "WixToolset.UI.wixext/$WixVersion"' in SCRIPT
-    assert '$UtilExt = "WixToolset.Util.wixext/$WixVersion"' in SCRIPT
-    assert "& $Wix extension add $UiExt" in SCRIPT and "& $Wix extension add $UtilExt" in SCRIPT
+    # S4f: wix.exe and both extensions are the exact NuGet packages pinned by
+    # SHA-256, wix.exe installed from that checked folder alone, the
+    # extensions passed as the checked DLLs (no NuGet source, no cache).
+    pins = re.search(r'(?s)\$WixPins = @\{\s*"5\.0\.2" = @\{(.*?)\}\s*\}', SCRIPT).group(1)
+    found = dict(re.findall(r'"([\w.]+)" = "([0-9A-F]{64})"', pins))
+    assert set(found) == {"wix", "wixtoolset.ui.wixext", "wixtoolset.util.wixext"}
+    assert '[string] $WixVersion = "5.0.2"' in SCRIPT
+    assert "if ($Got -ne $Pin)" in SCRIPT and "Get-FileHash -Algorithm SHA256 -LiteralPath $File" in SCRIPT
+    assert "<clear />" in SCRIPT and "--configfile $NuGetConfig" in SCRIPT
+    assert "extension add" not in SCRIPT, "no extension from a NuGet source or cache"
+    assert '$UiExt = Join-Path $ExtDir "wixtoolset.ui.wixext\\wixext5\\WixToolset.UI.wixext.dll"' in SCRIPT
+    assert '$UtilExt = Join-Path $ExtDir "wixtoolset.util.wixext\\wixext5\\WixToolset.Util.wixext.dll"' in SCRIPT
     assert "-ext $UiExt -ext $UtilExt" in SCRIPT
+    # Control Flow Guard and CET shadow-stack compatibility on both exes.
+    assert "-C control-flow-guard -C link-arg=/CETCOMPAT" in SCRIPT
     assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT and '-d "IconFile=$IconFile"' in SCRIPT
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 

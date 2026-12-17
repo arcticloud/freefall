@@ -21,7 +21,8 @@
      DLLs that on-device speech (ONNX Runtime) needs are copied next to
      python.exe from this machine's Visual Studio redistributable folder,
      each checked for Microsoft's signature.
-  4. WiX Toolset 5 (pinned) builds out\Heffy-<version>-x64.msi.
+  4. WiX Toolset 5 and its UI and Util extensions, each the exact NuGet
+     package pinned by SHA-256 below, build out\Heffy-<version>-x64.msi.
 
   Needs the Visual Studio C++ build tools (dumpbin and the redistributable
   folder) and the Windows SDK (rc.exe), as on the windows-latest runner.
@@ -66,13 +67,16 @@ Write-Host "1/4 desktop app and command-line client (release)"
 # and the cargo registry (which holds the user name); map both to neutral names.
 # FREEFALL_REQUIRE_ICON: freefall-app's build.rs fails instead of building an
 # exe without its icon when the Windows SDK's rc.exe is missing.
+# Control Flow Guard and CET shadow-stack compatibility (S4f): the linker marks
+# both exes GUARD_CF and CETCOMPAT. The prebuilt Rust standard library has no
+# CFG checks of its own; our code and the dependencies built here do.
 # Cargo's JSON messages name the built exes (wherever CARGO_TARGET_DIR puts
 # them) and freefall-app's build-script output folder, which holds the .ico.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 $PreviousRequireIcon = $env:FREEFALL_REQUIRE_ICON
 try {
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
     --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)
@@ -403,27 +407,68 @@ Write-Host "not signed ($($Unsigned.Count)):"
 $Unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($Stage.Length + 1))" }
 
 Write-Host "4/4 MSI (WiX $WixVersion)"
+# WiX and its two extensions run at build time and the Util extension's code
+# runs inside every install, so each is the exact NuGet package pinned here by
+# SHA-256 (S4f): downloaded into out\, checked, and used from there only.
+# wix.exe is installed from that folder alone (a NuGet.Config that clears every
+# other source); the extensions are passed to wix build as the checked DLLs, so
+# no NuGet source and no extension cache is consulted. To move to another WiX
+# version, add its three hashes here: nuget.org's catalog lists each package's
+# SHA-512; these are the SHA-256 of the same .nupkg files.
+$WixPins = @{
+  "5.0.2" = @{
+    "wix" = "F30EF0C74E2A986126539C5780BE93AC24E8136EAF723B1937B26272703AE173"
+    "wixtoolset.ui.wixext" = "5EF2C707614B9F70B6BBADD2D4ABCB4124EFEE215E9B16BFBC80113079A604C7"
+    "wixtoolset.util.wixext" = "DDA1CC1B4D3B2305B1246F167C6AF6FCDED5000BE84B3BBFF3DDA4F442BF4740"
+  }
+}
+if (-not $WixPins.ContainsKey($WixVersion)) { throw "no SHA-256 pins for WiX ${WixVersion}: add them to WixPins in this script" }
+$Feed = Join-Path $Out ("wix-packages\" + [Uri]::EscapeDataString($WixVersion))
+New-Item -ItemType Directory -Force -Path $Feed | Out-Null
+$Packages = @{}
+foreach ($Id in @("wix", "wixtoolset.ui.wixext", "wixtoolset.util.wixext")) {
+  $File = Join-Path $Feed "$Id.$WixVersion.nupkg"
+  if (-not (Test-Path -LiteralPath $File)) {
+    Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$Id/$WixVersion/$Id.$WixVersion.nupkg" -OutFile $File -UseBasicParsing
+  }
+  $Got = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash
+  $Pin = $WixPins[$WixVersion][$Id].ToUpperInvariant()
+  if ($Got -ne $Pin) {
+    Remove-Item -LiteralPath $File -Force
+    throw "$Id $WixVersion SHA-256 is $Got, expected $Pin"
+  }
+  $Packages[$Id] = $File
+}
+$NuGetConfig = Join-Path $Feed "NuGet.Config"
+[IO.File]::WriteAllText($NuGetConfig,
+  "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<configuration><packageSources><clear /><add key=`"pinned`" value=`"" +
+  [Security.SecurityElement]::Escape($Feed) + "`" /></packageSources></configuration>`r`n", [Text.UTF8Encoding]::new($false))
 # Keep each pin in its own directory so changing -WixVersion or building
-# another release cannot silently reuse the previous wix.exe.
-$Tools = Join-Path $Out ("tools\wix-" + [Uri]::EscapeDataString($WixVersion))
+# another release cannot silently reuse the previous wix.exe; "pinned" keeps
+# a wix.exe installed by an older, unpinned build from being reused.
+$Tools = Join-Path $Out ("tools\wix-pinned-" + [Uri]::EscapeDataString($WixVersion))
 if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
-  dotnet tool install --tool-path $Tools wix --version $WixVersion
+  dotnet tool install --tool-path $Tools wix --version $WixVersion --configfile $NuGetConfig
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Heffy-$Version-x64.msi"
 # The UI extension (license, progress and last pages) and the Util extension
-# (ending a running app, removing the sign-in entry on uninstall), pinned to
-# the WiX version, in a cache under out\ (wix reads .wix\extensions in the
-# current folder) so no extension from this machine's global cache is used.
-$UiExt = "WixToolset.UI.wixext/$WixVersion"
-$UtilExt = "WixToolset.Util.wixext/$WixVersion"
+# (ending a running app, removing the sign-in entry on uninstall): the DLLs
+# from the checked packages, unpacked afresh each build.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$ExtDir = Join-Path $Feed "ext"
+if (Test-Path -LiteralPath $ExtDir) { Remove-Item -LiteralPath $ExtDir -Recurse -Force }
+foreach ($Id in @("wixtoolset.ui.wixext", "wixtoolset.util.wixext")) {
+  [IO.Compression.ZipFile]::ExtractToDirectory($Packages[$Id], (Join-Path $ExtDir $Id))
+}
+$UiExt = Join-Path $ExtDir "wixtoolset.ui.wixext\wixext5\WixToolset.UI.wixext.dll"
+$UtilExt = Join-Path $ExtDir "wixtoolset.util.wixext\wixext5\WixToolset.Util.wixext.dll"
+foreach ($Ext in @($UiExt, $UtilExt)) {
+  if (-not (Test-Path -LiteralPath $Ext)) { throw "the checked package has no $Ext" }
+}
 Push-Location -LiteralPath $Out
 try {
-  & $Wix extension add $UiExt
-  if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix extension add $UtilExt
-  if ($LASTEXITCODE -ne 0) { throw "cannot add $UtilExt" }
   & $Wix build (Join-Path $Here "Heffy.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -d "IconFile=$IconFile" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
