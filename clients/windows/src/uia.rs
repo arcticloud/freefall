@@ -380,6 +380,21 @@ pub fn focus_report(
     }
 }
 
+/// A bound report may name only the verified element's process. The
+/// foreground window or the window at the point can belong to another app.
+pub fn focus_program(
+    target: Option<TargetBinding>,
+    image: Option<String>,
+    window_image: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let image = if target.is_some() {
+        image
+    } else {
+        image.or_else(window_image)
+    };
+    image.as_deref().and_then(program_name)
+}
+
 /// `ax_focus.program`: the file name of the program the focused element
 /// belongs to, from its image path (`C:\...\WindowsTerminal.exe` ->
 /// `WindowsTerminal.exe`), so the brain can ask before a Return into a
@@ -399,6 +414,16 @@ pub fn program_name(image_path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn a_bound_report_never_looks_up_another_windows_program() {
+        let target = Some(TargetBinding { pid: 7, start_time: 5 });
+        let fallback = || Some(String::from(r"C:\Programs\Other.exe"));
+        let bound = Some(String::from(r"C:\Windows\System32\conhost.exe"));
+        assert_eq!(focus_program(target, bound, fallback).as_deref(), Some("conhost.exe"));
+        assert_eq!(focus_program(target, None, || panic!("read outside the target")), None);
+        assert_eq!(focus_program(None, None, fallback).as_deref(), Some("Other.exe"));
+    }
 
     #[test]
     fn focus_program_is_the_file_name_only() {

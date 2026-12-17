@@ -336,7 +336,7 @@ impl Accessibility for WinAx {
                 }
                 _ => {}
             }
-            Some(report(&uia, &e, pid, GetForegroundWindow()))
+            Some(report(&uia, &e, pid, GetForegroundWindow(), target))
         }
     }
 
@@ -363,7 +363,7 @@ impl Accessibility for WinAx {
                 None if pid == 0 || probe::is_own_pid(pid) => return None,
                 _ => {}
             }
-            Some(report(&uia, &e, pid, window))
+            Some(report(&uia, &e, pid, window, target))
         }
     }
 
@@ -374,11 +374,18 @@ impl Accessibility for WinAx {
 
 /// What `focused` and `at` report about element `e` of process `pid`: its
 /// role and name (else its nearest named ancestor's), the dialog around it,
-/// and its program (else the program of `window`). Never a value.
+/// and its program (without a target, falling back to the program of
+/// `window`). Never a value.
 ///
 /// # Safety
 /// UIA client calls on this thread (COM initialized by win::init).
-unsafe fn report(uia: &IUIAutomation, e: &IUIAutomationElement, pid: u32, window: HWND) -> Focused {
+unsafe fn report(
+    uia: &IUIAutomation,
+    e: &IUIAutomationElement,
+    pid: u32,
+    window: HWND,
+    target: Option<TargetBinding>,
+) -> Focused {
     unsafe {
         let control_type = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
         // Unknown: treat as a password field.
@@ -413,13 +420,9 @@ unsafe fn report(uia: &IUIAutomation, e: &IUIAutomationElement, pid: u32, window
             }
         }
         let mut focused = uia::focus_report(control_type, is_password, &name, &help, &ancestors);
-        // The element's own process (Windows Terminal's text area is
-        // WindowsTerminal.exe's; a classic console's is conhost.exe's), else
-        // the program of `window` (the one in front, or under the point).
-        focused.program = probe::image_path(pid)
-            .or_else(|| probe::image_path(probe::pid_of(window)))
-            .as_deref()
-            .and_then(uia::program_name);
+        focused.program = uia::focus_program(target, probe::image_path(pid), || {
+            probe::image_path(probe::pid_of(window))
+        });
         focused
     }
 }
