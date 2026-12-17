@@ -170,7 +170,8 @@ fn a_brain_that_cannot_prove_it_is_the_owners_gets_nothing() {
         assert_eq!(c.start(Duration::from_secs(1)).unwrap_err(), UNVERIFIED_BRAIN);
         assert!(c.session.is_none());
         brain.expect("session.create");
-        assert!(brain.idle(), "nothing else goes to an unverified brain");
+        // Nothing else goes to an unverified brain, and the client hangs up (S5).
+        assert_eq!(brain.0.recv(T).unwrap(), Some(Incoming::Closed));
         assert!(matches!(&take(&events)[..], [SessionEvent::Error { code, .. }] if code == "unverified_brain"));
     }
 }

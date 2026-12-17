@@ -491,9 +491,16 @@ impl BrainHost {
     }
 
     /// A fresh nonce and proofs for one `session.create` to the brain this
-    /// host started; None when it did not start the one running (or none).
+    /// host started; None when it did not start the one running (or none),
+    /// or when its port is held by anyone else right now (S5). The driver
+    /// asks on every (re)connect, after its socket is open, so a program that
+    /// took the port while the brain was away never gets a proof.
     pub fn owner(&self) -> Option<OwnerAuth> {
         let r = self.running.as_ref()?;
+        if self.ours_listening(r.addr) != Some(true) {
+            lock(&r.log).line("--- the brain's port is not held by our brain alone: no owner proof sent");
+            return None;
+        }
         OwnerAuth::new(&r.token).ok()
     }
 
@@ -1386,6 +1393,42 @@ sys.stdin.buffer.read()
         assert_eq!(view.state, BrainState::Foreign);
         assert!(host.owner().is_none(), "nothing to prove ourselves to");
         squatter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S5: the proof goes only to a listener that is our brain. The driver
+    /// asks for a proof on every (re)connect, after the socket is open: a
+    /// program that took the port meanwhile (here: the wildcard address next
+    /// to our brain's loopback one) gets none.
+    #[test]
+    fn the_owner_proof_goes_only_to_our_listener() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("proofgate");
+        let script = dir.join("brain.py");
+        std::fs::write(&script, STAND_IN).unwrap();
+        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
+        let mut host = BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(30));
+        let port = free_port();
+        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), ..Default::default() };
+        let keys = vec![("OPENROUTER_API_KEY".to_string(), "store-value-0123456789".to_string())];
+        assert_eq!(host.ensure(&s, &keys).state, BrainState::Ready);
+        assert!(host.owner().is_some(), "ours listens: a proof");
+        match std::net::TcpListener::bind(("0.0.0.0", port)) {
+            Ok(squatter) => {
+                assert!(host.owner().is_none(), "another process listens too: no proof");
+                drop(squatter);
+                assert!(host.owner().is_some(), "ours alone again");
+            }
+            Err(e) => eprintln!("the wildcard bind was refused ({e}); that part is skipped"),
+        }
+        host.stop();
+        assert!(host.owner().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
