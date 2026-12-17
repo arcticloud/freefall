@@ -19,6 +19,12 @@ The output is plain JSON: every shape becomes one absolute path (M L C Q A Z)
 in canvas units with its fill and stroke, so the Direct2D overlay, the
 settings page and the icon rasteriser draw the same thing. Only the standard
 library; the output is deterministic (sorted keys, two decimals).
+
+`--set MANIFEST KEY OUT` takes one character of an art set in the site's
+manifest.json layout instead (characters with tip, centre, body_width and
+per-state `svg`, `svg_dark`, `svg_small`, `svg_small_dark`). Those drawings
+may be traced: any viewBox, no layers (the whole drawing becomes `body`).
+`--set-mark MANIFEST KEY OUT` makes the app mark from that character.
 """
 import json
 import math
@@ -198,11 +204,17 @@ def transform_segs(segs, m):
     return out
 
 
+# Decimals in path data. A traced set is written with one: 0.1 canvas unit is
+# under a pixel at every size the app draws, and the pages carry the data
+# inline (a WebView2 page string has a 2 MB limit).
+DIGITS = 2
+
+
 def fmt(v):
-    r = round(v, 2)
+    r = round(v, DIGITS)
     if r == 0:
         r = 0.0
-    t = f"{r:.2f}".rstrip("0").rstrip(".")
+    t = f"{r:.{DIGITS}f}".rstrip("0").rstrip(".")
     return t if t not in ("-0", "") else "0"
 
 
@@ -465,12 +477,30 @@ class Reader:
     def __init__(self, path):
         self.path = path
         self.root = ET.parse(path).getroot()
+        self.base = self.viewbox()
         self.clips = {}
         for cp in self.root.iter(NS + "clipPath"):
             kids = [k for k in cp if k.tag.replace(NS, "") in ("ellipse", "circle", "rect", "path")]
             if len(kids) != 1:
                 raise ArtError(f"{path}: clip path {cp.get('id')} must hold one shape")
             self.clips[cp.get("id")] = kids[0]
+
+    def viewbox(self):
+        """The matrix from the viewBox onto the canvas the width and height
+        name (a tracer writes viewBox="0 0 1056 768" width="352")."""
+        vb = self.root.get("viewBox")
+        if not vb:
+            return IDENT
+        x, y, w, h = (float(v) for v in re.split(r"[\s,]+", vb.strip()))
+
+        def size(name, default):
+            v = re.fullmatch(r"\s*([0-9.]+)\s*(px)?\s*", self.root.get(name) or "")
+            return float(v.group(1)) if v else default
+
+        kx, ky = size("width", w) / w, size("height", h) / h
+        if abs(kx - ky) > 1e-6 * max(kx, ky):
+            raise ArtError(f"{self.path}: the viewBox and the width and height have different proportions")
+        return mul((1, 0, 0, 1, -x, -y), (kx, 0, 0, kx, 0, 0))
 
     def clip_polygon(self, cid, m):
         el = self.clips.get(cid)
@@ -483,10 +513,16 @@ class Reader:
         poly = polys[0][:-1] if polys[0][0] == polys[0][-1] else polys[0]
         return poly
 
-    def layers(self):
-        """[(id, [shape...])] in document order."""
+    def layers(self, loose=False):
+        """[(id, [shape...])] in document order. `loose`: a drawing whose top
+        level is not all layers (a traced one) becomes one `body` layer."""
         out = []
-        top = list(self.root)
+        top = [el for el in self.root if el.tag.replace(NS, "") not in ("clipPath", "defs", "title", "desc", "metadata")]
+        if loose and not all(el.tag == NS + "g" and LAYER_RE.match(el.get("id") or "") for el in top):
+            shapes = []
+            for el in top:
+                self.walk(el, self.base, {}, None, shapes)
+            return [("body", shapes)] if shapes else []
         for g in top:
             tag = g.tag.replace(NS, "")
             if tag == "clipPath" or tag in ("defs", "title", "desc"):
@@ -495,14 +531,14 @@ class Reader:
             if tag != "g" or not lid or not LAYER_RE.match(lid):
                 raise ArtError(f"{self.path}: top level holds only <g id=...> layers (keyline, body, eyes, mouth, prop-N); found <{tag} id={lid!r}>")
             shapes = []
-            self.walk(g, IDENT, {}, None, shapes)
+            self.walk(g, self.base, {}, None, shapes)
             if shapes:
                 out.append((lid, shapes))
         return out
 
     def walk(self, el, m, st, clip, shapes):
         tag = el.tag.replace(NS, "")
-        if tag in ("clipPath", "defs", "title", "desc"):
+        if tag in ("clipPath", "defs", "title", "desc", "metadata"):
             return
         m = mul(parse_transform(el.get("transform")), m)
         st = style_of(el, st)
@@ -595,6 +631,29 @@ def check_motion(tracks, where):
     return tracks
 
 
+def make_layers(path, spec, where, loose=False):
+    """(layers, bounds of the body layer) of one drawing: each layer with its
+    pivot and the motion `spec` gives it."""
+    layers = []
+    body = None
+    for lid, shapes in Reader(path).layers(loose):
+        if loose:
+            shapes = simplify(shapes)
+        b = bounds(shapes)
+        layer = {"id": lid, "shapes": shapes, "pivot": [round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)]}
+        if lid == "keyline":
+            layer["keyline"] = True
+        lm = spec.get("layers", {}).get(lid)
+        if lm:
+            layer["motion"] = check_motion(lm, f"{where}.{lid}")
+        layers.append(layer)
+        if lid == "body":
+            body = b
+    if body is None:
+        raise ArtError(f"{path} has no body layer")
+    return layers, body
+
+
 def build_states(folder, manifest):
     states = {}
     idle_body = None
@@ -607,22 +666,9 @@ def build_states(folder, manifest):
                 if key in OPTIONAL_STATES:
                     break
                 raise ArtError(f"missing {variant}/{key}.svg")
-            layers = []
-            for lid, shapes in Reader(p).layers():
-                b = bounds(shapes)
-                layer = {"id": lid, "shapes": shapes, "pivot": [round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)]}
-                if lid == "keyline":
-                    layer["keyline"] = True
-                lm = spec.get("layers", {}).get(lid)
-                if lm:
-                    layer["motion"] = check_motion(lm, f"{key}.{lid}")
-                layers.append(layer)
-                if key == "idle" and variant == "full" and lid == "body":
-                    idle_body = b
-            ids = [lay["id"] for lay in layers]
-            if "body" not in ids:
-                raise ArtError(f"{variant}/{key}.svg has no body layer")
-            variants[variant] = layers
+            variants[variant], body = make_layers(p, spec, key)
+            if key == "idle" and variant == "full":
+                idle_body = body
         else:
             # A layer may be drawn in one variant only (fewer sound arcs at
             # cursor size), but motion for a layer neither has is a typo.
@@ -640,12 +686,9 @@ def build_states(folder, manifest):
     return states, idle_body
 
 
-def build_companion(folder):
-    with open(os.path.join(folder, "companion.json"), encoding="utf-8") as f:
-        manifest = json.load(f)
-    states, idle = build_states(folder, manifest)
-    hotspot = manifest.get("hotspot", [34, 34])
-    center = manifest.get("center") or [round((idle[0] + idle[2]) / 2, 2), round((idle[1] + idle[3]) / 2, 2)]
+def finish(manifest, states, idle, hotspot=None, center=None, length=None):
+    hotspot = hotspot or manifest.get("hotspot", [34, 34])
+    center = center or manifest.get("center") or [round((idle[0] + idle[2]) / 2, 2), round((idle[1] + idle[3]) / 2, 2)]
     heading = manifest.get("heading")
     if heading is None:
         heading = round(math.degrees(math.atan2(hotspot[1] - center[1], hotspot[0] - center[0])), 1)
@@ -657,7 +700,7 @@ def build_companion(folder):
         "box": [352, 256],
         "hotspot": hotspot,
         "center": center,
-        "length": round(idle[2] - idle[0], 2),
+        "length": length or round(idle[2] - idle[0], 2),
         "size": manifest.get("size", 30),
         "small_below": manifest.get("small_below", 72),
         "heading": heading,
@@ -667,6 +710,191 @@ def build_companion(folder):
     }
     if not re.fullmatch(r"[a-z][a-z0-9-]{1,31}", out["id"]):
         raise ArtError("id: 2-32 lowercase letters, digits and dashes")
+    return out
+
+
+def build_companion(folder):
+    with open(os.path.join(folder, "companion.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    states, idle = build_states(folder, manifest)
+    return finish(manifest, states, idle)
+
+
+# ---------------------------------------------------------------- art sets (manifest.json)
+
+# The set's state names -> the app's.
+SET_STATES = {
+    "idle": "idle", "wake": "idle_wake", "listening": "listening", "thinking": "thinking", "working": "acting",
+    "waiting": "asking", "done": "done", "error": "error", "stopped": "stopped",
+}
+
+
+def set_character(manifest_path, key):
+    with open(manifest_path, encoding="utf-8") as f:
+        m = json.load(f)
+    chars = {c.get("key"): c for c in m.get("characters", [])}
+    if key not in chars:
+        raise ArtError(f"{manifest_path}: no character {key!r} (it has {', '.join(sorted(k for k in chars if k))})")
+    c = chars[key]
+    if list(c.get("canvas", [352, 256])) != [352, 256]:
+        raise ArtError(f"{key}: the canvas is {c.get('canvas')}; the app's canvas is 352 x 256")
+    return c, os.path.dirname(os.path.abspath(manifest_path))
+
+
+def set_file(base, entry, fields, where):
+    for f in fields:
+        if entry.get(f):
+            p = os.path.join(base, entry[f])
+            if not os.path.exists(p):
+                raise ArtError(f"{where}: {entry[f]} is missing")
+            return p
+    raise ArtError(f"{where}: no {' or '.join(fields)}")
+
+
+def build_from_set(manifest_path, key, art_dir=None, light=False):
+    """One character of a set in the manifest.json layout (the site's mascot
+    folder) as the app's asset. The drawings, tip and centre come from the
+    set; the name, blurb, size and motion from `art_dir`/companion.json when
+    there is one. Motion for layers the set's drawings do not have (a traced
+    drawing is one body) is left out; the figure's own motion stays."""
+    global DIGITS
+    keep, DIGITS = DIGITS, 1
+    try:
+        return _build_from_set(manifest_path, key, art_dir, light)
+    finally:
+        DIGITS = keep
+
+
+def _build_from_set(manifest_path, key, art_dir, light):
+    c, base = set_character(manifest_path, key)
+    desc = {}
+    if art_dir and os.path.exists(os.path.join(art_dir, "companion.json")):
+        with open(os.path.join(art_dir, "companion.json"), encoding="utf-8") as f:
+            desc = json.load(f)
+    pick = {"full": ("svg", "svg_dark"), "small": ("svg_small", "svg_small_dark")}
+    states = {}
+    idle = None
+    dropped = []
+    for skey, akey in SET_STATES.items():
+        entry = c.get("states", {}).get(skey)
+        if not entry:
+            if akey in OPTIONAL_STATES:
+                continue
+            raise ArtError(f"{key}: no {skey} drawing (the app needs {', '.join(k for k, v in SET_STATES.items() if v not in OPTIONAL_STATES)})")
+        spec = desc.get("states", {}).get(akey, {})
+        st = {}
+        for variant, (lit, dark) in pick.items():
+            p = set_file(base, entry, (lit, dark) if light else (dark, lit), f"{key}.{skey}.{variant}")
+            st[variant], body = make_layers(p, spec, akey, loose=True)
+            if akey == "idle" and variant == "full":
+                idle = body
+        have = {lay["id"] for v in ("full", "small") for lay in st[v]}
+        dropped += [f"{akey}.{lid}" for lid in spec.get("layers", {}) if lid not in have]
+        if spec.get("motion"):
+            st["motion"] = check_motion(spec["motion"], akey)
+        states[akey] = st
+    if dropped:
+        print(f"{key}: the set's drawings have no layers for {', '.join(dropped)}; that motion is left out", file=sys.stderr)
+    meta = dict(desc)
+    meta.setdefault("id", key)
+    meta.setdefault("name", re.sub(r"\s*\([^)]*\)\s*$", "", c.get("name") or key))
+    meta.pop("hotspot", None)
+    meta.pop("center", None)
+    return finish(
+        meta, states, idle,
+        hotspot=[float(v) for v in c.get("tip", [34, 34])],
+        center=[float(v) for v in c["centre"]] if c.get("centre") else None,
+        length=float(c["body_width"]) if c.get("body_width") else None,
+    )
+
+
+def rdp(pts, eps):
+    """Douglas-Peucker: the points of `pts` that keep it within `eps`."""
+    if len(pts) < 3:
+        return list(pts)
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        (ax, ay), (bx, by) = pts[i], pts[j]
+        dx, dy = bx - ax, by - ay
+        n = math.hypot(dx, dy)
+        best, at = -1.0, i
+        for k in range(i + 1, j):
+            px, py = pts[k]
+            d = abs(dy * (px - ax) - dx * (py - ay)) / n if n else math.hypot(px - ax, py - ay)
+            if d > best:
+                best, at = d, k
+        if best > eps:
+            keep[at] = True
+            stack += [(i, at), (at, j)]
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def simplify(shapes, eps=0.1):
+    """A traced drawing's curves as polylines within `eps` canvas units (a
+    tenth of a pixel at the largest size the app draws): a third of the data,
+    the same picture."""
+    out = []
+    for s in shapes:
+        segs = []
+        for poly in flatten(parse_path(s["d"]), 24):
+            closed = len(poly) > 2 and poly[0] == poly[-1]
+            p = rdp(poly, eps)
+            if closed:
+                p = p[:-1]
+            if len(p) < 2:
+                continue
+            segs += [("M",) + tuple(p[0])] + [("L",) + tuple(q) for q in p[1:]] + ([("Z",)] if closed else [])
+        if segs:
+            out.append(dict(s, d=path_d(segs)))
+    return out
+
+
+def place(shapes, m):
+    """`shapes` moved by the similarity `m` (strokes scale with it)."""
+    k = similarity(m)[0]
+    out = []
+    for s in shapes:
+        t = dict(s, d=path_d(transform_segs(parse_path(s["d"]), m)))
+        if "width" in t:
+            t["width"] = round(t["width"] * k, 2)
+        out.append(t)
+    return out
+
+
+def mark_from_set(manifest_path, key, margin=6.0):
+    """The app and tray mark from a set character's idle drawing: the
+    cursor-size one for the small and medium icons, the full one for large,
+    each with its paper keyline, filling the width of a 256 box and standing
+    on its bottom so the top-right corner is free for the listening dot."""
+    global DIGITS
+    keep, DIGITS = DIGITS, 1
+    try:
+        return _mark_from_set(manifest_path, key, margin)
+    finally:
+        DIGITS = keep
+
+
+def _mark_from_set(manifest_path, key, margin):
+    c, base = set_character(manifest_path, key)
+    idle = c.get("states", {}).get("idle")
+    if not idle:
+        raise ArtError(f"{key}: no idle drawing")
+    tiny = (c.get("svg_tiny_28px") or {}).get("idle") or {}
+    files = {
+        "small": set_file(base, {"a": tiny.get("dark"), "b": idle.get("svg_small_dark"), "c": idle.get("svg_small")}, ("a", "b", "c"), f"{key}.idle.small"),
+        "medium": set_file(base, idle, ("svg_small_dark", "svg_small"), f"{key}.idle.medium"),
+        "large": set_file(base, idle, ("svg_dark", "svg"), f"{key}.idle.large"),
+    }
+    out = {"format": FORMAT, "box": [256, 256]}
+    for cls, p in files.items():
+        shapes = simplify([s for _lid, ss in Reader(p).layers(loose=True) for s in ss])
+        b = bounds(shapes)
+        k = min((256 - 2 * margin) / (b[2] - b[0]), (256 - 2 * margin) / (b[3] - b[1]))
+        m = mul((1, 0, 0, 1, -b[0], -b[3]), (k, 0, 0, k, margin, 256 - margin))
+        out[cls] = place(shapes, m)
     return out
 
 
@@ -680,21 +908,51 @@ def build_mark(folder):
     return {"format": FORMAT, "box": [256, 256], "small": variants["small"], "medium": variants["medium"], "large": variants["large"]}
 
 
+USAGE = """usage:
+  svg2companion.py ART_DIR OUT.json                 an art folder (full/, small/, companion.json)
+  svg2companion.py --mark ART_DIR OUT.json          the app mark from art/mark
+  svg2companion.py --set MANIFEST KEY OUT.json [--art ART_DIR] [--light]
+                                                    one character of a manifest.json set
+  svg2companion.py --set-mark MANIFEST KEY OUT.json the app mark from a set character"""
+
+
 def main(argv):
-    mark = "--mark" in argv
-    args = [a for a in argv if a != "--mark"]
-    if len(args) != 2:
-        print(__doc__)
+    flags = {a for a in argv if a in ("--mark", "--set", "--set-mark", "--light")}
+    rest = [a for a in argv if a not in flags]
+    art = None
+    if "--art" in rest:
+        i = rest.index("--art")
+        if i + 1 >= len(rest):
+            print(USAGE)
+            return 2
+        art = rest[i + 1]
+        del rest[i:i + 2]
+    want = 3 if flags & {"--set", "--set-mark"} else 2
+    if len(rest) != want:
+        print(USAGE)
         return 2
     try:
-        data = build_mark(args[0]) if mark else build_companion(args[0])
+        if "--set" in flags:
+            data = build_from_set(rest[0], rest[1], art, light="--light" in flags)
+        elif "--set-mark" in flags:
+            data = mark_from_set(rest[0], rest[1])
+        elif "--mark" in flags:
+            data = build_mark(rest[0])
+        else:
+            data = build_companion(rest[0])
     except ArtError as e:
-        print(f"{args[0]}: {e}", file=sys.stderr)
+        print(f"{rest[0]}: {e}", file=sys.stderr)
         return 1
-    with open(args[1], "w", encoding="utf-8", newline="\n") as f:
+    out = rest[-1]
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, sort_keys=True, separators=(",", ":"))
         f.write("\n")
-    print(f"wrote {args[1]} ({os.path.getsize(args[1]) // 1024} KB)")
+    kb = os.path.getsize(out) // 1024
+    print(f"wrote {out} ({kb} KB)")
+    if kb > 500 and "states" in data:
+        # Every companion rides inline in the Settings page, and WebView2 loads
+        # about 1.4 MB of page (ui/page.rs, every_page_fits_what_webview2_can_load).
+        print(f"{out}: {kb} KB is heavy: the pages carry every companion and fit about 1.2 MB of them in all", file=sys.stderr)
     return 0
 
 

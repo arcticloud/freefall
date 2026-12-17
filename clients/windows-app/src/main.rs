@@ -51,15 +51,16 @@ fn is_webview2_env(name: &str) -> bool {
     n.starts_with("WEBVIEW2_") || n.starts_with("COREWEBVIEW2_")
 }
 
-/// `--script FILE` and `--out FILE` made absolute against the folder the
-/// app was started in, before [`harden`] moves the current folder to
-/// System32.
+/// `--script FILE` and `--out FILE`, and every path after
+/// `--companion-sheet`, made absolute against the folder the app was started
+/// in, before [`harden`] moves the current folder to System32.
 fn absolute_file_args(args: Vec<String>, cwd: Option<&std::path::Path>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut file_next = false;
-    for a in args {
+    let sheet = args.first().is_some_and(|a| a == "--companion-sheet");
+    for (i, a) in args.into_iter().enumerate() {
         let path = std::path::Path::new(&a);
-        if file_next
+        if (file_next || (sheet && i > 0))
             && let Some(cwd) = cwd
             && path.is_relative()
         {
@@ -78,10 +79,10 @@ fn main() {
     let args = absolute_file_args(std::env::args().skip(1).collect(), started_in.as_deref());
     let result = match args.first().map(String::as_str) {
         // Developer tools: debug builds only (U3-1).
-        Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
+        Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test" | "--companion-sheet")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
         // Cycles every overlay state on every monitor; Esc twice or 30 s ends it.
         Some("--overlay-demo") => overlay::demo(),
-        Some("--companion-sheet") => overlay::sheet(args.get(1)),
+        Some("--companion-sheet") => overlay::sheet(args.get(1..).unwrap_or(&[])),
         // The panel with a canned AppView, no brain.
         Some("--ui-demo") => ui::demo(),
         // 3 s from the default microphone, prints chunk count and level.
@@ -135,6 +136,11 @@ mod harden_tests {
         assert_eq!(
             super::absolute_file_args(s(&["--script", "t.json"]), None),
             s(&["--script", "t.json"])
+        );
+        // The sheet's folder and asset files, all of them.
+        assert_eq!(
+            super::absolute_file_args(s(&["--companion-sheet", "out", "v2.json", r"C:\m.json"]), Some(cwd)),
+            s(&["--companion-sheet", r"D:\work\out", r"D:\work\v2.json", r"C:\m.json"])
         );
     }
 

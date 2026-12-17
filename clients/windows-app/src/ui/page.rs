@@ -271,6 +271,19 @@ mod tests {
         assert_eq!(nonce().len(), 32);
     }
 
+    /// A page goes to WebView2 through `NavigateToString`, which refuses more
+    /// than 2 MB, and the page becomes a base64 `data:` URL (4/3 the size).
+    /// The companions ride inline in Settings and the onboarding, so a heavy
+    /// art set must fail here and not as a blank Settings window.
+    #[test]
+    fn every_page_fits_what_webview2_can_load() {
+        const BUDGET: usize = 1_400_000;
+        for k in PageKind::ALL {
+            let n = html(k, "n", false).len();
+            assert!(n < BUDGET, "{k:?} is {n} bytes; WebView2 loads at most about {BUDGET} (the companion assets are too heavy)");
+        }
+    }
+
     #[test]
     fn page_messages_are_actions_or_shell_requests() {
         assert_eq!(parse_message(r#"{"type":"ask","text":"hi"}"#), PageMsg::Action(UiAction::Ask { text: "hi".into() }));

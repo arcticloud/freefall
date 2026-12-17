@@ -1044,7 +1044,14 @@ mod tests {
             }
         }
         assert!(still.is_some(), "idle and settled: no frames");
-        assert!(m.next_event().is_some_and(|n| n > u && n < u + 7.0), "the next blink is scheduled");
+        // A companion with eyes to blink schedules the next blink; a
+        // one-piece drawing schedules nothing.
+        let idle = m.companion.art("idle");
+        if idle.full.iter().chain(&idle.small).any(|l| l.id == "eyes" && !l.motion.is_empty()) {
+            assert!(m.next_event().is_some_and(|n| n > u && n < u + 7.0), "the next blink is scheduled");
+        } else {
+            assert!(m.next_event().is_none_or(|n| n > u), "nothing is due while still");
+        }
     }
 
     #[test]

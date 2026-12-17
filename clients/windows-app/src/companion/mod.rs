@@ -503,13 +503,19 @@ pub fn known(id: &str) -> bool {
 /// The mark (app and tray icon) for `px` pixels: shapes to paint in a 256
 /// box. Simpler drawings for small sizes.
 pub fn mark_paint(px: u32) -> Vec<raster::Paint> {
+    mark_paint_of(MARK, px)
+}
+
+/// [`mark_paint`] for a mark file other than the built-in one (the sheet
+/// shows a new art set's mark before it replaces `mark.json`).
+pub fn mark_paint_of(json: &str, px: u32) -> Vec<raster::Paint> {
     #[derive(Deserialize)]
     struct MarkFile {
         small: Vec<ShapeFile>,
         medium: Vec<ShapeFile>,
         large: Vec<ShapeFile>,
     }
-    let Ok(m) = serde_json::from_str::<MarkFile>(MARK) else { return Vec::new() };
+    let Ok(m) = serde_json::from_str::<MarkFile>(json) else { return Vec::new() };
     let shapes = if px <= 24 { m.small } else if px <= 48 { m.medium } else { m.large };
     shapes
         .into_iter()
@@ -525,12 +531,22 @@ pub fn mark_paint(px: u32) -> Vec<raster::Paint> {
 
 /// The mark at `size` x `size` pixels (BGRA, straight alpha).
 pub fn mark_bgra(size: u32) -> Vec<u8> {
-    raster::rasterize(&mark_paint(size), 256.0, 256.0, size, if size > 64 { 3 } else { 6 })
+    mark_bgra_of(MARK, size)
 }
 
 /// The mark with the red "microphone open" dot (S20).
 pub fn mark_bgra_listening(size: u32) -> Vec<u8> {
-    let mut px = mark_bgra(size);
+    mark_bgra_listening_of(MARK, size)
+}
+
+/// [`mark_bgra`] of another mark file.
+pub fn mark_bgra_of(json: &str, size: u32) -> Vec<u8> {
+    raster::rasterize(&mark_paint_of(json, size), 256.0, 256.0, size, if size > 64 { 3 } else { 6 })
+}
+
+/// [`mark_bgra_listening`] of another mark file.
+pub fn mark_bgra_listening_of(json: &str, size: u32) -> Vec<u8> {
+    let mut px = mark_bgra_of(json, size);
     raster::listening_dot(&mut px, size);
     px
 }
@@ -880,9 +896,15 @@ mod tests {
         // Done lands, then stands still.
         assert!(activity(c.art("done"), 0.2).0);
         assert!(!activity(c.art("done"), 3.0).0);
-        // Idle blinks now and then and is otherwise still.
-        let (on, next) = activity(c.art("idle"), 0.5);
-        assert!(!on && next.is_some());
+        // Idle is still: it blinks now and then if its art has eyes to blink
+        // (a traced set's one-piece drawing has none).
+        for c in all() {
+            let idle = c.art("idle");
+            let (on, next) = activity(idle, 0.5);
+            assert!(!on, "{}: idle is still", c.id);
+            let eyes = idle.full.iter().chain(&idle.small).any(|l| l.id == "eyes" && !l.motion.is_empty());
+            assert_eq!(next.is_some(), eyes, "{}: a blink is scheduled exactly when there are eyes to blink", c.id);
+        }
     }
 
     #[test]
@@ -896,12 +918,17 @@ mod tests {
             let covered = (0..size * size).filter(|i| px[(*i * 4 + 3) as usize] > 0).count() as f64;
             let ratio = covered / (size * size) as f64;
             assert!((0.25..0.75).contains(&ratio), "coverage {ratio} at {size}");
-            // No orange: the old drop's colours are gone. And no black: the
-            // darkest colour is the ink (#171A33), so black means a stray fill.
+            // No orange: the old drop's red-orange (#FF7246, hue 13 degrees)
+            // is gone; the yellow tip and its amber shade (hue 35 and up) and
+            // the pink blush (pale) are not it. And no black: the darkest
+            // colour is the ink, so black means a stray fill.
             for p in px.chunks(4).filter(|p| p[3] > 200) {
-                let (b, g, r) = (p[0] as i32, p[1] as i32, p[2] as i32);
-                assert!(!(r > 200 && g < 160 && b < 120), "orange pixel at {size}: {p:?}");
-                assert!(r + g + b > 40, "black pixel at {size}: {p:?}");
+                let (b, g, r) = (p[0] as f64, p[1] as f64, p[2] as f64);
+                let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+                let sat = if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+                let hue = if hi == r && hi > lo { 60.0 * (g - b) / (hi - lo) } else { -1.0 };
+                assert!(!(hi > 180.0 && sat > 0.6 && (4.0..30.0).contains(&hue)), "orange pixel at {size}: {p:?}");
+                assert!(r + g + b > 40.0, "black pixel at {size}: {p:?}");
             }
         }
     }

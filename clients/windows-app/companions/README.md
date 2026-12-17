@@ -142,3 +142,54 @@ flat-shaded into SVG), which writes `art/*/full|small/*.svg` and
 PYTHONUTF8=1 python src/make.py
 PYTHONUTF8=1 python tools/svg2companion.py --mark art/mark mark.json
 ```
+
+## Dropping in an art set (manifest.json)
+
+The design track delivers whole sets in the site's mascot layout: a folder
+with `manifest.json` (per character: `key`, `name`, `canvas` 352 x 256, `tip`,
+`centre`, `body_width`, and per state `svg`, `svg_dark`, `svg_small`,
+`svg_small_dark`, paths relative to the manifest) and the SVGs it names. The
+SVGs may be traced (VTracer and the like): any `viewBox`, no layers, curves in
+many small pieces. The tool takes such a set as it is:
+
+```
+cd clients/windows-app/companions
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-plane paper-plane.json --art art/paper-plane
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-arrow paper-arrow.json --art art/paper-arrow
+PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.json paper-plane mark.json
+```
+
+- The set's states map to the app's: `idle` to `idle`, `wake` to
+  `idle_wake`, `working` to `acting`, `waiting` to `asking`; the others keep
+  their names. `idle` through `stopped` are required, `wake` is optional.
+- The drawings, tip and centre come from the set; the name, blurb, size and
+  motion from `art/<key>/companion.json` (`--art`). Without one a character
+  gets the set's name and only the overlay's own flight tilt, so for a new
+  character copy the plane's `companion.json` into `art/<key>/` and change
+  the name and blurb.
+- The overlay and the picker use the `-dark` drawings (they carry the paper
+  keyline the desktop needs); `--light` takes the plain ones instead.
+- A traced drawing is one `body` layer: the figure keeps its motion (tilt,
+  circling, landing), but eyes cannot blink and props cannot move on their
+  own. The tool lists the motion it leaves out. To get them back, give the
+  SVG top-level `<g id="eyes">`, `<g id="prop-1">` ... groups; the tool then
+  uses them.
+- Traced curves are written as polylines within 0.1 canvas unit (under a
+  pixel at every size the app draws), a third of the data.
+- Every companion rides inline in the Settings and onboarding pages, and
+  WebView2 loads about 1.4 MB of page. A traced character is about 400 to
+  550 KB, so three fit; `cargo test` (`every_page_fits_what_webview2_can_load`)
+  fails before a heavier set reaches anyone.
+
+Then look before you ship, through the app's own renderer, without replacing
+anything:
+
+```
+heffy --companion-sheet C:\some\folder paper-plane.json paper-arrow.json mark.json
+```
+
+When the pictures are right, copy the JSON files over the ones in this
+folder, run `cargo test -p freefall-app` (it checks every state, the tip, the
+mark's corner for the listening dot and the page size) and commit. Nothing
+else changes: `build.rs` embeds the files, and the overlay, the pages and the
+icons draw from them.

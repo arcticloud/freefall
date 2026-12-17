@@ -2,6 +2,10 @@
 //! state through the overlay's own Direct2D path into PNG files, with no
 //! window. Used to look at the art at 1x, 2x and 4x on light and dark
 //! backgrounds (and at the app mark's sizes) before it ships.
+//!
+//! `heffy --companion-sheet DIR FILE.json ...` draws the given asset files
+//! instead (a companion made by `svg2companion.py`, or a mark): a new art set
+//! is looked at through the app's own renderer before it replaces anything.
 
 use super::anim::{Rect, Vec2};
 use super::model::Model;
@@ -20,14 +24,37 @@ const SCALES: [f64; 3] = [1.0, 2.0, 4.0];
 /// Moments of each state drawn into the motion strips, seconds.
 const AGES: [f64; 8] = [0.0, 0.15, 0.3, 0.5, 0.8, 1.2, 1.7, 2.4];
 
-pub fn run(dir: Option<&String>) -> Result<(), String> {
-    let dir = PathBuf::from(dir.ok_or("usage: heffy --companion-sheet DIR")?);
+/// The companions and the mark the sheet draws: the built-in ones, or the
+/// asset files named after DIR.
+fn sources(files: &[String]) -> Result<(Vec<&'static Companion>, &'static str), String> {
+    if files.is_empty() {
+        return Ok((companion::all().iter().collect(), companion::MARK));
+    }
+    let mut list = Vec::new();
+    let mut mark = companion::MARK;
+    for f in files {
+        let json: &'static str = Box::leak(std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?.into_boxed_str());
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("{f}: {e}"))?;
+        if v.get("states").is_some() {
+            list.push(&*Box::leak(Box::new(Companion::parse(json).map_err(|e| format!("{f}: {e}"))?)));
+        } else if v.get("large").is_some() {
+            mark = json;
+        } else {
+            return Err(format!("{f}: neither a companion nor a mark"));
+        }
+    }
+    Ok((list, mark))
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let dir = PathBuf::from(args.first().ok_or("usage: heffy --companion-sheet DIR [ASSET.json ...]")?);
+    let (list, mark) = sources(&args[1..])?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut g = Gfx::new().map_err(|e| e.to_string())?;
     let mut keys: Vec<&str> = companion::STATES.to_vec();
     keys.insert(1, companion::IDLE_WAKE);
     let mut index = String::new();
-    for c in companion::all() {
+    for &c in &list {
         for key in &keys {
             for s in SCALES {
                 for (bg, back) in BACKS {
@@ -56,13 +83,13 @@ pub fn run(dir: Option<&String>) -> Result<(), String> {
         }
     }
     for size in [16u32, 20, 24, 32, 40, 48, 64, 128, 256] {
-        for (kind, px) in [("mark", companion::mark_bgra(size)), ("listening", companion::mark_bgra_listening(size))] {
+        for (kind, px) in [("mark", companion::mark_bgra_of(mark, size)), ("listening", companion::mark_bgra_listening_of(mark, size))] {
             let name = format!("mark_{kind}_{size}.png");
             write_png(&dir.join(&name), size, size, &px, true)?;
             index.push_str(&format!("mark {kind} {size} {name}\n"));
         }
     }
-    for c in companion::all() {
+    for &c in &list {
         for (bg, back) in BACKS {
             for s in [1.0, 2.0] {
                 for (name, _) in SCENES {
@@ -139,7 +166,8 @@ fn scene(g: &mut Gfx, c: &'static Companion, name: &str, s: f64, dark: bool, bac
             m.advance(ptr, s, *now);
         }
     };
-    run(&mut m, Some(OverlayCmd::Companion { id: c.id.clone() }), 0.0, &mut now);
+    // Set directly: an asset file from the command line is not built in.
+    m.companion = c;
     run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
     let state = |st: BuddyState, t: Option<&str>| Some(OverlayCmd::State { state: st, text: t.map(str::to_string) });
     match name {

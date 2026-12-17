@@ -122,8 +122,8 @@ mod demo;
 
 /// `heffy --companion-sheet DIR`: every companion state to PNG, no window.
 #[cfg(windows)]
-pub fn sheet(dir: Option<&String>) -> Result<(), String> {
-    sheet::run(dir)
+pub fn sheet(args: &[String]) -> Result<(), String> {
+    sheet::run(args)
 }
 
 /// `--overlay-demo [--visible-to-capture]`: every state, mic levels, a
