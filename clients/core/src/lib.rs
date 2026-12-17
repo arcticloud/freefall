@@ -7,6 +7,7 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod driver;
 pub mod fakes;
 pub mod lines;
 pub mod media;
@@ -18,4 +19,5 @@ pub mod safety;
 pub mod session;
 pub mod transport;
 
-pub use session::{Client, ClientConfig};
+pub use driver::{DriverOptions, Inbound, SessionHandle, spawn_session, spawn_session_with};
+pub use session::{Client, ClientConfig, OwnerAuth, SessionEvent};

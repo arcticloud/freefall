@@ -68,7 +68,7 @@ fn same_events_media_header_and_modes() {
         .collect();
     assert_eq!(s["x-modes"], json!(modes));
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
-    for cap in CAPABILITIES {
+    for cap in CAPABILITIES.into_iter().chain([CAP_LIVE, CAP_VOICE_OUT]) {
         assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)));
     }
 }
@@ -97,6 +97,18 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            capture: Some("app".into()),
+            confirmations: Some(true),
+            app_notes: Some(false),
+            owner_nonce: Some("n".repeat(32)),
+            owner_proof: Some("0".repeat(64)),
+        },
+    );
+    keys_fit(
+        &s,
+        "InputAudioEnd",
+        &InputAudioEnd {
+            pointer: Some(Point { x: 1.0, y: 2.0 }),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]

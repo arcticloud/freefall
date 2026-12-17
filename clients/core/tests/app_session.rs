@@ -1,0 +1,732 @@
+//! The session as the desktop app uses it: events through a sink,
+//! confirmations asked of the user, push to talk, the Live voice, resume
+//! after Esc twice, the owner proof, and the driver thread with reconnects.
+//! A scripted brain in memory and the fake OS backends: nothing on this
+//! machine is captured or touched.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::driver::{DriverOptions, Inbound, spawn_session_with};
+use freefall_client_core::fakes;
+use freefall_client_core::media::{self, MediaKind};
+use freefall_client_core::protocol::*;
+use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::session::{OwnerAuth, SessionEvent, TaskOp, UNVERIFIED_BRAIN};
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freefall_client_core::{Client, ClientConfig};
+use serde_json::{Value, json};
+
+const T: Duration = Duration::from_millis(500);
+
+struct Brain(MemTransport);
+
+impl Brain {
+    fn say(&mut self, kind: &str, data: Value) {
+        let env = json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        self.0.send_text(env.to_string()).unwrap();
+    }
+    fn decode(m: Incoming) -> (String, Value) {
+        match m {
+            Incoming::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                (v["type"].as_str().unwrap().to_string(), v["data"].clone())
+            }
+            Incoming::Binary(b) => {
+                let (kind, ts, seq, payload) = media::decode(&b).unwrap();
+                (
+                    "media".into(),
+                    json!({"kind": kind as u8, "ts": ts, "seq": seq, "len": payload.len()}),
+                )
+            }
+            Incoming::Closed => panic!("closed"),
+        }
+    }
+    fn next(&mut self) -> (String, Value) {
+        Self::decode(self.0.recv(T).unwrap().expect("client sent nothing"))
+    }
+    fn expect(&mut self, kind: &str) -> Value {
+        let (k, d) = self.next();
+        assert_eq!(k, kind, "{d}");
+        d
+    }
+    /// Skip frames and states until `kind` comes (heartbeats take a second).
+    fn until(&mut self, kind: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Some(m) = self.0.recv(Duration::from_millis(100)).unwrap() {
+                let (k, d) = Self::decode(m);
+                if k == kind {
+                    return d;
+                }
+            }
+        }
+        panic!("no {kind} from the client");
+    }
+    fn idle(&mut self) -> bool {
+        self.0.recv(Duration::from_millis(20)).unwrap().is_none()
+    }
+}
+
+type Events = Rc<RefCell<Vec<SessionEvent>>>;
+
+fn app_config() -> ClientConfig {
+    let mut cfg = ClientConfig::new("freefall-windows/0.2");
+    cfg.confirm = ConfirmPolicy::Ask;
+    cfg.confirm_countdown = 8.0;
+    cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
+    cfg
+}
+
+fn app_session(cfg: ClientConfig) -> (Client<MemTransport>, Brain, Events) {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    assert!(matches!(&take(&events)[..], [SessionEvent::Connected(_)]));
+    (c, brain, events)
+}
+
+fn take(events: &Events) -> Vec<SessionEvent> {
+    std::mem::take(&mut *events.borrow_mut())
+}
+
+fn confirm(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, countdown: f64) {
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": countdown}),
+    );
+    c.pump(T).unwrap();
+}
+
+fn esc(t: f64) -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    }
+}
+
+#[test]
+fn session_create_carries_the_app_capabilities_and_the_owner_proof() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    let mut cfg = app_config();
+    cfg.confirmations = Some(true);
+    cfg.owner = Some(OwnerAuth {
+        nonce: "a".repeat(32),
+        app_proof: "1".repeat(64),
+        expected_brain_proof: "2".repeat(64),
+    });
+    assert_eq!(
+        format!("{:?}", cfg.owner),
+        "Some(OwnerAuth { .. })",
+        "proofs stay out of logs"
+    );
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "voice_local": true, "routines": true}),
+    );
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    let created = c.start(Duration::from_secs(1)).unwrap();
+    assert_eq!((created.voice_local, created.routines), (Some(true), Some(true)));
+    let create = brain.expect("session.create");
+    assert_eq!(create["capabilities"], json!(["ax.query", "live", "voice.out"]));
+    assert_eq!(create["confirmations"], json!(true));
+    assert_eq!(create["owner_nonce"], json!("a".repeat(32)));
+    assert_eq!(create["owner_proof"], json!("1".repeat(64)));
+    assert!(create.get("app_notes").is_none());
+}
+
+#[test]
+fn a_brain_that_cannot_prove_it_is_the_owners_gets_nothing() {
+    for proof in [Some("3".repeat(64)), None] {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        let mut cfg = app_config();
+        cfg.owner = Some(OwnerAuth {
+            nonce: "a".repeat(32),
+            app_proof: "1".repeat(64),
+            expected_brain_proof: "2".repeat(64),
+        });
+        let mut created = json!({"session": "s_1", "brain": "freefall/0.2"});
+        if let Some(p) = proof {
+            created["owner_proof"] = json!(p);
+        }
+        brain.say("session.created", created);
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+        let events: Events = Rc::default();
+        let sink = events.clone();
+        c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+        assert_eq!(c.start(Duration::from_secs(1)).unwrap_err(), UNVERIFIED_BRAIN);
+        assert!(c.session.is_none());
+        brain.expect("session.create");
+        assert!(brain.idle(), "nothing else goes to an unverified brain");
+        assert!(matches!(&take(&events)[..], [SessionEvent::Error { code, .. }] if code == "unverified_brain"));
+    }
+}
+
+#[test]
+fn an_asked_confirmation_waits_for_the_user_and_sends_the_answer() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    confirm(&mut brain, &mut c, "k1", 60.0);
+    assert!(brain.idle(), "nothing is answered before the user");
+    let asked = take(&events);
+    assert_eq!(
+        asked,
+        [SessionEvent::ConfirmAsk(freefall_client_core::session::ConfirmAsk {
+            confirm_id: "k1".into(),
+            cmd_id: Some("c1".into()),
+            summary: "press return (send)".into(),
+            seconds: 8.0,
+        })]
+    );
+    assert_eq!(c.pending_confirms(), ["k1"]);
+    assert!(c.answer_confirm("k1", true).unwrap());
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert_eq!(
+        take(&events),
+        [SessionEvent::ConfirmDone {
+            confirm_id: "k1".into(),
+            approved: true
+        }]
+    );
+    assert!(!c.answer_confirm("k1", true).unwrap(), "answered once");
+    assert!(!c.answer_confirm("nope", true).unwrap());
+    assert!(brain.idle());
+}
+
+#[test]
+fn an_unanswered_confirmation_denies_itself_after_the_countdown() {
+    let mut cfg = app_config();
+    cfg.confirm_countdown = 0.15;
+    let (mut c, mut brain, events) = app_session(cfg);
+    let start = Instant::now();
+    confirm(&mut brain, &mut c, "k2", 60.0);
+    assert!(brain.idle());
+    // Pumping with a long timeout still returns at the deadline.
+    while start.elapsed() < Duration::from_secs(2) && !c.pending_confirms().is_empty() {
+        c.pump(Duration::from_secs(1)).unwrap();
+    }
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+    let done = take(&events);
+    assert!(done.contains(&SessionEvent::ConfirmDone {
+        confirm_id: "k2".into(),
+        approved: false
+    }));
+    assert!(!c.answer_confirm("k2", true).unwrap(), "too late: already denied");
+    assert!(brain.idle());
+}
+
+#[test]
+fn esc_twice_denies_a_pending_confirmation_and_resume_lets_the_next_command_run() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    confirm(&mut brain, &mut c, "k3", 60.0);
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k3", "approved": false})
+    );
+    let seen = take(&events);
+    assert!(seen.contains(&SessionEvent::Stopped), "{seen:?}");
+    // Stopped: a command is refused and a late approval is not one.
+    assert!(!c.answer_confirm("k3", true).unwrap());
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]}),
+    );
+    c.pump(T).unwrap();
+    let r = brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(false));
+    assert!(!c.capture_once().unwrap(), "no frames while stopped");
+
+    c.resume();
+    assert!(!c.stopped());
+    assert_eq!(take(&events).last(), Some(&SessionEvent::Resumed));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c2", "line": "click 10 10", "frame_seq": 2, "mode": "dry-run", "target": {"x": 10, "y": 10}}]}),
+    );
+    c.pump(T).unwrap();
+    let r = brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(true), "{r}");
+    let seen = take(&events);
+    assert!(
+        matches!(&seen[0], SessionEvent::Command { cmd, at: Some([x, y]), .. }
+        if cmd.cmd_id == "c2" && (*x - 10.0).abs() < 1e-9 && (*y - 10.0).abs() < 1e-9),
+        "{seen:?}"
+    );
+    assert!(matches!(&seen[1], SessionEvent::CommandDone { cmd_id, ok: true, .. } if cmd_id == "c2"));
+    // The Esc counter started afresh too: one more Esc is not a second one.
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::Ignore);
+}
+
+#[test]
+fn a_new_request_resumes_after_a_stop() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    c.user_stop().unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert!(c.stopped() && take(&events).contains(&SessionEvent::Stopped));
+    c.send_text("open the menu").unwrap();
+    assert!(!c.stopped());
+    assert_eq!(brain.expect("input.text.append"), json!({"text": "open the menu"}));
+}
+
+#[test]
+fn the_live_voice_reaches_the_sink_unless_stopped() {
+    let (mut c, mut brain, _events) = app_session(app_config());
+    let played: Rc<RefCell<Vec<u8>>> = Rc::default();
+    let sink = played.clone();
+    c.set_voice_sink(Box::new(move |pcm| sink.borrow_mut().extend_from_slice(pcm)));
+    brain
+        .0
+        .send_binary(media::encode(MediaKind::VoiceOut, 1.0, 1, &[1, 2, 3, 4]))
+        .unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(*played.borrow(), [1, 2, 3, 4]);
+    c.user_stop().unwrap();
+    brain
+        .0
+        .send_binary(media::encode(MediaKind::VoiceOut, 1.1, 2, &[5, 6]))
+        .unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(*played.borrow(), [1, 2, 3, 4], "Stop silences the voice");
+}
+
+#[test]
+fn microphone_chunks_are_kind_2_with_their_own_sequence() {
+    let (mut c, mut brain, _events) = app_session(app_config());
+    c.send_audio(&[0u8; 1920]).unwrap();
+    c.send_audio(&[0u8; 7]).unwrap(); // odd: the last byte is dropped
+    c.send_audio(&[]).unwrap(); // nothing to send
+    let a = brain.expect("media");
+    assert_eq!(
+        (a["kind"].clone(), a["seq"].clone(), a["len"].clone()),
+        (json!(2), json!(1), json!(1920))
+    );
+    let b = brain.expect("media");
+    assert_eq!(
+        (b["kind"].clone(), b["seq"].clone(), b["len"].clone()),
+        (json!(2), json!(2), json!(6))
+    );
+    // Screen frames keep their own numbering.
+    assert!(c.capture_once().unwrap());
+    let f = brain.expect("media");
+    assert_eq!((f["kind"].clone(), f["seq"].clone()), (json!(1), json!(2)));
+    brain.expect("media.frame.meta");
+    c.end_audio(Some(Point { x: 600.0, y: 400.0 })).unwrap();
+    assert_eq!(
+        brain.expect("input.audio.end"),
+        json!({"pointer": {"x": 600.0, "y": 400.0}})
+    );
+    c.end_audio(None).unwrap();
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+}
+
+#[test]
+fn live_memory_tasks_and_insert_go_out_as_the_brain_expects() {
+    let (mut c, mut brain, _events) = app_session(app_config());
+    c.start_live(Some("gemini-live".into()), true).unwrap();
+    assert_eq!(
+        brain.expect("live.start"),
+        json!({"provider": "gemini-live", "speak": true})
+    );
+    c.stop_live().unwrap();
+    assert_eq!(brain.expect("live.stop"), json!({}));
+    c.set_memory(&"m".repeat(2500)).unwrap();
+    assert_eq!(brain.expect("memory.set")["text"].as_str().unwrap().len(), 2000);
+    c.task_action(TaskOp::Dismiss, &json!(3)).unwrap();
+    assert_eq!(brain.expect("task.dismiss"), json!({"task_id": 3}));
+    c.task_action(TaskOp::Activate, &json!("4")).unwrap();
+    assert_eq!(brain.expect("task.activate"), json!({"task_id": "4"}));
+    assert!(c.task_action(TaskOp::Finish, &json!(null)).is_err());
+    assert!(c.insert_answer("  The meeting\n is at\t3 pm.\u{200B} ").unwrap());
+    assert_eq!(
+        brain.expect("answer.insert"),
+        json!({"text": "The meeting is at 3 pm."})
+    );
+    assert!(!c.insert_answer(" \n\u{200B} ").unwrap());
+    c.send_replay("show me a dry run").unwrap();
+    assert_eq!(
+        brain.expect("input.text.append"),
+        json!({"text": "show me a dry run", "replay": true})
+    );
+    assert!(brain.idle());
+}
+
+#[test]
+fn brain_events_reach_the_sink_and_nothing_piles_up() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    let sends = [
+        ("computer.label.updated", json!({"label": "Thinking"})),
+        ("say", json!({"text": "This is a dry run."})),
+        (
+            "task.updated",
+            json!({"task_id": 1, "state": "active", "title": "t", "origin": "user"}),
+        ),
+        (
+            "live.state",
+            json!({"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}),
+        ),
+        ("live.transcript", json!({"role": "user", "text": "hi", "final": true})),
+        ("live.activity", json!({"who": "agent", "active": true})),
+        (
+            "computer.safety.started",
+            json!({"cmd_id": "c9", "target": {"x": 640, "y": 400}, "frame_seq": 1}),
+        ),
+        (
+            "computer.safety.finished",
+            json!({"cmd_id": "c9", "outcome": "allow", "risk": 0.1}),
+        ),
+        (
+            "ink.draw",
+            json!({"shape": "rect", "params": {"x": 1, "y": 2, "w": 3, "h": 4}}),
+        ),
+        ("clock.report", json!({"cmd_id": "c9", "obs": 1.0})),
+        ("error", json!({"code": "audio", "message": "No speech heard"})),
+        ("live.state", json!({"on": "bad"})),
+    ];
+    for (kind, data) in sends {
+        brain.say(kind, data);
+        c.pump(T).unwrap();
+    }
+    assert!(c.task_running() && c.live_on());
+    let seen = take(&events);
+    assert!(matches!(&seen[0], SessionEvent::Label(l) if l.label == "Thinking"));
+    assert_eq!(seen[1], SessionEvent::Say("This is a dry run.".into()));
+    assert!(matches!(&seen[2], SessionEvent::Task(t) if t.origin.as_deref() == Some("user")));
+    assert!(matches!(&seen[3], SessionEvent::LiveState(l) if l.on));
+    assert!(matches!(&seen[4], SessionEvent::LiveTranscript(t) if t.is_final == Some(true)));
+    assert!(matches!(&seen[5], SessionEvent::LiveActivity(a) if a.active));
+    // The fixture frame is 1280x800 over a 1280x800 display.
+    assert!(matches!(&seen[6], SessionEvent::SafetyStarted { at: Some([x, y]), .. } if *x == 640.0 && *y == 400.0));
+    assert!(matches!(&seen[7], SessionEvent::SafetyFinished(s) if s.outcome == Some(SafetyOutcome::Allow)));
+    assert!(matches!(&seen[8], SessionEvent::Ink { mapping: Some(_), .. }));
+    assert!(matches!(&seen[9], SessionEvent::Clock(k) if k.obs == Some(1.0)));
+    assert!(matches!(&seen[10], SessionEvent::Error { code, .. } if code == "audio"));
+    assert!(
+        matches!(&seen[11], SessionEvent::Log(_)),
+        "a malformed live event is skipped"
+    );
+    assert!(c.said.is_empty() && c.labels.is_empty() && c.results.is_empty() && c.log.is_empty());
+
+    brain.say("task.updated", json!({"task_id": 1, "state": "done", "title": "t"}));
+    brain.say("live.state", json!({"on": false}));
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert!(!c.task_running() && !c.live_on());
+}
+
+#[test]
+fn the_end_of_a_task_withdraws_a_pending_confirmation() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    confirm(&mut brain, &mut c, "k4", 60.0);
+    take(&events);
+    brain.say("computer.label.updated", json!({"label": "Listening"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k4", "approved": false})
+    );
+    assert!(c.pending_confirms().is_empty());
+}
+
+// ------------------------------------------------------------------ the driver
+
+/// Every brain end the driver connects to, in order.
+fn connector() -> (
+    impl FnMut() -> Result<MemTransport, String> + Send + 'static,
+    Receiver<MemTransport>,
+) {
+    let (tx, rx) = channel();
+    let connect = move || {
+        let (client_end, brain_end) = mem_pair();
+        tx.send(brain_end).map_err(|_| "test over".to_string())?;
+        Ok(client_end)
+    };
+    (connect, rx)
+}
+
+fn wait_for(events: &Receiver<SessionEvent>, what: impl Fn(&SessionEvent) -> bool) -> SessionEvent {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(e) if what(&e) => return e,
+            Ok(_) => {}
+            Err(e) => panic!("no such event: {e}"),
+        }
+    }
+}
+
+#[test]
+fn the_driver_runs_a_request_asks_and_reconnects() {
+    let (connect, brains) = connector();
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let w = woken.clone();
+    let mut owners = 0u32;
+    let opts = DriverOptions {
+        owner: Some(Box::new(move || {
+            owners += 1;
+            OwnerAuth {
+                nonce: format!("{owners:0>32}"),
+                app_proof: "1".repeat(64),
+                expected_brain_proof: "2".repeat(64),
+            }
+        })),
+        waker: Some(std::sync::Arc::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })),
+        retry_first: Duration::from_millis(20),
+        retry_max: Duration::from_millis(50),
+        create_timeout: Duration::from_secs(2),
+        ..Default::default()
+    };
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        opts,
+    )
+    .unwrap();
+
+    // First connection.
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    let create = brain.expect("session.create");
+    assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 1)));
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
+
+    // A request gets a fresh frame first.
+    h.send(Inbound::Memory("Stated preferences: I use Edge".into()));
+    assert_eq!(
+        brain.expect("memory.set")["text"],
+        json!("Stated preferences: I use Edge")
+    );
+    h.send(Inbound::Ask {
+        text: "show me a dry run".into(),
+        replay: false,
+    });
+    assert_eq!(brain.expect("media")["kind"], json!(1));
+    brain.expect("media.frame.meta");
+    assert_eq!(brain.expect("input.text.append")["text"], json!("show me a dry run"));
+
+    // A running task gets frames on the heartbeat; commands run.
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "active", "title": "show me a dry run"}),
+    );
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]}),
+    );
+    let r = brain.until("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(true));
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::CommandDone { ok: true, .. }));
+    assert_eq!(
+        brain.until("media")["kind"],
+        json!(1),
+        "heartbeat frame while the task runs"
+    );
+
+    // The pointer goes out in client.state.
+    h.send(Inbound::ClientState {
+        pointer: Point { x: 612.4, y: 380.0 },
+        frontmost: None,
+    });
+    let state = brain.until("client.state");
+    assert_eq!(state["pointer"], json!({"x": 612.0, "y": 380.0}));
+
+    // A confirmation is asked, answered through the handle.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c2", "summary": "press return", "countdown_s": 60}),
+    );
+    let SessionEvent::ConfirmAsk(ask) = wait_for(&h.rx, |e| matches!(e, SessionEvent::ConfirmAsk(_))) else {
+        unreachable!()
+    };
+    h.send(Inbound::Confirm {
+        id: ask.confirm_id,
+        ok: true,
+    });
+    assert_eq!(
+        brain.until("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+
+    // Push to talk.
+    h.send(Inbound::Audio(vec![0; 1920]));
+    h.send(Inbound::AudioEnd {
+        pointer: Some(Point { x: 1.0, y: 2.0 }),
+    });
+    let audio = brain.until("media");
+    assert_eq!((audio["kind"].clone(), audio["seq"].clone()), (json!(2), json!(1)));
+    assert_eq!(brain.until("input.audio.end"), json!({"pointer": {"x": 1.0, "y": 2.0}}));
+
+    // The brain goes away: the driver says so and connects again, with a
+    // fresh owner nonce, and sends the memory again.
+    drop(brain);
+    wait_for(&h.rx, |e| {
+        matches!(e, SessionEvent::Disconnected { retry_in: Some(_), .. })
+    });
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connecting { attempt: 1 }));
+    let mut brain = Brain(brains.recv_timeout(Duration::from_secs(2)).unwrap());
+    let create = brain.expect("session.create");
+    assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 2)));
+    brain.say(
+        "session.created",
+        json!({"session": "s_2", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(c) if c.session == "s_2"));
+    assert_eq!(
+        brain.until("memory.set")["text"],
+        json!("Stated preferences: I use Edge")
+    );
+
+    // Stop and Resume through the handle.
+    h.send(Inbound::Stop);
+    assert_eq!(brain.until("computer.input.nack")["scope"], json!("escape"));
+    wait_for(&h.rx, |e| *e == SessionEvent::Stopped);
+    h.send(Inbound::Resume);
+    wait_for(&h.rx, |e| *e == SessionEvent::Resumed);
+
+    h.send(Inbound::Shutdown);
+    wait_for(&h.rx, |e| *e == SessionEvent::Closed);
+    h.shutdown();
+}
+
+#[test]
+fn the_driver_reports_backends_that_fail_and_ends() {
+    let (connect, _brains) = connector();
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Err("no display".to_string()),
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let e = wait_for(&h.rx, |e| matches!(e, SessionEvent::Error { .. }));
+    assert_eq!(
+        e,
+        SessionEvent::Error {
+            code: "backends".into(),
+            message: "no display".into()
+        }
+    );
+    wait_for(&h.rx, |e| *e == SessionEvent::Closed);
+    h.shutdown();
+}
+
+#[test]
+fn requests_while_offline_say_so_and_shutdown_ends_the_wait() {
+    // A brain that never answers: every connection fails.
+    let h = spawn_session_with(
+        app_config(),
+        || -> Result<MemTransport, String> { Err("cannot reach the brain: refused".into()) },
+        || Ok(fakes::backends(None).0),
+        || Err("hooks unavailable".to_string()),
+        DriverOptions {
+            retry_first: Duration::from_millis(200),
+            retry_max: Duration::from_millis(200),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "monitor"),
+    );
+    let lost = wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    assert!(matches!(lost, SessionEvent::Disconnected { reason, .. } if reason.contains("refused")));
+    h.send(Inbound::Ask {
+        text: "hi".into(),
+        replay: false,
+    });
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "offline"),
+    );
+    let started = Instant::now();
+    h.shutdown();
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
+    let (connect, brains) = connector();
+    let mut n = 0u32;
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        DriverOptions {
+            owner: Some(Box::new(move || {
+                n += 1;
+                OwnerAuth {
+                    nonce: format!("{n:0>32}"),
+                    app_proof: "1".repeat(64),
+                    expected_brain_proof: "2".repeat(64),
+                }
+            })),
+            retry_first: Duration::from_millis(300),
+            retry_max: Duration::from_millis(300),
+            create_timeout: Duration::from_millis(500),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut impostor = Brain(brains.recv_timeout(T).unwrap());
+    impostor.expect("session.create");
+    impostor.say(
+        "session.created",
+        json!({"session": "s_x", "brain": "freefall/0.2", "owner_proof": "9".repeat(64)}),
+    );
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "unverified_brain"),
+    );
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    // Stop while offline stops locally and tells the impostor nothing.
+    h.send(Inbound::Stop);
+    h.send(Inbound::ClientState {
+        pointer: Point { x: 1.0, y: 1.0 },
+        frontmost: None,
+    });
+    wait_for(&h.rx, |e| *e == SessionEvent::Stopped);
+    let mut next = Brain(brains.recv_timeout(Duration::from_secs(2)).unwrap());
+    // The reconnect closed the impostor's socket; nothing else reached it.
+    assert_eq!(impostor.0.recv(T).unwrap(), Some(Incoming::Closed));
+    assert_eq!(
+        next.expect("session.create")["owner_nonce"],
+        json!(format!("{:0>32}", 2))
+    );
+    h.shutdown();
+}
