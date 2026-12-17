@@ -28,6 +28,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 use windows::core::Interface;
 
@@ -325,7 +326,12 @@ impl Accessibility for WinAx {
             let pid = e.CurrentProcessId().ok()? as u32;
             match target {
                 Some(t) if pid != t.pid || probe::start_time(pid) != Some(t.start_time) => return None,
-                None if pid == std::process::id() || pid == 0 => return None,
+                // Never Freefall's own: its process, its brain, or a page in
+                // its panel (WebView2 elements belong to msedgewebview2.exe,
+                // but the window in front is Freefall's).
+                None if pid == 0 || probe::is_own_pid(pid) || probe::is_own_window(GetForegroundWindow()) => {
+                    return None;
+                }
                 _ => {}
             }
             let control_type = e.CurrentControlType().map(|c| c.0).unwrap_or(0);

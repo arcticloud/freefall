@@ -186,6 +186,9 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
             Ok(done(OpenKind::Folder, job.mode, None))
         }
         Resolved::App(entry) => {
+            if rules::is_freefall(&entry, &is_own_file) {
+                return Err(rules::OWN_APP.into());
+            }
             if job.mode == Mode::DryRun {
                 return Ok(done(OpenKind::App, job.mode, None));
             }
@@ -193,6 +196,11 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
                 Some(w) if !entry.fresh => w,
                 _ => launch(&entry, cfg.window_wait)?,
             };
+            // Whatever the name said, the window found is Freefall's or its
+            // brain's: it stays where it is.
+            if probe::is_own_pid(pid) || (h != 0 && probe::is_own_window(probe::hwnd(h))) {
+                return Err(rules::OWN_APP.into());
+            }
             if h != 0 {
                 bring_forward(probe::hwnd(h));
             }
@@ -597,10 +605,20 @@ fn launch(entry: &AppEntry, wait: Duration) -> Result<(isize, u32), String> {
     }
 }
 
+/// A program file that is Freefall's ([`winlist::is_own_image`]).
+fn is_own_file(path: &str) -> bool {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    winlist::is_own_image(path, &exe)
+}
+
 /// Bring a window forward without any input event: restore it when
 /// minimized, then SetForegroundWindow with this thread's input attached to
-/// the foreground window's thread for the moment it takes.
+/// the foreground window's thread for the moment it takes. Never one of
+/// Freefall's own windows or its brain's (false).
 pub fn bring_forward(h: HWND) -> bool {
+    if probe::is_own_window(h) {
+        return false;
+    }
     // SAFETY: plain window calls; the input queues are detached again.
     unsafe {
         if IsIconic(h).as_bool() {

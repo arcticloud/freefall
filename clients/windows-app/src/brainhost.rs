@@ -403,6 +403,9 @@ impl BrainHost {
                 ));
             }
         };
+        // The agent never clicks, types into or opens the brain's windows,
+        // wherever its Python lives (H1).
+        freefall_windows::win::probe::protect(child.id());
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
             readers.push(pump(out, log.clone()));

@@ -364,6 +364,20 @@ pub fn is_browser(image_path: &str) -> bool {
     )
 }
 
+/// `open` never starts, switches to or brings forward Freefall itself or
+/// its brain: a page could tell the agent to open Freefall and change its
+/// settings.
+pub const OWN_APP: &str = "open_failed: Freefall does not open or bring forward itself or its brain";
+
+/// Whether `entry` is Freefall: its name starts with Freefall, or its
+/// program file is Freefall's (`is_own`, from
+/// [`crate::winlist::is_own_image`]).
+pub fn is_freefall(entry: &AppEntry, is_own: &dyn Fn(&str) -> bool) -> bool {
+    normalize(&entry.name).starts_with("freefall")
+        || entry.exe.as_deref().is_some_and(|x| is_own(x) || exe_stem(x).starts_with("freefall"))
+        || matches!(&entry.launch, Launch::Shell(f) if is_own(f) || exe_stem(f).starts_with("freefall"))
+}
+
 /// Is a window of process `image` one of `entry`'s?
 pub fn runs_as(entry: &AppEntry, image: &str) -> bool {
     entry.exe.as_deref().is_some_and(|x| exe_stem(x) == exe_stem(image))
@@ -390,6 +404,29 @@ mod tests {
 
     fn entry(name: &str, exe: Option<&str>) -> AppEntry {
         AppEntry::new(name, Launch::Shell(exe.unwrap_or(name).into()), exe)
+    }
+
+    #[test]
+    fn freefall_and_its_brain_are_never_opened() {
+        let exe = r"C:\Program Files\Freefall\bin\freefall-app.exe";
+        let own = |p: &str| crate::winlist::is_own_image(p, exe);
+        for e in [
+            entry("Freefall", Some(exe)),
+            entry("freefall", None),
+            entry("Freefall Settings", Some(r"C:\x\other.exe")),
+            entry("My helper", Some(r"C:\Program Files\Freefall\brain\python\python.exe")),
+            entry("brain", Some("freefall-brain.exe")),
+        ] {
+            assert!(is_freefall(&e, &own), "{e:?}");
+        }
+        for e in [
+            entry("Notepad", Some("notepad.exe")),
+            entry("Python 3.12", Some(r"C:\Python312\python.exe")),
+            entry("Free Fall game", Some("game.exe")),
+        ] {
+            assert!(!is_freefall(&e, &own), "{e:?}");
+        }
+        assert!(OWN_APP.starts_with("open_failed: "));
     }
 
     #[test]

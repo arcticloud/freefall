@@ -279,6 +279,32 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
+/// The error for a point, key or `open` that lands on Freefall itself.
+pub const OWN_WINDOW: &str = "off_target_window: Freefall's own window";
+
+/// Program files that are Freefall: `exe` (this process's own file), any
+/// freefall-app or freefall-brain, and anything under the install's brain
+/// folder (`<install>\bin\freefall-app.exe` next to
+/// `<install>\brain\python\python.exe`, the bundled brain). The agent never
+/// clicks, types into, opens or brings forward any of them.
+pub fn is_own_image(image: &str, exe: &str) -> bool {
+    let norm = |p: &str| p.replace('/', "\\").to_lowercase();
+    let (image, exe) = (norm(image), norm(exe));
+    if image.is_empty() {
+        return false;
+    }
+    if image == exe || exe_matches(&image, "freefall-app") || exe_matches(&image, "freefall-brain") {
+        return true;
+    }
+    let mut parts: Vec<&str> = exe.split('\\').collect();
+    parts.truncate(parts.len().saturating_sub(2)); // the file and its bin folder
+    if parts.is_empty() || parts.iter().all(|p| p.is_empty()) {
+        return false;
+    }
+    let brain = format!("{}\\brain\\", parts.join("\\"));
+    image.starts_with(&brain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +317,33 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn freefall_and_its_bundled_brain_are_own_images() {
+        let exe = r"C:\Program Files\Freefall\bin\freefall-app.exe";
+        for own in [
+            exe,
+            r"c:\program files\freefall\bin\FREEFALL-APP.EXE",
+            r"C:\Program Files\Freefall\brain\python\python.exe",
+            r"C:\Program Files\Freefall\brain\python\pythonw.exe",
+            r"D:\elsewhere\freefall-app.exe",
+            r"D:\dev\freefall-brain.exe",
+        ] {
+            assert!(is_own_image(own, exe), "{own}");
+        }
+        for other in [
+            r"C:\Program Files\Freefall\bin\..\..\notepad.exe",
+            r"C:\Windows\System32\notepad.exe",
+            r"C:\Python312\python.exe",
+            r"C:\Program Files\Freefall\brainy\x.exe",
+            "",
+        ] {
+            assert!(!is_own_image(other, exe), "{other}");
+        }
+        // A dev build (no install layout) is still its own file.
+        assert!(is_own_image(r"C:\ft-fix\debug\freefall-app.exe", r"C:\ft-fix\debug\freefall-app.exe"));
+        assert!(!is_own_image(r"C:\x.exe", "freefall-app.exe"));
     }
 
     #[test]
