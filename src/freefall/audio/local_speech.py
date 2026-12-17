@@ -7,8 +7,8 @@ one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
 
 Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
-brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
-on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
+and the Windows MSI's brains ship with it (hashed in scripts/brain-lock.txt and
+scripts/brain-lock-windows.txt) and install.sh adds it on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
 the model files are downloaded, each checked against its SHA-256.
 """
 
@@ -34,15 +34,31 @@ THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
-UNSUPPORTED = (
-    "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
-)
-
-
-NO_RUNTIME = (
-    "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+if sys.platform == "win32":
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+        f"{sys.version_info[0]}.{sys.version_info[1]} here. The Freefall installer for Windows includes it; "
+        'for a source install use Python 3.13 and run in the Freefall folder: pip install -e ".[local-stt]"'
+    )
+    NO_RUNTIME = (
+        "On-device speech is not part of this brain (the local-stt extra). The Freefall installer for "
+        "Windows includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: "
+        'pip install -e ".[local-stt]"'
+    )
+else:
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+        f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    )
+    NO_RUNTIME = (
+        "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
+        "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    )
+# Windows: ONNX Runtime links the Microsoft C++ runtime (msvcp140.dll,
+# msvcp140_1.dll), which the embeddable Python does not ship.
+VC_RUNTIME = (
+    "On-device speech needs the Microsoft Visual C++ Redistributable (x64), which is missing here. "
+    "Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then restart Freefall."
 )
 
 
@@ -301,7 +317,13 @@ def install(
 
 
 def remove(spec: str) -> None:
+    """Delete the model's files. A loaded copy of it is let go first, so it
+    stops transcribing (and on Windows holds no file open)."""
+    global _model
     folder = model_dir(spec)
+    with _lock:
+        if _model is not None and _model.spec == spec:
+            _model = None
     try:
         shutil.rmtree(folder)
     except OSError as exc:
@@ -320,6 +342,8 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
+    if sys.platform == "win32":
+        wanted += _windows_languages()
     wanted.append(os.environ.get("LANG", ""))
     for tag in wanted:
         code = tag.replace("_", "-").split("-")[0].lower()
@@ -328,11 +352,43 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+def _windows_languages() -> list[str]:
+    """The user's Windows display languages, preferred first (en-US, de-DE)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        count, size = wintypes.ULONG(), wintypes.ULONG(0)
+        names = 8  # MUI_LANGUAGE_NAME: "en-US", not a language id
+        if not kernel32.GetUserPreferredUILanguages(names, ctypes.byref(count), None, ctypes.byref(size)):
+            return []
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.GetUserPreferredUILanguages(names, ctypes.byref(count), buf, ctypes.byref(size)):
+            return []
+        return [x for x in buf[: size.value].split("\0") if x]
+    except (OSError, AttributeError):
+        return []
+
+
+def _import_runtime():
+    """onnx_asr and onnxruntime. On Windows a missing C++ runtime makes the
+    import fail with a DLL error: say which download fixes it."""
+    try:
+        import onnx_asr
+        import onnxruntime as ort
+    except ImportError as exc:
+        if sys.platform == "win32" and "DLL" in str(exc):
+            raise LocalSpeechError("Speech needs the VC++ runtime. See log.", f"{VC_RUNTIME} ({exc})") from exc
+        raise
+    return onnx_asr, ort
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
-        import onnx_asr
-        import onnxruntime as ort
+
+        onnx_asr, ort = _import_runtime()
 
         m = MODELS[spec]
         opts = ort.SessionOptions()

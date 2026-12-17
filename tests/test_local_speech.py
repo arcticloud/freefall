@@ -6,7 +6,9 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tomllib
+from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -132,7 +134,9 @@ def test_without_the_extra_install_says_so_and_installs_nothing(files, no_extra,
     monkeypatch.setattr(local_speech, "install", lambda *a: pytest.fail("downloaded a model that cannot run"))
     assert main(["speech-model", "install", SPEC]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("error On-device speech is not part of this brain") and "make app" in out
+    assert out.startswith("error On-device speech is not part of this brain")
+    # The source-install hint for this platform: make app on macOS and Linux, pip on Windows.
+    assert ('pip install -e ".[local-stt]"' if sys.platform == "win32" else "make app") in out
 
 
 def test_nothing_installs_python_packages_at_runtime():
@@ -208,3 +212,32 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_removing_a_loaded_model_lets_it_go_first(files, monkeypatch):
+    local_speech.install(SPEC, http=web(files))
+    loaded = SimpleNamespace(spec=SPEC)
+    other = SimpleNamespace(spec="parakeet:v3")
+    monkeypatch.setattr(local_speech, "_model", loaded)
+    local_speech.remove(SPEC)
+    assert local_speech._model is None and not local_speech.installed(SPEC)
+    monkeypatch.setattr(local_speech, "_model", other)
+    local_speech.remove(SPEC)  # already gone: no error, another loaded model stays
+    assert local_speech._model is other
+
+
+def test_a_missing_cpp_runtime_on_windows_names_the_download(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def no_dll(name, *a, **k):
+        if name == "onnxruntime":
+            raise ImportError("DLL load failed while importing onnxruntime_pybind11_state")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(builtins, "__import__", no_dll)
+    with pytest.raises(local_speech.LocalSpeechError) as err:
+        local_speech._import_runtime()
+    assert len(str(err.value)) <= 40 and "vc_redist.x64.exe" in err.value.detail

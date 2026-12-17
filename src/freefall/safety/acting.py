@@ -10,13 +10,17 @@ back, however the command was typed (in pieces, from shell history, through
 an alias).
 
 The lock is flock on macOS and Linux and msvcrt.locking on Windows. Both
-belong to the open file, so a run that crashes or is killed lets go at once,
-and two sessions in one brain exclude each other like two processes do.
+belong to the open file, so a run that crashes or is killed lets go, and two
+sessions in one brain exclude each other like two processes do. Windows
+releases a killed process's byte-range locks a moment after the process is
+gone (about 20 ms measured, longer on a busy machine), so there a held lock
+is tried again for up to WINDOWS_RELEASE_S before the run refuses.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -31,6 +35,9 @@ except ImportError:  # macOS and Linux: fcntl.flock above
     msvcrt = None
 
 FILE_NAME = "acting.lock"
+# Windows: how long a held lock is retried, for a holder that was just killed.
+WINDOWS_RELEASE_S = 0.5
+WINDOWS_RETRY_S = 0.01
 MESSAGE = (
     "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
 )
@@ -69,12 +76,17 @@ def _try_lock(fd: int) -> bool:
             return False
         return True
     if msvcrt is not None:
-        os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
+        deadline = time.monotonic() + WINDOWS_RELEASE_S
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(WINDOWS_RETRY_S)
+                continue
+            return True
     return True  # no lock call on this system
 
 
