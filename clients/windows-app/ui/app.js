@@ -276,7 +276,9 @@
   function CompanionPicker(compact) {
     const cards = h('div', { class: 'cpick', role: 'radiogroup', 'aria-label': 'Companion' });
     const cardEls = COMPANIONS.map((c) => {
-      const fig = companionFigure({ id: c.id, state: 'idle', width: 130, crop: [0, 0, 320, 236] });
+      // The whole canvas: a traced set fills it to the edges, so a tighter
+      // crop cuts the tail off.
+      const fig = companionFigure({ id: c.id, state: 'idle', width: 130, crop: [0, 0, c.box[0], c.box[1]] });
       const card = h('button', { class: 'ccard', type: 'button', role: 'radio', onclick: () => save({ companion: c.id, show_buddy: true }) },
         h('span', { class: 'art' }, fig.el), h('span', { class: 'nm' }, c.name), h('span', { class: 'ds' }, c.blurb));
       card.addEventListener('mouseenter', () => fig.set(null, 'listening'));
