@@ -17,7 +17,7 @@
   The installer never turns on "Open Heffy when I sign in": that is the app's
   own setting (a value named Heffy under HKCU\...\Run). An uninstall removes
   that value, and an install, upgrade or uninstall first ends a running
-  heffy.exe (its brain ends with it). Both use the Util extension's
+  heffy.exe of this install, found by its full path (its brain ends with it). Both use the Util extension's
   WixQuietExec, so no console window opens.
 
   The install folder stays under Program Files (a launch condition refuses
@@ -99,16 +99,22 @@
          "close these apps" or needs a restart. On an upgrade this runs before
          the old version is removed. The app hides its windows on WM_CLOSE (it
          lives in the tray), so it is ended rather than asked; its brain runs
-         in a kill-on-close job object and ends with it (/T ends it at once).
+         in a kill-on-close job object and ends with it.
          Heffy keeps no unsaved work: settings and history are written when
          they change. util:CloseApplication cannot do this: its action always
          schedules a deferred one, which Windows Installer refuses before
          InstallInitialize (error 2762), and after InstallValidate is too late.
-         An immediate action runs as the user, so it ends that user's app;
-         taskkill exits 128 when none runs, which is fine (Return="ignore").
-         WixQuietExec runs it with no console window. -->
+         Only a heffy.exe of this install is ended, found by its full path
+         (S15): taskkill /IM by name, run elevated, also ended other users'
+         apps and any portable copy of the same name. Windows PowerShell
+         lists the processes with their paths and terminates the ones whose
+         path is [BINFOLDER]heffy.exe; the brain ends with the app (its job
+         object). The script has no braces and no brackets of its own, which
+         Windows Installer would read as its own syntax. A process that
+         cannot be ended is left (Return="ignore"): Windows Installer then
+         asks to close it. WixQuietExec runs it with no console window. -->
     <SetProperty Id="WixQuietExecCmdLine"
-                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /T /IM heffy.exe"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' | Where-Object ExecutablePath -eq '[BINFOLDER]heffy.exe' | Invoke-CimMethod -MethodName Terminate&quot;"
                  Before="EndHeffyApp"
                  Sequence="execute" />
     <CustomAction Id="EndHeffyApp"

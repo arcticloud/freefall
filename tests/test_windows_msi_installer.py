@@ -248,14 +248,24 @@ def test_freefall_brain_cmd_works_by_name_from_path():
 
 def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     pkg = wxs().find(f"{W}Package")
-    # The app hides on WM_CLOSE (tray), so it is ended, with its brain (/T),
+    # The app hides on WM_CLOSE (tray), so it is ended (its brain with it),
     # before Windows Installer looks for files in use: an immediate action
     # before InstallValidate (util:CloseApplication schedules a deferred one,
     # which fails there with error 2762, and after it is too late).
+    # S15: only a heffy.exe of this install, found by its full path; never
+    # taskkill /IM by name, which also ended other users' apps and any
+    # portable copy. No braces or brackets beyond [BINFOLDER] and
+    # [System64Folder]: Windows Installer would read them as its own syntax.
     (kill,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixQuietExecCmdLine"]
-    assert kill.get("Value") == "&quot;[System64Folder]taskkill.exe&quot; /F /T /IM heffy.exe".replace(
-        "&quot;", '"'
+    value = kill.get("Value")
+    assert value == (
+        '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command '
+        "\"Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' | "
+        "Where-Object ExecutablePath -eq '[BINFOLDER]heffy.exe' | Invoke-CimMethod -MethodName Terminate\""
     )
+    assert "taskkill" not in value and "/IM" not in value
+    assert "{" not in value and "}" not in value
+    assert re.findall(r"\[[^\]]*\]", value) == ["[System64Folder]", "[BINFOLDER]"]
     assert kill.get("Before") == "EndHeffyApp" and kill.get("Sequence") == "execute"
     (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndHeffyApp"]
     assert end.get("DllEntry") == "WixQuietExec" and end.get("BinaryRef") == "Wix4UtilCA_X64"
