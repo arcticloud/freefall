@@ -7,7 +7,7 @@
 use std::path::Path;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const VALUE_NAME: &str = "Freefall";
+pub const VALUE_NAME: &str = "Heffy";
 
 /// What the Run value holds: the exe, quoted, no arguments.
 pub fn command(exe: &Path) -> String {
@@ -24,7 +24,7 @@ pub fn apply(on: bool) -> Result<(), String> {
     let key = HSTRING::from(RUN_KEY);
     let name = HSTRING::from(VALUE_NAME);
     if on {
-        let exe = std::env::current_exe().map_err(|e| format!("Open Freefall when I sign in: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("Open Heffy when I sign in: {e}"))?;
         let data: Vec<u16> = command(&exe).encode_utf16().chain(std::iter::once(0)).collect();
         let r = unsafe {
             RegSetKeyValueW(
@@ -38,7 +38,7 @@ pub fn apply(on: bool) -> Result<(), String> {
         };
         if r != ERROR_SUCCESS {
             return Err(format!(
-                "Could not turn on Open Freefall when I sign in (error {})",
+                "Could not turn on Open Heffy when I sign in (error {})",
                 r.0
             ));
         }
@@ -46,7 +46,7 @@ pub fn apply(on: bool) -> Result<(), String> {
         let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) };
         if r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND {
             return Err(format!(
-                "Could not turn off Open Freefall when I sign in (error {})",
+                "Could not turn off Open Heffy when I sign in (error {})",
                 r.0
             ));
         }
@@ -66,9 +66,9 @@ mod tests {
     #[test]
     fn the_run_value_is_the_quoted_exe() {
         assert_eq!(
-            command(Path::new(r"C:\Program Files\Freefall\bin\freefall-app.exe")),
-            r#""C:\Program Files\Freefall\bin\freefall-app.exe""#
+            command(Path::new(r"C:\Program Files\Heffy\bin\heffy.exe")),
+            r#""C:\Program Files\Heffy\bin\heffy.exe""#
         );
-        assert_eq!(VALUE_NAME, "Freefall");
+        assert_eq!(VALUE_NAME, "Heffy");
     }
 }

@@ -41,13 +41,13 @@ mod other {
 
     impl Shell {
         pub fn new(_actions: Sender<UiAction>) -> Result<Shell, String> {
-            Err("the Freefall app runs on Windows".into())
+            Err("the Heffy app runs on Windows".into())
         }
         pub fn waker(&self) -> Arc<dyn Waker> {
             Arc::new(NoWaker)
         }
         pub fn run(&mut self, _tick: impl FnMut(&mut Shell)) -> Result<(), String> {
-            Err("the Freefall app runs on Windows".into())
+            Err("the Heffy app runs on Windows".into())
         }
         pub fn render(&mut self, _view: &AppView) {}
         pub fn show_panel(&mut self) {}
@@ -67,7 +67,7 @@ mod other {
     }
 
     pub fn fatal(message: &str) {
-        eprintln!("freefall-app: {message}");
+        eprintln!("heffy: {message}");
     }
 }
 

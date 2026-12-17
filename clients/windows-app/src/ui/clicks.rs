@@ -55,7 +55,7 @@ pub fn watch(on: bool) {
         let module = unsafe { GetModuleHandleW(None) }.ok();
         match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(proc_), module.map(Into::into), 0) } {
             Ok(h) => HOOK.store(h.0 as isize, Ordering::SeqCst),
-            Err(e) => eprintln!("freefall-app: mouse hook: {e}"),
+            Err(e) => eprintln!("heffy: mouse hook: {e}"),
         }
     } else {
         let h = HHOOK(HOOK.swap(0, Ordering::SeqCst) as *mut _);

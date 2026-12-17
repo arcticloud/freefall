@@ -1,28 +1,28 @@
 <#
 .SYNOPSIS
-  Install the built Freefall MSI, check what a user sees, then remove it.
+  Install the built Heffy MSI, check what a user sees, then remove it.
 
 .DESCRIPTION
   For a throwaway Windows machine (the msi CI job), run as administrator. It
   installs the MSI silently and checks:
-  - Apps and features lists Freefall (an uninstall entry named Freefall, with
+  - Apps and features lists Heffy (an uninstall entry named Heffy, with
     its version, the uninstall command and the Drop icon);
-  - the Start menu entry "Freefall" opens bin\freefall-app.exe;
+  - the Start menu entry "Heffy" opens bin\heffy.exe;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses and on-device speech (onnxruntime, onnx_asr,
     numpy, with the C++ runtime next to python.exe);
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
     found by name there are the installed ones;
   - the installed app finds the bundled brain, starts it and connects to it
-    (freefall-app --headless-test --fake: no windows, nothing captured, with
+    (heffy --headless-test --fake: no windows, nothing captured, with
     its settings, keys folder and logs in a temporary APPDATA);
   - removing it while that app and its brain still run ends both, and takes
     away the entry, the Start menu entry, the folder, the PATH entry and the
-    "Open Freefall when I sign in" value (set here as the app would).
+    "Open Heffy when I sign in" value (set here as the app would).
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Freefall-0.2.0-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Heffy-0.2.0-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
@@ -35,12 +35,12 @@ Set-StrictMode -Version Latest
 
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 if (-not $Version) {
-  if ((Split-Path -Leaf $Msi) -notmatch '^Freefall-(\d+\.\d+\.\d+)-x64\.msi$') { throw "pass -Version: no version in the file name $Msi" }
+  if ((Split-Path -Leaf $Msi) -notmatch '^Heffy-(\d+\.\d+\.\d+)-x64\.msi$') { throw "pass -Version: no version in the file name $Msi" }
   $Version = $Matches[1]
 }
 $Logs = Split-Path -Parent $Msi
-$InstallDir = Join-Path $env:ProgramFiles "Freefall"
-$Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall.lnk"
+$InstallDir = Join-Path $env:ProgramFiles "Heffy"
+$Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Heffy.lnk"
 $UninstallKeys = @(
   "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
   "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
@@ -49,7 +49,7 @@ $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
 function Get-AppsEntry {
   @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue |
-    Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -ceq "Freefall" })
+    Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -ceq "Heffy" })
 }
 
 function Invoke-Msiexec([string[]] $Arguments) {
@@ -61,23 +61,23 @@ function Invoke-Msiexec([string[]] $Arguments) {
 
 # Processes started from the install folder (the app, its brain's python.exe).
 function Get-Installed {
-  @(Get-CimInstance Win32_Process -Filter "Name = 'freefall-app.exe' OR Name = 'python.exe'" |
+  @(Get-CimInstance Win32_Process -Filter "Name = 'heffy.exe' OR Name = 'python.exe'" |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir + "\", [StringComparison]::OrdinalIgnoreCase) })
 }
 
-if (Get-AppsEntry) { throw "Freefall is already installed on this machine; this check needs a clean one" }
-if (Get-ItemProperty -LiteralPath $RunKey -Name "Freefall" -ErrorAction SilentlyContinue) {
-  throw "this user already has a Freefall sign-in entry; this check needs a clean one"
+if (Get-AppsEntry) { throw "Heffy is already installed on this machine; this check needs a clean one" }
+if (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyContinue) {
+  throw "this user already has a Heffy sign-in entry; this check needs a clean one"
 }
 
 Write-Host "install"
 [void] (Invoke-Msiexec @("/i", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'install.log')`""))
 
 $Entry = @(Get-AppsEntry)
-if ($Entry.Count -ne 1) { throw "Apps and features: expected one Freefall entry, found $($Entry.Count)" }
+if ($Entry.Count -ne 1) { throw "Apps and features: expected one Heffy entry, found $($Entry.Count)" }
 $Entry = $Entry[0]
 if ($Entry.DisplayVersion -ne $Version) { throw "Apps and features: version $($Entry.DisplayVersion), expected $Version" }
-if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($Entry.Publisher)'" }
+if ($Entry.Publisher -ne "Heffy") { throw "Apps and features: publisher '$($Entry.Publisher)'" }
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 # ARPPRODUCTICON: Windows Installer keeps the icon in its cache and gives
 # Apps and features its path as the product's ProductIcon.
@@ -86,7 +86,7 @@ $IconPath = [string] $Installer.GetType().InvokeMember("ProductInfo", "GetProper
 if (-not $IconPath -or -not (Test-Path -LiteralPath $IconPath)) { throw "Apps and features: no icon ('$IconPath')" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion), icon $IconPath"
 
-foreach ($f in @("freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-app.exe", "bin\freefall-windows.exe",
+foreach ($f in @("freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\heffy.exe", "bin\freefall-windows.exe",
     "brain\python\python.exe", "brain\python\msvcp140.dll", "brain\python\msvcp140_1.dll", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
@@ -130,9 +130,9 @@ if ($Launcher -match "[^\r]`n") { throw "freefall-brain.cmd was installed with L
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "bin\freefall-app.exe"
+$Want = Join-Path $InstallDir "bin\heffy.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
-Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
+Write-Host "Start menu: Heffy -> $($Link.TargetPath)"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
@@ -145,7 +145,7 @@ if ($LASTEXITCODE -ne 0) { throw "on-device speech does not load from the instal
 # needs no key; --fake: no screen capture, no input hooks, no windows. Its
 # settings, history and logs go to a throwaway APPDATA and LOCALAPPDATA. The
 # last step keeps it running for the uninstall below.
-$AppHome = Join-Path ([IO.Path]::GetTempPath()) ("freefall-check-" + [Guid]::NewGuid().ToString("N"))
+$AppHome = Join-Path ([IO.Path]::GetTempPath()) ("heffy-check-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path (Join-Path $AppHome "Roaming"), (Join-Path $AppHome "Local") | Out-Null
 $Listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $Listener.Start()
@@ -163,7 +163,7 @@ $SavedEnv = @{ APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA }
 $env:APPDATA = Join-Path $AppHome "Roaming"
 $env:LOCALAPPDATA = Join-Path $AppHome "Local"
 try {
-  $App = Start-Process -FilePath (Join-Path $InstallDir "bin\freefall-app.exe") -PassThru -WindowStyle Hidden `
+  $App = Start-Process -FilePath (Join-Path $InstallDir "bin\heffy.exe") -PassThru -WindowStyle Hidden `
     -ArgumentList @("--headless-test", "--fake", "--script", "`"$Script`"", "--out", "`"$Trace`"", "--timeout", "900")
 } finally {
   $env:APPDATA = $SavedEnv.APPDATA
@@ -177,33 +177,33 @@ while ((Get-Date) -lt $Deadline -and -not $App.HasExited) {
 }
 if (-not $Connected) {
   if (Test-Path -LiteralPath $Trace) { Get-Content -LiteralPath $Trace -Tail 20 | ForEach-Object { Write-Host "  $_" } }
-  $BrainLog = Join-Path $AppHome "Local\Freefall\logs\brain.log"
+  $BrainLog = Join-Path $AppHome "Local\Heffy\logs\brain.log"
   if (Test-Path -LiteralPath $BrainLog) { Get-Content -LiteralPath $BrainLog -Tail 20 | ForEach-Object { Write-Host "  brain: $_" } }
   if (-not $App.HasExited) { Stop-Process -Id $App.Id -Force }
-  throw "the installed freefall-app did not start and connect to the bundled brain"
+  throw "the installed heffy.exe did not start and connect to the bundled brain"
 }
 $Running = @(Get-Installed)
 $Brain = @($Running | Where-Object { $_.Name -eq "python.exe" })
 if ($Brain.Count -lt 1) { throw "the app connected, but no brain runs from $InstallDir" }
 Write-Host "installed app: started the bundled brain ($($Brain[0].ExecutablePath)) on port $Port and connected"
 
-# What the app writes when "Open Freefall when I sign in" is on.
-New-ItemProperty -LiteralPath $RunKey -Name "Freefall" -PropertyType String -Value "`"$(Join-Path $InstallDir 'bin\freefall-app.exe')`"" -Force | Out-Null
+# What the app writes when "Open Heffy when I sign in" is on.
+New-ItemProperty -LiteralPath $RunKey -Name "Heffy" -PropertyType String -Value "`"$(Join-Path $InstallDir 'bin\heffy.exe')`"" -Force | Out-Null
 
 Write-Host "uninstall, with the app and its brain running"
 $Code = Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if ($Code -ne 0) { throw "the uninstall needs a restart (exit $Code): something still held the installed files" }
-if (-not $App.WaitForExit(10000)) { throw "the uninstall did not end freefall-app.exe" }
+if (-not $App.WaitForExit(10000)) { throw "the uninstall did not end heffy.exe" }
 $Left = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.ProcessId -in @($Brain | ForEach-Object { $_.ProcessId }) })
 if ($Left) { throw "the brain (python.exe $($Left[0].ProcessId)) still runs after the uninstall" }
 Write-Host "the uninstall ended the app and its brain"
-if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
+if (Get-AppsEntry) { throw "Apps and features still lists Heffy after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
 if ((Get-MachinePathEntries) -contains $BinDir) { throw "machine PATH still has $BinDir after uninstall" }
-if (Get-ItemProperty -LiteralPath $RunKey -Name "Freefall" -ErrorAction SilentlyContinue) {
-  Remove-ItemProperty -LiteralPath $RunKey -Name "Freefall"
-  throw "the Open Freefall when I sign in value is still there after uninstall"
+if (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyContinue) {
+  Remove-ItemProperty -LiteralPath $RunKey -Name "Heffy"
+  throw "the Open Heffy when I sign in value is still there after uninstall"
 }
 Remove-Item -LiteralPath $AppHome -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "install check: PASS"

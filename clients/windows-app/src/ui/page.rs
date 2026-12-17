@@ -36,10 +36,10 @@ impl PageKind {
 
     pub fn title(self) -> &'static str {
         match self {
-            PageKind::Panel => "Freefall",
-            PageKind::Settings => "Freefall Settings",
-            PageKind::History => "Freefall History",
-            PageKind::Onboarding => "Welcome to Freefall",
+            PageKind::Panel => "Heffy",
+            PageKind::Settings => "Heffy Settings",
+            PageKind::History => "Heffy History",
+            PageKind::Onboarding => "Welcome to Heffy",
         }
     }
 }

@@ -190,11 +190,11 @@ pub enum Font {
     Heading,
     /// 13.5 semibold: answer sub-heading.
     Heading2,
-    /// 11 medium: card header ("Freefall").
+    /// 11 medium: card header ("Heffy").
     Caption,
     /// 13 bold: step badge numbers.
     Badge,
-    /// 9.5 heavy: the "F" mark.
+    /// 9.5 heavy: the "H" mark.
     Mark,
     /// 11 regular monospaced: code in the answer card.
     Code,

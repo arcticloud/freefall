@@ -39,7 +39,7 @@ use state::{Controller, Effect};
 
 use crate::contracts::{MicSource, Settings};
 
-pub const USAGE: &str = "usage: freefall-app [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       freefall-app --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]";
+pub const USAGE: &str = "usage: heffy [--brain ws://127.0.0.1:PORT/v1/session] [--no-brain] [--fake]\n       heffy --headless-test --script FILE [--out FILE] [--brain URL] [--no-brain] [--fake]";
 
 /// `--brain`, `--no-brain`, `--fake` (and the headless flags, returned apart).
 pub fn parse_options(args: &[String]) -> Result<(Options, Vec<(String, String)>), String> {
@@ -171,7 +171,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     applog::init(&applog::default_path());
     #[cfg(windows)]
     let Some(instance) = platform::acquire() else {
-        log("another Freefall runs: asked it to open its panel");
+        log("another Heffy runs: asked it to open its panel");
         return Ok(());
     };
     #[cfg(windows)]
@@ -264,7 +264,7 @@ fn run_app(mut opts: Options, instance_notice: Option<String>) -> Result<(), Str
 
 #[cfg(not(windows))]
 fn run_app(_: Options) -> Result<(), String> {
-    Err("freefall-app runs on Windows; use --headless-test --fake elsewhere".into())
+    Err("heffy runs on Windows; use --headless-test --fake elsewhere".into())
 }
 
 /// One effect on the real windows. Returns a notice for the panel.

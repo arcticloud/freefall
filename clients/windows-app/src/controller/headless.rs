@@ -1,4 +1,4 @@
-//! `freefall-app --headless-test --script FILE [--out FILE] [--brain URL]
+//! `heffy --headless-test --script FILE [--out FILE] [--brain URL]
 //! [--no-brain] [--fake] [--timeout SECS]`: the controller with the real
 //! brain host and sessions, but no windows. The microphone is a scripted one
 //! fed from WAV files or tones; speech is silent. Every AppView change,

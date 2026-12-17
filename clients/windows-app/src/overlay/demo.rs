@@ -1,4 +1,4 @@
-//! `freefall-app --overlay-demo [--visible-to-capture] [--fast]`: a ~30 s
+//! `heffy --overlay-demo [--visible-to-capture] [--fast]`: a ~30 s
 //! tour of the overlay on every monitor. Prints to the console it was
 //! started from. Esc twice ends it early; it always ends by itself.
 

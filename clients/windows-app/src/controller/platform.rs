@@ -94,7 +94,7 @@ mod imp {
 
     fn open_message() -> u32 {
         // SAFETY: a constant string.
-        *MSG_ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("FreefallApp.OpenPanel")) })
+        *MSG_ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("HeffyApp.OpenPanel")) })
     }
 
     /// The process-wide guard. Held for the app's life (the handle closes
@@ -106,17 +106,17 @@ mod imp {
         pub notice: Option<String>,
     }
 
-    /// How long a second launch looks for the running Freefall's window.
+    /// How long a second launch looks for the running Heffy's window.
     const FIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-    /// None: another Freefall runs; it was asked to open its panel. When
-    /// the guard is taken but no Freefall window (of a `freefall-app.exe`)
+    /// None: another Heffy runs; it was asked to open its panel. When
+    /// the guard is taken but no Heffy window (of a `heffy.exe`)
     /// answers within 2 s, something else squats the name: start anyway,
     /// with a notice, instead of quietly not starting at all.
     pub fn acquire() -> Option<Instance> {
         // SAFETY: a named mutex in this session's namespace.
         let (h, taken) = unsafe {
-            let h = CreateMutexW(None, true, w!("Local\\FreefallApp")).ok();
+            let h = CreateMutexW(None, true, w!("Local\\HeffyApp")).ok();
             (h, GetLastError() == ERROR_ALREADY_EXISTS)
         };
         if !taken {
@@ -144,12 +144,12 @@ mod imp {
         Some(Instance {
             handle: h.unwrap_or_default(),
             notice: Some(
-                "Another program holds Freefall's start-up lock and no Freefall answered, so this one started anyway.".into(),
+                "Another program holds Heffy's start-up lock and no Heffy answered, so this one started anyway.".into(),
             ),
         })
     }
 
-    /// The running Freefall's instance window, when a `freefall-app.exe`
+    /// The running Heffy's instance window, when a `heffy.exe`
     /// owns it.
     fn running_window() -> Option<HWND> {
         use windows::Win32::System::Threading::{
@@ -157,7 +157,7 @@ mod imp {
         };
         // SAFETY: plain lookups; the process handle is closed below.
         unsafe {
-            let hwnd = FindWindowW(w!("FreefallAppInstance"), PCWSTR::null()).ok()?;
+            let hwnd = FindWindowW(w!("HeffyAppInstance"), PCWSTR::null()).ok()?;
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -170,7 +170,7 @@ mod imp {
             }
             let path = String::from_utf16_lossy(&buf[..len as usize]);
             let name = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
-            (name == "freefall-app.exe").then_some(hwnd)
+            (name == "heffy.exe").then_some(hwnd)
         }
     }
 
@@ -196,7 +196,7 @@ mod imp {
             // SAFETY: class and window live on this thread with its loop.
             unsafe {
                 let module = GetModuleHandleW(None).unwrap_or_default();
-                let class = w!("FreefallAppInstance");
+                let class = w!("HeffyAppInstance");
                 let wc = WNDCLASSW {
                     lpfnWndProc: Some(proc_),
                     hInstance: module.into(),

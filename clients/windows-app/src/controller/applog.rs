@@ -1,4 +1,4 @@
-//! `%LOCALAPPDATA%\Freefall\logs\app.log`: what the app did, one line each,
+//! `%LOCALAPPDATA%\Heffy\logs\app.log`: what the app did, one line each,
 //! rotated to `app.1.log` past 5 MB. Callers never pass keys, screen text,
 //! spoken text or typed requests (only their kind and size).
 
@@ -22,7 +22,7 @@ pub fn default_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Freefall")
+        .join("Heffy")
         .join("logs")
         .join("app.log")
 }
