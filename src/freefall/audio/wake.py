@@ -57,7 +57,7 @@ from typing import Callable, Iterable
 import httpx
 
 from .. import net
-from .local_speech import CHUNK, LocalSpeechError, models_root, python_supported
+from .local_speech import CHUNK, LocalSpeechError, download_problem, models_root, python_supported
 
 RATE = 24000  # what the clients stream (media kind 2)
 RING_S = 1.5  # the most audio kept before the name is heard
@@ -326,9 +326,7 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
                             if not _save(resp.iter_bytes(CHUNK), folder / name, size, sha, step):
                                 raise WakeError(f"The downloaded file {name} is not the expected one. Try again.")
             except httpx.HTTPError as exc:
-                raise WakeError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
-                ) from exc
+                raise WakeError(download_problem(exc, "the name detector")) from exc
             except OSError as exc:
                 raise WakeError(f"Cannot save the wake word model: {exc.strerror or exc}") from exc
             # sherpa-onnx wants a keywords file even when every keyword comes with the stream.

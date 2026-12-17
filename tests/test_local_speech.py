@@ -77,9 +77,78 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
 def test_a_wrong_or_failed_download_never_looks_installed(files):
     with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
         local_speech.install(SPEC, http=web({**files, "a.onnx": b"x" * 5000}))
-    with pytest.raises(local_speech.LocalSpeechError, match="Download failed"):
+    with pytest.raises(local_speech.LocalSpeechError, match="answered HTTP 404 for vocab.txt, so nothing was installed"):
         local_speech.install(SPEC, http=web({"a.onnx": files["a.onnx"]}))
     assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
+def test_a_file_gone_from_the_pinned_commit_comes_from_main_checked(files):
+    """The publisher rewrote history (Parakeet v3, Canary): the pinned commit
+    answers 404, the same bytes on main install, other bytes never do."""
+    seen = []
+
+    def moved(request):
+        seen.append(str(request.url))
+        name = request.url.path.rsplit("/", 1)[-1]
+        if "/resolve/abc123/" in str(request.url):
+            return httpx.Response(404)
+        return httpx.Response(200, content=files[name])
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(moved)))
+    assert local_speech.installed(SPEC)
+    assert any("/resolve/main/" in u for u in seen)
+    local_speech.remove(SPEC)
+
+    def swapped(request):
+        if "/resolve/abc123/" in str(request.url):
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"x" * 10)
+
+    with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(swapped)))
+    assert not local_speech.installed(SPEC)
+
+    # A server error is not a moved file: no second try at main.
+    seen.clear()
+
+    def down(request):
+        seen.append(str(request.url))
+        return httpx.Response(503)
+
+    with pytest.raises(local_speech.LocalSpeechError, match="answered HTTP 503"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(down)))
+    assert not any("/resolve/main/" in u for u in seen)
+
+
+def test_no_connection_says_so_and_names_the_server(files):
+    def offline(request):
+        raise httpx.ConnectError("no route", request=request)
+
+    with pytest.raises(local_speech.LocalSpeechError, match=r"No connection to the download server \(huggingface.co\)"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(offline)))
+
+
+def test_an_install_of_an_earlier_pin_still_counts(files, monkeypatch):
+    """A complete set an earlier catalogue pinned (LocalModel.legacy) is
+    installed: an update never makes a working model download again."""
+    old = {"a.onnx": b"o" * 4000, "vocab.txt": b"b" * 10}
+    legacy = {n: (n, len(d), hashlib.sha256(d).hexdigest()) for n, d in old.items()}
+    m = local_speech.MODELS[SPEC]
+    monkeypatch.setitem(local_speech.MODELS, SPEC, local_speech.LocalModel(m.folder, m.repo, m.revision, m.files, m.kind, m.variant, legacy=(legacy,)))
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True)
+    for n, d in old.items():
+        (folder / n).write_bytes(d)
+    assert local_speech.installed(SPEC)
+
+    def nothing(request):
+        raise AssertionError("no download for an intact earlier pin")
+
+    assert local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(nothing))) == folder
+    # A damaged earlier set is not trusted: the current files are fetched.
+    (folder / "a.onnx").write_bytes(b"z" * 4000)
+    local_speech.install(SPEC, http=web(files))
+    assert (folder / "a.onnx").read_bytes() == files["a.onnx"]
 
 
 def test_install_reuses_a_verified_copy(files, tmp_path):

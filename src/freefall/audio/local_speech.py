@@ -84,15 +84,45 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    # Complete sets of files an earlier catalogue pinned for the same model.
+    # A folder that holds one counts as installed, so an update that moves a
+    # pin never makes someone download the model again.
+    legacy: tuple[dict[str, tuple[str, int, str]], ...] = ()
 
+    def revisions(self) -> tuple[str, ...]:
+        """Where the files are fetched from, in order: the pinned commit, then
+        the repository's main branch. Every file is checked against its
+        SHA-256 whatever it came from, so main only helps when the publisher
+        rewrote history and the same files moved to a new commit."""
+        return (self.revision, "main")
+
+
+# Parakeet v3 and Canary were first pinned to commits their publisher later
+# rewrote (December 2026); the commits are gone. The files below are what
+# those pins installed.
+_PARAKEET_V3_LEGACY_CONFIG = ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd")
+_CANARY_LEGACY = {
+    "config.json": ("config.json", 193, "9aaa81c1b2c812b338e9ad4fbe008ce5e8f0dea54adcf7730b5409af0e494734"),
+    "vocab.txt": ("vocab.txt", 53555, "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77"),
+    "decoder-model.mix.onnx": (
+        "decoder-model.int8.onnx",
+        85218444,
+        "e606b2a5560c1d6f2438c81bca47788ba2a23fa084d2175bb3671d164dc80a2a",
+    ),
+    "encoder-model.mix.onnx": (
+        "encoder-model.onnx",
+        497039619,
+        "412ba7a5e2c8c4b925ac3a3d7c2447e631c4d19c7908311a0709c3db36eb051f",
+    ),
+}
 
 MODELS = {
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
+        "a332dd0b85e0d8c8486ef1b833aea3e89213d725",  # tag onnx-asr-v0.13
         {
-            "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
+            "config.json": ("config.json", 97, "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
             "decoder_joint-model.int8.onnx": (
                 "decoder_joint-model.int8.onnx",
@@ -107,30 +137,47 @@ MODELS = {
         },
         "nemo-conformer-tdt",
         "int8",
+        legacy=(
+            {
+                "config.json": _PARAKEET_V3_LEGACY_CONFIG,
+                "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+                "decoder_joint-model.int8.onnx": (
+                    "decoder_joint-model.int8.onnx",
+                    18202004,
+                    "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+                ),
+                "encoder-model.int8.onnx": (
+                    "encoder-model.int8.onnx",
+                    652183999,
+                    "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+                ),
+            },
+        ),
     ),
     # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
     # pairs the full-precision encoder with the int8 decoder.
     "canary:180m-flash": LocalModel(
         "canary-180m-flash-mix",
         "istupakov/canary-180m-flash-onnx",
-        "a9b578f6113a23995e1e75224ead44db1582e74b",
+        "070e2c8c86e10a1b67c7748ec08ea24965c96fbe",  # tag onnx-asr-v0.13
         {
-            "config.json": ("config.json", 193, "9aaa81c1b2c812b338e9ad4fbe008ce5e8f0dea54adcf7730b5409af0e494734"),
+            "config.json": ("config.json", 68, "f90ace8e35326dcd47c7330b230644fa0835083ed1e89e2f59aa08ba10d74f54"),
             "vocab.txt": ("vocab.txt", 53555, "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77"),
             "decoder-model.mix.onnx": (
                 "decoder-model.int8.onnx",
-                85218444,
-                "e606b2a5560c1d6f2438c81bca47788ba2a23fa084d2175bb3671d164dc80a2a",
+                79520211,
+                "9dd9c447872088c912e916d73751f9621a54085d5bc46788454fe904db51a914",
             ),
             "encoder-model.mix.onnx": (
                 "encoder-model.onnx",
-                497039619,
-                "412ba7a5e2c8c4b925ac3a3d7c2447e631c4d19c7908311a0709c3db36eb051f",
+                463329819,
+                "1a57228c46785214daaccb251f07415f39eeb104675442c9db25c219b3318d28",
             ),
         },
         "nemo-conformer-aed",
         "mix",
         ("en", "de", "es", "fr"),
+        legacy=(_CANARY_LEGACY,),
     ),
     "whisper:small": LocalModel(
         "whisper-small-quantized",
@@ -238,12 +285,35 @@ def problem(spec: str) -> str | None:
     return None
 
 
+def _complete(folder: Path, files: dict[str, tuple[str, int, str]]) -> bool:
+    return all((folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in files.items())
+
+
 def installed(spec: str) -> bool:
-    """Sizes only: the hashes were checked when the files were written."""
+    """Sizes only: the hashes were checked when the files were written. A
+    complete set an earlier catalogue pinned counts too (LocalModel.legacy)."""
     folder = model_dir(spec)
-    return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
-    )
+    m = MODELS[spec]
+    return any(_complete(folder, files) for files in (m.files, *m.legacy))
+
+
+def download_problem(exc: httpx.HTTPError, name: str) -> str:
+    """What went wrong with a download, in words the app shows as they are."""
+    try:
+        host = exc.request.url.host or "huggingface.co"
+    except RuntimeError:  # an error raised before any request
+        host = "huggingface.co"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return (
+            f"The download server answered HTTP {code} for {name}, so nothing was installed. "
+            "Try again later; if it keeps failing, the file has moved and Heffy needs an update."
+        )
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return f"No connection to the download server ({host}). Check your internet connection and try again."
+    if isinstance(exc, httpx.TimeoutException):
+        return "The download stopped answering. Check your internet connection and try again."
+    return f"The download failed ({type(exc).__name__}). Check your internet connection and try again."
 
 
 def install(
@@ -261,6 +331,9 @@ def install(
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    if any(_complete(folder, files) and _verified(folder, files) for files in model.legacy):
+        progress(1.0)
+        return folder
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     client = http or net.sync_client("https://huggingface.co", follow_redirects=True, timeout=httpx.Timeout(30.0))
@@ -295,20 +368,30 @@ def install(
                         yield chunk
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
-            try:
-                ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
-                if not ok:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
-                    ) as resp:
+            ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
+            failure: httpx.HTTPError | None = None
+            mismatch = False
+            for revision in () if ok else model.revisions():
+                try:
+                    with client.stream("GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}") as resp:
                         resp.raise_for_status()
                         ok = save(resp.iter_bytes(CHUNK))
-            except httpx.HTTPError as exc:
-                raise LocalSpeechError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
-                ) from exc
-            if not ok:
+                except httpx.HTTPStatusError as exc:
+                    # Gone from the pinned commit: the next revision may hold the same file.
+                    failure = exc
+                    if exc.response.status_code in (404, 410):
+                        continue
+                    break
+                except httpx.HTTPError as exc:
+                    failure = exc
+                    break
+                if ok:
+                    break
+                mismatch = True
+            if not ok and (mismatch or failure is None):
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+            if not ok and failure is not None:
+                raise LocalSpeechError(download_problem(failure, name)) from failure
             done += size
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
@@ -316,6 +399,18 @@ def install(
         if http is None:
             client.close()
     return folder
+
+
+def _verified(folder: Path, files: dict[str, tuple[str, int, str]]) -> bool:
+    """Every file in `folder` hashes as listed."""
+    for name, (_, _, sha) in files.items():
+        digest = hashlib.sha256()
+        with (folder / name).open("rb") as f:
+            while chunk := f.read(CHUNK):
+                digest.update(chunk)
+        if digest.hexdigest() != sha:
+            return False
+    return True
 
 
 def remove(spec: str) -> None:
