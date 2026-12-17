@@ -1,0 +1,243 @@
+//! The pages' side of the WebView2 bridge, pure: the HTML each window loads
+//! (one template, `style.css` and `app.js` inlined under a strict CSP with a
+//! per-load nonce), the JSON the shell posts, and what the page posts back.
+//!
+//! Page to shell: a [`UiAction`] as JSON (`{"type":"ask","text":"..."}`), or
+//! one of the shell's own `ui_*` messages ([`PageMsg`]). Shell to page:
+//! `{"type":"view", ...AppView, "ui": {...}}`, `{"type":"ui_shown"}` when the
+//! panel opens, `{"type":"ui_nav", ...}` to open a tab or step.
+
+use crate::contracts::{AppView, UiAction};
+use serde::Serialize;
+
+const TEMPLATE: &str = include_str!("../../ui/index.html");
+const CSS: &str = include_str!("../../ui/style.css");
+const JS: &str = include_str!("../../ui/app.js");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageKind {
+    Panel,
+    Settings,
+    History,
+    Onboarding,
+}
+
+impl PageKind {
+    pub const ALL: [PageKind; 4] = [PageKind::Panel, PageKind::Settings, PageKind::History, PageKind::Onboarding];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PageKind::Panel => "panel",
+            PageKind::Settings => "settings",
+            PageKind::History => "history",
+            PageKind::Onboarding => "onboarding",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PageKind::Panel => "Freefall",
+            PageKind::Settings => "Freefall Settings",
+            PageKind::History => "Freefall History",
+            PageKind::Onboarding => "Welcome to Freefall",
+        }
+    }
+}
+
+/// The page for `kind`. `nonce` goes into the CSP and on the inline style
+/// and script; `backdrop` lets the window's Mica / acrylic show through.
+pub fn html(kind: PageKind, nonce: &str, backdrop: bool) -> String {
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; \
+         font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; \
+         worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'"
+    );
+    TEMPLATE
+        .replace("{{CSP}}", &csp)
+        .replace("{{PAGE}}", kind.name())
+        .replace("{{BACKDROP}}", if backdrop { "1" } else { "0" })
+        .replace("{{TITLE}}", kind.title())
+        .replace("{{NONCE}}", nonce)
+        // Last: the stylesheet and script are inserted whole, never scanned
+        // for placeholders.
+        .replacen("{{CSS}}", CSS, 1)
+        .replacen("{{JS}}", JS, 1)
+}
+
+/// A fresh nonce: 128 random bits from the OS-seeded hasher keys, hex.
+pub fn nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for _ in 0..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// What the shell knows that the view does not: the shortcuts as they are
+/// registered, running apps for Private mode, installed voices, the
+/// microphone privacy switch.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UiExtras {
+    pub talk: String,
+    pub open: String,
+    /// The talk or open shortcut could not be set as asked.
+    pub shortcut_error: Option<String>,
+    /// Why the talk default is not Ctrl+Space on this PC.
+    pub talk_note: Option<String>,
+    pub apps: Vec<String>,
+    pub voices: Vec<String>,
+    /// `allowed`, `denied` or `unknown` (Settings > Privacy > Microphone).
+    pub mic_access: String,
+    /// The talk-key hook is running.
+    pub hook_ok: bool,
+}
+
+pub fn view_message(view: &AppView, ui: &UiExtras) -> String {
+    let mut v = serde_json::to_value(view).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("type".into(), "view".into());
+        o.insert("ui".into(), serde_json::to_value(ui).unwrap_or_default());
+    }
+    v.to_string()
+}
+
+/// What a page posted.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageMsg {
+    Action(UiAction),
+    /// The page's script is running; send it the view.
+    Ready,
+    /// The page has drawn its first view: the window may show.
+    Painted,
+    /// The panel's natural height in CSS pixels.
+    Size(f64),
+    /// A shortcut recorder is listening (every key must reach the page).
+    Record(bool),
+    Copy(String),
+    OpenUrl(String),
+    /// Close this window (onboarding finished, a Done button).
+    Close,
+    /// Refresh the running apps for the Private mode picker.
+    RefreshApps,
+    /// A script error in the page, for the log.
+    Error(String),
+    Unknown(String),
+}
+
+pub fn parse_message(json: &str) -> PageMsg {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return PageMsg::Unknown(json.chars().take(200).collect());
+    };
+    let t = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    match t {
+        "ui_ready" => PageMsg::Ready,
+        "ui_painted" => PageMsg::Painted,
+        "ui_size" => PageMsg::Size(v.get("height").and_then(|h| h.as_f64()).unwrap_or(0.0)),
+        "ui_record" => PageMsg::Record(v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)),
+        "ui_copy" => PageMsg::Copy(s("text")),
+        "ui_open_url" => PageMsg::OpenUrl(s("url")),
+        "ui_close" => PageMsg::Close,
+        "ui_apps" => PageMsg::RefreshApps,
+        "ui_error" => PageMsg::Error(s("message")),
+        _ => match serde_json::from_value::<UiAction>(v) {
+            Ok(a) => PageMsg::Action(a),
+            Err(_) => PageMsg::Unknown(json.chars().take(200).collect()),
+        },
+    }
+}
+
+/// Links a page may open in the browser: where to get each provider's key,
+/// the project, local model servers, and the microphone privacy page.
+pub fn allowed_url(url: &str) -> bool {
+    const EXACT: &[&str] = &["ms-settings:privacy-microphone", "ms-settings:sound", "ms-settings:startupapps"];
+    if EXACT.contains(&url) {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.contains('@') || host.contains(':') {
+        return false;
+    }
+    const HOSTS: &[&str] = &[
+        "openrouter.ai",
+        "platform.openai.com",
+        "console.anthropic.com",
+        "aistudio.google.com",
+        "platform.deepseek.com",
+        "ollama.com",
+        "lmstudio.ai",
+        "github.com",
+        "freefall.ai",
+    ];
+    HOSTS.contains(&host) && url.chars().all(|c| !c.is_control() && c != ' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{Settings, Shortcut};
+
+    #[test]
+    fn every_page_is_self_contained_under_a_strict_csp() {
+        for k in PageKind::ALL {
+            let h = html(k, "abc123", true);
+            assert!(h.contains("script-src 'nonce-abc123'"));
+            assert!(h.contains("default-src 'none'"));
+            assert!(!h.contains("unsafe-inline") && !h.contains("unsafe-eval"));
+            assert!(h.contains(&format!("data-page=\"{}\"", k.name())));
+            assert!(!h.contains("{{"), "no placeholder left in {k:?}");
+            assert!(!h.contains("src=\"http") && !h.contains("url(http") && !h.contains("url(\"http"), "nothing loads from the network");
+            assert!(h.contains("<script nonce=\"abc123\">") && h.contains("<style nonce=\"abc123\">"));
+        }
+        assert_ne!(nonce(), nonce());
+        assert_eq!(nonce().len(), 32);
+    }
+
+    #[test]
+    fn page_messages_are_actions_or_shell_requests() {
+        assert_eq!(parse_message(r#"{"type":"ask","text":"hi"}"#), PageMsg::Action(UiAction::Ask { text: "hi".into() }));
+        assert_eq!(parse_message(r#"{"type":"stop"}"#), PageMsg::Action(UiAction::Stop));
+        assert_eq!(parse_message(r#"{"type":"set_mode","mode":"drive"}"#), PageMsg::Action(UiAction::SetMode { mode: "drive".into() }));
+        assert_eq!(parse_message(r#"{"type":"ui_size","height":512.5}"#), PageMsg::Size(512.5));
+        assert_eq!(parse_message(r#"{"type":"ui_record","on":true}"#), PageMsg::Record(true));
+        assert_eq!(parse_message(r#"{"type":"ui_ready"}"#), PageMsg::Ready);
+        assert!(matches!(parse_message("not json"), PageMsg::Unknown(_)));
+        assert!(matches!(parse_message(r#"{"type":"format_disk"}"#), PageMsg::Unknown(_)));
+        // A whole settings object round-trips (the Settings page posts it).
+        let mut s = Settings::default();
+        s.talk_shortcut = Shortcut::CTRL_SHIFT_SPACE;
+        let json = serde_json::to_string(&UiAction::SaveSettings { settings: s.clone() }).unwrap();
+        assert_eq!(parse_message(&json), PageMsg::Action(UiAction::SaveSettings { settings: s }));
+    }
+
+    #[test]
+    fn the_view_message_carries_type_and_extras() {
+        let mut view = AppView::default();
+        view.answer = Some("42".into());
+        let ui = UiExtras { talk: "Ctrl+Space".into(), ..Default::default() };
+        let v: serde_json::Value = serde_json::from_str(&view_message(&view, &ui)).unwrap();
+        assert_eq!(v["type"], "view");
+        assert_eq!(v["answer"], "42");
+        assert_eq!(v["ui"]["talk"], "Ctrl+Space");
+        assert_eq!(v["settings"]["talk_shortcut"]["vk"], 32);
+    }
+
+    #[test]
+    fn only_known_links_open() {
+        assert!(allowed_url("https://openrouter.ai/keys"));
+        assert!(allowed_url("https://platform.openai.com/api-keys"));
+        assert!(allowed_url("ms-settings:privacy-microphone"));
+        assert!(!allowed_url("http://openrouter.ai/keys"));
+        assert!(!allowed_url("https://openrouter.ai.evil.com/"));
+        assert!(!allowed_url("https://user@openrouter.ai/"));
+        assert!(!allowed_url("https://openrouter.ai:444/"));
+        assert!(!allowed_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!allowed_url("ms-settings:"));
+        assert!(!allowed_url("https://github.com/a b"));
+    }
+}

@@ -8,6 +8,7 @@ mod brainhost;
 mod contracts;
 mod controller;
 mod history;
+mod hotkeys;
 mod keys;
 mod overlay;
 mod owner;
