@@ -2847,3 +2847,30 @@ fn a_skipped_brain_keeps_the_wake_word_until_a_brain_is_connected() {
     let f = &f[..f.find("\n  }").unwrap()];
     assert!(f.find("v.connect.needed").unwrap() < f.find("brain is not running").unwrap());
 }
+
+/// Connect x voice: the model picker and the speech picker share keys (one
+/// Groq key serves a Groq model and Groq speech) but not settings. A model
+/// checked with a typed Groq key keeps the speech choice, the speech picker
+/// then finds that key saved, and choosing Groq speech keeps the checked
+/// model; another model later keeps Groq speech and its key.
+#[test]
+fn the_model_and_speech_pickers_share_a_key_and_keep_each_others_choice() {
+    let mut h = Harness::connected(accepted());
+    let stt0 = h.ctl.settings().stt.clone();
+    h.check("groq", "qwen/qwen3.8-27b", Some("gsk-1"));
+    h.check_answer(true, None, "", &["qwen/qwen3.8-27b"]);
+    assert_eq!(h.ctl.settings().provider, "groq:qwen/qwen3.8-27b");
+    assert_eq!(h.ctl.settings().stt, stt0, "the model step leaves speech alone");
+    assert!(h.ctl.view().keys.iter().any(|k| k.env == "GROQ_API_KEY" && k.set), "the speech picker sees the key");
+    let speech = Settings { stt: "groq:whisper-large-v3-turbo".into(), voice_local: false, ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: speech });
+    assert_eq!(h.ctl.settings().provider, "groq:qwen/qwen3.8-27b");
+    assert_eq!(h.ctl.view().connect.verified.as_deref(), Some("groq:qwen/qwen3.8-27b"));
+    assert_eq!(crate::brainhost::key_envs_for(h.ctl.settings()).iter().filter(|e| **e == "GROQ_API_KEY").count(), 1);
+    h.rec.borrow_mut().keys.insert("ANTHROPIC_API_KEY".into(), "sk-ant".into());
+    h.check("anthropic", "claude-haiku-5-5", None);
+    h.check_answer(true, None, "", &["claude-haiku-5-5"]);
+    assert_eq!(h.ctl.settings().provider, "anthropic:claude-haiku-5-5");
+    assert_eq!(h.ctl.settings().stt, "groq:whisper-large-v3-turbo", "the speech choice stays");
+    assert_eq!(h.rec.borrow().keys.get("GROQ_API_KEY").map(String::as_str), Some("gsk-1"), "and so does its key");
+}
