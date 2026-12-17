@@ -501,7 +501,10 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     win::init().unwrap();
     let fx = fixture_with(&["--topmost".to_string()]);
     let (window, _) = top_window(bound(&fx)).unwrap();
-    assert!(to_front(window), "the fixture could not come to the front; no key is sent");
+    assert!(
+        to_front(window),
+        "the fixture could not come to the front; no key is sent"
+    );
     let monitor = win::monitor::Monitor::start().unwrap();
     let esc = |extra: usize| {
         // SAFETY: a plain read.
@@ -555,7 +558,10 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     let target = bound(&fx);
     let mut b = win::backends(Some(target), false).unwrap();
     // Shift goes to the window in front: the fixture's.
-    assert!(to_front(top_window(target).unwrap().0), "the fixture could not come to the front");
+    assert!(
+        to_front(top_window(target).unwrap().0),
+        "the fixture could not come to the front"
+    );
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 
@@ -592,7 +598,6 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
-
 
 /// Freefall's overlay windows for a test, on a thread of their own with a
 /// message loop: `(rect [x, y, w, h], click_through)` each, top-most, class
@@ -769,10 +774,7 @@ fn a_fixture_on_another_monitor_is_clicked_where_the_frame_shows_it() {
 
     // Private, background: the element's centre in the frame, posted.
     {
-        let (mut c, mut brain) = mem_session(
-            private(Mode::Background),
-            win::backends(Some(target), true).unwrap(),
-        );
+        let (mut c, mut brain) = mem_session(private(Mode::Background), win::backends(Some(target), true).unwrap());
         assert!(c.capture_once().unwrap(), "{:?}", c.log);
         let meta = brain.expect("media.frame.meta");
         assert_eq!(meta["display"], d.id);
@@ -799,10 +801,7 @@ fn a_fixture_on_another_monitor_is_clicked_where_the_frame_shows_it() {
         assert_eq!(meta["display"], d.id, "{meta}");
         let scale = meta["scale"].as_f64().unwrap();
         let (bx, by) = button_centre(rect);
-        let (x, y) = (
-            ((bx - d.origin[0]) * scale) as i64,
-            ((by - d.origin[1]) * scale) as i64,
-        );
+        let (x, y) = (((bx - d.origin[0]) * scale) as i64, ((by - d.origin[1]) * scale) as i64);
         let r = command(&mut c, &mut brain, &format!("click {x} {y}"), 1, Mode::Drive);
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["observed"]["via"], "hid-events", "{r}");
@@ -861,7 +860,11 @@ fn overlays_never_put_the_target_off_window() {
         raw(bx, by)
     );
     assert_eq!(pid_at(field.0, field.1, true), fx.pid);
-    assert_eq!(pid_at(field.0, field.1, false), fx.pid, "drive: through the click-through overlay");
+    assert_eq!(
+        pid_at(field.0, field.1, false),
+        fx.pid,
+        "drive: through the click-through overlay"
+    );
     assert_eq!(pid_at(bx, by, true), fx.pid, "background: through the pill");
     assert_eq!(pid_at(bx, by, false), me, "drive: the pill would take the click");
 
@@ -907,5 +910,206 @@ fn overlays_never_put_the_target_off_window() {
             .unwrap_err()
             .contains("off_target_window")
     );
-    assert!(fx.out.recv_timeout(Duration::from_millis(500)).is_err(), "the pill kept the button from a press");
+    assert!(
+        fx.out.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the pill kept the button from a press"
+    );
+}
+
+/// Drive typing on this desktop's real layout: Cyrillic, an emoji and
+/// punctuation as UTF-16 units (KEYEVENTF_UNICODE), one character per
+/// SendInput call; single punctuation keys through VkKeyScanExW on the
+/// layout of the window in front (a key that needs Shift there is refused,
+/// never pressed as something else); and the user's Esc cutting a long line
+/// short at the next character, then Esc twice stopping everything.
+#[test]
+fn drive_types_unicode_and_layout_keys_and_stops_on_the_users_escape() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VK_ESCAPE, VkKeyScanExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    win::init().unwrap();
+    let _back = PointerBack::save();
+    let fx = fixture_with(&["--topmost".into()]);
+    let target = bound(&fx);
+    let (window, rect) = top_window(target).unwrap();
+    assert!(
+        to_front(window),
+        "the fixture could not come to the front; nothing is typed"
+    );
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let mut input = win::backends(Some(target), false).unwrap().input;
+    let field = (rect[0] + 1.0 + 250.0, rect[1] + 1.0 + 25.0);
+    let click = |x: f64, y: f64| {
+        vec![
+            PlannedEvent::MouseMove { x, y },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ]
+    };
+    let press_button = |input: &mut Box<dyn freefall_client_core::backend::Input>| -> String {
+        let (bx, by) = button_centre(rect);
+        input.post(&click(bx, by), Mode::Drive, Some(target)).unwrap();
+        fx.out.recv_timeout(Duration::from_secs(5)).expect("no press")
+    };
+
+    // Unicode, with the layout this desktop has (Russian first here).
+    let text = "Привет, мир! ёЁ Hello; 100% (ok) \"q\" a/b 😀";
+    input.post(&click(field.0, field.1), Mode::Drive, Some(target)).unwrap();
+    let started = Instant::now();
+    input
+        .post(
+            &[PlannedEvent::Unicode { text: text.into() }],
+            Mode::Drive,
+            Some(target),
+        )
+        .unwrap();
+    eprintln!("typed {} characters in {:?}", text.chars().count(), started.elapsed());
+    // Single keys by the front window's layout.
+    // SAFETY: plain reads.
+    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
+    let mut expected = text.to_string();
+    for c in [';', ',', '.', '/', '-', '=', '[', '\'', '\\', '`'] {
+        let mut unit = [0u16; 1];
+        c.encode_utf16(&mut unit);
+        // SAFETY: a pure lookup.
+        let scan = unsafe { VkKeyScanExW(unit[0], layout) };
+        let key = c.to_string();
+        let r = input.post(
+            &[PlannedEvent::KeyDown { key: key.clone() }, PlannedEvent::KeyUp { key }],
+            Mode::Drive,
+            Some(target),
+        );
+        let plain = scan != -1 && (scan as u16 >> 8) & 0x07 == 0;
+        eprintln!(
+            "press {c:?}: layout {:#06x} scan {scan:#06x} -> {r:?}",
+            layout.0 as usize
+        );
+        assert_eq!(r.is_ok(), plain, "{c:?}: {r:?}");
+        if plain {
+            expected.push(c);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(press_button(&mut input), format!("pressed name={expected}"));
+
+    // A long line, and the user presses Esc while it types: the line stops
+    // at the next character, and Esc twice stops everything.
+    monitor.drain();
+    input.post(&click(field.0, field.1), Mode::Drive, Some(target)).unwrap();
+    let front_raw = window.0 as isize;
+    let user_esc = std::thread::spawn(move || {
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_ESCAPE,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0, // untagged: the user's
+                },
+            },
+        };
+        std::thread::sleep(Duration::from_millis(400));
+        for _ in 0..2 {
+            // Only ever into the fixture.
+            // SAFETY: a plain read.
+            if unsafe { GetForegroundWindow() }.0 as isize != front_raw {
+                return false;
+            }
+            let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+            // SAFETY: two initialized keyboard records.
+            unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        true
+    });
+    let long = "x".repeat(400);
+    let started = Instant::now();
+    let r = input.post(&[PlannedEvent::Unicode { text: long }], Mode::Drive, Some(target));
+    let took = started.elapsed();
+    assert!(user_esc.join().unwrap(), "the fixture left the front; no Esc was sent");
+    eprintln!("long line: {r:?} after {took:?}");
+    assert!(r.unwrap_err().starts_with("interrupted"), "the user's Esc stops typing");
+    assert!(
+        took < Duration::from_secs(3),
+        "stopped within a character, not after 400: {took:?}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let mut a = InputArbiter::new();
+    let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
+    assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
+    let line = press_button(&mut input);
+    let typed = line.trim_start_matches("pressed name=").matches('x').count();
+    eprintln!("typed {typed} of 400 before the stop");
+    assert!(typed > 0 && typed < 400, "{typed}");
+}
+
+/// Background mode on a real desktop: the fixture is not in front and the
+/// pointer never moves; a posted click puts the caret in the Name field,
+/// typed text goes as WM_CHAR units to it (Cyrillic and an emoji included),
+/// and a posted click presses the button.
+#[test]
+fn background_types_unicode_without_the_pointer_or_focus() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+    win::init().unwrap();
+    let fx = fixture_with(&["--topmost".into()]);
+    let target = bound(&fx);
+    let (window, rect) = top_window(target).unwrap();
+    // Another window of the test's in front, beside the target.
+    let other = fixture_with(&["--topmost".into(), "--at".into(), "700".into(), "120".into()]);
+    let (other_window, _) = top_window(bound(&other)).unwrap();
+    assert!(to_front(other_window), "the other fixture could not come to the front");
+    let mut input = win::backends(Some(target), true).unwrap().input;
+    let mut before = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain reads.
+    let front = unsafe {
+        let _ = GetCursorPos(&mut before);
+        GetForegroundWindow()
+    };
+    assert_ne!(front, window, "the target is in the background");
+    let click = |x: f64, y: f64| {
+        vec![
+            PlannedEvent::MouseMove { x, y },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ]
+    };
+    let text = "Привет, hello 😀";
+    let field = (rect[0] + 1.0 + 250.0, rect[1] + 1.0 + 25.0);
+    assert_eq!(
+        input.post(&click(field.0, field.1), Mode::Background, Some(target)),
+        Ok("pid-events")
+    );
+    assert_eq!(
+        input.post(
+            &[PlannedEvent::Unicode { text: text.into() }],
+            Mode::Background,
+            Some(target)
+        ),
+        Ok("pid-events")
+    );
+    let (bx, by) = button_centre(rect);
+    assert_eq!(
+        input.post(&click(bx, by), Mode::Background, Some(target)),
+        Ok("pid-events")
+    );
+    let line = fx.out.recv_timeout(Duration::from_secs(5)).expect("no press");
+    assert_eq!(line, format!("pressed name={text}"));
+    let mut after = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain reads.
+    let front_after = unsafe {
+        let _ = GetCursorPos(&mut after);
+        GetForegroundWindow()
+    };
+    assert_eq!((before.x, before.y), (after.x, after.y), "the pointer never moved");
+    assert_eq!(front, front_after, "the window in front stayed in front");
 }

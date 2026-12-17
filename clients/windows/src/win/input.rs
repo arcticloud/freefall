@@ -223,7 +223,8 @@ impl WinInput {
                 (cursor, GetForegroundWindow())
             };
             // The window under each point, through Freefall's own overlay.
-            let on_target = |x: f64, y: f64| owned_by(probe::window_at(x.floor() as i32, y.floor() as i32, false), target);
+            let on_target =
+                |x: f64, y: f64| owned_by(probe::window_at(x.floor() as i32, y.floor() as i32, false), target);
             keys::require_on_target(
                 events,
                 (cursor.x as f64, cursor.y as f64),

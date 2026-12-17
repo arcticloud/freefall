@@ -131,7 +131,14 @@ fn full_screen_frames_follow_the_pointer_and_clicks_land_on_that_monitor() {
         ((-10, 700), 2, 1920, 0.75, (0, 0), (-2560.0 + 0.5 / 0.75, 0.5 / 0.75)),
         ((0, 1500), 3, 1920, 1.0, (10, 20), (-1265.0 + 10.5, 1440.0 + 20.5)),
         ((-1265, 2519), 3, 1920, 1.0, (1919, 1079), (654.5, 2519.5)),
-        ((2000, 1500), 1, 1920, 0.75, (1919, 1079), (2560.0 - 0.5 / 0.75, 1440.0 - 0.5 / 0.75)),
+        (
+            (2000, 1500),
+            1,
+            1920,
+            0.75,
+            (1919, 1079),
+            (2560.0 - 0.5 / 0.75, 1440.0 - 0.5 / 0.75),
+        ),
     ];
     for (seq, (at, display, width, scale, click, want)) in cases.into_iter().enumerate() {
         let seq = seq as u32 + 1;
@@ -149,7 +156,10 @@ fn full_screen_frames_follow_the_pointer_and_clicks_land_on_that_monitor() {
         );
         c.pump(T).unwrap();
         let results = brain.expect("computer.command.results");
-        let planned = results["results"][0]["observed"]["planned"][0].as_str().unwrap().to_string();
+        let planned = results["results"][0]["observed"]["planned"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
         let xy: Vec<f64> = planned
             .strip_prefix("mouse_move ")
             .unwrap()

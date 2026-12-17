@@ -591,15 +591,27 @@ mod overlay_tests {
         let target = raw(6, 10, [100, 100, 500, 400]);
         let below = raw(7, 11, [0, 0, 2560, 1440]);
         let z = [overlay, pill, ghost, hidden, minimized, target, below];
-        assert_eq!(hit_top_level(&z, (250, 220), true), Some(6), "under the pill: the target");
+        assert_eq!(
+            hit_top_level(&z, (250, 220), true),
+            Some(6),
+            "under the pill: the target"
+        );
         assert_eq!(
             hit_top_level(&z, (250, 220), false),
             Some(2),
             "drive: a real click would land on the pill, so it stays in the way"
         );
-        assert_eq!(hit_top_level(&z, (150, 150), false), Some(6), "the click-through overlay never blocks drive");
+        assert_eq!(
+            hit_top_level(&z, (150, 150), false),
+            Some(6),
+            "the click-through overlay never blocks drive"
+        );
         assert_eq!(hit_top_level(&z, (100, 100), true), Some(6), "top-left edge is inside");
-        assert_eq!(hit_top_level(&z, (500, 400), true), Some(7), "right and bottom edges are outside");
+        assert_eq!(
+            hit_top_level(&z, (500, 400), true),
+            Some(7),
+            "right and bottom edges are outside"
+        );
         assert_eq!(hit_top_level(&z, (-5, 0), true), None, "off every window");
     }
 
@@ -607,11 +619,7 @@ mod overlay_tests {
     fn the_pointer_picks_its_monitor_on_this_three_monitor_layout() {
         // Primary 2560x1440 at (0,0), one to its left, a 1920x1080 below
         // both (the developer's desk): negative origins included.
-        let rects = [
-            [0, 0, 2560, 1440],
-            [-2560, 0, 0, 1440],
-            [-1265, 1440, 655, 2520],
-        ];
+        let rects = [[0, 0, 2560, 1440], [-2560, 0, 0, 1440], [-1265, 1440, 655, 2520]];
         assert_eq!(display_at((10, 10), &rects), Some(0));
         assert_eq!(display_at((-1, 0), &rects), Some(1), "one pixel left of the primary");
         assert_eq!(display_at((-1265, 1440), &rects), Some(2));
