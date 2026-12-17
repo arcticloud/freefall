@@ -130,7 +130,9 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Heffy-<version>-x64.msi` (WiX 5 with its
-UI and Util extensions, pinned, from `packaging/Heffy.wxs`): Heffy, the
+UI and Util extensions, each the exact NuGet package pinned by SHA-256 in the
+script, from `packaging/Heffy.wxs`; `heffy.exe` and `freefall-windows.exe`
+are linked with Control Flow Guard and as CET shadow-stack compatible): Heffy, the
 desktop app built on Freefall, as `heffy.exe` (`../windows-app`, the Start
 menu entry) and this client in `bin\` (added to
 PATH), the python.org Windows embeddable Python in `brain\python\` (version
@@ -165,7 +167,10 @@ byte-code) can otherwise pass Windows' 260-character path limit.
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Heffy was installed and that it is in the
-  Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
+  Start menu (WiX's UI extension, pinned by hash). It installs only under
+  Program Files: a launch condition refuses any other `INSTALLFOLDER`, so
+  the folder keeps Program Files' permissions and only administrators can
+  change the files the app and its brain run. The Start menu
   entry "Heffy" (all users) opens `bin\heffy.exe`, which starts its
   own brain from `brain\python\` (see `../windows-app/README.md`). Apps and
   features lists Heffy with the Drop icon (`ARPPRODUCTICON`, the same
@@ -174,9 +179,11 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   component GUIDs, so its MSI never upgrades or removes a Freefall MSI. The old Start menu prompt loop
   (`freefall.cmd`) is gone.
 - **A running app.** An install, upgrade or uninstall first ends a running
-  `heffy.exe` (`util:CloseApplication` with `TerminateProcess`,
-  scheduled before `InstallValidate`, so no "files in use" prompt and no
-  restart). The app only hides its windows on `WM_CLOSE`, so it is ended
+  `heffy.exe` of this install, found by its full path (Windows PowerShell
+  through `WixQuietExec`, before `InstallValidate`, so no "files in use"
+  prompt and no restart). A `heffy.exe` elsewhere (a portable copy) is left
+  alone; one the installer cannot end makes Windows Installer ask to close
+  it. The app only hides its windows on `WM_CLOSE`, so it is ended
   rather than asked; its brain runs in a kill-on-close job object and ends
   with it. The installer never turns on "Open Heffy when I sign in"; that
   is the app's own setting (a value named `Heffy` under
