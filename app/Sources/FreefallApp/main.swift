@@ -304,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                            ShortcutWitness.shared.decide(talk) { [weak self] v in
                                // Let go before the press was checked: no talk.
                                guard let self, press == self.talkPress else { return }
-                               if let why = Self.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                               if let why = AppDelegate.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
                                    NSLog("Heffy: talk shortcut ignored: %@", why)
                                    return
                                }
@@ -330,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
                            down: {
                                ShortcutWitness.shared.decide(open) { [weak self] v in
-                                   if let why = Self.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
+                                   if let why = AppDelegate.shortcutRefusal(v, agentPosting: InjectedInput.shared.posting) {
                                        NSLog("Heffy: open shortcut ignored: %@", why)
                                        return
                                    }
@@ -403,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // the menu bar item that way). Decided by the event itself, so a real
         // click counts while the agent acts.
         let live = NSWorkspace.shared.isVoiceOverEnabled
-        if let why = Self.statusClickRefusal(RealPress.current(in: { $0 === b.window }), voiceOver: live) {
+        if let why = AppDelegate.statusClickRefusal(RealPress.current(in: { $0 === b.window }), voiceOver: live) {
             NSLog("Heffy: menu bar click ignored: %@", why)
             return
         }
