@@ -349,6 +349,66 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// What a Private-mode drive line gets for a system shortcut (S11a).
+pub const SYSTEM_SHORTCUT: &str =
+    "off_target_window: system shortcuts (Win, Alt+Tab, Alt+Esc, Ctrl+Esc) are refused in Private mode";
+
+const VK_ESCAPE: u16 = 0x1B;
+const WIN_VKS: [u16; 2] = [0x5B, 0x5C];
+const ALT_VKS: [u16; 2] = [0xA4, 0xA5];
+const CTRL_VKS: [u16; 2] = [0xA2, 0xA3];
+
+/// Private mode in drive (S11a): SendInput goes to the whole system, so the
+/// shortcuts that start or switch to other windows are refused whatever the
+/// brain allowed: any Win key, any key, character or click while Win is
+/// held, Alt+Tab (also a typed tab under a held Alt), Alt+Esc, Ctrl+Esc and
+/// Ctrl+Shift+Esc. `held` is what the agent holds before the batch. Checked
+/// for the whole batch before anything is sent; letting go always passes.
+pub fn require_no_system_keys(events: &[PlannedEvent], held: &Held) -> Result<(), String> {
+    let vk = |k: &str| match virtual_key(k) {
+        Ok(Vk::Code(v)) => Some(v),
+        _ => None,
+    };
+    let mut down: Vec<u16> = held.keys().iter().filter_map(|k| vk(k)).collect();
+    let any = |down: &[u16], set: &[u16]| down.iter().any(|v| set.contains(v));
+    let refuse = || Err(SYSTEM_SHORTCUT.to_string());
+    for e in events {
+        match e {
+            PlannedEvent::KeyDown { key } => {
+                let Some(code) = vk(key) else {
+                    if any(&down, &WIN_VKS) {
+                        return refuse();
+                    }
+                    continue;
+                };
+                if WIN_VKS.contains(&code)
+                    || any(&down, &WIN_VKS)
+                    || (code == VK_TAB && any(&down, &ALT_VKS))
+                    || (code == VK_ESCAPE && (any(&down, &ALT_VKS) || any(&down, &CTRL_VKS)))
+                {
+                    return refuse();
+                }
+                down.push(code);
+            }
+            PlannedEvent::KeyUp { key } => {
+                if let Some(code) = vk(key) {
+                    down.retain(|v| *v != code);
+                }
+            }
+            PlannedEvent::Unicode { text } => {
+                if any(&down, &WIN_VKS) || (any(&down, &ALT_VKS) && text.contains('\t')) {
+                    return refuse();
+                }
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if any(&down, &WIN_VKS) => {
+                return refuse();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Drive mode in every capture mode: no point the pointer moves to, presses
 /// or scrolls at is on Freefall's own window (`own_at`: the top-level window
 /// under the point is Freefall's, or its bundled brain's), and no key goes
@@ -1239,6 +1299,82 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// S11a: SendInput is system-wide, so in Private mode the client itself
+    /// refuses the shortcuts that start or switch to other windows, whatever
+    /// the brain allowed: any Win key, anything while Win is held, Alt+Tab,
+    /// Alt+Esc, Ctrl+Esc and Ctrl+Shift+Esc.
+    #[test]
+    fn private_drive_refuses_system_shortcuts() {
+        let down = |k: &str| PlannedEvent::KeyDown { key: k.into() };
+        let up = |k: &str| PlannedEvent::KeyUp { key: k.into() };
+        let press = |keys: &[&str]| {
+            let mut v: Vec<PlannedEvent> = keys.iter().map(|k| down(k)).collect();
+            v.extend(keys.iter().rev().map(|k| up(k)));
+            v
+        };
+        let none = Held::default();
+        for combo in [
+            &["win"][..],
+            &["cmd"],
+            &["rightcmd"],
+            &["win", "e"],
+            &["win", "d"],
+            &["win", "x"],
+            &["win", "1"],
+            &["win", "v"],
+            &["alt", "tab"],
+            &["option", "tab"],
+            &["alt", "shift", "tab"],
+            &["alt", "esc"],
+            &["alt", "escape"],
+            &["control", "esc"],
+            &["ctrl", "escape"],
+            &["control", "shift", "esc"],
+            &["rightcontrol", "esc"],
+            &["rightoption", "tab"],
+        ] {
+            assert_eq!(
+                require_no_system_keys(&press(combo), &none),
+                Err(SYSTEM_SHORTCUT.to_string()),
+                "{combo:?}"
+            );
+        }
+        // `hold win` then `press r`: the key goes down while Win is held.
+        let mut held = Held::default();
+        held.apply(&down("win"));
+        assert!(require_no_system_keys(&press(&["r"]), &held).is_err());
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "r".into() }], &held).is_err());
+        assert!(
+            require_no_system_keys(
+                &[PlannedEvent::MouseDown { button: Button::Left }],
+                &held
+            )
+            .is_err(),
+            "Win+click"
+        );
+        // Letting go of Win is always allowed.
+        assert!(require_no_system_keys(&[up("win")], &held).is_ok());
+        // Held Alt, then a typed tab (sent as VK_TAB) is Alt+Tab.
+        let mut alt = Held::default();
+        alt.apply(&down("alt"));
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "a\tb".into() }], &alt).is_err());
+        assert!(require_no_system_keys(&press(&["tab"]), &alt).is_err());
+        // Ordinary keys and shortcuts inside the app pass.
+        for combo in [
+            &["control", "s"][..],
+            &["alt", "f4"],
+            &["alt", "f"],
+            &["tab"],
+            &["escape"],
+            &["shift", "tab"],
+            &["control", "tab"],
+            &["return"],
+        ] {
+            assert!(require_no_system_keys(&press(combo), &none).is_ok(), "{combo:?}");
+        }
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "hi\tthere".into() }], &none).is_ok());
     }
 
     #[test]

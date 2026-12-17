@@ -240,6 +240,8 @@ impl WinInput {
         let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y));
         keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
         if let Some(target) = target {
+            // Private mode: no system shortcut leaves the bound app (S11a).
+            keys::require_no_system_keys(events, &self.held)?;
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
             let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
