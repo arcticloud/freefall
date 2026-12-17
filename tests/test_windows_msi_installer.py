@@ -271,18 +271,21 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     # which fails there with error 2762, and after it is too late).
     # S15: only a heffy.exe of this install, found by its full path; never
     # taskkill /IM by name, which also ended other users' apps and any
-    # portable copy. No braces or brackets beyond [BinDir] and
-    # [System64Folder]: Windows Installer would read them as its own syntax.
+    # portable copy. Keep directory substitutions out of the command and
+    # leave sessions other than the installer's alone.
     (kill,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixQuietExecCmdLine"]
     value = kill.get("Value")
     assert value == (
         '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command '
         "\"Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | "
-        "Where-Object ExecutablePath -eq '[BinDir]heffy.exe' | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20\""
+        "Where-Object SessionId -eq (Get-Process -Id $PID -ErrorAction Stop).SessionId | "
+        "Where-Object ExecutablePath -eq (Join-Path (Get-ItemPropertyValue -LiteralPath "
+        "'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion' -Name ProgramFilesDir -ErrorAction Stop) "
+        "'Heffy\\bin\\heffy.exe') | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20\""
     )
     assert "taskkill" not in value and "/IM" not in value
     assert "{" not in value and "}" not in value
-    assert re.findall(r"\[[^\]]*\]", value) == ["[System64Folder]", "[BinDir]"]
+    assert re.findall(r"\[[^\]]*\]", value) == ["[System64Folder]"]
     assert kill.get("Before") == "EndHeffyApp" and kill.get("Sequence") == "execute"
     (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndHeffyApp"]
     assert end.get("DllEntry") == "WixQuietExec" and end.get("BinaryRef") == "Wix4UtilCA_X64"
