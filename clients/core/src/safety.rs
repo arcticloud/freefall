@@ -181,9 +181,16 @@ pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: boo
 /// of whitespace, line breaks included, are one space, and control and
 /// format characters are gone (the filter `Client::insert_answer` uses:
 /// bidi overrides and isolates that reorder what is visible, zero-width
-/// marks, the BOM). What the person reads is what the characters say.
+/// marks, the BOM). Characters that draw nothing but are neither
+/// whitespace nor format characters (Hangul fillers, the blank Braille
+/// pattern, tag characters, variation selectors, the combining grapheme
+/// joiner) count as whitespace, so a run of them cannot push the rest of a
+/// question below the fold (U3-14). What the person reads is what the
+/// characters say.
 pub fn shown_text(text: &str) -> String {
-    text.split_whitespace()
+    let spaced: String = text.chars().map(|c| if is_blank_char(c) { ' ' } else { c }).collect();
+    spaced
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -193,8 +200,25 @@ pub fn shown_text(text: &str) -> String {
         .to_string()
 }
 
+/// Characters that draw nothing and are not whitespace or format (Cf).
+pub fn is_blank_char(c: char) -> bool {
+    matches!(c,
+        '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{180F}'
+        | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}'
+        | '\u{E0100}'..='\u{E01EF}')
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// U3-14: blank characters fold like whitespace.
+    #[test]
+    fn shown_text_folds_characters_that_draw_nothing() {
+        let blank = "\u{3164}\u{115F}\u{1160}\u{FFA0}\u{2800}\u{E0041}\u{E007F}\u{FE0F}\u{034F}".repeat(300);
+        assert_eq!(shown_text(&format!("Send it{blank}and delete everything")), "Send it and delete everything");
+        assert_eq!(shown_text("\u{3164}\u{3164}"), "");
+        assert_eq!(shown_text("caf\u{00E9} \u{2764}"), "caf\u{00E9} \u{2764}");
+    }
 
     /// S14b: a confirmation summary cannot hide what it says behind
     /// reordering or invisible characters, nor push the rest out of view
