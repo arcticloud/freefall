@@ -56,6 +56,11 @@ const MAX_NOTICES: usize = 5;
 /// A reply about to be spoken: wake word listening pauses this long even
 /// before the voice starts (its first sentence is still being made).
 const SAY_MUTE: Duration = Duration::from_millis(1500);
+/// How long the brain has to answer wake.start before the app gives up
+/// listening for the name (S20). Loading the detector takes a few seconds.
+const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// Settings, when the connected brain cannot listen for a name (S20).
+const WAKE_UNSUPPORTED: &str = "The connected brain does not listen for a name (it is older than this app, or was started by hand). The microphone stays closed.";
 /// No "yes" counts this soon after a confirmation appears, in the panel or
 /// on the pill (`overlay::model::ANSWER_AFTER`: the fade-in, then a full
 /// second): a click already on its way cannot answer, and the person has
@@ -181,6 +186,10 @@ pub struct Controller {
     wants_live: bool,
     stopped: bool,
     voice_local_brain: bool,
+    /// The brain said in session.created that it listens for a name (S20).
+    brain_wake: bool,
+    /// How long the brain has to answer wake.start (S20; shorter in tests).
+    wake_answer_wait: Duration,
     timers: Vec<(Instant, Timer)>,
     last_state: Instant,
 
@@ -206,8 +215,12 @@ pub struct Controller {
 /// Wake word listening, as the controller drives it.
 #[derive(Clone, Debug, Default)]
 struct WakeWord {
-    /// The microphone is open for the brain's detector (wake.start sent).
+    /// The microphone is open for the brain's detector: opened only once
+    /// the brain answered wake.start with wake.state {on: true} (S20).
     mic: bool,
+    /// wake.start was sent and the brain's answer is awaited since then;
+    /// the microphone stays closed meanwhile (S20).
+    asked: Option<Instant>,
     /// The name was heard; the request after it is being said.
     heard: bool,
     /// (name, sensitivity) wake.start was sent with; a change sends it again.
@@ -460,6 +473,8 @@ impl Controller {
             wants_live: false,
             stopped: false,
             voice_local_brain: false,
+            brain_wake: false,
+            wake_answer_wait: WAKE_ANSWER_WAIT,
             timers: Vec::new(),
             last_state: Instant::now(),
             tasks: HashMap::new(),
@@ -541,6 +556,12 @@ impl Controller {
     }
 
     /// One pass on the UI thread.
+    /// Tests: how long the brain has to answer wake.start (S20).
+    #[cfg(test)]
+    pub fn set_wake_answer_wait(&mut self, wait: Duration) {
+        self.wake_answer_wait = wait;
+    }
+
     pub fn tick(&mut self) {
         while let Ok(a) = self.actions.try_recv() {
             self.on_action(a);
@@ -1661,6 +1682,7 @@ impl Controller {
             && self.session.is_some()
             && !self.listening
             && !self.live_on
+            && self.brain_wake
             && self.view.wake.model.installed
             && self.wake_key().is_some_and(|k| self.wake_word.refused.as_ref() != Some(&k))
     }
@@ -1669,6 +1691,14 @@ impl Controller {
     /// and the state (each pass of the UI thread), and pauses it while a
     /// reply plays so Heffy does not wake itself.
     fn sync_wake(&mut self) {
+        if self.settings.wake_on
+            && self.conn == Conn::Connected
+            && self.session.is_some()
+            && !self.brain_wake
+            && self.view.wake.error.is_none()
+        {
+            self.view.wake.error = Some(WAKE_UNSUPPORTED.into());
+        }
         if !self.wake_wanted() {
             self.wake_off(true);
             return;
@@ -1685,9 +1715,32 @@ impl Controller {
             self.set_wake_mute(mute);
             return;
         }
+        if let Some(asked) = self.wake_word.asked {
+            if self.wake_word.sent.as_ref() != Some(&key) {
+                // Changed while the brain was still answering: ask for this one.
+                self.send_wake_start(&key);
+                self.wake_word.asked = Some(Instant::now());
+            } else if asked.elapsed() >= self.wake_answer_wait {
+                // S20: no answer in time closes everything.
+                log("wake: the brain did not answer wake.start in time");
+                self.wake_word.refused = Some(key);
+                self.wake_off(true);
+                let why = "The brain did not start listening for the name in time.";
+                self.view.wake.error = Some(why.into());
+                self.notice(format!("Heffy cannot listen for its name: {why}"));
+            }
+            return;
+        }
         // wake.start goes ahead of the first chunk: the brain must know the
-        // stream is for its detector before any audio arrives.
+        // stream is for its detector before any audio arrives. The
+        // microphone opens only when the brain answers for this name (S20).
         self.send_wake_start(&key);
+        self.wake_word.asked = Some(Instant::now());
+    }
+
+    /// The brain listens for the name it was asked for: open the microphone
+    /// for it (S20). False when it cannot be opened (all closed again).
+    fn open_wake_mic(&mut self) -> bool {
         match self.start_mic() {
             Ok(()) => {
                 self.wake_word.mic = true;
@@ -1697,13 +1750,14 @@ impl Controller {
                 if let Err(e) = self.ports.sound.start() {
                     log(&format!("wake: output meter: {e}"));
                 }
+                true
             }
             Err(e) => {
                 self.send(Inbound::WakeStop);
-                self.wake_word.sent = None;
-                self.wake_word.refused = Some(key);
+                self.wake_word.refused = self.wake_word.sent.take();
                 self.view.wake.error = Some(format!("The microphone is not available: {e}"));
                 self.notice(e);
+                false
             }
         }
     }
@@ -1775,8 +1829,16 @@ impl Controller {
     /// `notify`: tell the brain (wake.stop), which drops a request being said.
     fn wake_off(&mut self, notify: bool) {
         if !self.wake_word.mic {
+            // Asked, never opened: the brain is told to stop all the same.
+            if self.wake_word.asked.take().is_some() {
+                self.wake_word.sent = None;
+                if notify {
+                    self.send(Inbound::WakeStop);
+                }
+            }
             return;
         }
+        self.wake_word.asked = None;
         self.stop_mic();
         self.ports.sound.stop();
         self.wake_word.mic = false;
@@ -1806,6 +1868,19 @@ impl Controller {
     fn wake_state(&mut self, w: freefall_client_core::protocol::WakeState) {
         self.trace(format!("wake_state:{}", w.on));
         if w.on {
+            // S20: only an answer for the name the app asked for counts.
+            let ours = self.wake_word.sent.as_ref().is_some_and(|(name, _)| {
+                w.word
+                    .as_deref()
+                    .is_some_and(|word| word.trim().to_lowercase() == name.to_lowercase())
+            });
+            if !ours {
+                log("wake: an answer for a name not asked for, ignored");
+                return;
+            }
+            if self.wake_word.asked.take().is_some() && !self.wake_word.mic && !self.open_wake_mic() {
+                return;
+            }
             if !self.wake_word.mic {
                 return; // answers a stream already closed
             }
@@ -1826,6 +1901,13 @@ impl Controller {
             self.wake_off(true);
             self.notice(format!("Heffy cannot listen for its name: {why}"));
             self.view.wake.error = Some(why);
+        } else if self.wake_word.mic {
+            // S20: the brain stopped listening unasked (it answers the app's
+            // own wake.stop only once the microphone is closed): close it.
+            log("wake: the brain stopped listening for the name");
+            self.wake_word.refused = self.wake_word.sent.clone();
+            self.wake_off(true);
+            self.view.wake.error = Some("The brain stopped listening for the name.".into());
         }
     }
 
@@ -1845,6 +1927,10 @@ impl Controller {
                 self.brain_failures = 0;
                 self.session_id = Some(created.session.clone());
                 self.voice_local_brain = created.voice_local == Some(true);
+                self.brain_wake = created.wake == Some(true);
+                if self.brain_wake && self.view.wake.error.as_deref() == Some(WAKE_UNSUPPORTED) {
+                    self.view.wake.error = None;
+                }
                 self.remembered.clear();
                 // A new brain may hear what the last one refused.
                 self.wake_word.refused = None;
@@ -1889,6 +1975,7 @@ impl Controller {
                 self.view.brain_unverified = false;
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
+                self.brain_wake = false;
                 if self.conn == Conn::Connected {
                     self.conn = Conn::Connecting;
                 }

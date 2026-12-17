@@ -172,6 +172,21 @@ def test_wake_start_needs_the_capability(monkeypatch):
     asyncio.run(run())
 
 
+def test_session_created_says_the_brain_listens_for_a_name_only_when_asked(monkeypatch):
+    """S20: the brain advertises wake in session.created to a client that
+    advertised it; a client opens its microphone for the name only then."""
+
+    async def run():
+        for caps, want in ((["wake"], True), ([], None)):
+            ws = Recorder()
+            s = Session(Config(provider="fake", decider="fake", stt="fake"), ws=ws)
+            await s.create({"client": "test", "modes": ["dry-run"], "mode": "dry-run", "capabilities": caps})
+            (created,) = [e["data"] for e in ws.events if e["type"] == "session.created"]
+            assert created.get("wake") is want, created
+
+    asyncio.run(run())
+
+
 def test_a_detector_that_is_not_local_is_refused(monkeypatch):
     class Remote(ScriptedDetector):
         local = False

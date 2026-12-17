@@ -350,6 +350,10 @@
 
     const sendingText_ = h('span');
     const sending = h('div', { class: 'p-sending' }, h('span', { class: 'dot' }), sendingText_);
+    // S20: the microphone is open for the wake word. Shown whatever else
+    // the panel shows (a task, a question), like the red dot in the tray.
+    const wakeMicText = h('span');
+    const wakeMic = h('div', { class: 'p-wakemic', role: 'status' }, icon('mic'), wakeMicText);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -417,7 +421,7 @@
       cArc.style.strokeDashoffset = (RING * (1 - Math.min(1, left / cState.total))).toFixed(2);
     }
 
-    const top = h('div', { class: 'p-top' }, head, problem, confirmCard, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
+    const top = h('div', { class: 'p-top' }, head, wakeMic, problem, confirmCard, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
 
     // Activity: the answer, the task, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -503,6 +507,11 @@
       setText(statusText, word);
       statusDot.style.background = color;
       statusDot.classList.toggle('pulse', pulse);
+
+      const wk = v.wake || {};
+      show(wakeMic, !!wk.listening);
+      setText(wakeMicText, wk.heard ? 'Microphone on: heard the name, listening to the request.'
+        : 'Microphone on: listening for \u201C' + ((v.settings && v.settings.wake_word) || 'Heffy') + '\u201D.');
 
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;

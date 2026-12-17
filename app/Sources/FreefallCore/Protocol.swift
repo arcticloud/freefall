@@ -482,6 +482,9 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
+    /// The brain listens for a name (wake.start) for this client. Absent
+    /// from older brains: no wake.start, no wake stream then (S20).
+    public var wake: Bool? = nil
     public var session: String
     public var brain: String?
     public var provider: String?

@@ -18,7 +18,16 @@ mod imp {
 
     /// A Drop icon of `size` pixels. The caller owns it (DestroyIcon).
     pub fn drop_icon(size: u32) -> Option<HICON> {
-        let px = super::drop_bgra(size);
+        drop_icon_px(size, super::drop_bgra(size))
+    }
+
+    /// The tray's Drop with the red dot: the microphone is open for the
+    /// wake word (S20). The caller owns it (DestroyIcon).
+    pub fn listening_icon(size: u32) -> Option<HICON> {
+        drop_icon_px(size, super::drop_bgra_listening(size))
+    }
+
+    fn drop_icon_px(size: u32, px: Vec<u8>) -> Option<HICON> {
         unsafe {
             let bi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -62,6 +71,24 @@ mod tests {
             let covered = (0..size * size).filter(|i| px[(*i * 4 + 3) as usize] > 0).count() as f64;
             let ratio = covered / (size * size) as f64;
             assert!((0.45..0.8).contains(&ratio), "coverage {ratio} at {size}");
+        }
+    }
+
+    #[test]
+    fn the_listening_drop_has_a_red_dot_where_the_plain_one_is_empty() {
+        for size in [16u32, 20, 24, 32, 48] {
+            let plain = drop_bgra(size);
+            let on = drop_bgra_listening(size);
+            let at = |px: &[u8], x: u32, y: u32| {
+                let o = ((y * size + x) * 4) as usize;
+                (px[o], px[o + 1], px[o + 2], px[o + 3])
+            };
+            let (x, y) = (size * 79 / 100, size * 21 / 100);
+            assert_eq!(at(&plain, x, y).3, 0, "empty in the plain Drop at {size}");
+            let (b, g, r, a) = at(&on, x, y);
+            assert!(a == 255 && r > 230 && g < 80 && b < 80, "red dot at {size}: {r} {g} {b} {a}");
+            let body = (size * 6 / 10, size * 6 / 10);
+            assert_eq!(at(&plain, body.0, body.1), at(&on, body.0, body.1), "the Drop's body is untouched");
         }
     }
 

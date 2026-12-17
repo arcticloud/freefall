@@ -393,6 +393,10 @@ pub struct SessionCreated {
     /// The brain accepts `routines.set` from this client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routines: Option<bool>,
+    /// The brain listens for a name (`wake.start`) for this client. Without
+    /// it the client never sends `wake.start` nor a wake stream (S20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
     /// Speech-to-text runs on this computer; Live is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,

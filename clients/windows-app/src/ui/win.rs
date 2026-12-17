@@ -279,6 +279,9 @@ pub struct Shell {
     backdrop: bool,
     devtools: bool,
     tray_icon: Option<HICON>,
+    /// The tray shows the Drop with the red dot: the microphone is open for
+    /// the wake word (S20).
+    tray_listening: bool,
     tray_added: bool,
     tray_tip: String,
     talk: Shortcut,
@@ -588,6 +591,7 @@ impl Shell {
             backdrop,
             devtools,
             tray_icon: None,
+            tray_listening: false,
             tray_added: false,
             tray_tip: "Heffy".into(),
             talk,
@@ -805,10 +809,36 @@ impl Shell {
             BrainState::Starting => "Starting".into(),
             _ => "Not running".into(),
         };
+        // S20: the tray follows the microphone, whatever the panel and the
+        // companion show: the Drop gets a red dot while it is open for the name.
+        if self.view.wake.listening != self.tray_listening {
+            self.tray_listening = self.view.wake.listening;
+            if self.tray_added {
+                let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) } as u32;
+                let fresh = if self.tray_listening {
+                    icon::listening_icon(size)
+                } else {
+                    icon::drop_icon(size)
+                };
+                if let Some(i) = fresh {
+                    let mut nid = self.nid();
+                    nid.uFlags = NIF_ICON;
+                    nid.hIcon = i;
+                    unsafe {
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    }
+                    if let Some(old) = self.tray_icon.replace(i) {
+                        unsafe {
+                            let _ = DestroyIcon(old);
+                        }
+                    }
+                }
+            }
+        }
         let tip = if self.view.wake.listening {
             // Wake word on: the tray says the microphone is open for the name.
             format!(
-                "Heffy: {state}. Listening for \u{201C}{}\u{201D}, or hold {} to talk.",
+                "Heffy: {state}. Microphone on: listening for \u{201C}{}\u{201D}, or hold {} to talk.",
                 self.view.settings.wake_word, self.extras.talk
             )
         } else {
@@ -846,7 +876,11 @@ impl Shell {
                 let _ = DestroyIcon(i);
             }
             let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) as u32;
-            self.tray_icon = icon::drop_icon(size);
+            self.tray_icon = if self.tray_listening {
+                icon::listening_icon(size)
+            } else {
+                icon::drop_icon(size)
+            };
             let mut nid = self.nid();
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             nid.uCallbackMessage = WM_APP_TRAY;

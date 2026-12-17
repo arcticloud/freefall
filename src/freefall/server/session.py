@@ -472,6 +472,9 @@ class Session(WakeListening):
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            # S20: this brain listens for a name for a client that can stream
+            # its microphone for it; the client opens it only after this.
+            **({"wake": True} if "wake" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)

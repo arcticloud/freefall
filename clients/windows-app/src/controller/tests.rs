@@ -289,6 +289,7 @@ fn created() -> SessionCreated {
         provider: None,
         decider: None,
         routines: None,
+        wake: Some(true),
         voice_local: None,
         owner_proof: None,
     }
@@ -1333,14 +1334,20 @@ impl Harness {
             .unwrap();
         h.ctl.tick();
         assert_eq!(h.sent(), vec![wake_start("Heffy")], "wake.start before any audio");
+        assert_eq!(h.rec.borrow().mic_starts, 0, "the microphone waits for the brain's answer (S20)");
+        h.brain_listens("Heffy");
         assert_eq!(h.rec.borrow().mic_starts, 1);
-        h.event(SessionEvent::WakeState(WakeState {
+        h
+    }
+
+    /// The brain's wake.state {on: true} for `word`.
+    fn brain_listens(&mut self, word: &str) {
+        self.event(SessionEvent::WakeState(WakeState {
             on: true,
-            word: Some("Heffy".into()),
+            word: Some(word.into()),
             heard_as: Some(vec!["HEH-fee".into()]),
             error: None,
         }));
-        h
     }
 
     fn chunk(&self, b: u8) {
@@ -1384,6 +1391,8 @@ fn listening_for_the_name_shows_and_the_talk_key_takes_the_microphone() {
     let sent = h.sent();
     assert!(matches!(sent[1], Inbound::AudioEnd { .. }), "{sent:?}");
     assert_eq!(sent[2], wake_start("Heffy"), "listening for the name again after the request");
+    assert_eq!(h.rec.borrow().mic_starts, 2, "once the brain answers");
+    h.brain_listens("Heffy");
     assert_eq!(h.rec.borrow().mic_starts, 3);
 }
 
@@ -1505,6 +1514,97 @@ fn live_and_a_lost_brain_close_the_wake_stream() {
     let stops = h.rec.borrow().mic_stops;
     h.ctl.tick();
     assert_eq!(h.rec.borrow().mic_stops, stops, "closed once");
+}
+
+// ------------------------------------------------------------------ S20: the microphone follows the brain's answer
+
+/// S20: a brain that does not say it listens for a name (older, or started
+/// by hand) gets no wake.start and no wake stream, and Settings says why. A
+/// brain that does is asked when it connects.
+#[test]
+fn a_brain_without_the_wake_capability_gets_no_wake_stream() {
+    let mut h = harness_with(wake_on());
+    h.ctl.start();
+    h.brain_ready();
+    h.event(SessionEvent::Connected(SessionCreated { wake: None, ..created() }));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    let error = h.ctl.view().wake.error.clone().unwrap_or_default();
+    assert!(error.contains("does not listen for a name"), "{error}");
+
+    h.event(SessionEvent::Connected(created()));
+    h.ctl.tick();
+    assert!(h.sent().contains(&wake_start("Heffy")));
+    assert_eq!(h.ctl.view().wake.error, None);
+}
+
+/// S20: wake.start goes out first; the microphone opens (and the panel, the
+/// tray and the companion say it listens) only when the brain answers
+/// wake.state {on: true} for that very name.
+#[test]
+fn the_microphone_opens_only_after_the_brain_listens_for_that_name() {
+    let mut h = Harness::connected(wake_on());
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "asked once");
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    assert!(!h.ctl.view().wake.listening);
+    h.overlay();
+
+    h.brain_listens("Jarvis");
+    assert_eq!(h.rec.borrow().mic_starts, 0, "an answer for another name is not the answer");
+    assert!(!h.ctl.view().wake.listening);
+
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert_eq!(h.rec.borrow().sound_starts, 1);
+    assert!(h.ctl.view().wake.listening);
+    assert!(h.overlay().contains(&OverlayCmd::Wake { on: true }));
+}
+
+/// S20: no answer in time closes everything (wake.stop, nothing opened,
+/// the reason in Settings) and the same name is not asked again by itself;
+/// a late answer opens nothing.
+#[test]
+fn no_answer_from_the_brain_in_time_closes_everything() {
+    let mut h = Harness::connected(wake_on());
+    h.ctl.set_wake_answer_wait(std::time::Duration::from_millis(50));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![Inbound::WakeStop]);
+    let error = h.ctl.view().wake.error.clone().unwrap_or_default();
+    assert!(error.contains("did not start listening"), "{error}");
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "not asked again with the same name");
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 0, "a late answer opens nothing");
+    assert!(!h.ctl.view().wake.listening);
+}
+
+/// S20: the brain turning listening off (an error, or off unasked) closes
+/// the microphone; the indicator goes with it.
+#[test]
+fn the_brain_turning_listening_off_closes_the_microphone() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.sent();
+    let stops = h.rec.borrow().mic_stops;
+    h.event(SessionEvent::WakeState(WakeState { on: false, word: None, heard_as: None, error: None }));
+    assert_eq!(h.rec.borrow().mic_stops, stops + 1, "the microphone closes");
+    assert!(!h.ctl.view().wake.listening);
+    assert!(h.overlay().contains(&OverlayCmd::Wake { on: false }));
 }
 
 // ------------------------------------------------------------------ S17: a heard request is not a key

@@ -45,10 +45,11 @@ pub enum Inbound {
         speak: bool,
     },
     LiveStop,
-    /// Listen for the assistant's name (`wake.start`). The driver sends it
-    /// again after every reconnect until [`Inbound::WakeStop`]. While it is
-    /// on, [`Inbound::Audio`] is the wake listening stream: the UI stops it
-    /// (or sends `WakeStop`) while push to talk is held.
+    /// Listen for the assistant's name (`wake.start`), only to a brain whose
+    /// session.created says `wake` (S20). Not kept across a reconnect: the
+    /// app asks the new brain itself. While it is on, [`Inbound::Audio`] is
+    /// the wake listening stream: the UI stops it (or sends `WakeStop`)
+    /// while push to talk is held.
     WakeStart {
         words: Vec<String>,
         sensitivity: WakeSensitivity,
@@ -368,7 +369,6 @@ struct Kept {
     frontmost: Option<TargetBinding>,
     memory: Option<String>,
     hold: HoldWatch,
-    wake: Option<WakeStart>,
 }
 
 fn run<T, C, B, M>(
@@ -486,11 +486,6 @@ where
 fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mut Kept, out: &Out) -> Exit {
     if let Some(text) = kept.memory.clone()
         && let Err(e) = c.set_memory(&text)
-    {
-        return Exit::Lost(e);
-    }
-    if let Some(w) = kept.wake.clone()
-        && let Err(e) = c.start_wake(&w)
     {
         return Exit::Lost(e);
     }
@@ -626,18 +621,11 @@ fn request<T: Transport>(
             c.start_live(provider, speak)
         }
         Inbound::LiveStop => c.stop_live(),
-        Inbound::WakeStart { words, sensitivity } => {
-            let w = WakeStart {
-                words,
-                sensitivity: Some(sensitivity),
-            };
-            kept.wake = Some(w.clone());
-            c.start_wake(&w)
-        }
-        Inbound::WakeStop => {
-            kept.wake = None;
-            c.stop_wake()
-        }
+        Inbound::WakeStart { words, sensitivity } => c.start_wake(&WakeStart {
+            words,
+            sensitivity: Some(sensitivity),
+        }),
+        Inbound::WakeStop => c.stop_wake(),
         Inbound::WakeSound(sound) => c.send_wake_sound(sound),
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
         Inbound::Stop => c.user_stop(),
@@ -716,19 +704,19 @@ fn offline<T: Transport>(
             Inbound::Shutdown => return true,
             // Microphone chunks of an utterance the brain cannot hear.
             // A sound report for a request the lost brain will not start.
-            Inbound::Audio(_) | Inbound::LiveStop | Inbound::Confirm { .. } | Inbound::WakeSound(_) => {}
+            // Listening for the name is asked again by the app once a new
+            // brain says it can (S20): nothing of it is kept here.
+            Inbound::Audio(_)
+            | Inbound::LiveStop
+            | Inbound::Confirm { .. }
+            | Inbound::WakeSound(_)
+            | Inbound::WakeStart { .. }
+            | Inbound::WakeStop => {}
             Inbound::ClientState { pointer, frontmost } => {
                 kept.pointer = Some(pointer);
                 kept.frontmost = frontmost;
             }
             Inbound::Memory(text) => kept.memory = Some(text),
-            Inbound::WakeStart { words, sensitivity } => {
-                kept.wake = Some(WakeStart {
-                    words,
-                    sensitivity: Some(sensitivity),
-                })
-            }
-            Inbound::WakeStop => kept.wake = None,
             Inbound::Resume => {
                 if let Some(c) = client.as_deref_mut() {
                     c.resume();

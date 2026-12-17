@@ -83,7 +83,7 @@ fn app_config() -> ClientConfig {
 fn app_session(cfg: ClientConfig) -> (Client<MemTransport>, Brain, Events) {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "wake": true}));
     let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
     let events: Events = Rc::default();
     let sink = events.clone();
@@ -348,7 +348,7 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
     brain.say("wake.ended", json!({"heard": true}));
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     let mut early = Client::new(cfg, client_end, fakes::backends(None).0);
     let events: Events = Rc::default();
@@ -412,6 +412,31 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
     c.pump(T).unwrap();
     assert!(wakes(&events).is_empty(), "the stream is over");
     assert!(!c.take_wake_request());
+}
+
+/// S20: a brain that does not say it listens for a name (an older or a
+/// hand-started one) never gets wake.start, so never a wake stream.
+#[test]
+fn a_brain_without_the_wake_capability_never_gets_wake_start() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.1"}));
+    let mut c = Client::new(app_config(), client_end, fakes::backends(None).0);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    let start = WakeStart {
+        words: vec!["Heffy".into()],
+        sensitivity: Some(WakeSensitivity::Normal),
+    };
+    assert!(c.start_wake(&start).unwrap_err().contains("does not listen for a name"));
+    assert!(brain.idle(), "nothing sent");
+    // Its wake events count for nothing either.
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    brain.say("wake.detected", detected());
+    c.pump(T).unwrap();
+    assert!(wakes(&events).is_empty());
 }
 
 #[test]
@@ -650,7 +675,7 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 1)));
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
@@ -754,14 +779,27 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 2)));
     brain.say(
         "session.created",
-        json!({"session": "s_2", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+        json!({"session": "s_2", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(c) if c.session == "s_2"));
     assert_eq!(
         brain.until("memory.set")["text"],
         json!("Stated preferences: I use Edge")
     );
-    // ...and listens for the name again, until the UI turns it off.
+    // The driver does not listen for the name again by itself (S20): the app
+    // asks once it sees the new brain says it can, and opens the microphone
+    // only after that brain's wake.state.
+    let quiet_until = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < quiet_until {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, _) = Brain::decode(m);
+            assert_ne!(k, "wake.start", "not re-sent by the driver");
+        }
+    }
+    h.send(Inbound::WakeStart {
+        words: vec!["Heffy".into()],
+        sensitivity: WakeSensitivity::High,
+    });
     assert_eq!(
         brain.until("wake.start"),
         json!({"words": ["Heffy"], "sensitivity": "high"})

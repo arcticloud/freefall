@@ -104,3 +104,48 @@ pub fn drop_bgra(size: u32) -> Vec<u8> {
     }
     out
 }
+
+/// The Drop with a red dot ringed in white in its empty top-right corner:
+/// the tray icon while the microphone is open for the wake word (S20), so
+/// it shows with the panel and the companion hidden or busy too.
+#[allow(dead_code)] // build.rs draws only the plain Drop
+pub fn drop_bgra_listening(size: u32) -> Vec<u8> {
+    let mut out = drop_bgra(size);
+    let s = size as f64;
+    let (cx, cy, r) = (s * 0.79, s * 0.21, s * 0.21);
+    let ring = (s * 0.07).max(1.0);
+    let n = 6;
+    for py in 0..size {
+        for px in 0..size {
+            let (mut dot, mut rim) = (0.0f64, 0.0f64);
+            for sy in 0..n {
+                for sx in 0..n {
+                    let x = px as f64 + (sx as f64 + 0.5) / n as f64;
+                    let y = py as f64 + (sy as f64 + 0.5) / n as f64;
+                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+                    if d <= r - ring {
+                        dot += 1.0;
+                    } else if d <= r {
+                        rim += 1.0;
+                    }
+                }
+            }
+            if dot + rim == 0.0 {
+                continue;
+            }
+            let a = (dot + rim) / (n * n) as f64;
+            // Red inside, white rim (BGRA), laid over the Drop (straight alpha).
+            let mix = |red: f64| (red * dot + 255.0 * rim) / (dot + rim);
+            let fill = [mix(0x3b as f64), mix(0x30 as f64), mix(0xff as f64)];
+            let o = ((py * size + px) * 4) as usize;
+            let under = out[o + 3] as f64 / 255.0;
+            let out_a = a + under * (1.0 - a);
+            for (i, c) in fill.iter().enumerate() {
+                let below = out[o + i] as f64;
+                out[o + i] = ((c * a + below * under * (1.0 - a)) / out_a).round() as u8;
+            }
+            out[o + 3] = (out_a * 255.0).round() as u8;
+        }
+    }
+    out
+}

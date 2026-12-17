@@ -96,9 +96,18 @@ without this capability keep the ordinary task flow.
 ## Wake word
 
 A client that can stream its microphone and show that it is listening
-advertises `wake` in `session.create` (the Windows app). `wake.start
-{words: [name], sensitivity}` turns listening on; the brain answers
-`wake.state {on, word, heard_as}` or `wake.state {on: false, error}`.
+advertises `wake` in `session.create` (the Windows app); a brain that
+listens for a name then says `wake: true` in `session.created`. A client
+never sends `wake.start`, nor a wake stream, to a brain without it (an older
+or hand-started one). `wake.start {words: [name], sensitivity}` turns
+listening on; the brain answers `wake.state {on, word, heard_as}` or
+`wake.state {on: false, error}`. The client opens its microphone only on
+`wake.state {on: true}` for the name it sent; no answer within 20 s, an
+error, `wake.state {on: false}` while it listens, or a lost connection
+closes it, and the client does not listen again by itself after a
+reconnect until the new brain says `wake: true`. Its indicator (on Windows
+a red dot on the tray icon and a line in the panel) follows the microphone,
+not the brain's state.
 
 From then on every media kind 2 chunk goes to the brain's local wake word
 detector and nowhere else: no speech-to-text, no early transcription, no

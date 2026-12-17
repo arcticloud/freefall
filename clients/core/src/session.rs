@@ -303,6 +303,8 @@ pub struct Client<T: Transport> {
     wake_hits: VecDeque<Instant>,
     /// wake.ended {heard: true} was taken and the driver has not seen it yet.
     wake_request: bool,
+    /// The brain said in session.created that it listens for a name (S20).
+    brain_wake: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -391,6 +393,7 @@ impl<T: Transport> Client<T> {
             wake_heard: false,
             wake_hits: VecDeque::new(),
             wake_request: false,
+            brain_wake: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -501,6 +504,7 @@ impl<T: Transport> Client<T> {
         self.wake_listen = false;
         self.wake_heard = false;
         self.wake_request = false;
+        self.brain_wake = false;
         self.frames.clear();
         self.tables.clear();
         self.last_table = None;
@@ -709,7 +713,12 @@ impl<T: Transport> Client<T> {
 
     /// Listen for the name; the microphone chunks sent from now on go to the
     /// brain's local wake word detector until it hears it.
+    /// Refused, with nothing sent, to a brain that did not say in
+    /// session.created that it listens for a name (S20).
     pub fn start_wake(&mut self, wake: &WakeStart) -> Result<(), String> {
+        if !self.brain_wake {
+            return Err("this brain does not listen for a name".into());
+        }
         self.wake_listen = true;
         self.send(ev::WAKE_START, wake)
     }
@@ -1031,6 +1040,7 @@ impl<T: Transport> Client<T> {
                     return Err(UNVERIFIED_BRAIN.into());
                 }
                 self.session = Some(c.session.clone());
+                self.brain_wake = c.wake == Some(true);
                 self.emit(SessionEvent::Connected(c.clone()));
             }
             BrainEvent::Label(l) => {

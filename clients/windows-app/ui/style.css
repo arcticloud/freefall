@@ -293,6 +293,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 .p-sending { display: flex; align-items: flex-start; gap: 7px; margin: -2px 0 10px; font-size: 12px; color: var(--ink2); line-height: 1.4; }
 .p-sending .dot { width: 6px; height: 6px; margin-top: 5px; background: var(--canopy); }
+.p-wakemic { display: flex; align-items: center; gap: 7px; margin: -2px 0 10px; font-size: 12px; color: var(--ink2); line-height: 1.4; }
+.p-wakemic .icon { width: 13px; height: 13px; color: #ff3b30; flex: none; }
 
 .ask {
   display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 7px;
