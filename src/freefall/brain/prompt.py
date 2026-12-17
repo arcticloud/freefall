@@ -254,7 +254,7 @@ DRAW_ELEMENT_PROMPT = """box #N "label"   circle #N   arrow #N "label"   step K 
 """
 
 DRAW_VISIBLE_NOTE = """
-Your own drawings (orange outlines, arrows, numbered badges, labels and cards with a soft glow, and the answer card) appear in the screenshots so you can check them. They are not part of the app: never click them or read them as app content.
+Your own drawings (blue outlines, arrows, numbered badges, labels and cards with a soft glow, and the answer card) appear in the screenshots so you can check them. They are not part of the app: never click them or read them as app content.
 """
 
 
