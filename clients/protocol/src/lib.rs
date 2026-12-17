@@ -101,6 +101,10 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 /// `ClientConfig::extra_capabilities`, because only it has a microphone and
 /// a speaker.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// `open "..."` (apps, folders, web links, mail drafts): sent by a client
+/// whose input backend can open (`Input::can_open`). The brain plans open
+/// lines only for clients that send it (macOS clients always can).
+pub const CAP_OPEN: &str = "open";
 /// Live mode (`live.start`, continuous audio and frames).
 pub const CAP_LIVE: &str = "live";
 /// The brain may send the Live model's voice (media kind 3).
@@ -298,6 +302,12 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// The focused element of the target (the app in front without one):
+    /// role, name and dialog context, never a value. `after_cmd` is the last
+    /// command that had run when it was read. Absent: nothing is focused or
+    /// the client cannot tell (the brain then asks before Space or Return).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<brain::AxFocus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

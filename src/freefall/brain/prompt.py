@@ -134,6 +134,31 @@ OPEN_COMMAND_LINE = (
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
+# Windows and Linux clients that send the `open` capability (the Rust
+# clients' Input::open): the same open lines, without macOS's `copy`, and the
+# Start menu or app search no longer suggested for opening apps.
+_OPEN_LINES = {
+    "windows": (
+        "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.",
+        "- To open an app or a folder, or to switch to an app, write open \"Name\" (open \"Notepad\", open \"Calculator\", "
+        'open "Downloads"). Never use the Start menu (win) or alt+tab for that: system-wide shortcuts do not reach the '
+        "app you are working in.\n"
+        "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a "
+        "new window or document.",
+    ),
+    "linux": (
+        "- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and "
+        "alt+tab to switch apps.",
+        "- To open an app or a folder, or to switch to an app, write open \"Name\" (open \"Firefox\", open \"Downloads\"). "
+        "Never use the app search (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
+        "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a "
+        "new window or document.",
+    ),
+}
+CLIENT_OPEN_COMMAND_LINE = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
+)
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
@@ -259,11 +284,15 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    client_open: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+    client_open: the client sent the `open` capability (the Windows and
+    Linux clients that can open): with app_client, the prompt lists open on
+    those platforms too and stops suggesting the Start menu or app search.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -284,6 +313,9 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    elif app_client and client_open and not guide and platform in _OPEN_LINES:
+        start, lines = _OPEN_LINES[platform]
+        prompt = prompt.replace(start, lines).replace("wait MS ", CLIENT_OPEN_COMMAND_LINE + "wait MS ", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

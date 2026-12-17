@@ -15,6 +15,10 @@ validates against the schema; binary frames carry media with a 13-byte header
   Swift type) and `examples`.
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
+- `x-open`: `open "..."` (apps, folders, web links, mail drafts): what each mode does,
+  `observed`, the errors, and how the Windows client resolves names. Clients other
+  than the macOS app advertise the `open` capability when they can open; the brain
+  plans open lines only for them.
 - `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
   limits and user controls. The macOS client implements it; Windows and Linux
   are marked TODO there and do not send the `draw` capability yet.
@@ -52,6 +56,9 @@ on one side and not here fails the tests.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
+- `client.state.ax_focus` (the focused element: role, name, dialog text, never a
+  value; a password field by its name only) comes from the bound target only, or
+  from the app in front without one. `after_cmd` names the last command run.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).

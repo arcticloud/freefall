@@ -3,7 +3,8 @@
 //! a Name field, a Password field holding a known secret, and a button.
 //! It prints `ready pid=N` once shown, `pressed name=TEXT` on every press of
 //! the button (and shows the press under it, so a model can see it
-//! worked), and exits by itself after two minutes. `--at X Y` places it
+//! worked), and exits by itself after two minutes. Keys work as in a
+//! dialog: Tab moves between the controls, Return presses Press me. `--at X Y` places it
 //! (virtual-screen pixels, any monitor; 120,120 by default) and `--topmost`
 //! keeps it above other windows.
 
@@ -30,10 +31,10 @@ mod app {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
-        GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-        WS_VISIBLE,
+        GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, IsDialogMessageW, KillTimer, LoadCursorW, MSG,
+        PostQuitMessage, RegisterClassW, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_TOPMOST,
+        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -45,6 +46,10 @@ mod app {
     /// The fixture's secret: the test checks it never leaves the client.
     pub const SECRET: &str = "fixture-secret-7f3a";
     const LIFETIME_MS: u32 = 120_000;
+    /// The dialog manager's "which is the default button" (WM_USER) and
+    /// the mark that one is set.
+    const DM_GETDEFID: u32 = 0x0400;
+    const DC_HASDEFID: u32 = 0x534B;
 
     fn text(hwnd: HWND, id: i32) -> String {
         // SAFETY: a child of our own window; the buffer outlives the call.
@@ -80,6 +85,9 @@ mod app {
                 }
                 LRESULT(0)
             }
+            // The dialog manager asks for the default button on Return:
+            // Press me, as a form's submit button.
+            DM_GETDEFID => LRESULT(((DC_HASDEFID << 16) | BUTTON_ID as u32) as isize),
             WM_TIMER => {
                 // SAFETY: our own window and timer.
                 unsafe {
@@ -232,6 +240,11 @@ mod app {
             while freefall_windows::hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0)
                 == freefall_windows::hooks::Pumped::Message
             {
+                // Keys as in a dialog: Tab moves between the controls and
+                // Return presses Press me (the default button).
+                if IsDialogMessageW(hwnd, &msg).as_bool() {
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

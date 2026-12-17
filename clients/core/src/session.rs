@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::open;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::brain::{AnswerInsert, LiveStart, MemorySet, TaskAction};
@@ -305,7 +306,38 @@ pub struct Client<T: Transport> {
     tasks: HashSet<String>,
     /// The transport failed: the connection is gone, not just one command.
     broken: bool,
+    /// The last command run (not withdrawn), and when it finished: a focus
+    /// report names it (`ax_focus.after_cmd`).
+    last_ran: Option<(String, Instant)>,
+    /// What the last `client.state` from [`Client::report_state`] said, and when.
+    state_sent: Option<(StateKey, Instant)>,
 }
+
+/// `client.state` as compared between reports: the pointer only coarsely.
+#[derive(Debug, Clone, PartialEq)]
+struct StateKey {
+    held: Vec<String>,
+    pointer: (i64, i64),
+    frontmost: Option<String>,
+    focus: Option<brain::AxFocus>,
+}
+
+impl StateKey {
+    fn of(s: &ClientState) -> Self {
+        let coarse = |v: f64| ((v / 50.0).round() * 50.0) as i64;
+        StateKey {
+            held: s.held.clone(),
+            pointer: (coarse(s.pointer.x), coarse(s.pointer.y)),
+            frontmost: s.frontmost_app.clone(),
+            focus: s.ax_focus.clone(),
+        }
+    }
+}
+
+/// The brain trusts a focus report only once it arrives a while (1.2 s)
+/// after the line that may have moved focus: one more report goes out this
+/// long after every command, even when nothing changed.
+const FOCUS_SETTLE: Duration = Duration::from_millis(1500);
 
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
@@ -342,6 +374,8 @@ impl<T: Transport> Client<T> {
             live: false,
             tasks: HashSet::new(),
             broken: false,
+            last_ran: None,
+            state_sent: None,
         }
     }
 
@@ -458,6 +492,9 @@ impl<T: Transport> Client<T> {
             }));
         }
         self.tasks.clear();
+        // A new session numbers its commands afresh and gets a full report.
+        self.last_ran = None;
+        self.state_sent = None;
     }
 
     pub fn now(&self) -> f64 {
@@ -507,6 +544,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.b.input.can_open() {
+            capabilities.push(CAP_OPEN.to_string());
         }
         for c in &self.cfg.extra_capabilities {
             if !capabilities.contains(c) {
@@ -1074,6 +1114,7 @@ impl<T: Transport> Client<T> {
                 ok: result.ok,
                 error: result.error.clone(),
             });
+            self.last_ran = Some((result.cmd_id.clone(), Instant::now()));
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -1224,20 +1265,49 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
+    /// `open "..."`: an app, a folder, a web link or a mail draft; no input
+    /// events. Links are checked here (only http, https and mailto). A
+    /// session with a target app opens only that app, or a web link in it
+    /// when it is a browser: never a mail draft or a folder. The backend
+    /// resolves the rest: dry-run only resolves, Background brings nothing
+    /// forward, Drive brings what it opened forward and names it
+    /// (`opened_app`, which the brain checks against the app in front).
+    fn open(&mut self, text: &str) -> Result<Value, String> {
+        let text = text.trim();
+        let link = open::link(text)?;
+        let target = match &self.cfg.scope {
+            CaptureScope::Private { binding, name, .. } => Some((*binding, name.as_str())),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        if target.is_some() && link.as_ref().is_some_and(|l| l.mailto) {
+            return Err(open::OFF_TARGET.into());
+        }
+        if !self.b.input.can_open() {
+            // No launcher: only the target's own name may even be planned.
+            let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+            if let Some((_, t)) = target
+                && (link.is_some() || app(text) != app(t))
+            {
+                return Err(open::OFF_TARGET.into());
+            }
+            if self.cfg.mode == Mode::DryRun {
+                return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+            }
+            return Err(open::UNSUPPORTED.into());
+        }
+        let out = self.b.input.open(&open::OpenRequest {
+            text,
+            link: link.as_ref(),
+            mode: self.cfg.mode,
+            target,
+        })?;
+        let mut observed = json!({ "via": out.via, "open": out.kind.as_str() });
+        if self.cfg.mode == Mode::Drive
+            && let Some(app) = out.opened_app
         {
-            return Err("off_target_app".into());
+            observed["opened_app"] = json!(app);
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
-        }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        Ok(observed)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -1365,13 +1435,68 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
-        let state = ClientState {
+        let state = self.state(held, pointer, frontmost);
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// `client.state` now: held keys, the pointer, the target's name when it
+    /// is in front, and the focused element (`ax_focus`) of the target, or
+    /// of the app in front without one, with the last command that had run
+    /// when it was read.
+    fn state(&mut self, held: Vec<String>, pointer: Point, frontmost: Option<TargetBinding>) -> ClientState {
+        let after_cmd = self.last_ran.as_ref().map(|(id, _)| id.clone());
+        let ax_focus = self.b.ax.focused(self.binding()).map(|f| brain::AxFocus {
+            role: f.role,
+            title: f.title,
+            context: f.context.filter(|c| !c.is_empty()),
+            after_cmd,
+        });
+        ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
+        }
+    }
+
+    /// Send `client.state` when it changed, as on macOS: the pointer only
+    /// coarsely. `ui` is the pointer and front app instance a UI reports;
+    /// None reads them from the capture backend (no state when it cannot
+    /// tell where the pointer is). Nothing while commands are queued. Also
+    /// once more [`FOCUS_SETTLE`] after a command ran, so the brain gets a
+    /// focus report it trusts. Returns whether one went out.
+    pub fn report_state(&mut self, ui: Option<(Point, Option<TargetBinding>)>) -> Result<bool, String> {
+        if self.busy() {
+            return Ok(false);
+        }
+        let (pointer, frontmost) = match ui {
+            Some(v) => v,
+            None => match self.b.capture.pointer() {
+                Some([x, y]) => (Point { x, y }, self.b.capture.frontmost()),
+                None => return Ok(false),
+            },
         };
-        self.send(ev::CLIENT_STATE, &state)
+        let pointer = Point {
+            x: pointer.x.round(),
+            y: pointer.y.round(),
+        };
+        let held = self.held();
+        let state = self.state(held, pointer, frontmost);
+        let key = StateKey::of(&state);
+        let now = Instant::now();
+        let sent_at = self.state_sent.as_ref().map(|(_, t)| *t);
+        let changed = self.state_sent.as_ref().is_none_or(|(k, _)| *k != key);
+        let settle = self.last_ran.as_ref().is_some_and(|(_, ran)| {
+            let due = *ran + FOCUS_SETTLE;
+            now >= due && sent_at.is_none_or(|t| t < due)
+        });
+        if !changed && !settle {
+            return Ok(false);
+        }
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.state_sent = Some((key, now));
+        Ok(true)
     }
 
     /// The CLI prints these once at exit, after releasing input.
