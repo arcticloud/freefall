@@ -247,7 +247,7 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text(LocalizedStringKey("Get one at \(KeyLinks.markdown(vendor: chosen.vendor) ?? chosen.keyHint). Kept as \(account) in your login Keychain."))
+            Text(KeyLinks.linked("Get one at \(KeyLinks.markdown(vendor: chosen.vendor) ?? chosen.keyHint). Kept as \(account) in your login Keychain."))
                 .font(.callout).foregroundStyle(OB.ink2).tint(OB.accentText)
         }
     }

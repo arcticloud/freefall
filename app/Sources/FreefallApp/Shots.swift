@@ -89,6 +89,7 @@ enum Shots {
         s.wakeHeardAs = []
         s.wakeError = nil
         s.wakeModel = .missing
+        s.speechCloud = BrainLaunch.CloudSpeech.openAI.id  // a shot that picked another service does not leak
     }
 
     /// Sample tasks shaped like the design mock. Never saved to disk.

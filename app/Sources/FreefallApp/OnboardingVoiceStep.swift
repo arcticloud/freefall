@@ -218,7 +218,7 @@ extension OnboardingView {
                     .font(.callout).foregroundStyle(OB.ink)
             }
         }
-        Text(LocalizedStringKey("Get one at \(cloud.keyLink). \(BrainLaunch.CloudSpeech.liveNote)"))
+        Text(KeyLinks.linked("Get one at \(cloud.keyLink). \(BrainLaunch.CloudSpeech.liveNote)"))
             .font(.callout).foregroundStyle(OB.ink2).tint(OB.accentText).fixedSize(horizontal: false, vertical: true)
     }
 

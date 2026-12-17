@@ -38,3 +38,11 @@ import Testing
         #expect(KeyLinks.url(vendor: "ollama") == nil)
     }
 }
+
+@Suite struct KeyLinksTextTests {
+    @Test func aLinkInASentenceIsALinkNotBrackets() {
+        let text = KeyLinks.linked("Get one at \(KeyLinks.markdown(vendor: "groq")!). Kept in the Keychain.")
+        #expect(String(text.characters) == "Get one at console.groq.com/keys. Kept in the Keychain.")
+        #expect(text.runs.contains { $0.link == URL(string: "https://console.groq.com/keys") })
+    }
+}

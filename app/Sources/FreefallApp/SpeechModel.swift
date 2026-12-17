@@ -208,7 +208,7 @@ struct SpeechRecognitionSection: View {
             }
         } else {
             HStack {
-                SecureField("Paste your \(s.name) key", text: $keyDraft.value)
+                SecureField("\(s.name) key", text: $keyDraft.value, prompt: Text("Paste the key"))
                     .accessibilityLabel("\(s.name) API key")
                 Button("Save") {
                     if keyDraft.save(using: { KeychainStore.save($0, account: s.keyAccount) }) {
@@ -220,7 +220,7 @@ struct SpeechRecognitionSection: View {
             }
             if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
         }
-        Text(LocalizedStringKey("Get a \(s.name) key at \(s.keyLink). It is kept as \(s.keyAccount) in your login Keychain and goes only to the brain Heffy starts on this Mac."))
+        Text(KeyLinks.linked("Get your \(s.name) key at \(s.keyLink). It is kept as \(s.keyAccount) in your login Keychain and goes only to the brain Heffy starts on this Mac."))
             .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
     }
 

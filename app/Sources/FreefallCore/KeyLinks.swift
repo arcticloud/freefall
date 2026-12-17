@@ -50,6 +50,14 @@ public enum KeyLinks {
         return host.replacingOccurrences(of: "www.", with: "") + path
     }
 
+    /// A sentence with markdown links in it, for Text: the links are live.
+    /// (Text(LocalizedStringKey(...)) of an interpolated string would show the
+    /// brackets instead: the interpolation becomes a format argument.)
+    public static func linked(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+
     /// "[openrouter.ai/keys](https://openrouter.ai/keys)" for a Text that links it.
     public static func markdown(vendor: String) -> String? {
         guard let u = url(vendor: vendor), let shown = shown(vendor: vendor) else { return nil }
