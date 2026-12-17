@@ -27,7 +27,9 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
     assert status["vllm"] == f"unexpected response ({cfg.base_url('vllm')})"
 
 
-def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
+def test_local_servers_never_take_the_environment(monkeypatch):
+    """S7a: neither the loopback nor the remote check reads a proxy from the
+    environment; a remote server goes through Freefall's own proxy only."""
     seen_trust_env = []
     real_client = httpx.AsyncClient
 
@@ -44,5 +46,5 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
             )
         )
     )
-    assert seen_trust_env == [False, True]
+    assert seen_trust_env == [False, False]
     assert all(not msg.startswith("reachable") for msg in status.values())

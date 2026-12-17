@@ -117,6 +117,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # The proxy every provider connection goes through (net.py): a cloned
+        # repo or a file planted in the profile must not pick one.
+        "proxy",
     }
 )
 
@@ -173,11 +176,14 @@ def _is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
-def ws_proxy(url: str) -> bool | None:
-    """`proxy=` for websockets' connect: None (direct) for a loopback host, so
-    a local server never sends its key and frames through a proxy (as the
-    httpx clients and dexter do); True (the system proxy) otherwise."""
-    return None if _is_loopback(urlsplit(url).hostname) else True
+def ws_proxy(url: str) -> str | None:
+    """`proxy=` for websockets' connect: Freefall's own proxy (net.py) for a
+    remote host, None (direct) otherwise. Never the system or environment
+    proxy, and never for a loopback host, so a local server never sends its
+    key and frames through a proxy (as the httpx clients and dexter do)."""
+    from .net import proxy_for
+
+    return proxy_for(url)
 
 
 def check_base_url(vendor: str, url: str) -> None:
@@ -301,6 +307,11 @@ class Config:
     # install folders, then absolute PATH folders; else an absolute path. Never
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
+    # Proxy for every connection to a cloud provider (net.py), e.g.
+    # "http://127.0.0.1:3128". Only from a trusted config file: never from the
+    # environment (HTTPS_PROXY and FREEFALL_PROXY are ignored), a
+    # working-directory freefall.toml or a brain the app started.
+    proxy: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
     # Ollama: thinking is off by default so thinking models
@@ -439,6 +450,8 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 
 
 INTERNAL_FIELDS = frozenset({"named", "kept_local"})
+# Settable from a config file, never from a FREEFALL_* variable.
+FILE_ONLY_FIELDS = frozenset({"proxy"})
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
@@ -561,7 +574,7 @@ def load_config(
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        if f.name in INTERNAL_FIELDS:
+        if f.name in INTERNAL_FIELDS or f.name in FILE_ONLY_FIELDS:
             continue
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
@@ -599,6 +612,13 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    from . import net
+
+    try:
+        cfg.proxy = net.check_proxy(cfg.proxy)
+    except ValueError as exc:
+        raise ConfigError(f"{exc} (check the config file)") from None
+    net.configure(cfg.proxy)
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

@@ -10,6 +10,7 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from freefall import net
 from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
 
 
@@ -29,21 +30,25 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-def test_only_loopback_clients_ignore_environment():
+def test_no_client_takes_the_environment():
+    """S7a: not only loopback clients: a remote provider's client ignores
+    HTTPS_PROXY and SSL_CERT_FILE too (net.py); Freefall's own proxy setting
+    is the only way to a proxy."""
+
     async def check():
         try:
             for host in ("localhost", "127.0.0.2", "[::1]"):
                 origin = _origin(f"http://{host}:8080/v1/chat?model=test")
                 assert origin == f"http://{host}:8080"
                 assert not client(origin).trust_env
-            assert client("https://localhost.example.com/v1").trust_env
+            assert not client("https://localhost.example.com/v1").trust_env
         finally:
             await aclose_all()
 
     asyncio.run(check())
 
 
-def test_loopback_skips_proxy_but_remote_still_uses_it(monkeypatch):
+def test_loopback_skips_the_proxy_and_remote_uses_freefalls_own(monkeypatch):
     class Handler(_Handler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("content-length", 0)))
@@ -61,7 +66,9 @@ def test_loopback_skips_proxy_but_remote_still_uses_it(monkeypatch):
         local = f"http://127.0.0.1:{server.server_port}"
         for key in ("NO_PROXY", "no_proxy"):
             monkeypatch.delenv(key, raising=False)
-        monkeypatch.setenv("http_proxy", local)
+        # The environment's proxy is a dead end; Freefall's own is the server.
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+        monkeypatch.setattr(net, "_proxy", local)
 
         async def check():
             try:
@@ -118,7 +125,7 @@ def test_loopback_forms_that_skip_the_proxy():
         assert not _is_loopback(host), host
     assert ws_proxy("wss://[::ffff:127.0.0.1]:9/v1") is None
     assert ws_proxy("wss://localhost.:9/v1") is None
-    assert ws_proxy("wss://api.example/v1") is True
+    assert ws_proxy("wss://api.example/v1") is None  # no proxy configured: direct, never the system's
 
     # httpx clients follow the same rule: no proxy for these hosts.
     async def check():

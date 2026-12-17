@@ -147,12 +147,9 @@ def default_feed(environ: dict | None = None) -> Feed:
 
 # --------------------------------------------------------------------- HTTP
 def _tls_context() -> ssl.SSLContext:
-    try:
-        import certifi
+    from .net import ssl_context
 
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:  # pragma: no cover - certifi is a pinned dependency
-        return ssl.create_default_context()
+    return ssl_context()  # certifi's roots, no SSLKEYLOGFILE
 
 
 def _open(feed: Feed, url: str, accept: str, timeout: float):

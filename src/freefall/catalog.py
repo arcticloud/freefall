@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 import httpx
 
+from . import net
 from .config import Config
 
 CATALOG_VENDORS = ("openrouter", "vercel")
@@ -143,12 +144,12 @@ def catalog_url(vendor: str, cfg: Config) -> str:
 def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
     """GET the public model list. Only user-agent and accept headers are sent:
     no key, no cookie (a fresh client with no cookie jar shared with anything)."""
-    # trust_env=False: no ~/.netrc credentials and no proxy auth from the environment.
-    with httpx.Client(
+    # net.py: no ~/.netrc credentials, proxy or roots from the environment.
+    with net.sync_client(
+        url,
         timeout=TIMEOUT,
         transport=transport,
         follow_redirects=False,
-        trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},
     ) as c:
         resp = c.get(url)

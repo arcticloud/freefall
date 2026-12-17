@@ -234,13 +234,15 @@ def _local_server_status(r, url: str) -> str:
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
-    import httpx
 
     out = []
-    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+    from . import net
+
+    # Loopback servers are reached directly; a remote one through Freefall's
+    # own proxy only (net.py), never one from the environment.
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        net.async_client("http://127.0.0.1", timeout=0.5, transport=transport) as local_c,
+        net.async_client("", timeout=0.5, transport=transport) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:

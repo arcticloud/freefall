@@ -11,8 +11,8 @@ import os
 from time import perf_counter
 from uuid import uuid4
 
-import httpx
 
+from .. import net
 from .structured import answers, levels, validate
 
 
@@ -89,7 +89,7 @@ class JevDecider:
         headers = {"Authorization": f"Bearer {key}"}
         if images and not self.openrouter:
             headers["TypeSafe-Danger-Zone-Images"] = "true"
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with net.async_client(self.base_url, timeout=30) as client:
             response = await client.post(
                 f"{self.base_url}/{path}",
                 json=body,
