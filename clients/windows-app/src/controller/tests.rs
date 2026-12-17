@@ -1690,6 +1690,28 @@ fn no_listening_while_windows_is_locked() {
     assert_eq!(h.rec.borrow().mic_starts, 2);
 }
 
+/// GLM W5, the app's half: a brain that never ends the request (an older
+/// brain whose detector was swapped mid-request, or one that hangs) cannot
+/// leave the app "heard" for good, deaf to the name and deferring a new one.
+/// Past the longest request a brain records, it ends as heard nothing.
+#[test]
+fn a_request_the_brain_never_ends_does_not_stick() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.ctl.set_wake_heard_max(std::time::Duration::from_millis(50));
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert!(h.ctl.view().wake.heard);
+    h.sent();
+    h.ctl.tick();
+    assert!(h.ctl.view().wake.heard, "not before the time is up");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    h.ctl.tick();
+    assert!(!h.ctl.view().wake.heard);
+    let sent = h.sent();
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::WakeSound(_) | Inbound::Resume)), "{sent:?}");
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 9.0 }));
+    assert!(h.ctl.view().wake.heard, "the name is heard again");
+}
+
 /// S21 (F10, GLM W4): Heffy's own voice is muted for the request being said
 /// as well as for the name, for as long as the speech port says a line is
 /// queued, rendering or playing, and a moment after; a reply that arrives

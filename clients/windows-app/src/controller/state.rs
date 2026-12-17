@@ -62,6 +62,11 @@ const SAY_TAIL: Duration = Duration::from_millis(400);
 /// How long the brain has to answer wake.start before the app gives up
 /// listening for the name (S20). Loading the detector takes a few seconds.
 const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// A request after the name with no wake.ended this long after the name
+/// ends as heard nothing (GLM W5): the brain waits 6 s for speech and cuts a
+/// request at 15 s, so only a brain that lost it (an older one swapping its
+/// detector mid-request) or hangs gets here.
+const WAKE_HEARD_MAX: Duration = Duration::from_secs(30);
 /// The longest request after the name the brain records (wake_listen.py MAX_REQUEST_S).
 const WAKE_REQUEST_S: u32 = 15;
 
@@ -213,6 +218,8 @@ pub struct Controller {
     brain_wake: bool,
     /// How long the brain has to answer wake.start (S20; shorter in tests).
     wake_answer_wait: Duration,
+    /// How long a request after the name may go without wake.ended (GLM W5).
+    wake_heard_max: Duration,
     /// Windows is locked, disconnected or on the secure desktop (S21).
     desk_away: bool,
     timers: Vec<(Instant, Timer)>,
@@ -515,6 +522,7 @@ impl Controller {
             voice_local_brain: false,
             brain_wake: false,
             wake_answer_wait: WAKE_ANSWER_WAIT,
+            wake_heard_max: WAKE_HEARD_MAX,
             desk_away: false,
             timers: Vec::new(),
             last_state: Instant::now(),
@@ -601,6 +609,12 @@ impl Controller {
     #[cfg(test)]
     pub fn set_wake_answer_wait(&mut self, wait: Duration) {
         self.wake_answer_wait = wait;
+    }
+
+    /// Tests: how long a request after the name may go without wake.ended.
+    #[cfg(test)]
+    pub fn set_wake_heard_max(&mut self, max: Duration) {
+        self.wake_heard_max = max;
     }
 
     pub fn tick(&mut self) {
@@ -1756,6 +1770,19 @@ impl Controller {
         }
         let Some(key) = self.wake_key() else { return };
         if self.wake_word.mic {
+            if self.wake_word.heard && !within(self.wake_word.heard_at, Instant::now(), self.wake_heard_max) {
+                // GLM W5: the brain never ended this request. It ends here as
+                // heard nothing: no sound report, no resume, the name listens again.
+                log("wake: no wake.ended for the request after the name, dropped");
+                self.wake_word.heard = false;
+                self.wake_word.heard_at = None;
+                self.view.wake.heard = false;
+                self.view.mic_level = 0.0;
+                self.overlay(OverlayCmd::MicLevel { level: 0.0 });
+                if !(self.listening || self.live_on) {
+                    self.buddy(BuddyState::Idle, None);
+                }
+            }
             if self.wake_word.sent.as_ref() != Some(&key) && !self.wake_word.heard {
                 // A new name or sensitivity, live: the brain swaps its detector.
                 log("wake: name or sensitivity changed");
