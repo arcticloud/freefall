@@ -2166,11 +2166,19 @@ impl Controller {
             )
         } else {
             let offer = self.view.speech_models.iter().find(|m| m.installed).map(|m| m.spec.clone());
+            // A DeepSeek brain with no key for the picked service turns the
+            // speech into text itself (speech_by_model): name DeepSeek, not
+            // the service that has no key.
+            let keys = &self.view.keys;
+            let who = if crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set)) {
+                "DeepSeek, with your brain's key".to_string()
+            } else {
+                stt_who(&self.settings)
+            };
             (
                 format!(
                     "After the name, up to {} seconds of what the microphone hears are sent over the internet to {} to be turned into text, a video or a call playing nearby included. Before the name, nothing leaves this PC.",
-                    WAKE_REQUEST_S,
-                    stt_who(&self.settings)
+                    WAKE_REQUEST_S, who
                 ),
                 true,
                 offer,

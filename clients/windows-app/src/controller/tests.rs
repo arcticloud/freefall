@@ -2803,8 +2803,16 @@ fn a_deepseek_brain_is_speech_to_text_without_a_second_key() {
     assert!(!h.ctl.view().speech_by_model, "no DeepSeek key yet");
     h.act(UiAction::SaveKey { env: "DEEPSEEK_API_KEY".into(), value: "sk-ds".into() });
     assert!(h.ctl.view().speech_by_model);
+    // What the wake word tells the person names DeepSeek, not OpenAI.
+    let wake_on = Settings { wake_on: true, ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: wake_on });
+    h.ctl.tick();
+    let line = h.ctl.view().wake.audio_to.clone();
+    assert!(line.contains("DeepSeek") && !line.contains("OpenAI"), "{line}");
     h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "sk-oa".into() });
     assert!(!h.ctl.view().speech_by_model, "the chosen service has its key, so it is the one used");
+    h.ctl.tick();
+    assert!(h.ctl.view().wake.audio_to.contains("OpenAI"), "{}", h.ctl.view().wake.audio_to);
     h.act(UiAction::DeleteKey { env: "OPENAI_API_KEY".into() });
     assert!(h.ctl.view().speech_by_model);
     let local = Settings { voice_local: true, ..h.ctl.settings().clone() };
@@ -2817,6 +2825,9 @@ fn a_deepseek_brain_is_speech_to_text_without_a_second_key() {
     let js = include_str!("../../ui/app.js");
     let problem = &js[js.find("function sttProblem").unwrap()..];
     assert!(problem[..problem.find("\n  }").unwrap()].contains("V.speech_by_model"));
+    // And "Shared with" does not name a speech service that gets nothing.
+    let rec = &js[js.find("function recipients").unwrap()..];
+    assert!(rec[..rec.find("\n  }").unwrap()].contains("!(V && V.speech_by_model)"));
 }
 
 /// Connect x voice: the brain step skipped, the wake word the voice step

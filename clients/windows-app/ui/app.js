@@ -479,7 +479,9 @@
     const out = [];
     const add = (c) => { if (c && !out.includes(c)) out.push(c); };
     add(providerOf(s.provider).preset ? providerOf(s.provider).preset.co : (providerOf(s.provider).vendor === 'fake' ? null : providerOf(s.provider).vendor));
-    if (!s.voice_local) {
+    // A DeepSeek brain with no key for the picked service turns speech into
+    // text itself (speech_by_model): the voice goes to DeepSeek, named above.
+    if (!s.voice_local && !(V && V.speech_by_model)) {
       // Where the voice goes: the speech-to-text service picked in Settings > Voice.
       const sv = sttVendor(s.stt);
       const svc = STT_SERVICES.find((x) => x.v === sv);
