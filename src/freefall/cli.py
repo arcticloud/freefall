@@ -34,7 +34,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
-def _config_from_args(args) -> Config:
+def _config_from_args(args, *, app_owned: bool = False) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
         "decider": getattr(args, "decider", None),
@@ -46,7 +46,9 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
-    cfg = load_config(getattr(args, "config", None), overrides)
+    # app_owned only when set, so a load_config stand-in with the old
+    # signature keeps working for every other command.
+    cfg = load_config(getattr(args, "config", None), overrides, **({"app_owned": True} if app_owned else {}))
     from .audio.stt import normalize_language
 
     try:
@@ -1595,9 +1597,12 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import OWNER_TOKEN_ENV, serve
 
-    cfg = _config_from_args(args)
+    # Started by the app (it put its owner token in our environment, which
+    # serve() takes later): the config files may not weaken safety or reroute
+    # traffic (config.APP_CONFIG_UNTRUSTED); the app chose those already.
+    cfg = _config_from_args(args, app_owned=bool(os.environ.get(OWNER_TOKEN_ENV)))
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)

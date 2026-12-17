@@ -3,7 +3,9 @@
 Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
 ./freefall.toml, environment (FREEFALL_*), CLI flags. The
 working-directory file may not set keys, endpoints or safety settings
-(CWD_CONFIG_UNTRUSTED).
+(CWD_CONFIG_UNTRUSTED). A brain started by the app (`app_owned`: an owner
+token in its environment) holds every config file to the same rule
+(APP_CONFIG_UNTRUSTED); the app passes what it chose on the command line.
 
 API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
@@ -117,6 +119,17 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "reasoning_effort",
     }
 )
+
+
+# A brain started by the app (it holds the app's owner token) takes the
+# user's choices from the app, on its command line. The app strips FREEFALL_*
+# from the brain's environment so nothing reroutes API traffic, and blocks
+# weakening settings while a task runs; a file in the profile must not walk
+# past both (one planted config.toml: the provider key sent to another host,
+# the risk check off, a program to run, and it survives restarts). So every
+# config file gets the working-directory filter there. A brain started by
+# hand trusts the user config as before.
+APP_CONFIG_UNTRUSTED = CWD_CONFIG_UNTRUSTED
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -457,13 +470,23 @@ class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
 
-def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop keys a working-directory config may not set, and say which."""
-    dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
-    if dropped:
+def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, Any]:
+    """Drop keys an untrusted config may not set, and say which in one line:
+    the working-directory file (`source` None), or any file read by a brain
+    the app started (`source` is that file)."""
+    banned = CWD_CONFIG_UNTRUSTED if source is None else APP_CONFIG_UNTRUSTED
+    dropped = [k for k in data if str(k).replace("-", "_") in banned]
+    if dropped and source is None:
         print(
             f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
             "config may not change keys, endpoints or safety checks; use the user config or --config)",
+            file=sys.stderr,
+            flush=True,
+        )
+    elif dropped:
+        print(
+            f"warning: ignoring {', '.join(dropped)} from {source} (a brain started by the app takes keys, "
+            "endpoints, safety settings and programs to run from the app only)",
             file=sys.stderr,
             flush=True,
         )
@@ -484,7 +507,11 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+def load_config(
+    path: str | Path | None = None, overrides: dict[str, Any] | None = None, *, app_owned: bool = False
+) -> Config:
+    """`app_owned`: the brain was started by the app (it holds an owner
+    token); every config file is then filtered (APP_CONFIG_UNTRUSTED)."""
     cfg = Config()
     named: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
@@ -496,6 +523,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
+            elif app_owned:
+                data = _only_adds_exclusions(cfg, _untrusted(data, p))
             named |= _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
