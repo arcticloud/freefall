@@ -62,6 +62,8 @@ extension AppState {
 
     /// A setting changed: forget an old refusal and apply it on the next pass.
     func wakeSettingsChanged(turnedOn: Bool) {
+        // Screenshots and tests: no detector, no microphone, no timer.
+        guard !quietSessions else { return }
         wake.refused = nil
         wakeError = nil
         if turnedOn {

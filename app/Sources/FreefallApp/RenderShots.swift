@@ -14,6 +14,8 @@ enum RenderShots {
         let name: String
         /// "popover", "settings", "history", "disclosure", "onboarding".
         let window: String
+        /// Scroll the window's scroll views to their end before the picture.
+        var scrollToEnd = false
         var setup: (AppState) -> Void = { _ in }
     }
 
@@ -34,6 +36,7 @@ enum RenderShots {
         Shot(name: "history", window: "history"),
         Shot(name: "disclosure", window: "disclosure"),
         Shot(name: "onboarding-voice", window: "onboarding-voice"),
+        Shot(name: "onboarding-voice-end", window: "onboarding-voice", scrollToEnd: true),
         Shot(name: "popover-wake-listening", window: "popover") { s in
             s.quietSessions = true  // no brain tool runs for the model status
             s.wakeOn = true
@@ -86,11 +89,14 @@ enum RenderShots {
             w.orderFrontRegardless()
             // Let SwiftUI lay out and draw (onAppear, the pane switch) first.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                let file = out.appendingPathComponent("\(shot.name)-\(theme).png")
-                if png(w, to: file) { print(file.path) } else { failed += 1; print("failed \(file.path)") }
-                w.orderOut(nil)
-                Shots.keep.append(w)
-                next()
+                if shot.scrollToEnd, let v = w.contentView { scrollToEnd(v) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (shot.scrollToEnd ? 0.5 : 0)) {
+                    let file = out.appendingPathComponent("\(shot.name)-\(theme).png")
+                    if png(w, to: file) { print(file.path) } else { failed += 1; print("failed \(file.path)") }
+                    w.orderOut(nil)
+                    Shots.keep.append(w)
+                    next()
+                }
             }
         }
         DispatchQueue.main.async { next() }
@@ -130,6 +136,16 @@ enum RenderShots {
         default:
             return AppWindows.make(name, state: state)
         }
+    }
+
+    /// Every scroll view under `v`, scrolled to its end (the bottom).
+    static func scrollToEnd(_ v: NSView) {
+        if let sv = v as? NSScrollView, let doc = sv.documentView {
+            let room = max(0, doc.bounds.height - sv.contentView.bounds.height)
+            sv.contentView.scroll(to: NSPoint(x: sv.contentView.bounds.origin.x, y: doc.isFlipped ? room : 0))
+            sv.reflectScrolledClipView(sv.contentView)
+        }
+        for sub in v.subviews { scrollToEnd(sub) }
     }
 
     static func hosted<V: View>(_ view: V) -> NSWindow {

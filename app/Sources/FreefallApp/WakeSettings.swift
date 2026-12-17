@@ -19,8 +19,10 @@ struct WakeWordSection: View {
                 }
             }
             LabeledContent("Name") {
-                TextField("Name", text: $draftName)
+                TextField("Name", text: $draftName, prompt: Text(WakeWord.defaultName))
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.leading)
                     .frame(width: 160)
                     .onSubmit(applyName)
                     .accessibilityLabel("Wake word name")
