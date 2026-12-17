@@ -230,3 +230,27 @@ def test_another_violet_state_with_nothing_to_take_its_place_is_refused(tmp_path
     paint(tmp_path / "cobalt", "paper-plane", "done", "#8B82F3")
     with pytest.raises(tool.ArtError, match="done has violet"):
         tool.build_from_set(str(manifest), "paper-plane", None, no_violet=str(tmp_path / "empty"))
+
+
+def test_the_planes_poses_are_written_for_the_pages_with_their_bounds(tmp_path):
+    tool = load_tool()
+    root = tmp_path / "set"
+    manifest = make_set(root)
+    m = json.loads(manifest.read_text(encoding="utf-8"))
+    actions = {}
+    for name, x0 in (("wave-hello", 150), ("sleeping", 300)):
+        rel = f"svg/paper-plane/actions/{name}.svg"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 1800 1200">'
+            f'<path d="M{x0} 150 L{x0 + 600} 150 L{x0 + 600} 450 Z" fill="#3D5BFF"/></svg>', encoding="utf-8")
+        actions[name] = {"svg": rel}
+    m["characters"][0]["actions"] = actions
+    manifest.write_text(json.dumps(m), encoding="utf-8")
+    out = tool.poses_from_set(str(manifest), "paper-plane", ["wave-hello", "sleeping"])
+    assert out["box"] == [600.0, 400.0] and set(out["poses"]) == {"wave-hello", "sleeping"}
+    # The 3x viewBox lands on the 600 x 400 canvas, and the bounds frame what is drawn.
+    assert out["poses"]["wave-hello"]["bounds"] == [50.0, 50.0, 250.0, 150.0]
+    assert out["poses"]["sleeping"]["full"][0]["shapes"][0]["fill"] == "#3D5BFF"
+    with pytest.raises(tool.ArtError, match="no pose"):
+        tool.poses_from_set(str(manifest), "paper-plane", ["typing"])

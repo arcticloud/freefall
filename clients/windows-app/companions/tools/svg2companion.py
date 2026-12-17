@@ -32,6 +32,10 @@ set with the same folder layout, when that set has the same drawing in the
 same place (the cobalt set draws thinking with violet, the teal set the same
 drawing in sky blue). Thinking without such a drawing keeps the idle
 drawing; any other state without one is refused.
+
+`--set-poses MANIFEST KEY OUT POSE...` writes the character's poses (the
+set's `actions`, a 600 x 400 canvas: wave-hello, celebrate, ...) for the
+pages, one drawing each with its bounds. Only the poses named are written.
 """
 import json
 import math
@@ -947,6 +951,35 @@ def place(shapes, m):
     return out
 
 
+def poses_from_set(manifest_path, key, names, eps=0.2):
+    """The named poses of a set character, as drawn by the pages: each a
+    `full` drawing (one traced body) on the pose canvas and the bounds of
+    what is drawn, so a page can frame the figure without the empty canvas."""
+    global DIGITS
+    keep, DIGITS = DIGITS, 1
+    try:
+        c, base = set_character(manifest_path, key)
+        actions = c.get("actions") or {}
+        out = {"format": FORMAT, "id": key, "box": None, "poses": {}}
+        for name in names:
+            entry = actions.get(name)
+            if not entry:
+                raise ArtError(f"{key}: no pose {name!r} (it has {', '.join(sorted(actions))})")
+            path = set_file(base, entry, ("svg",), f"{key}.{name}")
+            root = Reader(path).root
+            box = [float(re.sub(r"px$", "", root.get(k) or "0")) for k in ("width", "height")]
+            if out["box"] is None:
+                out["box"] = [round(box[0], 2), round(box[1], 2)]
+            elif [round(box[0], 2), round(box[1], 2)] != out["box"]:
+                raise ArtError(f"{key}.{name}: the canvas is {box}, the other poses' {out['box']}")
+            layers, _ = make_layers(path, {}, name, loose=True, eps=eps)
+            b = bounds([sh for lay in layers for sh in lay["shapes"]])
+            out["poses"][name] = {"full": layers, "bounds": [round(v, 1) for v in b]}
+        return out
+    finally:
+        DIGITS = keep
+
+
 def mark_from_set(manifest_path, key, margin=6.0):
     """The app and tray mark from a set character's idle drawing: the
     cursor-size one for the small and medium icons, the full one for large,
@@ -996,10 +1029,26 @@ USAGE = """usage:
   svg2companion.py --mark ART_DIR OUT.json          the app mark from art/mark
   svg2companion.py --set MANIFEST KEY OUT.json [--art ART_DIR] [--light] [--no-violet OTHER_SET]
                                                     one character of a manifest.json set
-  svg2companion.py --set-mark MANIFEST KEY OUT.json the app mark from a set character"""
+  svg2companion.py --set-mark MANIFEST KEY OUT.json the app mark from a set character
+  svg2companion.py --set-poses MANIFEST KEY OUT.json POSE...
+                                                    the named poses of a set character, for the pages"""
 
 
 def main(argv):
+    if argv[:1] == ["--set-poses"]:
+        if len(argv) < 5:
+            print(USAGE)
+            return 2
+        try:
+            data = poses_from_set(argv[1], argv[2], argv[4:])
+        except ArtError as e:
+            print(f"{argv[1]}: {e}", file=sys.stderr)
+            return 1
+        with open(argv[3], "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, sort_keys=True, separators=(",", ":"))
+            f.write("\n")
+        print(f"wrote {argv[3]} ({os.path.getsize(argv[3]) // 1024} KB)")
+        return 0
     flags = {a for a in argv if a in ("--mark", "--set", "--set-mark", "--light")}
     rest = [a for a in argv if a not in flags]
     opts = {}
