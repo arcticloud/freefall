@@ -164,3 +164,108 @@ def test_a_reported_hold_keeps_the_hold_handling(monkeypatch, short_limits):
             assert "password field" in text and "no new screenshot" not in text
 
     asyncio.run(run())
+
+
+# ----------------------------------------------- B2 review, N12: a picture re-sent, not re-captured
+def picture(seq: int, ts: float, color: str = "white") -> bytes:
+    """A frame with the client's send time `ts` (the test_server frame is 0.5)."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from freefall.server.session import HEADER
+
+    buf = BytesIO()
+    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    return HEADER.pack(1, ts, seq) + buf.getvalue()
+
+
+async def run_with_frames(ws, frames, *, timeout=8.0):
+    """run_task, sending each (after_s, seq, ts, captured) frame on time."""
+    sent, errors = [], []
+    await send(ws, "input.text.append", text="do it")
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    pending = list(frames)
+    async with asyncio.timeout(timeout):
+        while True:
+            while pending and loop.time() - t0 >= pending[0][0]:
+                _, seq, ts, captured = pending.pop(0)
+                await ws.send(picture(seq, ts))
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=captured)
+            try:
+                async with asyncio.timeout(0.05):
+                    e = json.loads(await ws.recv())
+            except TimeoutError:
+                continue
+            if e["type"] == "computer.commands":
+                for c in e["data"]["cmds"]:
+                    sent.append(c["line"])
+                    await ack(ws, c)
+            elif e["type"] == "error":
+                errors.append(e["data"])
+            elif e["type"] == "task.updated" and e["data"].get("state") in ("done", "stopped", "failed"):
+                return sent, errors, e["data"]
+
+
+def test_the_same_capture_under_a_new_seq_is_not_a_fresh_screen(monkeypatch, short_limits):
+    """A client that re-sends its last picture with new sequence numbers
+    (its `captured` time stays) does not make the screen fresh."""
+    slow_planner(monkeypatch, "click 4 6")
+
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            await send(ws, "media.frame.meta", seq=17, display=7, captured=0.4)
+            frames = [(0.1 * i, 17 + i, 0.5 + 0.1 * i, 0.4) for i in range(1, 12)]
+            sent, errors, final = await run_with_frames(ws, frames)
+            assert "click 4 6" not in sent
+            assert "no new screenshot" in said(errors, final), said(errors, final)
+
+    asyncio.run(run())
+
+
+def test_a_static_screen_captured_again_stays_fresh(monkeypatch, short_limits):
+    """The same pixels captured again (a new `captured` time) are fresh."""
+    slow_planner(monkeypatch, "click 4 6")
+
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            await send(ws, "media.frame.meta", seq=17, display=7, captured=0.4)
+            frames = [(0.1 * i, 17 + i, 0.5 + 0.1 * i, 0.45 + 0.1 * i) for i in range(1, 12)]
+            sent, errors, final = await run_with_frames(ws, frames)
+            assert "click 4 6" in sent, said(errors, final)
+
+    asyncio.run(run())
+
+
+def test_a_slow_capture_counts_its_delay(monkeypatch, short_limits):
+    """A frame sent long after its pixels were captured is that much older."""
+    slow_planner(monkeypatch, "click 4 6")
+
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            frames = [(0.1 * i, 17 + i, 30.0 + 0.1 * i, 0.5 + 0.1 * i) for i in range(1, 12)]
+            sent, errors, final = await run_with_frames(ws, frames)
+            assert "click 4 6" not in sent
+            assert "no new screenshot" in said(errors, final), said(errors, final)
+
+    asyncio.run(run())
+
+
+def test_after_a_hold_the_old_picture_re_sent_is_not_the_recovery():
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            await send(ws, "media.frame.meta", seq=17, display=7, captured=0.4)
+            state = dict(held=[], frontmost_app=None, pointer={"x": 1, "y": 1})
+            await send(ws, "client.state", **state, frames_held="screen locked")
+            await send(ws, "client.state", **state)
+            await ws.send(picture(18, 0.9))
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=0.4)
+            await asyncio.sleep(0.1)
+            assert s.frame_hold() is not None  # the same capture as before the hold
+            await ws.send(picture(19, 1.0))
+            await send(ws, "media.frame.meta", seq=19, display=7, captured=0.95)
+            await asyncio.sleep(0.1)
+            assert s.frame_hold() is None  # captured after it
+
+    asyncio.run(run())

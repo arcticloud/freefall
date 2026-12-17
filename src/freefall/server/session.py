@@ -692,6 +692,7 @@ class Session:
                             and cap <= ts
                         ):
                             f.meta["captured"] = float(cap)
+                            self._note_capture(f)
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True
@@ -1053,6 +1054,23 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    def _note_capture(self, f):
+        """B2 review, N12: a frame whose `captured` time is not after the
+        previous frame's is that picture sent again, not captured again (a
+        frozen capture re-sending its last picture). It keeps the arrival
+        time of the frame first carrying that capture (`picture_t`, read by
+        the frame-age limit) and, after a hold, its hold generation: it is
+        not the recovery. A static screen captured again has a later
+        `captured` time and is fresh as before."""
+        prev = next(
+            (o for o in self.ring.latest(self.cfg.ring_size) if o.seq < f.seq and "captured" in o.meta),
+            None,
+        )
+        if prev is None or f.meta["captured"] > prev.meta["captured"]:
+            return
+        f.meta["picture_t"] = prev.meta.get("picture_t", prev.t)
+        f.meta["hold_generation"] = prev.meta.get("hold_generation", 0)
 
     def note_frames_held(self, reason):
         """client.state's frames_held: a short reason while the client holds

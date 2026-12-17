@@ -113,6 +113,23 @@ SCREEN_DEPENDENT = frozenset({"click", "double", "drag", "scroll", "move", "pres
 FRAME_TOO_OLD = "frame_too_old"
 
 
+# B2 review, N12: how old the picture is, not only the frame. A frame that
+# re-sends an earlier capture (session._note_capture) is as old as the frame
+# that first carried it, and a frame the client sent long after it captured
+# the pixels is older by that delay (client clock, so a client can only make
+# a frame look older, never fresher than its arrival). At most
+# CAPTURE_DELAY_MAX_S is added.
+CAPTURE_DELAY_MAX_S = 60.0
+
+
+def frame_age(f, now: float) -> float:
+    age = now - f.meta.get("picture_t", f.t)
+    ts, cap = f.meta.get("client_ts"), f.meta.get("captured")
+    if isinstance(ts, (int, float)) and isinstance(cap, (int, float)):
+        age += min(max(ts - cap, 0.0), CAPTURE_DELAY_MAX_S)
+    return age
+
+
 def frame_too_old_reason(age: float | None) -> str:
     if age is None:
         return "stopped: the app has sent no screenshot, so Freefall could not see where the next step would act"
@@ -640,7 +657,7 @@ class WireSink(Executor):
         s = self.s
 
         def fresh(f):
-            return s.clock.now() - f.t <= FRAME_MAX_AGE_S
+            return frame_age(f, s.clock.now()) <= FRAME_MAX_AGE_S
 
         newest = s.ring.newest()
         if newest is not None and fresh(newest):
@@ -673,7 +690,7 @@ class WireSink(Executor):
             and not await self._fresh_screen()
         ):
             newest = s.ring.newest()
-            age = s.clock.now() - newest.t if newest is not None else None
+            age = frame_age(newest, s.clock.now()) if newest is not None else None
             return ExecResult(cmd, error=f"{FRAME_TOO_OLD}: {frame_too_old_reason(age)}")
         if self.stopping():
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
