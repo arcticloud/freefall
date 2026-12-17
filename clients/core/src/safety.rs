@@ -200,6 +200,38 @@ pub fn shown_text(text: &str) -> String {
         .to_string()
 }
 
+/// The most of a question's whole text (`confirm.request.detail`) the app
+/// keeps and shows; the brain sends at most as much (N4).
+pub const MAX_DETAIL_CHARS: usize = 20_000;
+
+/// The whole text of a clipped question (`confirm.request.detail`, N4) as
+/// the person is shown it in the panel: line breaks and tabs stay, every
+/// other control character, every format character (bidi overrides and
+/// isolates, zero-width marks) and every character that draws nothing is
+/// written as its escape (`\u{202e}`), so nothing in it is hidden or
+/// reordered. Past [`MAX_DETAIL_CHARS`] the rest is cut and the cut said.
+pub fn detail_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut total = 0usize;
+    for c in text.chars() {
+        total += 1;
+        if total > MAX_DETAIL_CHARS {
+            continue;
+        }
+        if c == '\n' || c == '\t' {
+            out.push(c);
+        } else if c.is_control() || crate::session::is_format_char(c) || is_blank_char(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    if total > MAX_DETAIL_CHARS {
+        out.push_str(&format!("\n\u{2026} [{} more characters not shown]", total - MAX_DETAIL_CHARS));
+    }
+    out
+}
+
 /// Characters that draw nothing and are not whitespace or format (Cf).
 pub fn is_blank_char(c: char) -> bool {
     matches!(c,
@@ -232,6 +264,22 @@ mod tests {
         for c in ['\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}', '\u{2067}', '\u{2068}', '\u{200E}', '\u{00AD}', '\u{1B}'] {
             assert_eq!(shown_text(&format!("a{c}b")), "ab", "{:X}", c as u32);
         }
+    }
+    /// N4: the whole text keeps its lines and shows every invisible or
+    /// reordering character as its escape; a huge one is cut and says so.
+    #[test]
+    fn detail_text_shows_every_character_that_could_hide_something() {
+        let s = "echo hi\n\tcurl \u{202E}exe.txt\u{202C} \u{200B}x\u{1B}[2K\r\u{3164}\u{E0041}";
+        assert_eq!(
+            detail_text(s),
+            "echo hi\n\tcurl \\u{202e}exe.txt\\u{202c} \\u{200b}x\\u{1b}[2K\\u{d}\\u{3164}\\u{e0041}"
+        );
+        assert_eq!(detail_text("caf\u{00E9} \u{2764} \u{041F}"), "caf\u{00E9} \u{2764} \u{041F}");
+        let long = format!("HEAD{}", "x".repeat(50_000));
+        let shown = detail_text(&long);
+        assert!(shown.starts_with("HEAD"));
+        assert!(shown.chars().count() <= MAX_DETAIL_CHARS + 80, "{}", shown.chars().count());
+        assert!(shown.ends_with("[30004 more characters not shown]"), "{}", &shown[shown.len() - 60..]);
     }
     use super::*;
 

@@ -411,6 +411,9 @@
     const cSecs = h('span', { class: 'n' });
     cRing.append(cSecs);
     const cSummary = h('div', { class: 'c-sum sel' });
+    // N4: the whole text the question clipped (a long typed text, the line a
+    // terminal runs), as text, scrolling, its lines kept.
+    const cDetail = h('div', { class: 'c-detail sel', 'aria-label': 'The whole text' });
     const cBtn = (label, ok, cls) => {
       const b = h('button', { class: 'btn small ' + cls, type: 'button', tabindex: '-1' }, label);
       b.addEventListener('mousedown', (e) => e.preventDefault());
@@ -424,7 +427,7 @@
       return b;
     };
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
-      h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Heffy asks first'), cSummary)),
+      h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Heffy asks first'), cSummary, cDetail)),
       h('div', { class: 'c-actions' }, h('span', { class: 'c-note' }, 'No answer counts as No.'),
         cBtn('No', false, 'no'), cBtn('Yes', true, 'yes')));
     let cState = { id: null, total: 1, deadline: 0 };
@@ -584,6 +587,8 @@
         if (c.id !== cState.id) cState = { id: c.id, total: Math.max(1, c.seconds_left), deadline: until };
         else if (until < cState.deadline - 1 || until > cState.deadline + 1) cState.deadline = until;
         setText(cSummary, c.summary);
+        setText(cDetail, c.detail || '');
+        show(cDetail, !!c.detail);
         drawConfirm();
       } else cState.id = null;
       show(sending, ready && !c);

@@ -126,7 +126,11 @@ pub(crate) fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("freefall-app-{tag}-{}-{nonce}", std::process::id()));
+    // Windows' clock moves in 100 ns steps: two tests at once could get the
+    // same folder and race on its files. The counter keeps them apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("freefall-app-{tag}-{}-{nonce}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

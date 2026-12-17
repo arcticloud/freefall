@@ -420,6 +420,12 @@ pub struct ConfirmView {
     pub summary: String,
     /// Whole seconds until it denies by itself.
     pub seconds_left: f64,
+    /// The whole text the summary clipped (`confirm.request.detail`, N4),
+    /// every hidden character escaped (`safety::detail_text`); the panel's
+    /// card shows it in a scrolling box under the question. None when the
+    /// summary shows everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// The most of an answer the app keeps, shows, speaks, types or saves:

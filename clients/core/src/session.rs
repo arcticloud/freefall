@@ -66,6 +66,10 @@ pub struct ConfirmAsk {
     /// Not a command: a request heard after the wake word (S17). Asked even
     /// after a stop; a yes means the person resumes first.
     pub wake: bool,
+    /// The whole text when `summary` shows it clipped (`confirm.request`
+    /// `detail`, N4), as the brain sent it; the UI shows it through
+    /// `safety::detail_text`.
+    pub detail: Option<String>,
 }
 
 /// Task controls the app sends (`task.activate`, `task.dismiss`, `task.finish`).
@@ -1123,6 +1127,7 @@ impl<T: Transport> Client<T> {
                     summary: r.summary.clone(),
                     seconds,
                     wake: r.wake == Some(true),
+                    detail: r.detail.clone(),
                 }));
             }
             BrainEvent::ConfirmRequest(r) => {

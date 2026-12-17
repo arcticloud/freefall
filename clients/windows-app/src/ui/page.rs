@@ -300,6 +300,31 @@ mod tests {
         assert!(a.ends_with("characters not shown]"), "{}", &a[a.len() - 40..]);
     }
 
+    /// N4: the card's whole text reaches the page, and the page writes it
+    /// as text into a box that scrolls and keeps its lines.
+    #[test]
+    fn the_confirm_card_shows_the_whole_text_as_text() {
+        let mut view = AppView::default();
+        view.confirm = Some(crate::contracts::ConfirmView {
+            id: "d1".into(),
+            summary: "type: 851 characters".into(),
+            seconds_left: 8.0,
+            detail: Some("<b>line one</b>\nline two".into()),
+        });
+        let v: serde_json::Value = serde_json::from_str(&view_message(&view, &UiExtras::default())).unwrap();
+        assert_eq!(v["confirm"]["detail"], "<b>line one</b>\nline two");
+        view.confirm.as_mut().unwrap().detail = None;
+        let v: serde_json::Value = serde_json::from_str(&view_message(&view, &UiExtras::default())).unwrap();
+        assert!(v["confirm"].get("detail").is_none());
+        assert!(JS.contains("setText(cDetail, c.detail"), "the detail is set as text, never as markup");
+        assert!(!JS.contains("cDetail.innerHTML"));
+        let css = include_str!("../../ui/style.css");
+        let rule = css.split(".p-confirm .c-detail").nth(1).expect("a style for the box").split('}').next().unwrap();
+        for want in ["overflow-y: auto", "white-space: pre-wrap", "max-height"] {
+            assert!(rule.contains(want), "{want} in {rule}");
+        }
+    }
+
     /// M2: a link dropped on the window or a `data:` page a script opens
     /// never loads, and its messages never count.
     #[test]

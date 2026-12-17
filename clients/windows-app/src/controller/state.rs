@@ -163,6 +163,8 @@ struct Pending {
     deadline: Instant,
     /// A request heard after the wake word, not a command (S17).
     wake: bool,
+    /// The whole text the summary clipped, as shown (N4).
+    detail: Option<String>,
 }
 
 /// The speech-model worker's state, as the UI thread knows it.
@@ -850,6 +852,7 @@ impl Controller {
             id: c.id.clone(),
             summary: c.summary.clone(),
             seconds_left: c.deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil(),
+            detail: c.detail.clone(),
         });
         if self.rendered.as_ref() != Some(&self.view) {
             self.rendered = Some(self.view.clone());
@@ -2361,6 +2364,11 @@ impl Controller {
                     shown: now,
                     deadline: now + Duration::from_secs_f64(secs),
                     wake: a.wake,
+                    detail: a
+                        .detail
+                        .as_deref()
+                        .filter(|d| !d.is_empty())
+                        .map(freefall_client_core::safety::detail_text),
                 });
                 self.overlay(OverlayCmd::Confirm {
                     id: a.confirm_id,
