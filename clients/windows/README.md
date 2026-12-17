@@ -44,7 +44,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Process identity, window list | `OpenProcess` + `GetProcessTimes` (exited processes refused), `EnumWindows`, `IsWindowVisible`, `IsIconic`, `DWMWA_CLOAKED`, `DWMWA_EXTENDED_FRAME_BOUNDS`; Heffy's own overlay windows (class `FreefallOverlay`, `OVERLAY_CLASS`, drawn by this process; the class in another process is an ordinary window) are never listed | `winlist.rs` |
 | Capture, full screen | Windows.Graphics.Capture item for the monitor under the pointer (`GetCursorPos`, read every frame; a gap between monitors counts as the nearest), D3D11 staging readback, WIC JPEG; one monitor session open at a time, so the yellow border follows the pointer; frame metadata names that monitor | `frame.rs` (crop, downscale to 1920 wide), `winlist.rs` (`display_at`) |
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
-| Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
+| Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree). The focused element (`ax_focus`) and, for `ax.query` with `at` (capability `ax.at`), the control under a point (`ElementFromPoint` on the 0.3 s client) are reported the same way: role, name or else the nearest named ancestor (then `named_by: "ancestor"`), the dialog's title and text and the program's file name, never a value; text or an icon inside a button, link or menu item counts as that control; nothing for one of Freefall's own windows or, in Private mode, another process than the target | `uia.rs` (`to_ax`, `focus_report`, rect mapping, re-locating an element), `win/ax.rs` (`focused`, `at`) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
 | Password fields in frames | before JPEG, every window the frame shows that is not scanned where it is now is scanned first (up to 1.2 s); the focused element is read before and after the pixels: a password field is painted black (2 px padding); `IsPassword` unreadable or not supported counts as a password field unless the control never takes text; a focused element that may be one is blacked out by its bounds, and holds the frame only when they are unusable; each window has its own scan (front 1 s, others 5 s, UIA timeouts 800 ms and 300 ms), and a window whose scan failed or is not in yet is blacked out where it shows; an unreadable window list holds the frame | `secure.rs` (`verdict`, `black_out`), `win/secure.rs` |
 | Freefall's own windows | in drive, any capture mode: a point whose top-level window (`GA_ROOT`) is Freefall's or its brain's, or a key while one is in front, refuses the batch (`off_target_window: Freefall's own window`); `open` never starts or brings them forward; `ax_focus` never reports them | `keys.rs` (`require_not_own`), `winlist.rs` (`is_own_image`), `win/probe.rs` (`is_own_window`) |
@@ -73,7 +73,12 @@ three-monitor Windows 11 desktop against a real brain and model by
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
 Shift+Delete and checks other combos for risk, and typed text goes through
-the Windows shell deny rules.
+the Windows shell deny rules. A line that runs a command (in a terminal, the
+Run box, Explorer's address bar, Start search or Task Manager's new task)
+asks whatever the confirmations switch says. Key names follow
+`protocol/keys.v1.json`: every alias the brain knows names the same key here
+(`keys.rs` `ALIASES`), and the brain sends `backspace` and `forwarddelete`
+for the two delete keys, never `delete`.
 
 Coordinates: the client is per-monitor DPI aware (v2), so global points are
 physical pixels and every display reports scale 1, with its origin (negative

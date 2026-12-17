@@ -32,7 +32,7 @@ binary is called `heffy`.
 | `hotkeys.rs` | The talk key (a low-level keyboard hook that sees press and release, default Ctrl+Space, or Ctrl+Shift+Space on first run when a Chinese, Japanese or Korean input method owns Ctrl+Space) and the open-panel key (`RegisterHotKey`, default Alt+Shift+Space). |
 | `audio/` | WASAPI microphone capture as 24 kHz mono PCM16 in 40 ms chunks with a level meter, device changes and stall detection; playback of the brain's voice; Windows voices for spoken replies; `--mic-test`. |
 | `overlay/` | The companion: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The buddy cursor, the status pill, mic rings, bubbles, drawings and the confirmation pill. |
-| `ui/` | The tray icon, the panel and the Settings, History and Onboarding windows, each a WebView2 page from `ui/` (`index.html`, `style.css`, `app.js`, inlined at build time under a strict CSP). `icon.rs` draws the Drop at the exact pixel size Windows asks for. |
+| `ui/` | The tray icon, the panel and the Settings, History and Onboarding windows, each a WebView2 page from `ui/` (`index.html`, `style.css`, `app.js`, inlined at build time under a strict CSP). The panel's question card shows, under the question, the whole text a question clipped (`confirm.request.detail`: a long typed text, an address, the line a terminal runs), as text, every hidden character escaped. `icon.rs` draws the Drop at the exact pixel size Windows asks for. |
 | `build.rs` | Writes `freefall.ico` from the same drawing code (`ui/dropmark.rs`) and a version resource, compiles them with the Windows SDK's `rc.exe` and links them into the exe. Without `rc.exe` the exe builds without an icon and Cargo prints a warning; `FREEFALL_REQUIRE_ICON=1` (the MSI build) makes that an error. |
 
 ## Threads
@@ -129,8 +129,9 @@ the brain then ignores the name for 5 s (longer when it repeats). The app
 says whether this computer was playing sound meanwhile (`wake.sound`, from
 the output devices' peak meters, not counting Heffy's own voice): only a
 silent room starts the request hands-free; otherwise the panel and the pill
-ask "Heard: ..." and only a real click on Yes starts it. A request heard after the name gets a screenshot taken after it; without one (frames held), the app's "silent" goes as "unknown" so the brain asks, and a Yes while there is still none goes as No, each with the reason. Such a task never
-takes an instant command and always asks before risky steps. "Heffy, stop"
+ask "Heard: ..." and only a real click on Yes starts it. A request heard after the name gets a screenshot taken after it; without one (frames held), the app's "silent" goes as "unknown" so the brain asks, and a Yes while there is still none goes as No, each with the reason. The brain plans it only on a screenshot from after the request ended. Such a task never
+takes an instant command, always asks before risky steps and asks before
+opening a web address whose site its words did not spell out. "Heffy, stop"
 always stops and the panel says a spoken stop was heard (and how often in
 the last 10 minutes). Turning it on, renaming it, raising its sensitivity or
 turning its chime off waits until the agent stops, and all four are in the
