@@ -206,6 +206,24 @@ fn now_unix() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Brain text kept in the view at most this long (U3-15): a notice, the
+/// status label, a transcript, a disconnect reason. The view is posted to
+/// the panel on every change, so an unbounded string from a peer would
+/// freeze it (S15).
+const MAX_NOTICE_CHARS: usize = 500;
+const MAX_LABEL_CHARS: usize = 60;
+const MAX_TRANSCRIPT_CHARS: usize = 1000;
+const MAX_REASON_CHARS: usize = 200;
+
+/// `text` cut to `max` characters with an ellipsis.
+fn cap(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{cut}\u{2026}")
+}
+
 fn short(text: &str) -> String {
     let t = text.trim();
     if t.chars().count() <= SHORT {
@@ -634,7 +652,7 @@ impl Controller {
     /// A notice whose text came from the brain or the model: shown, and
     /// logged by the caller as a code only (S7c).
     fn show_notice(&mut self, text: impl Into<String>) {
-        let t = text.into();
+        let t = cap(&text.into(), MAX_NOTICE_CHARS);
         self.view.notices.retain(|n| *n != t);
         self.view.notices.push(t);
         let extra = self.view.notices.len().saturating_sub(MAX_NOTICES);
@@ -1663,6 +1681,7 @@ impl Controller {
             }
             SessionEvent::Disconnected { reason, retry_in } => {
                 log(&format!("disconnected: {}", applog::kind(&reason)));
+                let reason = cap(&reason, MAX_REASON_CHARS);
                 self.view.brain_unverified = false;
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
@@ -1703,7 +1722,7 @@ impl Controller {
                 if state == BuddyState::Listening && !(self.listening || self.live_on) {
                     state = BuddyState::Idle;
                 }
-                self.view.label = l.label;
+                self.view.label = cap(&l.label, MAX_LABEL_CHARS);
                 self.buddy(state, None);
             }
             SessionEvent::Say(text) => {
@@ -1806,10 +1825,13 @@ impl Controller {
             }
             SessionEvent::LiveTranscript(t) => match t.role {
                 Who::User => {
-                    self.view.transcript = Some(t.text.clone());
-                    self.overlay(OverlayCmd::Transcript { text: t.text });
+                    let text = cap(&t.text, MAX_TRANSCRIPT_CHARS);
+                    self.view.transcript = Some(text.clone());
+                    self.overlay(OverlayCmd::Transcript { text });
                 }
-                Who::Agent => self.overlay(OverlayCmd::Say { text: t.text }),
+                Who::Agent => self.overlay(OverlayCmd::Say {
+                    text: cap(&t.text, MAX_TRANSCRIPT_CHARS),
+                }),
             },
             SessionEvent::LiveActivity(a) => {
                 if a.interrupted == Some(true) {

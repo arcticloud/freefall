@@ -1064,6 +1064,24 @@ fn saving_settings_reconnects_and_registers_shortcuts() {
     assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
 }
 
+/// U3-15: text a peer sends into the view is bounded.
+#[test]
+fn brain_text_in_the_view_is_bounded() {
+    let mut h = Harness::connected(accepted());
+    let huge = "x".repeat(100_000);
+    h.event(SessionEvent::Error {
+        code: "e".into(),
+        message: huge.clone(),
+    });
+    assert!(h.ctl.view().notices.iter().all(|n| n.chars().count() <= 500));
+    h.event(SessionEvent::Disconnected {
+        reason: huge,
+        retry_in: None,
+    });
+    let d = h.ctl.view().brain.detail.clone().unwrap_or_default();
+    assert!(d.chars().count() < 400, "{}", d.len());
+}
+
 /// U3-10: the panel's card counts its settle from when it became visible,
 /// not from when the request came.
 #[test]
