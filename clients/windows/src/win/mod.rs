@@ -9,6 +9,7 @@ pub mod monitor;
 pub mod open;
 pub mod probe;
 pub mod secure;
+pub mod shellview;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;

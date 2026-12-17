@@ -394,6 +394,10 @@ impl Controller {
             detail: None,
         };
         view.notices.extend(seal_notice);
+        if memory.untrusted {
+            log("memory: the file was not written by Heffy; memory starts empty");
+            view.notices.push("Heffy's memory file was not written by this Heffy (changed outside it, or kept by an older version), so memory starts empty.".into());
+        }
         let mut ctl = Controller {
             settings_ask,
             ports,
