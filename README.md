@@ -327,7 +327,11 @@ if ((Get-FileHash $f -Algorithm SHA256).Hash -eq $want) { "OK: matches SHA256SUM
 
 Both files come from the same page, so this catches a broken or swapped download, not a release page someone else controls. With the GitHub CLI, `gh attestation verify Heffy-0.2.0-x64.msi --repo arcticloud/freefall` also checks that GitHub's own build of this repository made the file. Run the MSI only when the check says OK.
 
-Installing over an older version, or uninstalling, closes a running Heffy first. Heffy is its own product, so its MSI neither upgrades nor removes a Freefall MSI. This is a preview that still needs more testing on real machines, so expect rough edges and please report what you find. Build and test notes are in [`clients/windows-app/README.md`](clients/windows-app/README.md) and [`clients/windows/README.md`](clients/windows/README.md).
+Installing over an older version, or uninstalling, closes a running Heffy first. Heffy is its own product, so its MSI neither upgrades nor removes a Freefall MSI.
+
+Uninstalling removes the program folder, the Start menu entry, the PATH entry and **Open Heffy when I sign in** for the user who uninstalls. It leaves what belongs to each Windows user, so delete it by hand if you want it gone: the provider keys and the settings seal in Credential Manager (Control Panel > Credential Manager > Windows Credentials, entries starting with `dev.heffy.app/`), settings in `%APPDATA%\Heffy`, History, memory, logs and the panel's WebView2 profile in `%LOCALAPPDATA%\Heffy`, and downloaded speech models in `%USERPROFILE%\.freefall\models`. Other users of the same PC keep a stale sign-in value that Windows skips.
+
+This is a preview that still needs more testing on real machines, so expect rough edges and please report what you find. Build and test notes are in [`clients/windows-app/README.md`](clients/windows-app/README.md) and [`clients/windows/README.md`](clients/windows/README.md).
 
 ## Use it from other agents (MCP)
 
