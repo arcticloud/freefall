@@ -382,11 +382,31 @@ fn set_role(hwnd: HWND, role: isize) {
     }
 }
 
-/// Dark title bar, rounded corners and the system backdrop (Mica for
-/// windows, acrylic for the panel). False when Windows has no backdrop.
+/// Windows "apps use light theme" is off (dark when unknown). The pages
+/// follow it through prefers-color-scheme; the title bar and the colour
+/// behind the page follow it here.
+fn apps_dark() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let (mut v, mut n) = (0u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut n),
+        )
+    };
+    r.is_err() || v == 0
+}
+
+/// A title bar in the app theme, rounded corners and the system backdrop
+/// (Mica for windows, acrylic for the panel). False when Windows has no backdrop.
 fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
     unsafe {
-        let dark = BOOL(1);
+        let dark = BOOL(apps_dark() as i32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
@@ -1026,8 +1046,10 @@ impl Shell {
             if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
                 let bg = if self.backdrop {
                     COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 }
+                } else if apps_dark() {
+                    COREWEBVIEW2_COLOR { A: 255, R: 0x20, G: 0x20, B: 0x23 }
                 } else {
-                    COREWEBVIEW2_COLOR { A: 255, R: 0x1D, G: 0x1F, B: 0x26 }
+                    COREWEBVIEW2_COLOR { A: 255, R: 0xF1, G: 0xF2, B: 0xF4 }
                 };
                 let _ = c2.SetDefaultBackgroundColor(bg);
             }
@@ -1486,9 +1508,9 @@ impl Shell {
             return;
         }
         let (w, h, minw, minh, resizable) = match kind {
-            PageKind::Settings => (800, 600, 660, 460, true),
+            PageKind::Settings => (940, 660, 760, 480, true),
             PageKind::History => (880, 600, 640, 420, true),
-            _ => (760, 720, 760, 720, false),
+            _ => (760, 680, 760, 680, false),
         };
         let (cx, cy) = cursor();
         let (_, work, dpi) = monitor_at(cx, cy);
