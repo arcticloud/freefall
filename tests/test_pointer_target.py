@@ -246,15 +246,44 @@ def test_other_lines_are_not_queried():
 
 
 # ------------------------------------------------------------ element tables
-def test_a_complete_table_decides_without_a_query(monkeypatch):
-    other = dict(n=1, role="AXButton", title="Search", x=90, y=10, w=30, h=16)
+def test_a_click_on_a_table_entry_decides_without_a_query(monkeypatch):
+    entry = dict(n=1, role="AXButton", title="Search", x=0, y=50, w=30, h=16)
 
     async def go():
         async with client(capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
-            await send(ws, "ax.elements", **payload(other))
+            await send(ws, "ax.elements", **payload(entry))
             await asyncio.sleep(0.05)
             sent, asked, queries = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
             assert queries == [] and asked == [] and "click 4 60" in sent
+
+    run(go())
+
+
+# B2 review, N3: a complete table without the control (an empty one is what
+# a canvas, Qt or WebView app gives) is read like no table.
+@pytest.mark.parametrize("entries", [[dict(n=1, role="AXButton", title="Search", x=90, y=10, w=30, h=16)], []])
+def test_a_click_outside_a_complete_table_is_queried(entries, monkeypatch):
+    async def go():
+        async with client(capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
+            await send(ws, "ax.elements", **payload(*entries))
+            await asyncio.sleep(0.05)
+            _, asked, queries = await act(ws, s, "click 4 60", SEND, planner=monkeypatch)
+            assert asked == ['click 4 60 (button "Send")'] and len(queries) == 1, asked
+            _, asked, _ = await act(ws, s, "click 4 60", None, planner=monkeypatch)
+            assert asked == [f"click 4 60 {UNKNOWN}"], asked
+            sent, asked, _ = await act(ws, s, "click 4 60", DOCS, planner=monkeypatch)
+            assert asked == [] and "click 4 60" in sent, asked
+
+    run(go())
+
+
+def test_outside_a_complete_table_a_screenshot_checker_keeps_todays_behaviour(monkeypatch):
+    async def go():
+        async with client(decider="fake", capabilities=("ax.query", "ax.elements", "ax.at")) as (ws, s):
+            await send(ws, "ax.elements", **payload())
+            await asyncio.sleep(0.05)
+            sent, asked, queries = await act(ws, s, "click 4 60", None, planner=monkeypatch)
+            assert asked == [] and "click 4 60" in sent and len(queries) == 1, asked
 
     run(go())
 

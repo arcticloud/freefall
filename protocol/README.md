@@ -70,8 +70,8 @@ on one side and not here fails the tests.
   Control+M or Control+J into a terminal. It only ever adds a confirmation, and
   it is optional, so older clients and the macOS and Linux ones need not send it.
 - `ax.query` with `at` (capability `ax.at`, the Windows client): before a pixel
-  click, double click or drag goes out in a session without an element table
-  (or outside a truncated one), the brain asks the client to name the control
+  click, double click, drag, mouse press or release goes out in a session
+  without an element table (or on no entry of its table), the brain asks the client to name the control
   under the point (`ax.result.at`: role, name, dialog text, program; never a
   value, never Freefall's own windows, never another app than the target). The
   safety gate asks before a click on Send, Pay, Delete or OK in such a dialog;

@@ -256,10 +256,11 @@ def describe_focus(key: tuple) -> str:
 # element there (Brain._plan); a whole-screen session has none, so before
 # such a line goes out the brain asks the client to name the control under
 # the point (`ax.query` with `at`, capability `ax.at`) and the gate floors
-# on that report as on a table entry. A report can only add a confirmation.
+# on that report as on a table entry; so does a point on no entry of a
+# table, complete or cut short. A report can only add a confirmation.
 # When nothing names the control (an older client, the macOS app, a
-# timeout, nothing there, a click outside a truncated table) and the
-# checker does not see the screenshot, the line asks.
+# timeout, nothing there, a pane or page: `names_control`) and the checker
+# does not see the screenshot, the line asks.
 POINTER_VERBS = frozenset({"click", "double", "drag"})
 UNKNOWN_UNDER_POINTER = "the target under the pointer is unknown"
 CUT_TABLE = "; the list of controls Freefall read was cut short"
@@ -435,9 +436,10 @@ class WireGate(SafetyGate):
         if v.action != "allow" or self.mode == "off" or not pointing or pointing[0] != s.cmd_id:
             return v
         _, point, frame_seq, seen = pointing
-        if seen in ("hit", "miss") or (point is None and seen != "unknown"):
-            # A table entry is under it (assess floored on it), or the point
-            # is on no control of a complete table: as before.
+        if seen == "hit" or (point is None and seen != "unknown"):
+            # A table entry is under it: assess floored on it. A point on no
+            # control of a complete table is read like no table (B2 review,
+            # N3): an empty table is what a canvas, Qt or WebView app gives.
             return v
         report = None if point is None else await s.ax_at(point[0], point[1], frame_seq)
         el = reported_element(report)
