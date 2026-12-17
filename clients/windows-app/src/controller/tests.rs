@@ -58,6 +58,8 @@ struct Recorder {
     speech_stops: usize,
     keys: HashMap<String, String>,
     copied: Vec<String>,
+    speech: Vec<SpeechReq>,
+    plans: Vec<(Vec<String>, bool)>,
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -100,6 +102,13 @@ impl MicSource for FakeMic {
         }
         *lock(&self.1) = None;
         Ok(())
+    }
+}
+
+struct FakeModels(Shared);
+impl SpeechPort for FakeModels {
+    fn send(&mut self, req: SpeechReq) {
+        self.0.borrow_mut().speech.push(req);
     }
 }
 
@@ -161,6 +170,9 @@ fn harness_with(settings: Settings) -> Harness {
     let sessions: SessionFactory = Box::new(move |plan: SessionPlan, owner: Option<OwnerSource>| {
         let (tx, inbound) = channel();
         let (events, rx) = channel();
+        r2.borrow_mut()
+            .plans
+            .push((plan.cfg.extra_capabilities.clone(), plan.line_hook.is_some()));
         r2.borrow_mut().drivers.push(Driver {
             inbound,
             events,
@@ -184,6 +196,7 @@ fn harness_with(settings: Settings) -> Harness {
             })
         },
         microphones: Box::new(Vec::new),
+        speech_models: Box::new(FakeModels(rec.clone())),
         data_dir: dir.clone(),
     };
     let (atx, arx) = channel();
@@ -472,12 +485,22 @@ fn only_a_real_click_answers_a_confirmation() {
         seconds: 8.0
     }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Waiting);
+    // The panel shows it too.
+    let c = h.ctl.view().confirm.clone().expect("the panel's card");
+    assert_eq!((c.id.as_str(), c.summary.as_str(), c.seconds_left), ("c1", "Send the email", 8.0));
     h.act(UiAction::ConfirmReply {
         id: "c1".into(),
         ok: true,
         injected: true,
     });
     assert!(h.sent().is_empty(), "a synthetic click never approves");
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    });
+    assert!(h.sent().is_empty(), "a yes right after the request appeared does not count");
+    std::thread::sleep(std::time::Duration::from_millis(450));
     h.act(UiAction::ConfirmReply {
         id: "c1".into(),
         ok: true,
@@ -495,6 +518,135 @@ fn only_a_real_click_answers_a_confirmation() {
         approved: true,
     });
     assert!(h.overlay().contains(&OverlayCmd::ConfirmDone { id: "c1".into() }));
+    assert_eq!(h.ctl.view().confirm, None, "the card goes with the pill");
+}
+
+#[test]
+fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c2".into(),
+        cmd_id: None,
+        summary: "Delete the file".into(),
+        seconds: 5.0,
+    }));
+    h.act(UiAction::ConfirmReply {
+        id: "c2".into(),
+        ok: false,
+        injected: false,
+    });
+    assert_eq!(h.sent(), vec![Inbound::Confirm { id: "c2".into(), ok: false }]);
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c3".into(),
+        cmd_id: None,
+        summary: "Pay".into(),
+        seconds: 5.0,
+    }));
+    assert!(h.ctl.view().confirm.is_some());
+    h.ctl.take_effects();
+    h.event(SessionEvent::Disconnected {
+        reason: "gone".into(),
+        retry_in: None,
+    });
+    assert_eq!(h.ctl.view().confirm, None);
+    assert!(h.overlay().contains(&OverlayCmd::ConfirmDone { id: "c3".into() }));
+}
+
+#[test]
+fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
+    let mut h = Harness::connected(accepted());
+    let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
+    assert!(caps.contains(&"draw".to_string()) && hook, "{caps:?}");
+    assert!(!caps.contains(&"draw.visible".to_string()), "the model does not see Freefall by default");
+    // A draw line of this session reaches the overlay; one of an old session does not.
+    let serial = h.ctl.session_serial();
+    let box_ = OverlayCmd::Draw { command: json!({"line": "box 1 2 3 4"}) };
+    h.internal.send(Internal::Overlay { serial, cmd: box_.clone() }).unwrap();
+    h.ctl.tick();
+    assert!(h.overlay().contains(&box_));
+    let cmd = OverlayCmd::Draw { command: json!({"line": "circle 1 2 3"}) };
+    h.internal.send(Internal::Overlay { serial: serial + 1, cmd: cmd.clone() }).unwrap();
+    h.ctl.tick();
+    assert!(!h.overlay().contains(&cmd));
+
+    // Seeing Freefall lets the model see its drawings; drawing off sends none.
+    let mut s = h.ctl.settings().clone();
+    s.see_freefall = true;
+    h.act(UiAction::SaveSettings { settings: s.clone() });
+    h.brain_ready();
+    let (caps, _) = h.rec.borrow().plans.last().cloned().unwrap();
+    assert!(caps.contains(&"draw.visible".to_string()), "{caps:?}");
+    s.drawing_on = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    h.brain_ready();
+    let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
+    assert!(!caps.iter().any(|c| c.starts_with("draw")) && !hook, "{caps:?}");
+}
+
+#[test]
+fn speech_models_install_select_and_remove() {
+    let mut h = Harness::connected(accepted());
+    assert_eq!(h.rec.borrow().speech, vec![SpeechReq::Status], "checked at start");
+    assert!(h.ctl.view().speech_models.iter().all(|m| m.checking));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Status {
+            ready: vec!["parakeet:v3".into()],
+            problem: None,
+        }))
+        .unwrap();
+    h.ctl.tick();
+    let v = h.ctl.view().speech_models.clone();
+    assert_eq!(v.len(), 4);
+    assert!(v.iter().find(|m| m.spec == "parakeet:v3").unwrap().installed);
+    assert!(!v.iter().any(|m| m.checking));
+
+    h.act(UiAction::InstallSpeechModel { spec: "whisper:small".into() });
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Install("whisper:small".into())));
+    h.act(UiAction::InstallSpeechModel { spec: "whisper:turbo".into() });
+    assert_eq!(h.rec.borrow().speech.len(), 2, "one at a time");
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Progress { spec: "whisper:small".into(), progress: 0.5 }))
+        .unwrap();
+    h.ctl.tick();
+    let small = |h: &Harness| h.ctl.view().speech_models.iter().find(|m| m.spec == "whisper:small").cloned().unwrap();
+    assert_eq!(small(&h).progress, Some(0.5));
+    let drivers = h.rec.borrow().drivers.len();
+    h.internal.send(Internal::Speech(SpeechMsg::Installed { spec: "whisper:small".into() })).unwrap();
+    h.ctl.tick();
+    assert!(small(&h).installed && small(&h).progress.is_none());
+    let s = h.ctl.settings().clone();
+    assert!(s.voice_local && s.speech_model.as_deref() == Some("whisper:small"), "the new model is used");
+    assert!(
+        h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count() >= 2,
+        "the brain is asked again for the new model"
+    );
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.len(), drivers + 1);
+
+    // Removing the model in use: cloud speech first, the files after the brain restarted.
+    h.act(UiAction::RemoveSpeechModel { spec: "whisper:small".into() });
+    assert!(!h.ctl.settings().voice_local && h.ctl.settings().speech_model.is_none());
+    assert!(small(&h).removing);
+    assert!(!h.rec.borrow().speech.contains(&SpeechReq::Remove("whisper:small".into())));
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Remove("whisper:small".into())));
+    h.internal.send(Internal::Speech(SpeechMsg::Removed { spec: "whisper:small".into() })).unwrap();
+    h.ctl.tick();
+    assert!(!small(&h).installed && !small(&h).removing);
+
+    // Cancel, and a failure shows why.
+    h.act(UiAction::InstallSpeechModel { spec: "canary:180m-flash".into() });
+    h.act(UiAction::CancelSpeechModel);
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Cancel));
+    h.internal.send(Internal::Speech(SpeechMsg::Cancelled { spec: "canary:180m-flash".into() })).unwrap();
+    h.ctl.tick();
+    h.act(UiAction::InstallSpeechModel { spec: "canary:180m-flash".into() });
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Failed { spec: "canary:180m-flash".into(), why: "Download failed".into() }))
+        .unwrap();
+    h.ctl.tick();
+    let c = h.ctl.view().speech_models.iter().find(|m| m.spec == "canary:180m-flash").cloned().unwrap();
+    assert_eq!((c.progress, c.error.as_deref()), (None, Some("Download failed")));
 }
 
 fn task(id: i64, state: &str, title: &str) -> SessionEvent {

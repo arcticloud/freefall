@@ -158,17 +158,21 @@
     return { vendor, model: i < 0 ? '' : spec.slice(i + 1), preset: PROVIDERS.find((p) => p.v === vendor) || null };
   };
   function speechName(spec) {
+    const m = ((V && V.speech_models) || []).find((x) => x.spec === spec);
+    if (m && m.name) return m.name;
     const [k, v] = String(spec).split(':');
     if (k === 'parakeet') return 'Parakeet ' + (v || '');
-    if (k === 'whisper') return 'Whisper ' + String(v || '').replace('-turbo', ' turbo');
+    if (k === 'whisper') return 'Whisper ' + String(v || '');
     return spec;
   }
   function speechNote(spec) {
-    if (spec.startsWith('parakeet')) return 'Fast, for English and 24 European languages';
-    if (spec.includes('large')) return '99 languages, the most accurate';
-    if (spec.startsWith('whisper')) return '99 languages, lighter';
+    const m = ((V && V.speech_models) || []).find((x) => x.spec === spec);
+    if (m && m.note) return m.note.replace(/\.$/, '');
     return 'Speech to text on this PC';
   }
+  const sizeText = (mb) => mb ? (mb >= 1000 ? (mb / 1000).toFixed(1) + ' GB' : Math.round(mb) + ' MB') : '';
+  // Another model is being downloaded or removed: one at a time.
+  const modelsBusy = (v) => (v.speech_models || []).some((m) => m.progress != null || m.removing);
   function listWords(a) {
     if (a.length <= 1) return a.join('');
     return a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
@@ -259,7 +263,7 @@
       btns.forEach((b, i) => {
         b.setAttribute('aria-checked', String(options[i].v === cur));
         b.disabled = !!(isDisabled && isDisabled(options[i].v));
-        b.title = b.disabled ? 'Turn on Allow Drive mode in Settings first' : (options[i].note || '');
+        b.title = b.disabled ? (options[i].off || 'Turn on Allow Drive mode in Settings first') : (options[i].note || '');
       });
     });
     return el;
@@ -357,7 +361,42 @@
       switchEl('Live mode', () => V.live_on, (v) => send({ type: 'live', on: v })));
     const modeSeg = segments('Mode', MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
     const modeNote = h('div', { class: 'p-mode-note' });
-    const top = h('div', { class: 'p-top' }, head, problem, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
+    // A confirmation the brain waits for, as on the overlay's pill. Only a
+    // click from the mouse answers: a synthetic event is reported as such
+    // and ignored, a key on a focused button does nothing (the buttons take
+    // no focus), and the shell checks the click was not posted by a program.
+    const RING = 2 * Math.PI * 10;
+    const cRing = h('span', { class: 'c-ring', 'aria-hidden': 'true' });
+    cRing.innerHTML = '<svg viewBox="0 0 24 24"><circle class="bg" cx="12" cy="12" r="10"/><circle class="arc" cx="12" cy="12" r="10"/></svg>';
+    const cArc = cRing.querySelector('.arc');
+    cArc.style.strokeDasharray = RING.toFixed(2);
+    const cSecs = h('span', { class: 'n' });
+    cRing.append(cSecs);
+    const cSummary = h('div', { class: 'c-sum sel' });
+    const cBtn = (label, ok, cls) => {
+      const b = h('button', { class: 'btn small ' + cls, type: 'button', tabindex: '-1' }, label);
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', (e) => {
+        const c = V && V.confirm;
+        if (!c) return;
+        if (!e.isTrusted) { send({ type: 'confirm_reply', id: c.id, ok, injected: true }); return; }
+        if (e.detail === 0) return;
+        send({ type: 'confirm_reply', id: c.id, ok, injected: false });
+      });
+      return b;
+    };
+    const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Freefall asks first' },
+      h('div', { class: 'c-top' }, cRing, h('div', { class: 'grow' }, h('div', { class: 'c-head' }, 'Freefall asks first'), cSummary)),
+      h('div', { class: 'c-actions' }, h('span', { class: 'c-note' }, 'No answer counts as No.'),
+        cBtn('No', false, 'no'), cBtn('Yes', true, 'yes')));
+    let cState = { id: null, total: 1, deadline: 0 };
+    function drawConfirm() {
+      const left = Math.max(0, cState.deadline - nowS());
+      setText(cSecs, String(Math.ceil(left)));
+      cArc.style.strokeDashoffset = (RING * (1 - Math.min(1, left / cState.total))).toFixed(2);
+    }
+
+    const top = h('div', { class: 'p-top' }, head, problem, confirmCard, sending, ask, hint, heard, notices, live, h('div', { class: 'p-mode' }, modeSeg), modeNote);
 
     // Activity: the answer, the task, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -454,7 +493,16 @@
         setText(probText, b.detail || (starting ? 'Starting the brain on this PC' : 'The brain is not running.'));
         show(retry, !starting);
       }
-      show(sending, ready);
+      const c = v.confirm;
+      show(confirmCard, !!c);
+      if (c) {
+        const until = nowS() + c.seconds_left;
+        if (c.id !== cState.id) cState = { id: c.id, total: Math.max(1, c.seconds_left), deadline: until };
+        else if (until < cState.deadline - 1 || until > cState.deadline + 1) cState.deadline = until;
+        setText(cSummary, c.summary);
+        drawConfirm();
+      } else cState.id = null;
+      show(sending, ready && !c);
       if (ready) setText(sendingText_, sendingText(v));
       const talk = (v.ui && v.ui.talk) || fmtShortcut(v.settings.talk_shortcut);
       const sig = talk;
@@ -499,7 +547,7 @@
           h('span', { class: 'ago' }, ago(r.started_at)))) : [h('div', { class: 'empty' }, 'Nothing yet. Ask for something above.')]));
       }
     });
-    setInterval(() => { if (V && V.task) drawSteps(); }, 250);
+    setInterval(() => { if (V && V.task) drawSteps(); if (V && V.confirm) drawConfirm(); }, 250);
 
     // The window follows the content's natural height (the shell clamps it
     // to the screen; then only the activity scrolls).
@@ -604,7 +652,9 @@
     };
     body.append(...Object.values(panes));
     root.append(h('div', { class: 'win' }, side, h('main', { class: 'main' }, title, body)));
-    function go(id) {
+    // `voice` opens a tab; `voice:models` also scrolls to that part of it.
+    function go(to) {
+      const [id, anchor] = String(to).split(':');
       if (!panes[id]) return;
       tab = id;
       for (const t of TABS) {
@@ -613,6 +663,8 @@
       }
       setText(title, TABS.find((t) => t.id === id).t);
       body.scrollTop = 0;
+      const at = anchor && panes[id].querySelector('[data-anchor="' + anchor + '"]');
+      if (at) body.scrollTop = at.getBoundingClientRect().top - body.getBoundingClientRect().top - 6;
     }
     go(tab);
     window.addEventListener('ff-nav', (e) => go(e.detail));
@@ -810,30 +862,42 @@
     const models = h('div', { class: 'rows' });
     on((v) => {
       const s = S();
-      const sig = JSON.stringify([v.speech_models, s.speech_model, s.voice_local]);
+      const sig = JSON.stringify([v.speech_models, v.speech_problem, s.speech_model, s.voice_local]);
       if (models.dataset.sig === sig) return;
       models.dataset.sig = sig;
-      models.replaceChildren(...(v.speech_models || []).map((m) => {
-        const chosen = s.speech_model === m.spec;
+      const busy = modelsBusy(v);
+      const rows = (v.speech_models || []).map((m) => {
+        const chosen = s.voice_local && s.speech_model === m.spec;
         const radio = h('button', { class: 'radio', type: 'button', role: 'radio', 'aria-checked': String(chosen), 'aria-label': 'Use ' + speechName(m.spec),
-          disabled: !m.installed || !s.voice_local, onclick: () => save({ speech_model: m.spec }) });
+          disabled: !m.installed || m.removing, onclick: () => save({ voice_local: true, speech_model: m.spec }) });
         let right;
-        if (m.progress != null) {
-          right = [h('div', { class: 'progress' }, h('i', { style: { width: Math.round(m.progress * 100) + '%' } })), h('span', { class: 'pct' }, Math.round(m.progress * 100) + '%')];
+        if (m.checking) {
+          right = [h('span', { class: 'spinner', title: 'Checking' })];
+        } else if (m.progress != null) {
+          const pct = Math.round(m.progress * 100);
+          right = [h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })),
+            h('span', { class: 'pct' }, pct + '%'), button('Cancel', 'small', () => send({ type: 'cancel_speech_model' }))];
+        } else if (m.removing) {
+          right = [h('span', { class: 'spinner' }), h('span', { class: 'caption' }, 'Removing')];
         } else if (m.installed) {
-          right = [h('span', { class: 'tag ok' }, icon('check'), 'On this PC'), button('Remove', 'small', () => send({ type: 'remove_speech_model', spec: m.spec }))];
+          right = [chosen ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : h('span', { class: 'tag' }, 'On this PC'),
+            button('Remove', 'small', () => send({ type: 'remove_speech_model', spec: m.spec }), { disabled: busy })];
         } else {
-          right = [button('Download', 'small', () => send({ type: 'install_speech_model', spec: m.spec }))];
+          right = [button([icon('download'), 'Download'], 'small', () => send({ type: 'install_speech_model', spec: m.spec }), { disabled: busy || !!v.speech_problem })];
         }
-        return h('div', { class: 'model-row' }, radio,
-          h('div', { class: 'grow' }, h('div', { class: 'nm' }, speechName(m.spec)),
-            h('div', { class: 'sz' }, speechNote(m.spec) + (m.size_mb ? ' \u00B7 ' + (m.size_mb >= 1000 ? (m.size_mb / 1000).toFixed(1) + ' GB' : Math.round(m.size_mb) + ' MB') : ''))),
+        const size = sizeText(m.size_mb);
+        return h('div', { class: 'model-row' + (m.error ? ' has-err' : '') }, radio,
+          h('div', { class: 'grow' }, h('div', { class: 'nm' }, speechName(m.spec), size ? h('span', { class: 'mb' }, size) : null),
+            h('div', { class: 'sz' }, speechNote(m.spec)),
+            m.error ? h('div', { class: 'err sel' }, m.error) : null),
           h('div', { class: 'ctl row' }, right));
-      }));
+      });
+      if (v.speech_problem) rows.unshift(h('div', { class: 'r note' }, v.speech_problem));
+      models.replaceChildren(...rows);
     });
     const sttRow = row('Cloud speech to text', 'Used when your voice does not stay on this PC.', textField('Cloud speech to text', () => S().stt, (x) => save({ stt: x }), { class: 'field mono', style: { width: '280px' } }));
     on(() => show(sttRow, !S().voice_local));
-    const stt = h('div', { class: 'group' }, h('h3', null, 'Speech to text'),
+    const stt = h('div', { class: 'group', 'data-anchor': 'models' }, h('h3', null, 'Speech to text'),
       h('div', { class: 'rows' },
         toggleRow('Voice stays on this PC', 'A speech model on this PC turns your voice into text. The text of your request still goes to your model. Live stays off while this is on.', 'voice_local'),
         row('Language', 'The language you speak. Helps speech to text and the model.', selectEl('Language', () => LANGUAGES, () => S().voice_language || 'auto', (x) => save({ voice_language: x }))),
@@ -841,22 +905,22 @@
       h('div', { style: { height: '10px' } }), models);
 
     const off = () => !S().voice_on;
-    const voiceSel = selectEl('Voice', () => {
-      const list = S().voice_engine === 'openai' ? CLOUD_VOICES.map((x) => [x, x[0].toUpperCase() + x.slice(1)]) : ((V.ui && V.ui.voices) || []).map((x) => [x, x]);
-      return [['', 'Default']].concat(list);
-    }, () => S().voice_name || '', (x) => save({ voice_name: x || null }));
+    // OpenAI voices need the cloud voice of the macOS app, which this build
+    // does not have yet: Windows speaks, whatever an older setting says.
+    const voiceSel = selectEl('Voice', () => [['', 'Default']].concat(((V.ui && V.ui.voices) || []).map((x) => [x, x])),
+      () => S().voice_name || '', (x) => save({ voice_name: x || null }));
     const rate = h('input', { type: 'range', min: '0.5', max: '2', step: '0.1', 'aria-label': 'Speech rate', onchange: () => save({ voice_rate: parseFloat(rate.value) }) });
     on(() => { if (document.activeElement !== rate) rate.value = String(S().voice_rate || 1); rate.disabled = off(); voiceSel.disabled = off(); });
-    const engineNote = h('div', { class: 'r note' });
-    on(() => setText(engineNote, S().voice_engine === 'openai'
-      ? 'Each reply\u2019s text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once.'
-      : 'Spoken by Windows on this PC: no key, nothing leaves your computer. The talk keys or Esc stop it at once.'));
+    const engineNote = h('div', { class: 'r note' }, 'Spoken by Windows on this PC: no key, nothing leaves your computer. The talk keys or Esc stop it at once.');
+    const NO_CLOUD_VOICE = 'OpenAI voices are not in the Windows app yet, so Windows speaks the replies.';
     const spoken = group('Spoken replies',
       toggleRow('Speak replies', 'Off by default. Answers are always written on screen; this reads them out loud too.', 'voice_on'),
-      row('Voice engine', null, segments('Voice engine', [{ v: 'system', t: 'On this PC' }, { v: 'openai', t: 'OpenAI (cloud)' }], () => S().voice_engine, (x) => save({ voice_engine: x, voice_name: null }))),
+      row('Voice engine', NO_CLOUD_VOICE, segments('Voice engine', [{ v: 'system', t: 'On this PC' }, { v: 'openai', t: 'OpenAI (cloud)', off: NO_CLOUD_VOICE }],
+        () => 'system', (x) => save({ voice_engine: x, voice_name: null }), (x) => x === 'openai')),
       row('Voice', null, voiceSel),
       row('Rate', null, [h('span', { class: 'caption' }, 'Slow'), rate, h('span', { class: 'caption' }, 'Fast')]),
       engineNote);
+    spoken.dataset.anchor = 'spoken';
     return h('div', null, mic, stt, spoken);
   }
 
@@ -1198,11 +1262,14 @@
       const sig = JSON.stringify([v.speech_models, s.speech_model, s.voice_local]);
       if (models.dataset.sig === sig) return;
       models.dataset.sig = sig;
+      const busy = modelsBusy(v);
       const opts = (v.speech_models || []).map((m) => {
         const chosen = s.voice_local && s.speech_model === m.spec;
         let right;
-        if (m.progress != null) right = h('div', { class: 'row' }, h('div', { class: 'progress', style: { width: '120px' } }, h('i', { style: { width: Math.round(m.progress * 100) + '%' } })), h('span', { class: 'pct mono' }, Math.round(m.progress * 100) + '%'));
-        else if (!m.installed) right = button([icon('download'), 'Download' + (m.size_mb ? ' ' + (m.size_mb >= 1000 ? (m.size_mb / 1000).toFixed(1) + ' GB' : Math.round(m.size_mb) + ' MB') : '')], 'small', (e) => { e.stopPropagation(); send({ type: 'install_speech_model', spec: m.spec }); });
+        if (m.checking) right = h('span', { class: 'spinner' });
+        else if (m.progress != null) right = h('div', { class: 'row' }, h('div', { class: 'progress', style: { width: '120px' } }, h('i', { style: { width: Math.round(m.progress * 100) + '%' } })), h('span', { class: 'pct mono' }, Math.round(m.progress * 100) + '%'),
+          button('Cancel', 'small', (e) => { e.stopPropagation(); send({ type: 'cancel_speech_model' }); }));
+        else if (!m.installed) right = button([icon('download'), 'Download ' + sizeText(m.size_mb)], 'small', (e) => { e.stopPropagation(); send({ type: 'install_speech_model', spec: m.spec }); }, { disabled: busy || !!v.speech_problem });
         else right = chosen ? h('span', { class: 'tag ok' }, icon('check'), 'Selected') : h('span', { class: 'tag' }, 'On this PC');
         return h('div', { class: 'ob-card' + (chosen ? ' on' : ''), style: { cursor: m.installed ? 'pointer' : 'default' }, onclick: () => { if (m.installed) save({ voice_local: true, speech_model: m.spec }); } },
           h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' }, h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, speechName(m.spec)),

@@ -187,6 +187,46 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 }
 
 #[test]
+fn a_line_hook_answers_the_lines_the_client_handles_itself() {
+    use freefall_client_core::session::LineContext;
+    use std::sync::{Arc, Mutex};
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let seen: Arc<Mutex<Vec<(String, Option<LineContext>)>>> = Arc::default();
+    let s2 = seen.clone();
+    c.set_line_hook(Box::new(move |cmd: &WireCommand, ctx: &LineContext| {
+        s2.lock().unwrap().push((cmd.line.clone(), Some(*ctx)));
+        match cmd.line.split_whitespace().next() {
+            Some("box") => Some(Ok(json!({"via": "overlay"}))),
+            Some("label") => Some(Err("draw_paused: the user turned drawing off".into())),
+            _ => None,
+        }
+    }));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "box 10 20 30 40", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "label 1 2 \"x\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"));
+    assert_eq!(r[1]["ok"], json!(false));
+    assert_eq!(r[1]["error"], json!("draw_paused: the user turned drawing off"));
+    assert_eq!(r[2]["observed"]["via"], json!("dry-run"), "other lines still run as before");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    let ctx = seen[0].1.unwrap();
+    assert_eq!(ctx.mapping.map(|m| m.frame), Some([1280, 800]), "the frame's mapping comes with the line");
+    assert_eq!(ctx.element, None);
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);

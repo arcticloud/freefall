@@ -11,7 +11,10 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Point;
 use freefall_client_core::session::{ClientConfig, SessionEvent};
 
-use crate::contracts::{BrainView, KeyStatus, MicSource, Settings};
+use freefall_client_core::session::LineHook;
+
+pub use super::speech::{SpeechMsg, SpeechPort, SpeechReq};
+use crate::contracts::{BrainView, KeyStatus, MicSource, OverlayCmd, Settings};
 
 /// Wakes the UI thread (the core driver's waker type).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -30,6 +33,11 @@ pub enum Internal {
     BrainExited(String),
     /// From the microphone's capture thread.
     Mic { generation: u64, msg: MicMsg },
+    /// From the session thread: a draw line of session `serial`, checked
+    /// and in screen pixels, for the overlay.
+    Overlay { serial: u64, cmd: OverlayCmd },
+    /// From the speech model worker.
+    Speech(SpeechMsg),
 }
 
 #[derive(Debug)]
@@ -86,6 +94,8 @@ pub struct SessionPlan {
     pub url: String,
     pub background: bool,
     pub target: Option<TargetBinding>,
+    /// Draw lines (when the session advertises `draw`).
+    pub line_hook: Option<LineHook>,
 }
 
 /// One running session (the core driver, or a test channel pair).
@@ -161,6 +171,8 @@ pub struct Ports {
     pub cursor: Box<dyn Fn() -> Option<Point>>,
     pub clipboard: Clipboard,
     pub microphones: Box<dyn Fn() -> Vec<(String, String)>>,
+    /// The brain's `speech-model` command.
+    pub speech_models: Box<dyn SpeechPort>,
     /// settings.json, history.json, memory.json.
     pub data_dir: PathBuf,
 }

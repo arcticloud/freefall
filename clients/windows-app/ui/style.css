@@ -266,6 +266,30 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-problem p { margin: 0; font-size: 12.5px; color: var(--ink); line-height: 1.4; }
 .p-problem .spinner { margin-top: 2px; }
 
+/* A confirmation the brain waits for: ring, what it wants to do, No / Yes. */
+.p-confirm {
+  margin-bottom: 10px; padding: 11px 12px 10px; border-radius: var(--r-card);
+  background: linear-gradient(180deg, rgba(255, 187, 46, 0.1), rgba(255, 187, 46, 0.05));
+  border: 1px solid rgba(255, 187, 46, 0.28);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  animation: enter 0.22s var(--ease) both;
+}
+.p-confirm .c-top { display: flex; align-items: flex-start; gap: 11px; }
+.c-ring { position: relative; width: 30px; height: 30px; flex: none; }
+.c-ring svg { width: 100%; height: 100%; display: block; transform: rotate(-90deg); }
+.c-ring circle { fill: none; stroke-width: 2.2; }
+.c-ring .bg { stroke: rgba(255, 255, 255, 0.12); }
+.c-ring .arc { stroke: var(--hold); stroke-linecap: round; transition: stroke-dashoffset 0.25s linear; }
+.c-ring .n { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 10.5px/1 var(--mono); color: var(--ink); font-variant-numeric: tabular-nums; }
+.c-head { font-size: 12px; font-weight: 600; color: var(--hold); letter-spacing: 0.1px; }
+.c-sum { margin-top: 2px; font-size: 13.5px; font-weight: 600; line-height: 1.4; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.c-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-left: 41px; }
+.c-note { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--ink2); line-height: 1.35; }
+.c-actions .btn { min-width: 60px; }
+.c-actions .no { background: rgba(255, 255, 255, 0.1); }
+.c-actions .yes { color: var(--canopy-text); border-color: rgba(255, 114, 70, 0.5); background: rgba(255, 114, 70, 0.1); }
+.c-actions .yes:hover { background: rgba(255, 114, 70, 0.18); }
+
 .p-sending { display: flex; align-items: flex-start; gap: 7px; margin: -2px 0 10px; font-size: 12px; color: var(--ink2); line-height: 1.4; }
 .p-sending .dot { width: 6px; height: 6px; margin-top: 5px; background: var(--canopy); }
 
@@ -380,9 +404,12 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 .model-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; min-height: 58px; }
 .model-row + .model-row { border-top: 1px solid var(--hair); }
-.model-row .nm { font-size: 13.5px; font-weight: 600; }
-.model-row .sz { font-size: 12px; color: var(--ink2); }
-.model-row .progress { width: 120px; }
+.model-row .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+.model-row .nm .mb { font: 500 11.5px var(--mono); color: var(--ink3); }
+.model-row .sz { font-size: 12px; color: var(--ink2); margin-top: 1px; line-height: 1.4; text-wrap: pretty; }
+.model-row .err { font-size: 12px; color: #ff8aa0; margin-top: 4px; line-height: 1.4; text-wrap: pretty; }
+.model-row .progress { width: 110px; }
+.model-row .ctl { gap: 10px; }
 .model-row .pct { font: 12px var(--mono); color: var(--ink2); width: 36px; text-align: right; }
 .radio { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--ink3); flex: none; background: transparent; padding: 0; position: relative; }
 .radio[aria-checked="true"] { border-color: var(--canopy); }

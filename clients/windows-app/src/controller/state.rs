@@ -35,6 +35,13 @@ const CLIENT_STATE_EVERY: Duration = Duration::from_millis(500);
 const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
 const INSERT_DELAY: Duration = Duration::from_millis(350);
 const MAX_NOTICES: usize = 5;
+/// No "yes" counts this soon after a confirmation appears (as the overlay's
+/// pill, `overlay::model::SETTLE`): a click already on its way cannot answer.
+const CONFIRM_SETTLE: Duration = Duration::from_millis(400);
+/// `draw`: shapes, ink and the answer card; `draw.visible`: the drawings are
+/// in the frames the model sees (protocol `x-draw`).
+pub const CAP_DRAW: &str = "draw";
+pub const CAP_DRAW_VISIBLE: &str = "draw.visible";
 /// The History page shows `recent` in full; the panel the first three.
 const RECENT: usize = crate::history::CAP;
 const SHORT: usize = 40;
@@ -66,6 +73,26 @@ pub enum Conn {
     Connected,
     /// The brain is missing, foreign or failed; or the session was refused.
     Failed(String),
+}
+
+/// The confirmation the brain waits for.
+#[derive(Clone, Debug)]
+struct Pending {
+    id: String,
+    summary: String,
+    shown: Instant,
+    deadline: Instant,
+}
+
+/// The speech-model worker's state, as the UI thread knows it.
+#[derive(Clone, Debug, Default)]
+struct Models {
+    /// The model being downloaded.
+    installing: Option<String>,
+    removing: Option<String>,
+    /// Removed once the brain no longer uses it (after its restart).
+    remove_after_brain: Option<String>,
+    status_running: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +144,8 @@ pub struct Controller {
     insert_pending: bool,
     trace: Vec<String>,
     quit: bool,
+    confirm: Option<Pending>,
+    models: Models,
 }
 
 fn now_unix() -> f64 {
@@ -185,6 +214,38 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
         || a.voice_language != b.voice_language
         || a.speech_model != b.speech_model
         || a.stt != b.stt
+        // The capabilities in session.create.
+        || a.drawing_on != b.drawing_on
+        || a.see_freefall != b.see_freefall
+}
+
+/// The app's capabilities beyond core's: Live, the brain's voice, and
+/// drawing when it is on (its drawings in the frames only when the user lets
+/// the model see Freefall and the whole screen is shared, as macOS).
+pub fn capabilities(s: &Settings) -> Vec<String> {
+    let mut c = vec![CAP_LIVE.to_string(), CAP_VOICE_OUT.to_string()];
+    if s.drawing_on {
+        c.push(CAP_DRAW.into());
+        if s.see_freefall && private_app(s).is_none() {
+            c.push(CAP_DRAW_VISIBLE.into());
+        }
+    }
+    c
+}
+
+/// The catalog with nothing known yet.
+fn initial_models() -> Vec<SpeechModelView> {
+    super::speech::CATALOG
+        .iter()
+        .map(|m| SpeechModelView {
+            spec: m.spec.into(),
+            name: m.name.into(),
+            note: m.note.into(),
+            size_mb: Some(m.size_mb),
+            checking: true,
+            ..SpeechModelView::default()
+        })
+        .collect()
 }
 
 impl Controller {
@@ -204,6 +265,7 @@ impl Controller {
             version: env!("CARGO_PKG_VERSION").into(),
             keys: ports.keys.status(),
             microphones: (ports.microphones)(),
+            speech_models: initial_models(),
             ..AppView::default()
         };
         view.brain = BrainView {
@@ -249,6 +311,8 @@ impl Controller {
             insert_pending: false,
             trace: Vec::new(),
             quit: false,
+            confirm: None,
+            models: Models::default(),
         }
     }
 
@@ -265,6 +329,10 @@ impl Controller {
     }
     pub fn conn(&self) -> &Conn {
         &self.conn
+    }
+    /// The current session's number (draw lines carry it).
+    pub fn session_serial(&self) -> u64 {
+        self.session_serial
     }
     pub fn quitting(&self) -> bool {
         self.quit
@@ -304,6 +372,7 @@ impl Controller {
         if self.settings.disclosure_accepted {
             self.connect();
         }
+        self.check_models();
         self.refresh_view();
     }
 
@@ -408,6 +477,11 @@ impl Controller {
                 step: t.last_step(),
                 started_at: t.started_at,
             });
+        self.view.confirm = self.confirm.as_ref().map(|c| ConfirmView {
+            id: c.id.clone(),
+            summary: c.summary.clone(),
+            seconds_left: c.deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil(),
+        });
         if self.rendered.as_ref() != Some(&self.view) {
             self.rendered = Some(self.view.clone());
             self.effects.push(Effect::Render(Box::new(self.view.clone())));
@@ -480,6 +554,7 @@ impl Controller {
         }
         self.session_serial += 1;
         lock(&self.route).tx = None;
+        self.drop_confirm();
         if self.conn == Conn::Connected || self.conn == Conn::Connecting {
             self.conn = Conn::Off;
         }
@@ -574,11 +649,22 @@ impl Controller {
                 }
             }
             Internal::Mic { generation, msg } => self.on_mic(generation, msg),
+            Internal::Overlay { serial, cmd } => {
+                // A late line of a session that is gone is not drawn.
+                if serial == self.session_serial && self.session.is_some() {
+                    self.trace(format!("draw:{}", overlay_kind(&cmd)));
+                    self.overlay(cmd);
+                }
+            }
+            Internal::Speech(m) => self.on_speech(m),
         }
     }
 
     fn brain_done(&mut self, view: BrainView, d: BrainDone) {
         log(&format!("brain: {:?} (ours: {})", view.state, d.owned));
+        if let Some(spec) = self.models.remove_after_brain.take() {
+            self.remove_model_now(spec);
+        }
         match view.state {
             BrainState::Ready => {}
             _ => {
@@ -627,7 +713,7 @@ impl Controller {
         } else {
             10.0
         };
-        cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
+        cfg.extra_capabilities = capabilities(&s);
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
                 display: t.display,
@@ -640,16 +726,22 @@ impl Controller {
         } else {
             None
         };
+        // The serial this session gets below: its draw lines carry it.
+        let serial = self.session_serial + 1;
+        let line_hook = s
+            .drawing_on
+            .then(|| super::drawing::hook(self.internal_tx.clone(), self.wake.clone(), serial));
         let plan = SessionPlan {
             cfg,
             url: s.brain_url.trim().to_string(),
             background: mode == Mode::Background,
             target: target.as_ref().map(|t| t.binding),
+            line_hook,
         };
         match (self.ports.sessions)(plan, owner) {
             Ok(link) => {
                 self.session = Some(link);
-                self.session_serial += 1;
+                self.session_serial = serial;
                 self.session_mode = mode.as_str().into();
                 self.conn = Conn::Connecting;
                 self.overlay(OverlayCmd::VisibleToCapture {
@@ -674,14 +766,7 @@ impl Controller {
                 self.ports.speech.stop();
                 self.send(Inbound::Stop);
             }
-            UiAction::ConfirmReply { id, ok, injected } => {
-                if injected {
-                    log("confirm: a synthetic click was ignored");
-                    self.trace("confirm_ignored".into());
-                } else {
-                    self.send(Inbound::Confirm { id, ok });
-                }
-            }
+            UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
             UiAction::SetMode { mode } => self.set_mode(&mode),
             UiAction::SaveSettings { settings } => self.save_settings(settings),
             UiAction::SaveKey { env, value } => {
@@ -726,8 +811,12 @@ impl Controller {
                 self.brain_failures = 0;
                 self.connect();
             }
-            UiAction::InstallSpeechModel { .. } | UiAction::RemoveSpeechModel { .. } => {
-                self.notice("Installing speech models from the app is not available yet.");
+            UiAction::InstallSpeechModel { spec } => self.install_model(spec),
+            UiAction::RemoveSpeechModel { spec } => self.remove_model(spec),
+            UiAction::CancelSpeechModel => {
+                if self.models.installing.is_some() {
+                    self.ports.speech_models.send(SpeechReq::Cancel);
+                }
             }
             UiAction::AcceptDisclosure => {
                 self.settings.disclosure_accepted = true;
@@ -748,16 +837,193 @@ impl Controller {
             UiAction::OpenPanel => self.page(Effect::ShowPanel),
             UiAction::OpenSettings => {
                 self.view.microphones = (self.ports.microphones)();
+                self.check_models();
                 self.page(Effect::ShowSettings);
             }
             UiAction::OpenHistory => self.page(Effect::ShowHistory),
-            UiAction::OpenOnboarding => self.page(Effect::ShowOnboarding),
+            UiAction::OpenOnboarding => {
+                self.check_models();
+                self.page(Effect::ShowOnboarding);
+            }
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit => {
                 log("quit");
                 self.shutdown();
                 self.quit = true;
                 self.effects.push(Effect::Quit);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ confirmations
+
+    /// A "no" always counts; a "yes" only from a real click (not posted by
+    /// a program) and not in the first moments of the request.
+    fn confirm_reply(&mut self, id: String, ok: bool, injected: bool) {
+        if injected {
+            log("confirm: a synthetic click was ignored");
+            self.trace("confirm_ignored".into());
+            return;
+        }
+        if ok
+            && let Some(c) = self.confirm.as_ref().filter(|c| c.id == id)
+            && c.shown.elapsed() < CONFIRM_SETTLE
+        {
+            log("confirm: a click right after the request appeared was ignored");
+            self.trace("confirm_settle".into());
+            return;
+        }
+        self.send(Inbound::Confirm { id, ok });
+    }
+
+    /// The request is over (answered, timed out, withdrawn or the session
+    /// gone): the panel's card goes, and the pill with it.
+    fn drop_confirm(&mut self) {
+        if let Some(c) = self.confirm.take() {
+            self.overlay(OverlayCmd::ConfirmDone { id: c.id });
+        }
+    }
+
+    // ------------------------------------------------------------ speech models
+
+    /// Ask the brain which models are on this PC (Settings and onboarding
+    /// open). Not while one is downloaded or removed.
+    fn check_models(&mut self) {
+        if self.models.status_running || self.models.installing.is_some() || self.models.removing.is_some() {
+            return;
+        }
+        self.models.status_running = true;
+        self.ports.speech_models.send(SpeechReq::Status);
+    }
+
+    fn model_mut(&mut self, spec: &str) -> Option<&mut SpeechModelView> {
+        self.view.speech_models.iter_mut().find(|m| m.spec == spec)
+    }
+
+    fn install_model(&mut self, spec: String) {
+        if super::speech::info(&spec).is_none() {
+            self.notice(format!("Unknown speech model {spec:?}"));
+            return;
+        }
+        if self.models.installing.is_some() || self.models.removing.is_some() {
+            self.notice("Wait for the speech model being downloaded or removed first.");
+            return;
+        }
+        if let Some(why) = self.view.speech_problem.clone() {
+            self.notice(why);
+            return;
+        }
+        self.models.installing = Some(spec.clone());
+        if let Some(m) = self.model_mut(&spec) {
+            m.progress = Some(0.0);
+            m.error = None;
+        }
+        self.trace(format!("model_install:{spec}"));
+        self.ports.speech_models.send(SpeechReq::Install(spec));
+    }
+
+    /// The model in use goes back to cloud speech first; its files go once
+    /// the brain that loaded them has restarted.
+    fn remove_model(&mut self, spec: String) {
+        if self.models.installing.is_some() || self.models.removing.is_some() {
+            self.notice("Wait for the speech model being downloaded or removed first.");
+            return;
+        }
+        if let Some(m) = self.model_mut(&spec) {
+            m.removing = true;
+            m.error = None;
+        }
+        self.models.removing = Some(spec.clone());
+        let in_use = self.settings.speech_model.as_deref() == Some(spec.as_str());
+        if in_use {
+            let mut s = self.settings.clone();
+            let was_local = s.voice_local;
+            s.speech_model = None;
+            s.voice_local = false;
+            let restarts = was_local && self.brain_owned && self.conn != Conn::Off;
+            self.save_settings(s);
+            if restarts {
+                self.models.remove_after_brain = Some(spec);
+                return;
+            }
+        }
+        self.remove_model_now(spec);
+    }
+
+    fn remove_model_now(&mut self, spec: String) {
+        self.trace(format!("model_remove:{spec}"));
+        self.ports.speech_models.send(SpeechReq::Remove(spec));
+    }
+
+    fn on_speech(&mut self, m: SpeechMsg) {
+        match m {
+            SpeechMsg::Status { ready, problem } => {
+                self.models.status_running = false;
+                self.trace(format!("model_status:{}", ready.join(",")));
+                self.view.speech_problem = problem;
+                for v in self.view.speech_models.iter_mut() {
+                    v.checking = false;
+                    v.installed = ready.contains(&v.spec);
+                }
+            }
+            SpeechMsg::Progress { spec, progress } => {
+                if self.models.installing.as_deref() == Some(spec.as_str())
+                    && let Some(m) = self.model_mut(&spec)
+                {
+                    m.progress = Some(progress);
+                }
+            }
+            SpeechMsg::Installed { spec } => {
+                self.trace(format!("model_installed:{spec}"));
+                self.models.installing = None;
+                if let Some(m) = self.model_mut(&spec) {
+                    m.progress = None;
+                    m.installed = true;
+                    m.checking = false;
+                }
+                // As macOS: the model just downloaded is the one used. A new
+                // model restarts the brain with it.
+                let mut s = self.settings.clone();
+                s.voice_local = true;
+                s.speech_model = Some(spec);
+                if s != self.settings {
+                    self.save_settings(s);
+                }
+            }
+            SpeechMsg::Removed { spec } => {
+                self.trace(format!("model_removed:{spec}"));
+                self.models.removing = None;
+                if let Some(m) = self.model_mut(&spec) {
+                    m.removing = false;
+                    m.installed = false;
+                }
+            }
+            SpeechMsg::Cancelled { spec } => {
+                self.trace(format!("model_cancelled:{spec}"));
+                self.models.installing = None;
+                if let Some(m) = self.model_mut(&spec) {
+                    m.progress = None;
+                }
+            }
+            SpeechMsg::Failed { spec, why } => {
+                self.trace(format!("model_failed:{spec}"));
+                log(&format!("speech model {spec}: {}", short(&why)));
+                if self.models.installing.as_deref() == Some(spec.as_str()) {
+                    self.models.installing = None;
+                }
+                let removing = self.models.removing.as_deref() == Some(spec.as_str());
+                if removing {
+                    self.models.removing = None;
+                }
+                if let Some(m) = self.model_mut(&spec) {
+                    m.progress = None;
+                    m.removing = false;
+                    m.error = Some(why);
+                }
+                if removing {
+                    // Some files may remain: show what is really on disk.
+                    self.check_models();
+                }
             }
         }
     }
@@ -1129,6 +1395,8 @@ impl Controller {
                 if self.live_on {
                     self.end_live(false);
                 }
+                // The brain's side of an asked confirmation ended with the socket.
+                self.drop_confirm();
                 if self.brain_owned {
                     self.ports.brain.send(BrainReq::Check);
                 }
@@ -1209,6 +1477,14 @@ impl Controller {
             SessionEvent::ConfirmAsk(a) => {
                 self.trace(format!("confirm_ask:{}", a.confirm_id));
                 self.buddy(BuddyState::Waiting, None);
+                let now = Instant::now();
+                let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 10.0 };
+                self.confirm = Some(Pending {
+                    id: a.confirm_id.clone(),
+                    summary: a.summary.clone(),
+                    shown: now,
+                    deadline: now + Duration::from_secs_f64(secs),
+                });
                 self.overlay(OverlayCmd::Confirm {
                     id: a.confirm_id,
                     summary: a.summary,
@@ -1217,6 +1493,9 @@ impl Controller {
             }
             SessionEvent::ConfirmDone { confirm_id, approved } => {
                 self.trace(format!("confirm_done:{confirm_id}:{approved}"));
+                if self.confirm.as_ref().is_some_and(|c| c.id == confirm_id) {
+                    self.confirm = None;
+                }
                 self.overlay(OverlayCmd::ConfirmDone { id: confirm_id });
             }
             SessionEvent::LiveState(l) => {
@@ -1373,6 +1652,17 @@ impl Controller {
             self.history.upsert(item);
             let _ = self.history.save();
         }
+    }
+}
+
+/// A word for the trace: `draw:box`, `draw:clear`.
+fn overlay_kind(cmd: &OverlayCmd) -> String {
+    match cmd {
+        OverlayCmd::Draw { command } => crate::overlay::draw::line_of(command)
+            .and_then(|(l, _)| l.split_whitespace().next().map(str::to_lowercase))
+            .unwrap_or_default(),
+        OverlayCmd::Clear => "clear".into(),
+        other => format!("{other:?}").split([' ', '{']).next().unwrap_or_default().to_lowercase(),
     }
 }
 
