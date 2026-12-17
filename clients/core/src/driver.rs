@@ -350,7 +350,6 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
     }
     let mut last_frame: Option<Instant> = None;
     let mut last_state = Instant::now();
-    let mut sent_state: Option<StateKey> = None;
     loop {
         loop {
             let msg = match inbound.try_recv() {
@@ -383,43 +382,14 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
         }
         if last_state.elapsed() >= STATE_EVERY {
             last_state = Instant::now();
-            if let Some(pointer) = kept.pointer
-                && !c.busy()
-            {
-                // Only on change, and the pointer only coarsely, to keep
-                // traffic low (as on macOS).
-                let key = StateKey::new(c.held(), pointer, kept.frontmost);
-                if sent_state.as_ref() != Some(&key) {
-                    let p = Point {
-                        x: pointer.x.round(),
-                        y: pointer.y.round(),
-                    };
-                    let sent = c.send_state(key.held.clone(), p, kept.frontmost);
-                    sent_state = Some(key);
-                    if let Err(e) = check(c, sent, "client", out) {
-                        return e;
-                    }
-                }
+            // Only on change, and the pointer only coarsely, to keep traffic
+            // low (as on macOS). Without a UI report the session reads the
+            // pointer and the app in front from the capture backend.
+            let ui = kept.pointer.map(|p| (p, kept.frontmost));
+            let sent = c.report_state(ui).map(drop);
+            if let Err(e) = check(c, sent, "client", out) {
+                return e;
             }
-        }
-    }
-}
-
-/// `client.state` as compared between reports.
-#[derive(PartialEq)]
-struct StateKey {
-    held: Vec<String>,
-    pointer: (i64, i64),
-    frontmost: Option<TargetBinding>,
-}
-
-impl StateKey {
-    fn new(held: Vec<String>, p: Point, frontmost: Option<TargetBinding>) -> Self {
-        let coarse = |v: f64| ((v / 50.0).round() * 50.0) as i64;
-        StateKey {
-            held,
-            pointer: (coarse(p.x), coarse(p.y)),
-            frontmost,
         }
     }
 }

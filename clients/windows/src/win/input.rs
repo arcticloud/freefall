@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use freefall_client_core::backend::Input;
+use freefall_client_core::open::{OpenOutcome, OpenRequest};
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -33,6 +34,18 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// Where `open` looks for apps; None: this backend does not open.
+    pub opener: Option<super::open::OpenConfig>,
+}
+
+impl WinInput {
+    /// Input that also opens apps, folders and links (`open` lines).
+    pub fn with_open(cfg: super::open::OpenConfig) -> WinInput {
+        WinInput {
+            opener: Some(cfg),
+            ..Default::default()
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -288,6 +301,17 @@ impl Input for WinInput {
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
+    }
+
+    fn can_open(&self) -> bool {
+        self.opener.is_some()
+    }
+
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        match &self.opener {
+            Some(cfg) => super::open::open(cfg, req),
+            None => Err(freefall_client_core::open::UNSUPPORTED.into()),
+        }
     }
 }
 

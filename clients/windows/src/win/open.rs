@@ -1,0 +1,655 @@
+//! `open "..."` through the Windows shell. The rules are in
+//! [`crate::open`]; this reads the Start menu (shell:AppsFolder and the
+//! Start Menu Programs shortcuts), App Paths and the window list, launches
+//! with ShellExecuteEx or the Store app activation manager, and brings the
+//! opened window forward in Drive. It posts no input events.
+//!
+//! - Dry-run resolves the name and launches nothing.
+//! - Background has a bound target (the session refuses it otherwise): the
+//!   target is already where keys go, so opening it does nothing, and a web
+//!   link is refused (`background_focus`): a browser brings itself forward.
+//! - Drive with a target brings the bound instance forward (never a second
+//!   instance), or opens a web link in it when it is a browser.
+//! - Drive on the full screen switches to the app when it has a window
+//!   (File Explorer always opens a new one), else launches it, waits up to
+//!   a few seconds for its window and brings that forward. `opened_app` is
+//!   the window's program description ("Google Chrome").
+//!
+//! All of it runs on a short-lived thread of its own with a single-threaded
+//! COM apartment, as the shell expects.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::open::{Link, NOT_FOUND, OFF_TARGET, OpenKind, OpenOutcome, OpenRequest};
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::Mode;
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, GetProcessId};
+use windows::Win32::UI::Shell::{
+    AO_NONE, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+    FOLDERID_Programs, FOLDERID_Videos, IApplicationActivationManager, IEnumShellItems, IShellItem, IShellLinkW,
+    KF_FLAG_DEFAULT, SEE_MASK_CLASSNAME, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+    SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    SLGP_RAWPATH, ShellExecuteExW, ShellLink,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
+use windows::core::{GUID, Interface, PCWSTR, PWSTR};
+
+use super::probe;
+use crate::open::{self as rules, AppEntry, HomeFolder, Launch, Resolved};
+use crate::winlist;
+
+/// Where `open` looks for apps.
+#[derive(Debug, Clone)]
+pub struct OpenConfig {
+    /// Folders of Start menu shortcuts (.lnk), searched by file name.
+    pub start_dirs: Vec<PathBuf>,
+    /// The Start menu's app list (shell:AppsFolder): Store and desktop apps
+    /// by the names the Start menu shows.
+    pub apps_folder: bool,
+    /// App Paths in the registry (`chrome` is chrome.exe).
+    pub app_paths: bool,
+    /// How long Drive waits for a launched app's window.
+    pub window_wait: Duration,
+}
+
+impl OpenConfig {
+    /// This user's Start menu, all users' Start menu and App Paths.
+    pub fn system() -> OpenConfig {
+        let start_dirs = [FOLDERID_Programs, FOLDERID_CommonPrograms]
+            .iter()
+            .filter_map(known_path)
+            .map(PathBuf::from)
+            .collect();
+        OpenConfig {
+            start_dirs,
+            apps_folder: true,
+            app_paths: true,
+            window_wait: Duration::from_secs(6),
+        }
+    }
+
+    /// Only the shortcuts in `dirs` and Windows' well-known apps: tests point
+    /// it at a folder of their own.
+    pub fn only(dirs: Vec<PathBuf>) -> OpenConfig {
+        OpenConfig {
+            start_dirs: dirs,
+            apps_folder: false,
+            app_paths: false,
+            window_wait: Duration::from_secs(10),
+        }
+    }
+}
+
+/// The request, owned, for the shell thread.
+struct Job {
+    text: String,
+    link: Option<Link>,
+    mode: Mode,
+    target: Option<(TargetBinding, String)>,
+}
+
+/// `open` on a thread with a single-threaded COM apartment.
+pub fn open(cfg: &OpenConfig, req: &OpenRequest) -> Result<OpenOutcome, String> {
+    let job = Job {
+        text: req.text.to_string(),
+        link: req.link.cloned(),
+        mode: req.mode,
+        target: req.target.map(|(b, n)| (b, n.to_string())),
+    };
+    let cfg = cfg.clone();
+    std::thread::Builder::new()
+        .name("freefall-open".into())
+        .spawn(move || {
+            // SAFETY: COM for this thread only, undone before it ends.
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+            let out = run(&cfg, &job);
+            if com {
+                // SAFETY: pairs the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            out
+        })
+        .map_err(|e| format!("open_failed: {e}"))?
+        .join()
+        .map_err(|_| "open_failed: the launcher stopped".to_string())?
+}
+
+/// Resolve only (dry-run, any thread): what `text` would open.
+pub fn resolve_name(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
+    resolve(cfg, text)
+}
+
+fn done(kind: OpenKind, mode: Mode, opened_app: Option<String>) -> OpenOutcome {
+    OpenOutcome {
+        kind,
+        via: if mode == Mode::DryRun { "dry-run" } else { "shell" },
+        opened_app,
+    }
+}
+
+fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
+    if let Some(link) = &job.link {
+        return open_link(link, job);
+    }
+    let target = job.target.as_ref();
+    // The target by its own name: nothing to look up.
+    let named_target = target.is_some_and(|(b, name)| {
+        rules::is_target(&job.text, None, name, probe::image_path(b.pid).as_deref(), None)
+    });
+    let resolved = if named_target {
+        None
+    } else {
+        Some(resolve(cfg, &job.text).ok_or(NOT_FOUND)?)
+    };
+    if let Some((binding, name)) = target {
+        let entry = match &resolved {
+            Some(Resolved::Folder(_)) => return Err(OFF_TARGET.into()),
+            Some(Resolved::App(e)) => Some(e),
+            None => None,
+        };
+        if entry.is_some() {
+            let image = probe::image_path(binding.pid);
+            let description = image.as_deref().and_then(file_description);
+            if !rules::is_target(&job.text, entry, name, image.as_deref(), description.as_deref()) {
+                return Err(OFF_TARGET.into());
+            }
+        }
+        return match job.mode {
+            Mode::DryRun | Mode::Background => Ok(done(OpenKind::App, job.mode, None)),
+            _ => {
+                // The bound instance, never a second one.
+                let h = target_window(*binding).ok_or("open_failed: the target app has no window to bring forward")?;
+                bring_forward(h);
+                Ok(done(OpenKind::App, job.mode, Some(name.clone())))
+            }
+        };
+    }
+    match resolved.ok_or(NOT_FOUND)? {
+        Resolved::Folder(path) => {
+            if job.mode != Mode::DryRun {
+                shell_execute(&path, None, true)?;
+            }
+            Ok(done(OpenKind::Folder, job.mode, None))
+        }
+        Resolved::App(entry) => {
+            if job.mode == Mode::DryRun {
+                return Ok(done(OpenKind::App, job.mode, None));
+            }
+            let (h, pid) = match running_window(&entry) {
+                Some(w) if !entry.fresh => w,
+                _ => launch(&entry, cfg.window_wait)?,
+            };
+            if h != 0 {
+                bring_forward(probe::hwnd(h));
+            }
+            let opened = (pid != 0)
+                .then(|| probe::image_path(pid))
+                .flatten()
+                .map(|image| file_description(&image).unwrap_or_else(|| rules::exe_stem(&image)))
+                .or(Some(entry.name.clone()));
+            Ok(done(OpenKind::App, job.mode, opened))
+        }
+    }
+}
+
+/// A web link or mail draft. With a target, only a web link, and only in a
+/// target that is a browser (in Drive: a browser brings itself forward).
+fn open_link(link: &Link, job: &Job) -> Result<OpenOutcome, String> {
+    let kind = if link.mailto { OpenKind::Draft } else { OpenKind::Url };
+    if let Some((binding, _)) = &job.target {
+        let image = probe::image_path(binding.pid).ok_or(OFF_TARGET)?;
+        if link.mailto || !rules::is_browser(&image) {
+            return Err(OFF_TARGET.into());
+        }
+        match job.mode {
+            Mode::DryRun => return Ok(done(kind, job.mode, None)),
+            Mode::Background => {
+                return Err("background_focus: a browser comes forward when it opens a link, which Background \
+                            mode never does; type the address in the browser, or use Drive mode"
+                    .into());
+            }
+            _ => {}
+        }
+        let arg = rules::quoted_arg(&link.url).ok_or("open_invalid_url")?;
+        shell_execute(&image, Some(&arg), false)?;
+        if let Some(h) = target_window(*binding) {
+            bring_forward(h);
+        }
+        return Ok(done(kind, job.mode, None));
+    }
+    if job.mode != Mode::DryRun {
+        shell_execute(&link.url, None, false)?;
+    }
+    Ok(done(kind, job.mode, None))
+}
+
+fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
+    let home = known_path(&FOLDERID_Profile).or_else(|| std::env::var("USERPROFILE").ok())?;
+    if let Some(path) = rules::path_spec(text, &home) {
+        // A path is a folder or nothing, never an app.
+        return path.filter(|p| plain_dir(p)).map(Resolved::Folder);
+    }
+    if let Some(f) = rules::home_folder(text)
+        && let Some(path) = home_folder(f)
+        && plain_dir(&path)
+    {
+        return Some(Resolved::Folder(path));
+    }
+    if let Some(e) = rules::well_known(text) {
+        return Some(Resolved::App(e));
+    }
+    let mut entries = Vec::new();
+    if cfg.apps_folder {
+        entries.extend(apps_folder_entries());
+    }
+    for dir in &cfg.start_dirs {
+        shortcut_entries(dir, 0, &mut entries);
+    }
+    if let Some(e) = rules::best_match(text, &entries) {
+        let mut e = e.clone();
+        if e.exe.is_none()
+            && cfg.app_paths
+            && let Launch::AppsFolder(id) = &e.launch
+            && let Some(key) = rules::app_paths_key(id)
+        {
+            e.exe = app_path(&key);
+        }
+        return Some(Resolved::App(e));
+    }
+    if cfg.app_paths
+        && let Some(key) = rules::app_paths_key(text)
+        && let Some(exe) = app_path(&key)
+    {
+        let name = rules::exe_stem(&exe);
+        return Some(Resolved::App(AppEntry {
+            name,
+            launch: Launch::Shell(exe.clone()),
+            exe: Some(exe),
+            package: None,
+            fresh: false,
+        }));
+    }
+    None
+}
+
+/// An existing folder (a link to one counts; a file never does).
+fn plain_dir(path: &str) -> bool {
+    Path::new(path).is_dir()
+}
+
+fn known_path(id: &GUID) -> Option<String> {
+    // SAFETY: the returned string is freed with CoTaskMemFree once copied.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+fn home_folder(f: HomeFolder) -> Option<String> {
+    known_path(&match f {
+        HomeFolder::Profile => FOLDERID_Profile,
+        HomeFolder::Desktop => FOLDERID_Desktop,
+        HomeFolder::Documents => FOLDERID_Documents,
+        HomeFolder::Downloads => FOLDERID_Downloads,
+        HomeFolder::Pictures => FOLDERID_Pictures,
+        HomeFolder::Music => FOLDERID_Music,
+        HomeFolder::Videos => FOLDERID_Videos,
+    })
+}
+
+fn take(p: PWSTR) -> Option<String> {
+    // SAFETY: a shell-allocated string, freed once copied.
+    unsafe {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// The Start menu's app list: shell:AppsFolder, display and parsing names.
+fn apps_folder_entries() -> Vec<AppEntry> {
+    let known = |guid: &str| {
+        let id = GUID::try_from(guid.trim_start_matches('{').trim_end_matches('}')).ok()?;
+        known_path(&id)
+    };
+    let mut out = Vec::new();
+    // SAFETY: shell enumeration on this thread's STA; strings are freed by `take`.
+    unsafe {
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else {
+            return out;
+        };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return out;
+        };
+        for _ in 0..5000 {
+            let mut one = [None];
+            let mut n = 0u32;
+            if items.Next(&mut one, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            let Some(item) = one[0].take() else { break };
+            let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok().and_then(take);
+            let parsing = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).ok().and_then(take);
+            if let (Some(name), Some(parsing)) = (name, parsing)
+                && let Some(e) = rules::apps_folder_entry(&name, &parsing, &known)
+            {
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+/// Start menu shortcuts under `dir` (four folders deep at most): each .lnk
+/// by its file name. A shortcut to a document or a web page is no app.
+fn shortcut_entries(dir: &Path, depth: usize, out: &mut Vec<AppEntry>) {
+    if depth > 4 || out.len() > 5000 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.filter_map(Result::ok) {
+        let path = e.path();
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            shortcut_entries(&path, depth + 1, out);
+            continue;
+        }
+        let is_lnk = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
+        let (Some(stem), Some(lnk)) = (path.file_stem().and_then(|s| s.to_str()), path.to_str()) else {
+            continue;
+        };
+        if !is_lnk {
+            continue;
+        }
+        let exe = shortcut_target(lnk);
+        if exe.as_deref().is_some_and(|t| !t.to_lowercase().ends_with(".exe")) {
+            continue;
+        }
+        out.push(AppEntry {
+            name: stem.to_string(),
+            launch: Launch::Shell(lnk.to_string()),
+            exe,
+            package: None,
+            fresh: false,
+        });
+    }
+}
+
+/// The program a shortcut starts (None for an installer-advertised one).
+fn shortcut_target(lnk: &str) -> Option<String> {
+    let wide = wide(lnk);
+    // SAFETY: an in-process shell link object, loaded read-only.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let raw = String::from_utf16_lossy(&buf[..n]);
+        (!raw.is_empty()).then(|| expand_env(&raw))
+    }
+}
+
+/// `%ProgramFiles%\...` with the variables filled in.
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) => {
+                let var = &after[..j];
+                match std::env::var(var) {
+                    Ok(v) if !var.is_empty() => out.push_str(&v),
+                    _ => {
+                        out.push('%');
+                        out.push_str(var);
+                        out.push('%');
+                    }
+                }
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// App Paths: this user's, then the machine's, `<key>` default value.
+fn app_path(key: &str) -> Option<String> {
+    let sub = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{key}"));
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buf = vec![0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: buf holds len bytes; the value is a string (expanded by the call).
+        let ok = unsafe {
+            RegGetValueW(
+                root,
+                PCWSTR(sub.as_ptr()),
+                PCWSTR::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut len),
+            )
+        }
+        .is_ok();
+        if ok {
+            let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            let path = String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"').to_string();
+            if path.to_lowercase().ends_with(".exe") && Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// ShellExecuteEx "open": the started process id when the shell reports one.
+/// `folder` opens `file` with the Folder class (File Explorer), never with a
+/// folder's own handler.
+fn shell_execute(file: &str, params: Option<&str>, folder: bool) -> Result<Option<u32>, String> {
+    let (verb, file_w, class) = (wide("open"), wide(file), wide("Folder"));
+    let params_w = params.map(wide);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | if folder { SEE_MASK_CLASSNAME } else { 0 },
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: params_w.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        lpClass: if folder { PCWSTR(class.as_ptr()) } else { PCWSTR::null() },
+        ..Default::default()
+    };
+    // SAFETY: every string outlives the call; the process handle is closed here.
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|e| format!("open_failed: {}", e.message()))?;
+        if info.hProcess.is_invalid() {
+            return Ok(None);
+        }
+        let pid = GetProcessId(info.hProcess);
+        let _ = CloseHandle(info.hProcess);
+        Ok((pid != 0).then_some(pid))
+    }
+}
+
+/// A Store app through the activation manager: its process id.
+fn activate_store(aumid: &str) -> Result<u32, String> {
+    let id = wide(aumid);
+    // SAFETY: an out-of-process COM call with strings that outlive it.
+    unsafe {
+        let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+            .map_err(|e| format!("open_failed: {}", e.message()))?;
+        m.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE)
+            .map_err(|e| format!("open_failed: {}", e.message()))
+    }
+}
+
+/// Visible app windows, topmost first: (raw HWND, owning app pid). The
+/// shell's own windows and Freefall's overlays are left out; minimized ones
+/// stay (they can be restored).
+fn app_windows() -> Vec<(isize, u32)> {
+    probe::raw_windows()
+        .into_iter()
+        .filter(|w| {
+            w.visible
+                && !w.cloaked
+                && !w.tool
+                && !winlist::is_overlay(&w.class)
+                && !rules::is_shell_window(&w.class)
+                && (w.iconic || w.bounds[2] > w.bounds[0] && w.bounds[3] > w.bounds[1])
+        })
+        .map(|w| (w.hwnd, winlist::owner(&w).0))
+        .collect()
+}
+
+/// The app's topmost window when it already runs.
+fn running_window(entry: &AppEntry) -> Option<(isize, u32)> {
+    let mut images: HashMap<u32, Option<String>> = HashMap::new();
+    app_windows().into_iter().find(|(_, pid)| {
+        images
+            .entry(*pid)
+            .or_insert_with(|| probe::image_path(*pid))
+            .as_deref()
+            .is_some_and(|image| rules::runs_as(entry, image))
+    })
+}
+
+/// The bound instance's topmost window (minimized ones too).
+fn target_window(t: TargetBinding) -> Option<HWND> {
+    if probe::start_time(t.pid) != Some(t.start_time) {
+        return None;
+    }
+    app_windows()
+        .into_iter()
+        .find(|(_, pid)| *pid == t.pid)
+        .map(|(h, _)| probe::hwnd(h))
+}
+
+/// Start the app, then wait for a new window of the started process or of
+/// the app's program (a launcher such as calc.exe hands over to another).
+fn launch(entry: &AppEntry, wait: Duration) -> Result<(isize, u32), String> {
+    let before: HashSet<isize> = app_windows().into_iter().map(|(h, _)| h).collect();
+    let pid = match &entry.launch {
+        Launch::AppsFolder(id) if id.contains('!') => Some(activate_store(id)?),
+        Launch::AppsFolder(id) => shell_execute(&format!(r"shell:AppsFolder\{id}"), None, false)?,
+        Launch::Shell(file) => shell_execute(file, None, false)?,
+    };
+    if let Some(pid) = pid {
+        // SAFETY: lets the new process take the foreground itself.
+        let _ = unsafe { AllowSetForegroundWindow(pid) };
+    }
+    let deadline = Instant::now() + wait;
+    let mut images: HashMap<u32, Option<String>> = HashMap::new();
+    loop {
+        let found = app_windows().into_iter().find(|(h, p)| {
+            !before.contains(h)
+                && (Some(*p) == pid
+                    || images
+                        .entry(*p)
+                        .or_insert_with(|| probe::image_path(*p))
+                        .as_deref()
+                        .is_some_and(|image| rules::runs_as(entry, image)))
+        });
+        if let Some(w) = found {
+            return Ok(w);
+        }
+        if Instant::now() >= deadline {
+            // Started, but no window yet: nothing to bring forward.
+            return Ok((0, pid.unwrap_or(0)));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Bring a window forward without any input event: restore it when
+/// minimized, then SetForegroundWindow with this thread's input attached to
+/// the foreground window's thread for the moment it takes.
+pub fn bring_forward(h: HWND) -> bool {
+    // SAFETY: plain window calls; the input queues are detached again.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        for _ in 0..10 {
+            let front = GetForegroundWindow();
+            if front == h {
+                return true;
+            }
+            let theirs = GetWindowThreadProcessId(front, None);
+            let mine = GetCurrentThreadId();
+            let attached = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true).as_bool();
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            if attached {
+                let _ = AttachThreadInput(mine, theirs, false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        GetForegroundWindow() == h
+    }
+}
+
+/// A program file's description ("Google Chrome", "Notepad"), from its
+/// version resource.
+pub fn file_description(image: &str) -> Option<String> {
+    let path = wide(image);
+    // SAFETY: the version block is sized by the first call and read in place.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut block = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, block.as_mut_ptr() as *mut _).ok()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        let translation = wide(r"\VarFileInfo\Translation");
+        let langs: Vec<(u16, u16)> = if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(translation.as_ptr()), &mut ptr, &mut len).as_bool()
+            && len >= 4
+        {
+            std::slice::from_raw_parts(ptr as *const u16, (len / 2) as usize)
+                .chunks_exact(2)
+                .map(|c| (c[0], c[1]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (lang, cp) in langs.into_iter().chain([(0x0409, 0x04B0), (0x0409, 0x04E4)]) {
+            let key = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\FileDescription"));
+            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool() && len > 1 {
+                let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
+                let n = s.iter().position(|c| *c == 0).unwrap_or(s.len());
+                let d = String::from_utf16_lossy(&s[..n]).trim().to_string();
+                if !d.is_empty() {
+                    return Some(d.chars().take(120).collect());
+                }
+            }
+        }
+        None
+    }
+}

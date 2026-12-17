@@ -1,0 +1,291 @@
+//! `open "..."`: an app, a folder, a web link or a mail draft.
+//!
+//! Links are checked here, OS-neutral, with the brain's rules
+//! (`freefall/open_links.py`) and the macOS client's (`OpenTarget.linkURL`):
+//! only http, https and mailto, never a user name or password in a link, a
+//! mail draft with only a subject and a body. Everything else with a
+//! `scheme:` (file:, javascript:, ms-settings:, shell:) is refused before a
+//! backend sees it, so no app lookup ever turns it into a launch. Apps and
+//! folders are the backend's to resolve (`Input::open`).
+
+use crate::privacy::TargetBinding;
+use crate::protocol::Mode;
+
+pub const REFUSED: &str = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft";
+pub const INVALID: &str = "open_invalid_url: check the address and encode spaces as %20";
+pub const NOT_FOUND: &str = "open_not_found";
+pub const OFF_TARGET: &str = "off_target_app";
+/// What a backend without a launcher says when asked to act.
+pub const UNSUPPORTED: &str = "bad_command: this client cannot open apps or folders yet";
+/// The longest `open` text (the line grammar allows 200 characters).
+pub const MAX_CHARS: usize = 200;
+
+/// What an `open` line opened, as `observed.open` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    App,
+    Folder,
+    Url,
+    /// A mailto link: a draft, never sent.
+    Draft,
+}
+
+impl OpenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenKind::App => "app",
+            OpenKind::Folder => "folder",
+            OpenKind::Url => "url",
+            OpenKind::Draft => "draft",
+        }
+    }
+}
+
+/// A checked link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub url: String,
+    pub mailto: bool,
+}
+
+/// One `open` line as the session hands it to the backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRequest<'a> {
+    /// The text between the quotes, trimmed.
+    pub text: &'a str,
+    /// Some when the text is a link (already checked).
+    pub link: Option<&'a Link>,
+    /// Dry-run resolves only; Background never brings anything forward;
+    /// Drive brings what it opened forward.
+    pub mode: Mode,
+    /// The Private-mode target and its name: only that app may be opened
+    /// (or, when it is a browser, a web link in it).
+    pub target: Option<(TargetBinding, &'a str)>,
+}
+
+/// What the backend did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenOutcome {
+    pub kind: OpenKind,
+    /// `observed.via`: "dry-run" when nothing was opened.
+    pub via: &'static str,
+    /// The opened app's name, for the brain to check that it came forward
+    /// (Drive only).
+    pub opened_app: Option<String>,
+}
+
+/// The link `text` names, None for a plain app or folder name, or why it is
+/// refused ([`REFUSED`], [`INVALID`]).
+pub fn link(text: &str) -> Result<Option<Link>, &'static str> {
+    let text = text.trim();
+    let Some(colon) = scheme_end(text) else {
+        return Ok(None);
+    };
+    let scheme = text[..colon].to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        return Err(REFUSED);
+    }
+    if text.chars().count() > MAX_CHARS || has_bad_char(text) || !printable(&unquote(text)) {
+        return Err(INVALID);
+    }
+    let rest = &text[colon + 1..];
+    let ok = if scheme == "mailto" {
+        mailto_ok(rest)
+    } else {
+        web_ok(rest)
+    };
+    if !ok {
+        return Err(INVALID);
+    }
+    Ok(Some(Link {
+        url: text.to_string(),
+        mailto: scheme == "mailto",
+    }))
+}
+
+/// `^[a-zA-Z][a-zA-Z0-9+.-]*:`: the index of the colon. A drive path
+/// (`C:\Users`) is not a scheme: one letter then `:\` or `:/`.
+fn scheme_end(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    if !b.first()?.is_ascii_alphabetic() {
+        return None;
+    }
+    let i = 1 + b[1..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    if i == 1 && matches!(b.get(2), None | Some(b'\\' | b'/')) {
+        return None; // C:\ or C:/ or C:
+    }
+    Some(i)
+}
+
+/// Whitespace, `\`, `"`, `<`, `>`, or a `%` not followed by two hex digits.
+fn has_bad_char(text: &str) -> bool {
+    let b = text.as_bytes();
+    text.char_indices().any(|(i, c)| {
+        c.is_whitespace()
+            || matches!(c, '\\' | '"' | '<' | '>')
+            || c == '%' && !(b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    })
+}
+
+/// %XX escapes decoded (invalid UTF-8 becomes U+FFFD, as in Python).
+fn unquote(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let (Some(h), Some(l)) = (b.get(i + 1).and_then(hex), b.get(i + 2).and_then(hex))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: &u8) -> Option<u8> {
+    (*b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// No control or format characters and no whitespace but the plain space.
+fn printable(s: &str) -> bool {
+    s.chars().all(|c| {
+        !(c.is_control()
+            || (c.is_whitespace() && c != ' ')
+            || matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'))
+    })
+}
+
+/// `//host[:port][/path][?query][#fragment]` with a host, no user name or
+/// password, no `%` in the host and a port of 1-65535.
+fn web_ok(rest: &str) -> bool {
+    let Some(after) = rest.strip_prefix("//") else {
+        return false;
+    };
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let netloc = &after[..end];
+    if netloc.is_empty() || netloc.contains(['@', '%']) || netloc.ends_with(':') {
+        return false;
+    }
+    let (host, port) = if let Some(inner) = netloc.strip_prefix('[') {
+        // [IPv6]: hex digits, colons and dots only.
+        let Some((h, after)) = inner.split_once(']') else {
+            return false;
+        };
+        if h.matches(':').count() < 2 || !h.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return false;
+        }
+        match after {
+            "" => (h, ""),
+            p => match p.strip_prefix(':') {
+                Some(p) => (h, p),
+                None => return false,
+            },
+        }
+    } else {
+        if netloc.contains([']', '[']) {
+            return false;
+        }
+        netloc.split_once(':').unwrap_or((netloc, ""))
+    };
+    if host.is_empty() || !host.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':')) {
+        return false;
+    }
+    port.is_empty() || (port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && (1..=65535).contains(&port.parse::<u32>().unwrap_or(0)))
+}
+
+/// `user@host[?subject=...&body=...]`: one address, only a subject and a body.
+fn mailto_ok(rest: &str) -> bool {
+    if rest.starts_with("//") || rest.contains('#') {
+        return false;
+    }
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let Some((user, host)) = path.split_once('@') else {
+        return false;
+    };
+    let user_ok = !user.is_empty() && !user.contains(['@', '/', ':', ',', ';', '?', '&', '%']);
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !user_ok || !host_ok {
+        return false;
+    }
+    query.is_empty()
+        || query.split('&').all(|f| {
+            f.split_once('=')
+                .is_some_and(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "subject" | "body"))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_names_and_drive_paths_are_not_links() {
+        for name in ["Notepad", "Downloads", r"C:\Users", "C:/Users", "C:", "Google Chrome", "~"] {
+            assert_eq!(link(name), Ok(None), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_http_https_and_mail_drafts() {
+        for ok in [
+            "https://example.com",
+            "https://example.org/a?b=c#d",
+            "HTTP://example.org:8080",
+            "https://[::1]/",
+            "https://example.org/%C3%A9",
+            "mailto:a@example.org",
+            "mailto:a@example.org?subject=Hi%20there&body=x",
+        ] {
+            let l = link(ok).unwrap().unwrap();
+            assert_eq!(l.mailto, ok.starts_with("mailto"), "{ok}");
+        }
+        for (bad, why) in [
+            ("file:///C:/Windows/System32/calc.exe", REFUSED),
+            ("javascript:alert(1)", REFUSED),
+            ("ms-settings:display", REFUSED),
+            ("shell:AppsFolder", REFUSED),
+            ("ms-msdt:/id", REFUSED),
+            ("https://a b", INVALID),
+            ("https://example.org/%zz", INVALID),
+            ("https://example.org/%00", INVALID),
+            ("https://example.org/%E2%80%AE", INVALID),
+            ("https://", INVALID),
+            ("https:example.org", INVALID),
+            ("https://u@example.org", INVALID),
+            ("https://u:p@example.org", INVALID),
+            ("https://example.org:0", INVALID),
+            ("https://example.org:65536", INVALID),
+            ("https://example.org:", INVALID),
+            ("https://ex\\ample.org", INVALID),
+            ("https://[1.2.3.4/", INVALID),
+            ("mailto://a@example.org", INVALID),
+            ("mailto:a@example.org#x", INVALID),
+            ("mailto:a@example.org?cc=b@example.org", INVALID),
+            ("mailto:a@example.org?subject", INVALID),
+            ("mailto:a,b@example.org", INVALID),
+            ("mailto:example.org", INVALID),
+        ] {
+            assert_eq!(link(bad), Err(why), "{bad}");
+        }
+        let long = format!("https://example.org/{}", "a".repeat(200));
+        assert_eq!(link(&long), Err(INVALID));
+    }
+
+    #[test]
+    fn kinds_have_the_wire_names() {
+        let names: Vec<_> = [OpenKind::App, OpenKind::Folder, OpenKind::Url, OpenKind::Draft]
+            .map(OpenKind::as_str)
+            .to_vec();
+        assert_eq!(names, ["app", "folder", "url", "draft"]);
+    }
+}

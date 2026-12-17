@@ -13,23 +13,25 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, Focused};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_IsDialogPropertyId, UIA_TextControlTypeId, UIA_ValuePatternId, TreeScope_Descendants,
 };
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::Interface;
 use windows::core::BSTR;
 
 use super::probe;
-use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::uia::{self, FocusAncestor, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -60,6 +62,9 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// A second client for focus reads, with short timeouts: a hung app
+    /// must not stall the session's `client.state`.
+    quick: Option<IUIAutomation>,
 }
 
 impl WinAx {
@@ -82,6 +87,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                quick: quick_client(),
             })
         }
     }
@@ -162,6 +168,56 @@ impl WinAx {
                     .is_ok_and(|a| !a.is_empty()),
             }
         }
+    }
+}
+
+/// A UIA client whose calls give up after a few hundred milliseconds.
+fn quick_client() -> Option<IUIAutomation> {
+    // SAFETY: COM is initialized by win::init; plain property setters.
+    unsafe {
+        let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        uia.SetConnectionTimeout(300).ok()?;
+        uia.SetTransactionTimeout(300).ok()?;
+        uia.cast().ok()
+    }
+}
+
+fn bstr(r: windows::core::Result<BSTR>) -> String {
+    r.map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// UIA IsDialog (Windows 10 1809 and later), or the classic dialog class.
+fn is_dialog(e: &IUIAutomationElement) -> bool {
+    // SAFETY: property reads on a live element.
+    unsafe {
+        let flagged = e
+            .GetCurrentPropertyValue(UIA_IsDialogPropertyId)
+            .ok()
+            .and_then(|v| bool::try_from(&v).ok())
+            .unwrap_or(false);
+        flagged || bstr(e.CurrentClassName()) == "#32770"
+    }
+}
+
+/// The names of a dialog's Text controls (at most 40), never under a
+/// password field.
+fn dialog_texts(uia: &IUIAutomation, d: &IUIAutomationElement) -> Vec<String> {
+    // SAFETY: one FindAll on the dialog, then property reads.
+    unsafe {
+        let Ok(cond) = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0))
+        else {
+            return Vec::new();
+        };
+        let Ok(found) = d.FindAll(TreeScope_Descendants, &cond) else {
+            return Vec::new();
+        };
+        let n = found.Length().unwrap_or(0).min(40);
+        (0..n)
+            .filter_map(|i| found.GetElement(i).ok())
+            .filter(|t| !t.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true))
+            .map(|t| bstr(t.CurrentName()))
+            .filter(|s| !s.trim().is_empty())
+            .collect()
     }
 }
 
@@ -255,5 +311,54 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+
+    /// The element with keyboard focus (UIA GetFocusedElement): the bound
+    /// target's only, else the app in front's (never Freefall's own).
+    /// Its role, name and dialog are read; its value never is.
+    fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
+        let uia = self.quick.clone().unwrap_or_else(|| self.uia.clone());
+        // SAFETY: UIA client calls on this thread (COM initialized by win::init).
+        unsafe {
+            let e = uia.GetFocusedElement().ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            match target {
+                Some(t) if pid != t.pid || probe::start_time(pid) != Some(t.start_time) => return None,
+                None if pid == std::process::id() || pid == 0 => return None,
+                _ => {}
+            }
+            let control_type = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
+            // Unknown: treat as a password field.
+            let is_password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+            let name = bstr(e.CurrentName());
+            let help = bstr(e.CurrentHelpText());
+            let mut ancestors = Vec::new();
+            if let (Ok(walker), Ok(root)) = (uia.ControlViewWalker(), uia.GetRootElement()) {
+                let mut at = walker.GetParentElement(&e).ok();
+                while let Some(p) = at {
+                    if ancestors.len() >= uia::FOCUS_ANCESTORS || uia.CompareElements(&p, &root).is_ok_and(|b| b.as_bool()) {
+                        break;
+                    }
+                    // Only the same app's ancestors (a Store app's frame is the host's).
+                    if p.CurrentProcessId().ok() != Some(pid as i32) {
+                        break;
+                    }
+                    let dialog = is_dialog(&p);
+                    let found_dialog = ancestors.iter().any(|a: &FocusAncestor| a.dialog);
+                    ancestors.push(FocusAncestor {
+                        control_type: p.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                        name: bstr(p.CurrentName()),
+                        dialog,
+                        texts: if dialog && !found_dialog {
+                            dialog_texts(&uia, &p)
+                        } else {
+                            Vec::new()
+                        },
+                    });
+                    at = walker.GetParentElement(&p).ok();
+                }
+            }
+            Some(uia::focus_report(control_type, is_password, &name, &help, &ancestors))
+        }
     }
 }

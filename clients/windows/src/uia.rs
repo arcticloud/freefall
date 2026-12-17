@@ -3,7 +3,7 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
+use freefall_client_core::backend::{AxAction, FOCUS_CONTEXT_CHARS, FOCUS_NAME_CHARS, Focused, SECURE_ROLE};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -280,10 +280,100 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     })
 }
 
+/// An ancestor of the focused element, nearest first, as `focus_report`
+/// reads it. `texts` (its Text controls' names, never under a password
+/// field) is read for a dialog only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FocusAncestor {
+    pub control_type: i32,
+    pub name: String,
+    /// UIA IsDialog, or the classic dialog class `#32770`.
+    pub dialog: bool,
+    pub texts: Vec<String>,
+}
+
+/// How far up the focused element's ancestors are read.
+pub const FOCUS_ANCESTORS: usize = 12;
+
+/// `client.state.ax_focus` for the focused element: its role (a password
+/// field as `SECURE_ROLE`), its name (name, help text, else the nearest
+/// named ancestor below its window) and the text of the dialog it sits in.
+/// Never a value: nothing here has one.
+pub fn focus_report(control_type: i32, is_password: bool, name: &str, help: &str, ancestors: &[FocusAncestor]) -> Focused {
+    let clip = |s: &str, n: usize| -> String {
+        let one: Vec<&str> = s.split_whitespace().collect();
+        one.join(" ").chars().take(n).collect()
+    };
+    let mut title = [name, help]
+        .into_iter()
+        .find(|s| !s.trim().is_empty())
+        .map(|s| clip(s, FOCUS_NAME_CHARS))
+        .unwrap_or_default();
+    let mut context = None;
+    for a in ancestors.iter().take(FOCUS_ANCESTORS) {
+        if title.is_empty() && a.control_type != control::WINDOW && !a.name.trim().is_empty() {
+            title = clip(&a.name, FOCUS_NAME_CHARS);
+        }
+        if context.is_none() && a.dialog {
+            let mut parts: Vec<String> = Vec::new();
+            for t in std::iter::once(&a.name).chain(&a.texts) {
+                let t = clip(t, FOCUS_CONTEXT_CHARS);
+                if !t.is_empty() && !parts.contains(&t) {
+                    parts.push(t);
+                }
+            }
+            context = Some(clip(&parts.join(" "), FOCUS_CONTEXT_CHARS)).filter(|c| !c.is_empty());
+        }
+    }
+    Focused {
+        role: if is_password {
+            SECURE_ROLE.to_string()
+        } else {
+            role(control_type).to_string()
+        },
+        title,
+        context,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn focus_is_named_by_itself_its_ancestor_and_its_dialog() {
+        let field = focus_report(control::EDIT, false, "Name", "", &[]);
+        assert_eq!((field.role.as_str(), field.title.as_str(), field.context), ("field", "Name", None));
+        // A password field: reported as one, by its name only.
+        let secret = focus_report(control::EDIT, true, "Password", "", &[]);
+        assert_eq!((secret.role.as_str(), secret.title.as_str()), (SECURE_ROLE, "Password"));
+        // Unnamed: help text, then the nearest named ancestor (not the window).
+        assert_eq!(focus_report(control::BUTTON, false, " ", "Send now", &[]).title, "Send now");
+        let window = FocusAncestor {
+            control_type: control::WINDOW,
+            name: "Report.docx - Word".into(),
+            ..Default::default()
+        };
+        assert_eq!(focus_report(control::BUTTON, false, "", "", std::slice::from_ref(&window)).title, "");
+        let group = FocusAncestor {
+            control_type: 50026,
+            name: "Reply   box".into(),
+            ..Default::default()
+        };
+        assert_eq!(focus_report(control::EDIT, false, "", "", &[group, window]).title, "Reply box");
+        // The dialog around it, title first, each text once.
+        let dialog = FocusAncestor {
+            control_type: control::WINDOW,
+            name: "Delete report?".into(),
+            dialog: true,
+            texts: vec!["This cannot be undone.".into(), "Delete report?".into()],
+        };
+        let ok = focus_report(control::BUTTON, false, "OK", "", &[dialog]);
+        assert_eq!(ok.context.as_deref(), Some("Delete report? This cannot be undone."));
+        let long = focus_report(control::BUTTON, false, &"x".repeat(500), "", &[]);
+        assert_eq!(long.title.chars().count(), FOCUS_NAME_CHARS);
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {
