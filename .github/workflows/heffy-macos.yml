@@ -1,0 +1,148 @@
+# Heffy for macOS on an Apple silicon runner: the Swift and Python tests, an
+# unsigned (ad-hoc) Heffy.app and Heffy-<version>-macOS.dmg with the brain
+# inside, the DMG's own self-test, and screenshots of the main screens drawn
+# by the app itself. Everything is uploaded as artifacts; nothing is released,
+# tagged or signed here. Read-only token, no secrets, actions pinned by commit.
+name: Heffy macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["arcticloud/МАК"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heffy-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  swift:
+    name: swift-test
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+      - name: swift build and swift test
+        run: make ci-swift
+
+  python:
+    name: python-test
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Brain tests with coverage (macOS floor)
+        run: make ci-python
+
+  app:
+    name: app-and-dmg
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build Heffy.app and the DMG (ad-hoc signed, not notarized)
+        run: scripts/build_dmg.sh
+      - name: Mount the DMG and prove Heffy runs its bundled brain
+        run: scripts/check_dmg.sh
+      - name: What the bundle says about itself
+        run: |
+          set -eu
+          APP=build/dmg/stage/Heffy.app
+          plutil -p "$APP/Contents/Info.plist" | grep -E 'CFBundle(Identifier|Name|DisplayName|Executable|ShortVersionString|IconFile)'
+          ls -l "$APP/Contents/Resources/AppIcon.icns"
+          codesign -dv "$APP" 2>&1 | grep -E '^(Identifier|Signature|Format)'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = dev.heffy.app
+          "$APP/Contents/Resources/brain/python/bin/python3" -I -c 'import sherpa_onnx; print("sherpa-onnx", sherpa_onnx.__version__)'
+      - name: Pack the app
+        run: |
+          set -eu
+          mkdir -p out
+          ditto -c -k --keepParent build/dmg/stage/Heffy.app out/Heffy-macOS-app.zip
+          cp dist/Heffy-*-macOS.dmg dist/SHA256SUMS out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: heffy-macos-dmg
+          path: |
+            out/Heffy-*-macOS.dmg
+            out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: heffy-macos-app
+          path: out/Heffy-macOS-app.zip
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: heffy-macos-self-test
+          path: build/dmg/check/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  shots:
+    name: screenshots
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the app, the headless client and FixtureApp (debug)
+        working-directory: app
+        run: |
+          swift build --product FreefallApp
+          swift build --product freefall-client
+          swift build --product FixtureApp
+      - name: Main windows (popover, Settings panes, History, disclosure), light and dark
+        working-directory: app
+        run: .build/debug/FreefallApp --render-shots ../shots/windows
+      - name: Every onboarding screen, light and dark
+        working-directory: app
+        run: .build/debug/FreefallApp --render-onboarding ../shots/onboarding
+      - name: Drawings and answer cards over FixtureApp (the "Heffy" header and the H mark)
+        working-directory: app
+        run: |
+          scripts/draw-shots.sh
+          mkdir -p ../shots/drawings
+          cp ../.scratch/draw-shots/*.png ../shots/drawings/
+      - name: The app icon
+        working-directory: app
+        run: HEFFY_ICON_PREVIEW="$GITHUB_WORKSPACE/shots/icon-1024.png" swift scripts/make_heffy_icon.swift "$RUNNER_TEMP/Heffy.icns"
+      - name: The companion over its stage (needs screen capture; best effort)
+        working-directory: app
+        continue-on-error: true
+        run: |
+          scripts/ui-shots.sh overlay
+          mkdir -p ../shots/overlay
+          cp ../.scratch/ui/*.png ../shots/overlay/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: heffy-macos-screenshots
+          path: shots/
+          if-no-files-found: error
+          retention-days: 14
