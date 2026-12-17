@@ -98,6 +98,39 @@ def asked(events):
     return [e["data"] for e in events if e["type"] == "confirm.request"]
 
 
+def test_long_heard_question_keeps_the_end_and_the_full_text(monkeypatch):
+    request = "describe " + "the blue button " * 40 + "and the last line"
+    events, started, _ = say_after_name(monkeypatch, request, "playing", answer=False)
+    (question,) = asked(events)
+    assert not started
+    assert question["summary"].endswith("and the last line")
+    assert question["detail"] == request
+
+
+def test_sound_belongs_to_one_pending_transcription(monkeypatch):
+    async def run():
+        s, _ = await new_session(monkeypatch)
+        await s.wake_start({"words": ["Heffy"]})
+        wait = asyncio.Event()
+
+        async def transcribe(*args, **kwargs):
+            await wait.wait()
+            return ""
+
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+        await s.receive(mic(ScriptedDetector.NAME))
+        for chunk in [SPEECH] * 20 + [QUIET] * 40:
+            await s.receive(mic(chunk))
+        s.wake_sound_reported({"sound": "playing"})
+        await s.receive(mic(ScriptedDetector.NAME))
+        s.wake_sound_reported({"sound": "silent"})
+        assert await s.wake_sound_report() == "playing"
+        wait.set()
+        await s.transcription
+
+    asyncio.run(run())
+
+
 def test_silent_starts_hands_free_with_origin_wake(monkeypatch):
     events, started, stops = say_after_name(monkeypatch, "Heffy, open the browser.", "silent")
     assert started == [("open the browser.", {"origin": "wake"})]

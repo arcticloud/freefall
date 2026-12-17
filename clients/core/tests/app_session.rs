@@ -340,6 +340,19 @@ fn a_heard_request_is_asked_even_after_a_stop_and_the_sound_is_reported() {
     assert_eq!(brain.expect("wake.sound"), json!({"sound": "silent"}));
 }
 
+#[test]
+fn a_heard_question_requires_a_person_even_with_automatic_approval() {
+    let mut cfg = app_config();
+    cfg.confirm = ConfirmPolicy::Approve;
+    let (mut c, mut brain, _) = app_session(cfg);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "w", "summary": "Heard: what time is it?", "countdown_s": 30, "wake": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "w", "approved": false}));
+}
+
 fn wakes(events: &Events) -> Vec<SessionEvent> {
     take(events)
         .into_iter()
@@ -402,6 +415,19 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
     };
     c.start_wake(&start).unwrap();
     brain.expect("wake.start");
+    for ack in [None, Some("Jarvis"), Some("Heffy")] {
+        if let Some(word) = ack {
+            brain.say("wake.state", json!({"on": true, "word": word}));
+            c.pump(T).unwrap();
+        }
+        let word = if ack == Some("Heffy") { "Jarvis" } else { "Heffy" };
+        brain.say("wake.detected", json!({"word":word, "at":1.0}));
+        c.pump(T).unwrap();
+        brain.say("wake.ended", json!({"heard": true}));
+        c.pump(T).unwrap();
+        assert!(wakes(&events).is_empty(), "only an acknowledged name counts");
+        assert!(!c.take_wake_request());
+    }
     // An end with no detection before it is dropped.
     brain.say("wake.ended", json!({"heard": true}));
     c.pump(T).unwrap();
@@ -810,9 +836,12 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeDetected(d) if d.word == "Heffy"));
     brain.say("wake.ended", json!({"heard": true}));
     wait_for(&h.rx, |e| *e == SessionEvent::WakeEnded(WakeEnded { heard: true }));
-    // The request said after the name gets a fresh frame, as push to talk does.
+    // Only the controller can confirm the microphone was open and unmuted.
+    assert!(brain.idle());
+    h.send(Inbound::WakeSound(Sound::Playing));
     assert_eq!(brain.expect("media")["kind"], json!(1));
     brain.expect("media.frame.meta");
+    brain.expect("wake.sound");
     h.send(Inbound::Ask {
         text: "show me a dry run".into(),
         replay: false,
@@ -1274,6 +1303,20 @@ fn sent_within(brain: &mut Brain, wait: Duration, until: &str) -> Vec<(String, V
     seen
 }
 
+#[test]
+fn the_wake_stream_never_waits_in_the_talk_key_buffer() {
+    let (h, mut brain, _) = held_wake_driver(i32::MAX);
+    h.send(Inbound::WakeAudio(vec![1; 960]));
+    let seen = sent_within(&mut brain, T, "media");
+    assert_eq!(kinds(&seen), ["media"]);
+    assert_eq!(seen[0].1["kind"], json!(2));
+    h.send(Inbound::WakeStop);
+    brain.until("wake.stop");
+    h.send(Inbound::WakeAudio(vec![2; 960]));
+    assert!(sent_within(&mut brain, Duration::from_millis(150), "media").is_empty());
+    h.shutdown();
+}
+
 fn kinds(seen: &[(String, Value)]) -> Vec<&str> {
     seen.iter().map(|(k, _)| k.as_str()).collect()
 }
@@ -1290,8 +1333,7 @@ fn a_request_after_the_name_never_starts_on_an_old_frame() {
     brain.say("wake.detected", json!({"word": "Heffy", "at": 1.0}));
     brain.say("wake.ended", json!({"heard": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
-    // The app's silent verdict: Resume, then the sound.
-    h.send(Inbound::Resume);
+    // The app's silent verdict belongs to the accepted request.
     h.send(Inbound::WakeSound(Sound::Silent));
     let seen = sent_within(&mut brain, Duration::from_secs(10), "wake.sound");
     assert_eq!(kinds(&seen), ["wake.sound"], "no frame went out: {seen:?}");
@@ -1328,7 +1370,6 @@ fn a_request_after_the_name_never_starts_on_an_old_frame() {
     brain.say("wake.detected", json!({"word": "Heffy", "at": 9.0}));
     brain.say("wake.ended", json!({"heard": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
-    h.send(Inbound::Resume);
     h.send(Inbound::WakeSound(Sound::Silent));
     let seen = sent_within(&mut brain, Duration::from_secs(5), "wake.sound");
     assert_eq!(kinds(&seen), ["media", "media.frame.meta", "wake.sound"], "{seen:?}");
@@ -1342,7 +1383,6 @@ fn a_request_after_the_name_never_starts_on_an_old_frame() {
     brain.say("wake.detected", json!({"word": "Heffy", "at": 17.0}));
     brain.say("wake.ended", json!({"heard": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
-    h.send(Inbound::Resume);
     h.send(Inbound::WakeSound(Sound::Silent));
     let seen = sent_within(&mut brain, Duration::from_secs(5), "wake.sound");
     let at = seen.iter().position(|(k, _)| k == "wake.sound").expect("the sound report");

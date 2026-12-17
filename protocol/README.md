@@ -149,7 +149,10 @@ listening on; the brain answers `wake.state {on, word, heard_as}` or
 `wake.state {on: true}` for the name it sent; no answer within 20 s, an
 error, `wake.state {on: false}` while it listens, or a lost connection
 closes it, and the client does not listen again by itself after a
-reconnect until the new brain says `wake: true`. Its indicator (on Windows
+reconnect until the new brain says `wake: true` and acknowledges a new start.
+The Windows app requires its own verified brain. A name or sensitivity change
+closes the microphone until the replacement detector answers. Wake audio is
+never saved for push to talk or replayed across connections. Its indicator (on Windows
 a red dot on the tray icon and a line in the panel) follows the microphone,
 not the brain's state.
 
@@ -179,8 +182,11 @@ in a video does not keep interrupting.
 
 A request heard after the name is not one the person made with a key: any
 voice the microphone picks up can say the name, a video or a call included.
-After `wake.ended {heard: true}` the client sends `wake.sound {sound}`:
-whether this computer itself was playing sound while the name and the
+After `wake.ended {heard: true}` the client sends one `wake.sound {sound}`.
+The brain waits for the transcription before taking another detection.
+Only the first report counts for that transcription. A client without a
+person to answer a wake confirmation must deny it, even in automatic
+approval mode. The report says whether this computer played sound while the name and the
 request were heard (`silent`, `playing`, or `unknown` when it cannot tell;
 the Windows app reads the output devices' peak meters while the wake stream
 is open, and not while the stream is muted for its own voice). Then:
