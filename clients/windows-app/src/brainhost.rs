@@ -904,7 +904,7 @@ const SECRET_PIECE: usize = 12;
 
 /// `raw` with every secret, and every piece of one of [`SECRET_PIECE`] or
 /// more characters, replaced by `[redacted]`.
-fn redact(raw: &str, secrets: &[String]) -> String {
+pub(crate) fn redact(raw: &str, secrets: &[String]) -> String {
     let line = raw.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for s in secrets {

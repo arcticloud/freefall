@@ -1,6 +1,9 @@
 //! `%LOCALAPPDATA%\Heffy\logs\app.log`: what the app did, one line each,
 //! rotated to `app.1.log` past 5 MB. Callers never pass keys, screen text,
-//! spoken text or typed requests (only their kind and size).
+//! spoken text or typed requests (only their kind and size); a brain error
+//! is its code and length, not its message (S7c). Every line goes through
+//! the same key redaction as brain.log ([`set_secrets`]), whole keys and
+//! pieces of them, short ones included.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -17,6 +20,40 @@ struct Sink {
 }
 
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+/// The key values and the owner token: never written here.
+static SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The secrets every later line is redacted against (the keys handed to
+/// the brain). Replaces the earlier list.
+pub fn set_secrets(secrets: Vec<String>) {
+    let list: Vec<String> = secrets.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    *SECRETS.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// `line` as app.log may hold it: secrets redacted, one line.
+pub fn clean(line: &str) -> String {
+    let secrets = SECRETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    crate::brainhost::redact(&line.replace(['\r', '\n'], " "), &secrets)
+}
+
+/// The kind of an error message for the log: its first word when that is
+/// a code (`open_not_found: ...` -> `open_not_found`), and its length;
+/// never the text, which can carry what the person asked or typed (S7c).
+pub fn kind(message: &str) -> String {
+    let n = message.chars().count();
+    let t = message.trim();
+    let head: String = t
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .collect();
+    // A code is a word right before a colon (or the whole message), short.
+    let code = head.len() <= 40 && matches!(t[head.len()..].chars().next(), None | Some(':'));
+    if head.is_empty() || !code {
+        format!("({n} characters)")
+    } else {
+        format!("{head} ({n} characters)")
+    }
+}
 
 pub fn default_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
@@ -61,7 +98,7 @@ impl Sink {
 pub fn log(line: &str) {
     let Some(sink) = SINK.get() else { return };
     let mut s = sink.lock().unwrap_or_else(|e| e.into_inner());
-    let text = format!("{} {}\r\n", stamp(), line.replace(['\r', '\n'], " "));
+    let text = format!("{} {}\r\n", stamp(), clean(line));
     if s.size + text.len() as u64 > ROTATE_BYTES {
         s.rotate();
     }
@@ -98,6 +135,22 @@ fn stamp() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// S7c: what reaches app.log has no key, not even a short one or a
+    /// piece of one, and a brain error is its code and size.
+    #[test]
+    fn lines_are_redacted_and_errors_are_codes() {
+        super::set_secrets(vec!["sk-or-v1-0123456789abcdefABCDEF".into(), " pin7 ".into(), "".into()]);
+        let l = super::clean("key sk-or-v1-0123456789abcdefABCDEF and 0123456789abcdefAB and pin7\nnext");
+        assert!(!l.contains("0123456789abcdef") && !l.contains("pin7"), "{l}");
+        assert!(l.contains("[redacted]") && !l.contains('\n'), "{l}");
+        super::set_secrets(Vec::new());
+        assert_eq!(super::kind("open_not_found: C:\\Users\\me\\secret plans.docx"), "open_not_found (45 characters)");
+        assert_eq!(super::kind("Could not do \"pay Bob 500\""), "(26 characters)");
+        assert_eq!(super::kind("\"type hunter2\" refused"), "(22 characters)");
+        assert_eq!(super::kind("hunter2 is not a command"), "(24 characters)");
+        assert_eq!(super::kind("timeout"), "timeout (7 characters)");
+    }
+
     #[test]
     fn stamp_looks_like_iso() {
         let s = super::stamp();

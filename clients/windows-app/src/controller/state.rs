@@ -16,7 +16,7 @@ use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{ClientConfig, SessionEvent};
 use serde_json::{Value, json};
 
-use super::applog::log;
+use super::applog::{self, log};
 use super::book::{self, Memory, StepRec, TaskRec};
 use super::ports::*;
 use crate::contracts::*;
@@ -496,6 +496,13 @@ impl Controller {
     fn notice(&mut self, text: impl Into<String>) {
         let t = text.into();
         log(&format!("notice: {t}"));
+        self.show_notice(t);
+    }
+
+    /// A notice whose text came from the brain or the model: shown, and
+    /// logged by the caller as a code only (S7c).
+    fn show_notice(&mut self, text: impl Into<String>) {
+        let t = text.into();
         self.view.notices.retain(|n| *n != t);
         self.view.notices.push(t);
         let extra = self.view.notices.len().saturating_sub(MAX_NOTICES);
@@ -661,6 +668,8 @@ impl Controller {
             Vec::new()
         };
         log(&format!("connect #{}: {}", self.generation, s.brain_url));
+        // app.log redacts what brain.log redacts (S7c).
+        applog::set_secrets(keys.iter().map(|(_, v)| v.clone()).collect());
         let private = private_app(&s);
         self.ports.brain.send(BrainReq::Ensure {
             generation: self.generation,
@@ -1570,7 +1579,7 @@ impl Controller {
                     });
                 }
                 if let Some(e) = &error {
-                    log(&format!("command {cmd_id} failed: {}", short(e)));
+                    log(&format!("command {cmd_id} failed: {}", applog::kind(e)));
                 }
                 self.record_step(StepRec {
                     cmd_id,
@@ -1611,8 +1620,9 @@ impl Controller {
             }
             SessionEvent::LiveState(l) => {
                 if let Some(e) = &l.error {
+                    log(&format!("live error: {}", applog::kind(e)));
                     self.show_error(e);
-                    self.notice(e.clone());
+                    self.show_notice(e.clone());
                 }
                 if !l.on && self.live_on {
                     self.end_live(false);
@@ -1651,12 +1661,12 @@ impl Controller {
             }
             SessionEvent::Error { code, message } => {
                 self.trace(format!("error:{code}"));
-                log(&format!("error {code}: {}", short(&message)));
+                log(&format!("error {code}: {}", applog::kind(&message)));
                 if code == "insert" || code == "bad_event" {
                     self.insert_pending = false;
                 }
                 self.show_error(&message);
-                self.notice(message);
+                self.show_notice(message);
             }
             SessionEvent::Nack { scope, .. } => {
                 self.trace(format!("nack:{scope:?}"));
