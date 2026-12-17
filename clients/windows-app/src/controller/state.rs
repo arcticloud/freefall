@@ -1666,6 +1666,18 @@ impl Controller {
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
+        // A key only goes to the address it was saved for, as the model
+        // step's custom server keys do: your own speech server's key is
+        // forgotten when its address changes.
+        let moved = |u: &str| u.trim().trim_end_matches('/').to_ascii_lowercase();
+        if !old.stt_base_url.trim().is_empty()
+            && moved(&old.stt_base_url) != moved(&s.stt_base_url)
+            && self.ports.keys.get("CUSTOM_STT_API_KEY").is_some()
+        {
+            let r = self.ports.keys.delete("CUSTOM_STT_API_KEY");
+            self.key_changed("CUSTOM_STT_API_KEY", r);
+            self.notice("Your speech server has a new address, so its old key was removed. Save the key for the new server.");
+        }
         if old.talk_shortcut != s.talk_shortcut || old.open_shortcut != s.open_shortcut {
             self.effects.push(Effect::SetShortcuts {
                 talk: s.talk_shortcut,

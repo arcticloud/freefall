@@ -2874,3 +2874,21 @@ fn the_model_and_speech_pickers_share_a_key_and_keep_each_others_choice() {
     assert_eq!(h.ctl.settings().stt, "groq:whisper-large-v3-turbo", "the speech choice stays");
     assert_eq!(h.rec.borrow().keys.get("GROQ_API_KEY").map(String::as_str), Some("gsk-1"), "and so does its key");
 }
+
+/// Connect x voice: the model step binds a custom server's key to its
+/// address (custom_key_env); your own speech server's key now follows the
+/// same rule, so a new address never gets the old server's key.
+#[test]
+fn your_speech_servers_key_does_not_follow_it_to_a_new_address() {
+    let mut h = Harness::connected(accepted());
+    let first = Settings { stt: "custom-stt:whisper-1".into(), stt_base_url: "https://a.example.com/v1".into(), ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: first.clone() });
+    h.act(UiAction::SaveKey { env: "CUSTOM_STT_API_KEY".into(), value: "k-a".into() });
+    // The same address, tidied, keeps the key; another setting keeps it too.
+    h.act(UiAction::SaveSettings { settings: Settings { stt_base_url: "https://A.example.com/v1/".into(), voice_language: "ru".into(), ..first.clone() } });
+    assert_eq!(h.rec.borrow().keys.get("CUSTOM_STT_API_KEY").map(String::as_str), Some("k-a"));
+    h.act(UiAction::SaveSettings { settings: Settings { stt_base_url: "https://b.example.com/v1".into(), ..first } });
+    assert!(!h.rec.borrow().keys.contains_key("CUSTOM_STT_API_KEY"), "the old server's key is gone");
+    assert!(!h.ctl.view().keys.iter().any(|k| k.env == "CUSTOM_STT_API_KEY" && k.set));
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("old key was removed")));
+}
