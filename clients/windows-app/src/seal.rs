@@ -17,11 +17,25 @@ use serde_json::{Value, json};
 
 /// The fingerprint's field in settings.json.
 pub const FIELD: &str = "safety_seal";
-const LABEL: &[u8] = b"heffy settings seal v1\n";
+const LABEL: &[u8] = b"heffy settings seal v2\n";
+/// The seal before the wake word joined it (S18): still read, never written.
+const LABEL_V1: &[u8] = b"heffy settings seal v1\n";
 
 /// The sealed fields, in a fixed order: every field `weakens_safety` looks
-/// at, plus where the voice goes and the planner's memory.
+/// at, plus where the voice goes and the planner's memory, and the wake
+/// word (S18).
 fn sealed(s: &Settings) -> Value {
+    let mut v = sealed_v1(s);
+    if let Some(a) = v.as_array_mut() {
+        a.push(json!(["wake_on", s.wake_on]));
+        a.push(json!(["wake_word", s.wake_word]));
+        a.push(json!(["wake_sensitivity", s.wake_sensitivity]));
+    }
+    v
+}
+
+/// What the seal covered before the wake word joined it.
+fn sealed_v1(s: &Settings) -> Value {
     json!([
         ["confirm_risky", s.confirm_risky],
         ["drive_consent", s.drive_consent],
@@ -44,10 +58,30 @@ fn sealed(s: &Settings) -> Value {
 
 /// Hex HMAC-SHA256 of the sealed fields under `key`.
 pub fn fingerprint(key: &str, s: &Settings) -> Result<String, String> {
-    let mut msg = LABEL.to_vec();
-    msg.extend(sealed(s).to_string().as_bytes());
+    mac(key, LABEL, &sealed(s))
+}
+
+/// The seal as the version before the wake word wrote it.
+fn fingerprint_v1(key: &str, s: &Settings) -> Result<String, String> {
+    mac(key, LABEL_V1, &sealed_v1(s))
+}
+
+fn mac(key: &str, label: &[u8], fields: &Value) -> Result<String, String> {
+    let mut msg = label.to_vec();
+    msg.extend(fields.to_string().as_bytes());
     let mac = crate::owner::hmac_sha256(key.as_bytes(), &msg)?;
     Ok(mac.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `s` with the wake word fields at their safe values (off, the default
+/// name, normal), and whether any changed.
+fn safe_wake(s: &mut Settings) -> bool {
+    let d = Settings::default();
+    let differs = s.wake_on != d.wake_on || s.wake_word != d.wake_word || s.wake_sensitivity != d.wake_sensitivity;
+    s.wake_on = d.wake_on;
+    s.wake_word = d.wake_word;
+    s.wake_sensitivity = d.wake_sensitivity;
+    differs
 }
 
 /// `s` with every sealed field at its safe value, and the names of the
@@ -86,6 +120,9 @@ pub fn safe(s: &Settings) -> (Settings, Vec<&'static str>) {
     out.voice_local = d.voice_local;
     out.speech_model = d.speech_model.clone();
     out.memory_enabled = d.memory_enabled;
+    if safe_wake(&mut out) {
+        changed.push("the wake word");
+    }
     (out, changed)
 }
 
@@ -112,9 +149,16 @@ pub fn check(s: &Settings, seal: Option<&str>, file: bool, key: Option<(&str, bo
     if !file {
         return Check::Kept;
     }
+    let fits = |f: &str, want: Result<String, String>| want.is_ok_and(|want| crate::owner::proofs_match(&want, f));
     match seal {
         None if created => Check::Sealed,
-        Some(f) if fingerprint(key, s).is_ok_and(|want| crate::owner::proofs_match(&want, f)) => Check::Kept,
+        Some(f) if fits(f, fingerprint(key, s)) => Check::Kept,
+        // S18: sealed before the wake word joined: what it covered is the
+        // person's; the wake word fields it did not cover go back to safe.
+        Some(f) if fits(f, fingerprint_v1(key, s)) => {
+            let mut out = s.clone();
+            if safe_wake(&mut out) { Check::Reset(out, vec!["the wake word"]) } else { Check::Sealed }
+        }
         _ => {
             let (safe, changed) = safe(s);
             if changed.is_empty() { Check::Sealed } else { Check::Reset(safe, changed) }
@@ -184,6 +228,55 @@ mod tests {
         // A seal for other values, or under another key, does not fit.
         assert!(matches!(check(&s, Some(&fingerprint(KEY, &Settings::default()).unwrap()), true, Some((KEY, false))), Check::Reset(..)));
         assert!(matches!(check(&s, Some(&seal), true, Some(("other", false))), Check::Reset(..)));
+    }
+
+    /// S18: the wake word is a safety setting: turned on, another name or a
+    /// higher sensitivity written into the file goes back to off, Heffy,
+    /// normal at the next start.
+    #[test]
+    fn the_wake_word_is_sealed_too() {
+        let s = Settings { wake_on: true, wake_word: "Jarvis".into(), wake_sensitivity: "low".into(), ..mine() };
+        let seal = fingerprint(KEY, &s).unwrap();
+        assert_eq!(check(&s, Some(&seal), true, Some((KEY, false))), Check::Kept);
+        for edit in [
+            |s: &mut Settings| s.wake_on = false,
+            |s: &mut Settings| s.wake_word = "Friday".into(),
+            |s: &mut Settings| s.wake_sensitivity = "high".into(),
+        ] {
+            let mut t = s.clone();
+            edit(&mut t);
+            match check(&t, Some(&seal), true, Some((KEY, false))) {
+                Check::Reset(safe, changed) => {
+                    assert!(changed.contains(&"the wake word"), "{changed:?}");
+                    assert!(!safe.wake_on);
+                    assert_eq!(safe.wake_word, Settings::default().wake_word);
+                    assert_eq!(safe.wake_sensitivity, "normal");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// S18: a file sealed by the version before the wake word joined the
+    /// seal still fits for what that seal covered; the wake word fields it
+    /// did not cover go back to safe if they are not, and it is sealed anew.
+    #[test]
+    fn a_seal_from_before_the_wake_word_still_fits() {
+        let s = mine();
+        let old = fingerprint_v1(KEY, &s).unwrap();
+        assert_eq!(check(&s, Some(&old), true, Some((KEY, false))), Check::Sealed);
+        let on = Settings { wake_on: true, ..s.clone() };
+        match check(&on, Some(&old), true, Some((KEY, false))) {
+            Check::Reset(safe, changed) => {
+                assert_eq!(changed, ["the wake word"]);
+                assert!(!safe.wake_on);
+                assert_eq!((safe.mode.as_str(), safe.drive_consent), ("drive", true), "the rest the old seal covered stays");
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut edited = s.clone();
+        edited.confirm_risky = false;
+        assert!(matches!(check(&edited, Some(&old), true, Some((KEY, false))), Check::Reset(..)));
     }
 
     #[test]

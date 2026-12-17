@@ -1193,6 +1193,43 @@ fn speech_and_memory_settings_wait_until_the_task_ends() {
     assert!(weakens_safety(&on, &off).is_none());
 }
 
+/// S18: the wake word is a safety setting. Turning it on, another name or a
+/// higher sensitivity wait until the agent stops; turning it off and a
+/// lower sensitivity never wait.
+#[test]
+fn the_wake_word_waits_until_the_task_ends() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "read the page"));
+    let before = h.ctl.settings().clone();
+    let weaker: Vec<Box<dyn Fn(&mut Settings)>> = vec![
+        Box::new(|s| s.wake_on = true),
+        Box::new(|s| s.wake_word = "Jarvis".into()),
+        Box::new(|s| s.wake_sensitivity = "high".into()),
+    ];
+    for f in &weaker {
+        let mut w = before.clone();
+        f(&mut w);
+        assert_eq!(weakens_safety(&before, &w), Some("the wake word"), "{w:?}");
+        h.act(UiAction::SaveSettings { settings: w });
+        assert_eq!(h.ctl.settings(), &before);
+    }
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("the wake word")));
+
+    let on = Settings { wake_on: true, wake_sensitivity: "high".into(), ..accepted() };
+    let mut h = Harness::connected(on.clone());
+    h.event(task(1, "active", "read the page"));
+    let calmer = Settings { wake_sensitivity: "low".into(), ..on.clone() };
+    assert_eq!(weakens_safety(&on, &calmer), None);
+    h.act(UiAction::SaveSettings { settings: calmer.clone() });
+    assert_eq!(h.ctl.settings().wake_sensitivity, "low");
+    let off = Settings { wake_on: false, ..calmer.clone() };
+    h.act(UiAction::SaveSettings { settings: off });
+    assert!(!h.ctl.settings().wake_on, "off never waits");
+    // Spaces around the same name are no new name.
+    let same = Settings { wake_word: format!("  {}  ", on.wake_word), ..on.clone() };
+    assert_eq!(weakens_safety(&on, &same), None);
+}
+
 fn command(id: &str, line: &str) -> SessionEvent {
     SessionEvent::Command {
         cmd: WireCommand {

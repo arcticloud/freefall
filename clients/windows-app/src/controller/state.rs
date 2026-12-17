@@ -342,9 +342,22 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("speech recognition")
     } else if !old.memory_enabled && new.memory_enabled {
         Some("memory")
+    } else if wake_weaker(old, new) {
+        Some("the wake word")
     } else {
         None
     }
+}
+
+/// S18: the wake word turned on, another name, or a higher sensitivity: the
+/// microphone listens for more, so it waits like the other safety settings.
+fn wake_weaker(old: &Settings, new: &Settings) -> bool {
+    let rank = |s: &Settings| match WakeSensitivity::parse(s.wake_sensitivity.trim()) {
+        Some(WakeSensitivity::Low) => 0,
+        Some(WakeSensitivity::High) => 2,
+        _ => 1,
+    };
+    (!old.wake_on && new.wake_on) || old.wake_word.trim() != new.wake_word.trim() || rank(new) > rank(old)
 }
 
 /// The app's capabilities beyond core's: Live, the brain's voice, and
