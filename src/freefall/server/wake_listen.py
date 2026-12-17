@@ -80,6 +80,10 @@ class WakeListening:
         self._wake_sound_seen = asyncio.Event()
         self.wake_question: asyncio.Task | None = None  # "Heard: ..." waiting for the person
         self._wake_question_key: str | None = None
+        # Brain time the last request after the name ended (wake.ended heard).
+        # A task it starts plans only on a frame shown after it: the client
+        # takes one right after wake.ended (driver.rs try_fresh).
+        self.wake_heard_t: float | None = None
         self.wake_tasks: set = set()  # task ids heard after the wake word (origin "wake")
         self._wake_empty = 0  # triggers in a row with nothing said after the name (S22)
         self._wake_quiet_until = 0.0  # detections before this are ignored (S22)
@@ -223,6 +227,7 @@ class WakeListening:
         heard = bool(pcm)
         if heard:
             self._wake_empty = 0
+            self.wake_heard_t = self.clock.now()
         else:
             # S22: nothing said after the name: nothing goes to speech-to-text,
             # and the next detections wait (longer for each one in a row).

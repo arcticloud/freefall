@@ -179,6 +179,13 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+def shown_at(f) -> float:
+    """When the screen in frame `f` was first seen: its arrival, or for a
+    picture sent again (N12, Session._note_capture) the arrival of the frame
+    that first carried it. A frame "after" an event is one shown after it."""
+    return f.meta.get("picture_t", f.t)
+
+
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log."""
     print(line, file=sys.stderr, flush=True)
@@ -994,7 +1001,7 @@ class Session(WakeListening):
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or shown_at(f) > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1153,6 +1160,13 @@ class Session(WakeListening):
         if wake:
             self.wake_tasks.add(t.id)
             log(f"task {t.id} origin wake: heard after the wake word, confirmations on")
+            # The newest frame may be the previous task's last screen: plan
+            # only on one shown after the request ended (the client sends it
+            # right after wake.ended). Without one, fresh() gives up and the
+            # task fails rather than act on the old screen.
+            heard = getattr(self, "wake_heard_t", None)
+            if heard is not None and (self.fresh_after is None or heard > self.fresh_after):
+                self.fresh_after = heard
         self.stopped.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
@@ -1228,7 +1242,7 @@ class Session(WakeListening):
                 lambda f, after=after, generation=generation: (
                     self.frames_held is not None
                     or self._frame_generation != generation
-                    or (self.frame_hold(f) is None and (after is None or f.t > after))
+                    or (self.frame_hold(f) is None and (after is None or shown_at(f) > after))
                 ),
                 5,
             ):
