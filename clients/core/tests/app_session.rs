@@ -481,6 +481,52 @@ fn wait_for(events: &Receiver<SessionEvent>, what: impl Fn(&SessionEvent) -> boo
     }
 }
 
+/// S5: the owner source refuses when the listener that answered is not
+/// our brain (BrainHost::owner checks the port's owner after the socket
+/// opened). Then nothing goes to it, not even session.create, and the
+/// driver tries again later.
+#[test]
+fn the_driver_sends_nothing_to_a_listener_the_owner_source_refuses() {
+    let (connect, brains) = connector();
+    let mut asked = 0u32;
+    let opts = DriverOptions {
+        owner: Some(Box::new(move || {
+            asked += 1;
+            if asked == 1 {
+                return Err("the brain's port is held by another program".into());
+            }
+            Ok(OwnerAuth {
+                nonce: format!("{asked:0>32}"),
+                app_proof: "1".repeat(64),
+                expected_brain_proof: "2".repeat(64),
+            })
+        })),
+        retry_first: Duration::from_millis(20),
+        retry_max: Duration::from_millis(50),
+        create_timeout: Duration::from_secs(2),
+        ..Default::default()
+    };
+    let h = spawn_session_with(
+        app_config(),
+        connect,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        opts,
+    )
+    .unwrap();
+    let mut squatter = Brain(brains.recv_timeout(T).unwrap());
+    let why = wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    assert!(
+        matches!(&why, SessionEvent::Disconnected { reason, .. } if reason.contains("another program")),
+        "{why:?}"
+    );
+    let mut brain = Brain(brains.recv_timeout(T).unwrap());
+    // The squatter got nothing at all; the reconnect hung up on it.
+    assert_eq!(squatter.0.recv(T).unwrap(), Some(Incoming::Closed));
+    assert_eq!(brain.expect("session.create")["owner_nonce"], json!(format!("{:0>32}", 2)));
+    h.shutdown();
+}
+
 #[test]
 fn the_driver_runs_a_request_asks_and_reconnects() {
     let (connect, brains) = connector();
@@ -490,11 +536,11 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     let opts = DriverOptions {
         owner: Some(Box::new(move || {
             owners += 1;
-            OwnerAuth {
+            Ok(OwnerAuth {
                 nonce: format!("{owners:0>32}"),
                 app_proof: "1".repeat(64),
                 expected_brain_proof: "2".repeat(64),
-            }
+            })
         })),
         waker: Some(std::sync::Arc::new(move || {
             w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -691,11 +737,11 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
         DriverOptions {
             owner: Some(Box::new(move || {
                 n += 1;
-                OwnerAuth {
+                Ok(OwnerAuth {
                     nonce: format!("{n:0>32}"),
                     app_proof: "1".repeat(64),
                     expected_brain_proof: "2".repeat(64),
-                }
+                })
             })),
             retry_first: Duration::from_millis(300),
             retry_max: Duration::from_millis(300),

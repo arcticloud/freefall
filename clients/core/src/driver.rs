@@ -73,8 +73,10 @@ pub enum Inbound {
 
 /// Called after events were pushed; wakes the UI thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
-/// Makes the owner proof of one connection.
-pub type OwnerSource = Box<dyn FnMut() -> OwnerAuth + Send>;
+/// Makes the owner proof of one connection, called after the socket opened
+/// and before anything is sent. Err: the listener is not the brain the app
+/// started (S5); nothing goes to it and the driver tries again later.
+pub type OwnerSource = Box<dyn FnMut() -> Result<OwnerAuth, String> + Send>;
 /// Plays PCM16 24 kHz mono on the session thread.
 pub type VoicePlayer = Box<dyn FnMut(&[u8]) + Send>;
 
@@ -341,7 +343,7 @@ where
         }
     };
     if let Some(owner) = opts.owner.as_mut() {
-        c.cfg.owner = Some(owner());
+        c.cfg.owner = Some(owner()?);
     }
     c.start(opts.create_timeout)?;
     Ok(c)
