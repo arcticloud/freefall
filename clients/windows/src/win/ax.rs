@@ -17,18 +17,19 @@ use freefall_client_core::backend::{Accessibility, AxAction, Focused};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::UI::Accessibility::{
-    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_IsDialogPropertyId, UIA_TextControlTypeId, UIA_ValuePatternId, TreeScope_Descendants,
-};
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::Interface;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Descendants,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_ValuePatternId,
+};
 use windows::core::BSTR;
+use windows::core::Interface;
 
 use super::probe;
 use crate::uia::{self, FocusAncestor, Patterns, UiaAct, UiaElement, property};
@@ -336,7 +337,9 @@ impl Accessibility for WinAx {
             if let (Ok(walker), Ok(root)) = (uia.ControlViewWalker(), uia.GetRootElement()) {
                 let mut at = walker.GetParentElement(&e).ok();
                 while let Some(p) = at {
-                    if ancestors.len() >= uia::FOCUS_ANCESTORS || uia.CompareElements(&p, &root).is_ok_and(|b| b.as_bool()) {
+                    if ancestors.len() >= uia::FOCUS_ANCESTORS
+                        || uia.CompareElements(&p, &root).is_ok_and(|b| b.as_bool())
+                    {
                         break;
                     }
                     // Only the same app's ancestors (a Store app's frame is the host's).

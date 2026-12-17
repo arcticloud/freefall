@@ -118,6 +118,8 @@ impl Accessibility for FakeAccessibility {
 /// say it can open (`open` capability), and every request is recorded as
 /// (text, mode, target name).
 pub type FakeOpener = Rc<RefCell<Option<Box<dyn FnMut(&OpenRequest) -> Result<OpenOutcome, String>>>>>;
+/// What the fake opened: text, mode and the target's name.
+pub type FakeOpened = Rc<RefCell<Vec<(String, Mode, Option<String>)>>>;
 
 /// Records what would be posted and what the agent would hold. `fail_after`
 /// makes the next post stop after that many events, like a SendInput call
@@ -130,7 +132,7 @@ pub struct FakeInput {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub opener: FakeOpener,
-    pub opened: Rc<RefCell<Vec<(String, Mode, Option<String>)>>>,
+    pub opened: FakeOpened,
 }
 
 impl Input for FakeInput {
@@ -223,7 +225,7 @@ pub struct FakeHandles {
     pub focus: Rc<RefCell<Option<Focused>>>,
     pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
     pub opener: FakeOpener,
-    pub opened: Rc<RefCell<Vec<(String, Mode, Option<String>)>>>,
+    pub opened: FakeOpened,
     /// What the fake capture reports as the pointer (None: no state of its own).
     pub pointer: Rc<RefCell<Option<[f64; 2]>>>,
 }

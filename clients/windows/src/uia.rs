@@ -299,7 +299,13 @@ pub const FOCUS_ANCESTORS: usize = 12;
 /// field as `SECURE_ROLE`), its name (name, help text, else the nearest
 /// named ancestor below its window) and the text of the dialog it sits in.
 /// Never a value: nothing here has one.
-pub fn focus_report(control_type: i32, is_password: bool, name: &str, help: &str, ancestors: &[FocusAncestor]) -> Focused {
+pub fn focus_report(
+    control_type: i32,
+    is_password: bool,
+    name: &str,
+    help: &str,
+    ancestors: &[FocusAncestor],
+) -> Focused {
     let clip = |s: &str, n: usize| -> String {
         let one: Vec<&str> = s.split_whitespace().collect();
         one.join(" ").chars().take(n).collect()
@@ -344,24 +350,36 @@ mod tests {
     #[test]
     fn focus_is_named_by_itself_its_ancestor_and_its_dialog() {
         let field = focus_report(control::EDIT, false, "Name", "", &[]);
-        assert_eq!((field.role.as_str(), field.title.as_str(), field.context), ("field", "Name", None));
+        assert_eq!(
+            (field.role.as_str(), field.title.as_str(), field.context),
+            ("field", "Name", None)
+        );
         // A password field: reported as one, by its name only.
         let secret = focus_report(control::EDIT, true, "Password", "", &[]);
         assert_eq!((secret.role.as_str(), secret.title.as_str()), (SECURE_ROLE, "Password"));
         // Unnamed: help text, then the nearest named ancestor (not the window).
-        assert_eq!(focus_report(control::BUTTON, false, " ", "Send now", &[]).title, "Send now");
+        assert_eq!(
+            focus_report(control::BUTTON, false, " ", "Send now", &[]).title,
+            "Send now"
+        );
         let window = FocusAncestor {
             control_type: control::WINDOW,
             name: "Report.docx - Word".into(),
             ..Default::default()
         };
-        assert_eq!(focus_report(control::BUTTON, false, "", "", std::slice::from_ref(&window)).title, "");
+        assert_eq!(
+            focus_report(control::BUTTON, false, "", "", std::slice::from_ref(&window)).title,
+            ""
+        );
         let group = FocusAncestor {
             control_type: 50026,
             name: "Reply   box".into(),
             ..Default::default()
         };
-        assert_eq!(focus_report(control::EDIT, false, "", "", &[group, window]).title, "Reply box");
+        assert_eq!(
+            focus_report(control::EDIT, false, "", "", &[group, window]).title,
+            "Reply box"
+        );
         // The dialog around it, title first, each text once.
         let dialog = FocusAncestor {
             control_type: control::WINDOW,

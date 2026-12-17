@@ -101,7 +101,10 @@ pub fn normalize(name: &str) -> String {
 /// Letters and digits only: "Notepad++" and "notepad ++" agree, as do
 /// "Visual Studio Code" and "visualstudiocode".
 fn compact(name: &str) -> String {
-    normalize(name).chars().filter(|c| c.is_alphanumeric() || *c == '+').collect()
+    normalize(name)
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '+')
+        .collect()
 }
 
 /// The program file's name without folder or `.exe`, lowercase.
@@ -150,9 +153,7 @@ pub fn well_known(name: &str) -> Option<AppEntry> {
         "powershell" | "windows powershell" => {
             AppEntry::new("Windows PowerShell", shell("powershell.exe"), Some("powershell.exe"))
         }
-        "terminal" | "windows terminal" => {
-            AppEntry::new("Terminal", shell("wt.exe"), Some("WindowsTerminal.exe"))
-        }
+        "terminal" | "windows terminal" => AppEntry::new("Terminal", shell("wt.exe"), Some("WindowsTerminal.exe")),
         "control panel" => AppEntry::new("Control Panel", shell("control.exe"), Some("control.exe")),
         "snipping tool" => AppEntry::new("Snipping Tool", shell("SnippingTool.exe"), Some("SnippingTool.exe")),
         _ => return None,
@@ -183,7 +184,9 @@ pub fn path_spec(text: &str, home: &str) -> Option<Option<String>> {
     let bad = after_drive.contains(':')
         || path.contains(['*', '?', '"', '<', '>', '|'])
         || path.chars().any(char::is_control)
-        || path.split('\\').any(|part| part.contains(".{") || part.starts_with("::"));
+        || path
+            .split('\\')
+            .any(|part| part.contains(".{") || part.starts_with("::"));
     Some((!bad).then_some(path))
 }
 
@@ -261,7 +264,8 @@ pub fn best_match<'a>(want: &str, entries: &'a [AppEntry]) -> Option<&'a AppEntr
     let mut best = fits.into_iter().filter(|e| e.name.chars().count() == shortest);
     let first = best.next()?;
     // Two different apps of the same length: ambiguous, ask for the name.
-    best.all(|e| normalize(&e.name) == normalize(&first.name)).then_some(first)
+    best.all(|e| normalize(&e.name) == normalize(&first.name))
+        .then_some(first)
 }
 
 /// A Start menu app from its shell:AppsFolder display and parsing names.
@@ -302,7 +306,8 @@ pub fn app_paths_key(name: &str) -> Option<String> {
     let n = normalize(name);
     let ok = !n.is_empty()
         && n.len() <= 64
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
     ok.then(|| format!("{n}.exe"))
 }
 
@@ -324,7 +329,13 @@ pub fn package_matches(package: &str, image_path: &str) -> bool {
 /// Is `entry`, asked for as `text`, the app a session is bound to? The
 /// target is known by its name (`--private NAME`, the executable's name),
 /// its program file and that file's description ("Microsoft Edge").
-pub fn is_target(text: &str, entry: Option<&AppEntry>, target_name: &str, image: Option<&str>, description: Option<&str>) -> bool {
+pub fn is_target(
+    text: &str,
+    entry: Option<&AppEntry>,
+    target_name: &str,
+    image: Option<&str>,
+    description: Option<&str>,
+) -> bool {
     let named = |n: &str| {
         let n = normalize(n);
         !n.is_empty() && (n == normalize(target_name) || image.is_some_and(|i| exe_stem(i) == n))
@@ -387,7 +398,10 @@ mod tests {
         assert_eq!(normalize("Google   Chrome"), "google chrome");
         assert_eq!(normalize("Word™"), "word");
         assert_eq!(normalize(".exe"), ".exe");
-        assert_eq!(exe_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome");
+        assert_eq!(
+            exe_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            "chrome"
+        );
     }
 
     #[test]
@@ -395,11 +409,20 @@ mod tests {
         assert_eq!(home_folder("Downloads"), Some(HomeFolder::Downloads));
         assert_eq!(home_folder("movies"), Some(HomeFolder::Videos));
         assert_eq!(home_folder("Notepad"), None);
-        assert_eq!(well_known("notepad").unwrap().launch, Launch::Shell("notepad.exe".into()));
+        assert_eq!(
+            well_known("notepad").unwrap().launch,
+            Launch::Shell("notepad.exe".into())
+        );
         let calc = well_known("Calculator").unwrap();
         assert!(calc.package.is_some() && calc.exe.as_deref() == Some("CalculatorApp.exe"));
-        assert_eq!(well_known("Settings").unwrap().launch, Launch::Shell("ms-settings:".into()));
-        assert!(well_known("File Explorer").unwrap().fresh, "explorer always opens a window");
+        assert_eq!(
+            well_known("Settings").unwrap().launch,
+            Launch::Shell("ms-settings:".into())
+        );
+        assert!(
+            well_known("File Explorer").unwrap().fresh,
+            "explorer always opens a window"
+        );
         assert_eq!(well_known("Slack"), None);
     }
 
@@ -408,7 +431,10 @@ mod tests {
         let home = r"C:\Users\me";
         assert_eq!(path_spec("Notepad", home), None);
         assert_eq!(path_spec("~", home), Some(Some(home.into())));
-        assert_eq!(path_spec("~/Downloads", home), Some(Some(r"C:\Users\me\Downloads".into())));
+        assert_eq!(
+            path_spec("~/Downloads", home),
+            Some(Some(r"C:\Users\me\Downloads".into()))
+        );
         assert_eq!(path_spec(r"D:\Work", home), Some(Some(r"D:\Work".into())));
         assert_eq!(path_spec("C:/Work/a", home), Some(Some(r"C:\Work\a".into())));
         for never in [
@@ -443,12 +469,20 @@ mod tests {
         assert_eq!(name("Chrome"), Some("Google Chrome"), "whole word");
         assert_eq!(name("chrome.exe"), Some("Google Chrome"), "program file");
         assert_eq!(name("Zoom"), Some("Zoom"), "never the uninstaller");
-        assert_eq!(name("uninstall zoom"), Some("Uninstall Zoom"), "only when asked by its exact name");
+        assert_eq!(
+            name("uninstall zoom"),
+            Some("Uninstall Zoom"),
+            "only when asked by its exact name"
+        );
         assert_eq!(name("Word"), Some("Microsoft Word"), "a whole word, not WordPad");
         assert_eq!(name("winword"), Some("Microsoft Word"));
         assert_eq!(name("notepad ++"), Some("Notepad++"));
         assert_eq!(name("Visual Studio"), None, "two apps fit: ambiguous");
-        assert_eq!(name("python"), Some("Python 3.13 (64-bit)"), "manuals never match loosely");
+        assert_eq!(
+            name("python"),
+            Some("Python 3.13 (64-bit)"),
+            "manuals never match loosely"
+        );
         assert_eq!(name("go"), None, "too short to match loosely");
         assert_eq!(name("Slack"), None);
         assert_eq!(name(""), None);
@@ -456,17 +490,29 @@ mod tests {
 
     #[test]
     fn apps_folder_items_become_launchable_programs() {
-        let known = |g: &str| (g == "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}").then(|| r"C:\Windows\System32".to_string());
+        let known =
+            |g: &str| (g == "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}").then(|| r"C:\Windows\System32".to_string());
         let calc = apps_folder_entry("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", &known).unwrap();
-        assert_eq!(calc.launch, Launch::AppsFolder("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()));
+        assert_eq!(
+            calc.launch,
+            Launch::AppsFolder("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into())
+        );
         assert!(calc.package.is_some());
-        let cmd = apps_folder_entry("Command Prompt", r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe", &known).unwrap();
+        let cmd = apps_folder_entry(
+            "Command Prompt",
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+            &known,
+        )
+        .unwrap();
         assert_eq!(cmd.exe.as_deref(), Some(r"C:\Windows\System32\cmd.exe"));
         let chrome = apps_folder_entry("Google Chrome", "Chrome", &known).unwrap();
         assert_eq!(chrome.launch, Launch::AppsFolder("Chrome".into()));
         assert_eq!(apps_folder_entry("Read me", r"C:\App\readme.txt", &known), None);
         assert_eq!(apps_folder_entry("Site", "https://example.com/", &known), None);
-        assert_eq!(apps_folder_entry("X", r"{00000000-0000-0000-0000-000000000000}\x.exe", &known), None);
+        assert_eq!(
+            apps_folder_entry("X", r"{00000000-0000-0000-0000-000000000000}\x.exe", &known),
+            None
+        );
         assert_eq!(app_paths_key("Chrome"), Some("chrome.exe".into()));
         assert_eq!(app_paths_key(r"..\evil"), None);
         assert_eq!(app_paths_key("Google Chrome"), None);
@@ -479,17 +525,38 @@ mod tests {
         assert!(package_matches(calc.package.as_deref().unwrap(), image));
         assert!(!package_matches("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", image));
         assert!(is_target("Calculator", Some(&calc), "CalculatorApp", Some(image), None));
-        assert!(is_target("calculatorapp", None, "CalculatorApp", Some(image), None), "its own name");
+        assert!(
+            is_target("calculatorapp", None, "CalculatorApp", Some(image), None),
+            "its own name"
+        );
         let notepad = well_known("notepad").unwrap();
-        assert!(!is_target("Notepad", Some(&notepad), "CalculatorApp", Some(image), None));
+        assert!(!is_target(
+            "Notepad",
+            Some(&notepad),
+            "CalculatorApp",
+            Some(image),
+            None
+        ));
         let edge = AppEntry::new("Microsoft Edge", Launch::AppsFolder("MSEdge".into()), None);
         let edge_image = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
-        assert!(is_target("Edge", Some(&edge), "msedge", Some(edge_image), Some("Microsoft Edge")));
+        assert!(is_target(
+            "Edge",
+            Some(&edge),
+            "msedge",
+            Some(edge_image),
+            Some("Microsoft Edge")
+        ));
         assert!(!is_target("Edge", Some(&edge), "msedge", Some(edge_image), None));
         assert!(is_browser(edge_image) && !is_browser(image));
-        assert!(runs_as(&notepad, r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.1_x64__8wekyb3d8bbwe\Notepad\Notepad.exe"));
+        assert!(runs_as(
+            &notepad,
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.1_x64__8wekyb3d8bbwe\Notepad\Notepad.exe"
+        ));
         assert!(is_shell_window("Shell_TrayWnd") && !is_shell_window("Notepad"));
-        assert_eq!(quoted_arg("https://example.com/?q=1"), Some("\"https://example.com/?q=1\"".into()));
+        assert_eq!(
+            quoted_arg("https://example.com/?q=1"),
+            Some("\"https://example.com/?q=1\"".into())
+        );
         assert_eq!(quoted_arg("--evil"), None);
     }
 

@@ -129,7 +129,8 @@ fn has_bad_char(text: &str) -> bool {
     text.char_indices().any(|(i, c)| {
         c.is_whitespace()
             || matches!(c, '\\' | '"' | '<' | '>')
-            || c == '%' && !(b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+            || c == '%'
+                && !(b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
     })
 }
 
@@ -197,10 +198,17 @@ fn web_ok(rest: &str) -> bool {
         }
         netloc.split_once(':').unwrap_or((netloc, ""))
     };
-    if host.is_empty() || !host.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':')) {
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'))
+    {
         return false;
     }
-    port.is_empty() || (port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && (1..=65535).contains(&port.parse::<u32>().unwrap_or(0)))
+    port.is_empty()
+        || (port.len() <= 5
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (1..=65535).contains(&port.parse::<u32>().unwrap_or(0)))
 }
 
 /// `user@host[?subject=...&body=...]`: one address, only a subject and a body.
@@ -213,7 +221,10 @@ fn mailto_ok(rest: &str) -> bool {
         return false;
     };
     let user_ok = !user.is_empty() && !user.contains(['@', '/', ':', ',', ';', '?', '&', '%']);
-    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
     if !user_ok || !host_ok {
         return false;
     }
@@ -230,7 +241,15 @@ mod tests {
 
     #[test]
     fn plain_names_and_drive_paths_are_not_links() {
-        for name in ["Notepad", "Downloads", r"C:\Users", "C:/Users", "C:", "Google Chrome", "~"] {
+        for name in [
+            "Notepad",
+            "Downloads",
+            r"C:\Users",
+            "C:/Users",
+            "C:",
+            "Google Chrome",
+            "~",
+        ] {
             assert_eq!(link(name), Ok(None), "{name}");
         }
     }

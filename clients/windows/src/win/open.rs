@@ -31,7 +31,9 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
 };
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, GetProcessId};
 use windows::Win32::UI::Shell::{
     AO_NONE, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms,
@@ -42,8 +44,8 @@ use windows::Win32::UI::Shell::{
     SLGP_RAWPATH, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{GUID, Interface, PCWSTR, PWSTR};
 
@@ -146,9 +148,8 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
     }
     let target = job.target.as_ref();
     // The target by its own name: nothing to look up.
-    let named_target = target.is_some_and(|(b, name)| {
-        rules::is_target(&job.text, None, name, probe::image_path(b.pid).as_deref(), None)
-    });
+    let named_target = target
+        .is_some_and(|(b, name)| rules::is_target(&job.text, None, name, probe::image_path(b.pid).as_deref(), None));
     let resolved = if named_target {
         None
     } else {
@@ -217,9 +218,11 @@ fn open_link(link: &Link, job: &Job) -> Result<OpenOutcome, String> {
         match job.mode {
             Mode::DryRun => return Ok(done(kind, job.mode, None)),
             Mode::Background => {
-                return Err("background_focus: a browser comes forward when it opens a link, which Background \
+                return Err(
+                    "background_focus: a browser comes forward when it opens a link, which Background \
                             mode never does; type the address in the browser, or use Drive mode"
-                    .into());
+                        .into(),
+                );
             }
             _ => {}
         }
@@ -396,9 +399,13 @@ fn shortcut_target(lnk: &str) -> Option<String> {
     // SAFETY: an in-process shell link object, loaded read-only.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        link.cast::<IPersistFile>().ok()?.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(PCWSTR(wide.as_ptr()), STGM_READ)
+            .ok()?;
         let mut buf = [0u16; 1024];
-        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()?;
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         let raw = String::from_utf16_lossy(&buf[..n]);
         (!raw.is_empty()).then(|| expand_env(&raw))
@@ -477,7 +484,10 @@ fn shell_execute(file: &str, params: Option<&str>, folder: bool) -> Result<Optio
     let params_w = params.map(wide);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | if folder { SEE_MASK_CLASSNAME } else { 0 },
+        fMask: SEE_MASK_NOCLOSEPROCESS
+            | SEE_MASK_FLAG_NO_UI
+            | SEE_MASK_NOASYNC
+            | if folder { SEE_MASK_CLASSNAME } else { 0 },
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file_w.as_ptr()),
         lpParameters: params_w.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
@@ -502,8 +512,9 @@ fn activate_store(aumid: &str) -> Result<u32, String> {
     let id = wide(aumid);
     // SAFETY: an out-of-process COM call with strings that outlive it.
     unsafe {
-        let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
-            .map_err(|e| format!("open_failed: {}", e.message()))?;
+        let m: IApplicationActivationManager =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+                .map_err(|e| format!("open_failed: {}", e.message()))?;
         m.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE)
             .map_err(|e| format!("open_failed: {}", e.message()))
     }
@@ -629,7 +640,13 @@ pub fn file_description(image: &str) -> Option<String> {
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         let translation = wide(r"\VarFileInfo\Translation");
-        let langs: Vec<(u16, u16)> = if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(translation.as_ptr()), &mut ptr, &mut len).as_bool()
+        let langs: Vec<(u16, u16)> = if VerQueryValueW(
+            block.as_ptr() as *const _,
+            PCWSTR(translation.as_ptr()),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
             && len >= 4
         {
             std::slice::from_raw_parts(ptr as *const u16, (len / 2) as usize)
@@ -641,7 +658,8 @@ pub fn file_description(image: &str) -> Option<String> {
         };
         for (lang, cp) in langs.into_iter().chain([(0x0409, 0x04B0), (0x0409, 0x04E4)]) {
             let key = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\FileDescription"));
-            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool() && len > 1 {
+            if VerQueryValueW(block.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut ptr, &mut len).as_bool() && len > 1
+            {
                 let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
                 let n = s.iter().position(|c| *c == 0).unwrap_or(s.len());
                 let d = String::from_utf16_lossy(&s[..n]).trim().to_string();

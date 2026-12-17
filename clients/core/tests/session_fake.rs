@@ -217,11 +217,19 @@ fn a_line_hook_answers_the_lines_the_client_handles_itself() {
     assert_eq!(r[0]["observed"]["via"], json!("overlay"));
     assert_eq!(r[1]["ok"], json!(false));
     assert_eq!(r[1]["error"], json!("draw_paused: the user turned drawing off"));
-    assert_eq!(r[2]["observed"]["via"], json!("dry-run"), "other lines still run as before");
+    assert_eq!(
+        r[2]["observed"]["via"],
+        json!("dry-run"),
+        "other lines still run as before"
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     let ctx = seen[0].1.unwrap();
-    assert_eq!(ctx.mapping.map(|m| m.frame), Some([1280, 800]), "the frame's mapping comes with the line");
+    assert_eq!(
+        ctx.mapping.map(|m| m.frame),
+        Some([1280, 800]),
+        "the frame's mapping comes with the line"
+    );
     assert_eq!(ctx.element, None);
     assert!(h.posted.borrow().is_empty());
 }
@@ -914,18 +922,31 @@ fn a_client_that_can_open_says_so_and_the_backend_resolves() {
     let (mut c, mut brain, h, create) = opening_session(Mode::DryRun, false);
     assert!(create["capabilities"].as_array().unwrap().contains(&json!("open")));
     let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
-    assert_eq!(r[0]["observed"], json!({"via": "dry-run", "open": "app"}), "dry-run names no app");
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "dry-run", "open": "app"}),
+        "dry-run names no app"
+    );
     let r = command(&mut brain, &mut c, open("https://example.com", "dry-run"));
     assert_eq!(r[0]["observed"]["open"], json!("url"));
     let r = command(&mut brain, &mut c, open("Missing", "dry-run"));
     assert_eq!(r[0]["error"], json!("open_not_found"));
     // Refused schemes and bad links never reach the backend.
-    let r = command(&mut brain, &mut c, open("file:///C:/Windows/System32/calc.exe", "dry-run"));
+    let r = command(
+        &mut brain,
+        &mut c,
+        open("file:///C:/Windows/System32/calc.exe", "dry-run"),
+    );
     assert!(r[0]["error"].as_str().unwrap().starts_with("open_scheme_refused"));
     let r = command(&mut brain, &mut c, open("https://user@example.com", "dry-run"));
     assert!(r[0]["error"].as_str().unwrap().starts_with("open_invalid_url"));
     assert_eq!(h.opened.borrow().len(), 3);
-    assert!(h.opened.borrow().iter().all(|(_, m, t)| *m == Mode::DryRun && t.is_none()));
+    assert!(
+        h.opened
+            .borrow()
+            .iter()
+            .all(|(_, m, t)| *m == Mode::DryRun && t.is_none())
+    );
 
     // Drive names the opened app for the brain's check; nothing is posted.
     let (mut c, mut brain, h, _) = opening_session(Mode::Drive, false);
@@ -944,10 +965,18 @@ fn a_client_that_can_open_says_so_and_the_backend_resolves() {
     assert_eq!(r[0]["error"], json!("off_target_app"));
     assert!(h.opened.borrow().is_empty());
     let r = command(&mut brain, &mut c, open("FixtureApp", "background"));
-    assert_eq!(r[0]["observed"], json!({"via": "shell", "open": "app"}), "background names no app");
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "shell", "open": "app"}),
+        "background names no app"
+    );
     assert_eq!(
         h.opened.borrow()[0],
-        ("FixtureApp".to_string(), Mode::Background, Some("FixtureApp".to_string()))
+        (
+            "FixtureApp".to_string(),
+            Mode::Background,
+            Some("FixtureApp".to_string())
+        )
     );
     assert!(h.posted.borrow().is_empty());
 }
@@ -975,7 +1004,11 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
     assert_eq!(s["pointer"], json!({"x": 100.0, "y": 200.0}));
     assert_eq!(s["frontmost_app"], json!("FixtureApp"));
     assert!(s.get("ax_focus").is_none(), "nothing focused: no ax_focus");
-    assert_eq!(h.focus_reads.borrow().last(), Some(&Some(APP)), "only the target is read");
+    assert_eq!(
+        h.focus_reads.borrow().last(),
+        Some(&Some(APP)),
+        "only the target is read"
+    );
     assert!(!c.report_state(None).unwrap(), "nothing changed");
 
     *h.focus.borrow_mut() = Some(Focused {
@@ -1001,7 +1034,10 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
     // A UI's own pointer report wins over the backend's.
     assert!(c.report_state(Some((Point { x: 900.0, y: 10.0 }, None))).unwrap());
     let s = brain.expect("client.state");
-    assert_eq!((s["pointer"]["x"].clone(), s["frontmost_app"].clone()), (json!(900.0), Value::Null));
+    assert_eq!(
+        (s["pointer"]["x"].clone(), s["frontmost_app"].clone()),
+        (json!(900.0), Value::Null)
+    );
 }
 
 #[test]
