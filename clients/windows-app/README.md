@@ -90,7 +90,11 @@ For one part at a time, without the brain:
   overlay command and session event is one JSON line on stdout and in
   `--out`. It exits 0 when every step passed. The step format is at the top
   of `src/controller/headless.rs`. The MSI's install check runs the installed
-  app this way against the bundled brain.
+  app this way against the bundled brain. A release build runs it only with
+  `--fake` and refuses `save_key_from_env`; the real screen, input and
+  Credential Manager are driven this way from a debug build only.
+  `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in debug builds
+  only.
 
 The unit tests cover the state machine with fakes, the brain host with a
 stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state

@@ -96,6 +96,17 @@ pub struct UiExtras {
     pub hook_ok: bool,
 }
 
+/// A developer switch from the environment (`FREEFALL_DEVTOOLS`,
+/// `FREEFALL_UI_DEBUG`): it counts in a debug build only (S4i).
+pub fn dev_value(value: Option<String>, debug: bool) -> Option<String> {
+    value.filter(|_| debug)
+}
+
+/// [`dev_value`] of the variable `name` in this build.
+pub fn dev_env(name: &str) -> Option<String> {
+    dev_value(std::env::var(name).ok(), cfg!(debug_assertions))
+}
+
 pub fn view_message(view: &AppView, ui: &UiExtras) -> String {
     let mut v = serde_json::to_value(view).unwrap_or_else(|_| serde_json::json!({}));
     if let Some(o) = v.as_object_mut() {
@@ -253,6 +264,14 @@ mod tests {
         assert_eq!(v["answer"], "42");
         assert_eq!(v["ui"]["talk"], "Ctrl+Space");
         assert_eq!(v["settings"]["talk_shortcut"]["vk"], 32);
+    }
+
+    /// S4i: DevTools and the page trace are for debug builds only.
+    #[test]
+    fn developer_switches_count_in_debug_builds_only() {
+        assert_eq!(dev_value(Some("1".into()), true).as_deref(), Some("1"));
+        assert_eq!(dev_value(Some("1".into()), false), None);
+        assert_eq!(dev_value(None, true), None);
     }
 
     /// S15: megabytes of model text never reach the page.

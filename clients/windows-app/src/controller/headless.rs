@@ -175,6 +175,9 @@ impl Runner {
             let _ = self.actions.send(UiAction::SaveSettings { settings });
             self.pump_once(Duration::ZERO);
         } else if let Some(name) = obj.get("save_key_from_env").and_then(Value::as_str) {
+            if !keys_from_env_allowed(cfg!(debug_assertions)) {
+                return Err("save_key_from_env works in a debug build only".into());
+            }
             let value = std::env::var(name).map_err(|_| format!("{name} is not set in the environment"))?;
             let _ = self.actions.send(UiAction::SaveKey {
                 env: name.into(),
@@ -248,10 +251,26 @@ impl Runner {
     }
 }
 
+/// A release build runs a script only with `--fake` (no real screen, input
+/// or capture); a debug build may drive the real back ends (S4i).
+pub fn allowed(fake: bool, debug: bool) -> Result<(), String> {
+    if fake || debug {
+        Ok(())
+    } else {
+        Err("--headless-test needs --fake in a release build".into())
+    }
+}
+
+/// `save_key_from_env` writes into Credential Manager: debug builds only.
+pub fn keys_from_env_allowed(debug: bool) -> bool {
+    debug
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     platform::attach_console();
     platform::dpi_aware();
     let (mut opts, extra) = parse_options(args)?;
+    allowed(opts.fake, cfg!(debug_assertions))?;
     opts.trace = true;
     let get = |k: &str| extra.iter().find(|(f, _)| f == k).map(|(_, v)| v.clone());
     let script_path = get("--script").ok_or("--headless-test needs --script FILE")?;
@@ -322,4 +341,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if result.is_ok() { "ok" } else { "failed" }
     ));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S4i: a release build runs scripts only against the fake screen and
+    /// input, and never writes a key into Credential Manager.
+    #[test]
+    fn a_release_build_runs_scripts_on_fakes_only() {
+        assert!(allowed(true, false).is_ok(), "check-msi.ps1 runs --headless-test --fake on the installed app");
+        assert!(allowed(false, true).is_ok(), "a debug build may drive the real back ends");
+        let e = allowed(false, false).unwrap_err();
+        assert!(e.contains("--fake"), "{e}");
+        assert!(keys_from_env_allowed(true));
+        assert!(!keys_from_env_allowed(false));
+    }
 }

@@ -567,7 +567,7 @@ impl Shell {
 
         let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
         let backdrop = style_window(panel, true, !solid);
-        let devtools = std::env::var("FREEFALL_DEVTOOLS").is_ok_and(|v| v == "1");
+        let devtools = page::dev_env("FREEFALL_DEVTOOLS").is_some_and(|v| v == "1");
 
         let (talk, talk_note) = hotkeys::platform_default_talk();
         let mut shell = Shell {
@@ -1006,7 +1006,7 @@ impl Shell {
                             Ok(mut o) => page::first_navigation(&mut o, &uri),
                             Err(_) => false,
                         };
-                        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+                        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
                             eprintln!("heffy: navigation {} {}", if allow { "allowed" } else { "refused" }, uri.chars().take(40).collect::<String>());
                         }
                         if !allow {
@@ -1060,7 +1060,7 @@ impl Shell {
     }
 
     fn handle(&mut self, ev: Ev) {
-        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
             eprintln!("heffy: event {}", ev.name());
         }
         match ev {
@@ -1139,7 +1139,7 @@ impl Shell {
 
     fn on_page(&mut self, i: usize, json: &str) {
         let kind = self.hosts[i].kind;
-        if std::env::var_os("FREEFALL_UI_DEBUG").is_some() {
+        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
             eprintln!("heffy: {} page -> {}", kind.name(), json.chars().take(160).collect::<String>());
         }
         match page::parse_message(json) {
