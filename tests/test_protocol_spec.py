@@ -114,6 +114,16 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_push_to_talk_end_may_carry_the_pointer():
+    """The macOS app sends where the pointer was when the talk keys were
+    released (ClientSession.endAudio); the brain reads it (session.py)."""
+    assert not errors(envelope("input.audio.end", {}))
+    assert not errors(envelope("input.audio.end", {"pointer": {"x": 132, "y": 74.5}}))
+    assert errors(envelope("input.audio.end", {"pointer": {"x": 1}}))
+    assert errors(envelope("input.audio.end", {"text": "hi"}))
+    assert errors(envelope("live.stop", {"pointer": {"x": 1, "y": 2}}))  # live.stop stays empty
+
+
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format

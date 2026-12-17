@@ -9,7 +9,9 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others (on Windows: owned by the user,
+  SYSTEM, Administrators or TrustedInstaller, and no one else granted write in
+  the ACL; the program is codex.exe or npm's codex.cmd). It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -41,6 +43,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -54,7 +57,7 @@ MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
     'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
@@ -119,7 +122,11 @@ _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _V1_APPROVALS = {"execCommandApproval", "applyPatchApproval"}
 _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 
-SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+SIGN_IN_HINT = (
+    "Run `codex login` in PowerShell and choose Sign in with ChatGPT."
+    if sys.platform == "win32"
+    else "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+)
 INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
@@ -133,9 +140,43 @@ _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
+def _windows() -> bool:
+    return sys.platform == "win32"
+
+
+# Windows: what runs as a program. codex.exe (a native install) before npm's
+# codex.cmd shim; npm's extension-less `codex` is a shell script for Git Bash.
+_WINDOWS_SUFFIXES = (".exe", ".cmd")
+
+
+def program_names(binary: str) -> list[str]:
+    """File names a CLI called `binary` may have here."""
+    return [binary + s for s in _WINDOWS_SUFFIXES] if _windows() else [binary]
+
+
+def _windows_system_dirs() -> list[str]:
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    return [
+        os.path.join(root, "System32"),
+        root,
+        os.path.join(root, "System32", "Wbem"),
+        os.path.join(root, "System32", "WindowsPowerShell", "v1.0"),
+    ]
+
+
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if _windows():
+        programs = os.environ.get("ProgramFiles") or r"C:\Program Files"
+        return [
+            str(home / "AppData/Roaming/npm"),  # npm install -g (codex.cmd)
+            str(home / ".local/bin"),
+            str(home / ".cargo/bin"),
+            str(home / ".bun/bin"),
+            str(home / "AppData/Local/Volta/bin"),
+            os.path.join(programs, "nodejs"),  # node.exe, which npm's codex.cmd runs
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -149,20 +190,43 @@ def _candidate_dirs(home: Path) -> list[str]:
     return dirs
 
 
+_SID: list[str | None] = []
+
+
+def _windows_sid() -> str | None:
+    """This user's SID (Windows), read once; None if it cannot be read."""
+    if not _SID:
+        from .._win32 import current_user_sid
+
+        try:
+            _SID.append(current_user_sid())
+        except OSError:
+            _SID.append(None)
+    return _SID[0]
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
+    """Why file ownership cannot be checked here, or None. POSIX has getuid;
+    Windows reads the owner and ACL of each file (_win32.only_trusted_can_write)."""
+    if hasattr(os, "getuid") or (_windows() and _windows_sid()):
+        return None
+    return (
+        "Freefall could not find a trusted Codex CLI because file ownership checks "
+        "are unavailable on this platform. Choose another provider."
+    )
 
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if _windows():
+        from .._win32 import only_trusted_can_write
+
+        try:
+            return only_trusted_can_write(str(path), _windows_sid())
+        except OSError:
+            return False
     try:
         st = path.stat()
     except OSError:
@@ -185,6 +249,8 @@ def trusted_executable(path: str | Path) -> str | None:
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
+    if _windows() and p.suffix.lower() not in _WINDOWS_SUFFIXES:
+        return None  # not something CreateProcess runs (npm's `codex` is a shell script)
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
         return str(p)
     return None
@@ -225,9 +291,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for name in program_names("codex"):
+            found = trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
@@ -254,6 +321,45 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+# Windows: what a program needs to start, find the user's profile (where
+# Codex keeps its sign-in) and reach the network. Names are case-insensitive.
+_WINDOWS_ENV_KEEP = {
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "USERDOMAIN",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "TEMP",
+    "TMP",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "COMPUTERNAME",
+}
+
+
+def _windows_node_dir(codex: str, env: dict[str, str]) -> list[str]:
+    """npm's codex.cmd runs node.exe from its own folder or else from PATH:
+    the first trusted PATH folder that has one."""
+    if not codex.lower().endswith(".cmd") or os.path.isfile(os.path.join(os.path.dirname(codex), "node.exe")):
+        return []
+    for folder in _path_dirs(env):
+        if os.path.isfile(os.path.join(folder, "node.exe")) and _safe_owner(Path(folder)):
+            return [folder]
+    return []
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -261,12 +367,16 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if _windows():
+        out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.upper() in _WINDOWS_ENV_KEEP}
+    else:
+        out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
+        *(_windows_node_dir(codex, env) if _windows() else []),
         *_candidate_dirs(home or Path.home()),
-        *_SYSTEM_PATH,
+        *(_windows_system_dirs() if _windows() else _SYSTEM_PATH),
     ]
     path: list[str] = []
     for f in folders:

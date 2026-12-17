@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -167,6 +168,7 @@ class _Run:
 
 def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")  # Freefall.app and its Keychain are macOS only
     monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
     run = _Run("OpenRouter", True)
     app = app_selection(run)
@@ -193,6 +195,14 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
         "Freefall.app uses Demo, which needs no key.",
     ]
     assert app_selection(_Run(None, True)) == (None, None)  # app never opened
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_app_selection_runs_no_macos_tool_elsewhere(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    run = _Run("OpenRouter", True)
+    assert app_selection(run) == (None, None)
+    assert run.calls == []  # no /usr/bin/defaults, no security
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
