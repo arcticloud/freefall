@@ -24,7 +24,7 @@
 //!   ours (an in-memory fingerprint, never logged).
 #![allow(dead_code)]
 
-use crate::contracts::{BrainState, BrainView, KEY_ENVS, Settings};
+use crate::contracts::{BrainState, BrainView, Settings};
 use crate::keys::KeyStore;
 use crate::owner::{OwnerAuth, new_token};
 use freefall_windows::brain::{Job, Listener, listeners, listening, process_name, spawn_contained};
@@ -436,7 +436,7 @@ impl BrainHost {
         cmd.args(&launcher.prefix)
             .args(&args)
             .env_clear()
-            .envs(child_env(base, &keys, &token))
+            .envs(child_env(base, &keys, &token, &freefall_windows::win::system_dirs()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -893,40 +893,128 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------ environment
 
-/// Inherited variables that would send the brain's traffic (keys, frames)
-/// through another proxy or trust another root, or log its TLS keys (S7a).
-/// The app has no proxy setting of its own, so none reaches the brain.
-const NETWORK_ENVS: &[&str] = &[
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "SSLKEYLOGFILE",
+/// The inherited variables the brain and its helpers get (N7), in any case:
+/// where this user's folders and programs are, and what Windows says about
+/// the machine. Nothing else reaches them: no model key (the app passes only
+/// the keys saved in it, public #1220), no `FREEFALL_*` setting (base URLs,
+/// an old owner token, a test service), no proxy, CA bundle or TLS key log
+/// (S7a), no OpenSSL, Python or Node option. SystemRoot, windir,
+/// SystemDrive, ComSpec and PATH are made by [`system_env`].
+const PASSED_ENVS: &[&str] = &[
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "PATHEXT",
+    "LANG",
+    // Where an agent CLI the brain may use (Codex, Claude Code) keeps its own
+    // settings and sign-in; never a key.
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
 ];
 
-/// Whether an inherited variable must not reach the app's brain: any model
-/// key (the app passes only the keys saved in it, public #1220), any
-/// `FREEFALL_*` setting (base URLs, an old owner token, a test service), and
-/// any proxy or certificate override, in any case.
-fn stripped(name: &OsStr) -> bool {
-    let upper = name.to_string_lossy().to_uppercase();
-    upper.ends_with("_API_KEY")
-        || upper.starts_with("FREEFALL_")
-        || KEY_ENVS.contains(&upper.as_str())
-        || NETWORK_ENVS.contains(&upper.as_str())
+/// `X:\...` or `X:/...`: a folder on a local drive letter, not a relative,
+/// empty or network (UNC) entry.
+fn drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-/// The brain's environment from `base` (the app's own).
+/// SystemRoot, windir, SystemDrive and ComSpec from the system folders
+/// (GetSystemDirectoryW, not inherited values), and a PATH of the system
+/// folders followed by the inherited PATH's local absolute folders (agent
+/// CLIs and node.exe are looked up there; the brain checks who owns each
+/// folder before it runs anything from it).
+fn system_env(base: &[(OsString, OsString)], system: &freefall_windows::open::SystemDirs) -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+    let mut path: Vec<String> = Vec::new();
+    if drive_path(&system.windows) && drive_path(&system.system32) {
+        env.push(("SystemRoot".into(), system.windows.clone().into()));
+        env.push(("windir".into(), system.windows.clone().into()));
+        env.push(("SystemDrive".into(), system.windows[..2].to_string().into()));
+        env.push(("ComSpec".into(), format!(r"{}\cmd.exe", system.system32).into()));
+        path.extend([
+            system.system32.clone(),
+            system.windows.clone(),
+            format!(r"{}\Wbem", system.system32),
+            format!(r"{}\WindowsPowerShell\v1.0", system.system32),
+        ]);
+    } else {
+        // The system folders could not be read: the inherited values, as before.
+        for name in ["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC"] {
+            env.extend(
+                base.iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .take(1)
+                    .cloned(),
+            );
+        }
+    }
+    let inherited = base
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for dir in inherited.split(';').map(str::trim) {
+        if drive_path(dir) && !path.iter().any(|p| p.eq_ignore_ascii_case(dir)) {
+            path.push(dir.to_string());
+        }
+    }
+    env.push(("PATH".into(), path.join(";").into()));
+    env
+}
+
+/// The environment of the brain's helpers (`speech-model`) from `base`
+/// (the app's own): [`PASSED_ENVS`], [`system_env`], Python in UTF-8 and
+/// unbuffered. No key, no owner token.
+pub fn helper_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    system: &freefall_windows::open::SystemDirs,
+) -> Vec<(OsString, OsString)> {
+    let base: Vec<(OsString, OsString)> = base.into_iter().collect();
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    for (k, v) in &base {
+        let upper = k.to_string_lossy().to_uppercase();
+        if PASSED_ENVS.contains(&upper.as_str()) && !env.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)) {
+            env.push((k.clone(), v.clone()));
+        }
+    }
+    env.extend(system_env(&base, system));
+    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    env.push(("PYTHONUTF8".into(), "1".into()));
+    env
+}
+
+/// The brain's environment from `base` (the app's own): [`helper_env`],
+/// the keys saved in the app, and the app's own settings for it.
 pub fn child_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
     keys: &[(String, String)],
     owner_token: &str,
+    system: &freefall_windows::open::SystemDirs,
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = base.into_iter().filter(|(k, _)| !stripped(k)).collect();
-    let set = ["PYTHONUNBUFFERED", "PYTHONUTF8"];
-    env.retain(|(k, _)| !set.iter().any(|s| k.eq_ignore_ascii_case(s)));
+    let mut env = helper_env(base, system);
     let keys = usable_keys(keys);
     let mut names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
     names.sort_unstable();
@@ -936,8 +1024,6 @@ pub fn child_env(
     env.push(("FREEFALL_APP_KEYS".into(), names.join(",").into()));
     env.push(("FREEFALL_OWNER_TOKEN".into(), owner_token.into()));
     env.push(("FREEFALL_EXIT_WITH_APP".into(), "1".into()));
-    env.push(("PYTHONUNBUFFERED".into(), "1".into()));
-    env.push(("PYTHONUTF8".into(), "1".into()));
     env
 }
 
@@ -1268,7 +1354,7 @@ mod tests {
             ("GEMINI_API_KEY".to_string(), "".to_string()),
             ("PATH".to_string(), "nope".to_string()),
         ];
-        let env = child_env(base, &keys, "tok");
+        let env = child_env(base, &keys, "tok", &sys());
         let get = |name: &str| {
             let hits: Vec<_> = env
                 .iter()
@@ -1278,7 +1364,7 @@ mod tests {
             assert!(hits.len() <= 1, "{name} once");
             hits.into_iter().next().map(|v| v.to_string_lossy().into_owned())
         };
-        assert_eq!(get("Path").as_deref(), Some("C:\\Windows"));
+        assert_eq!(get("Path").as_deref(), Some(SYS_PATH));
         assert_eq!(get("SystemRoot").as_deref(), Some("C:\\Windows"));
         assert_eq!(get("OPENROUTER_API_KEY").as_deref(), Some("from-store-1234"));
         assert_eq!(get("FOO_API_KEY"), None);
@@ -1313,14 +1399,124 @@ mod tests {
             .map(|k| (OsString::from(*k), OsString::from("x")))
             .chain([(OsString::from("Path"), OsString::from("C:\\Windows"))])
             .collect();
-        let env = child_env(base, &[], "tok");
+        let env = child_env(base, &[], "tok", &sys());
         for n in names {
             assert!(
                 !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)),
                 "{n} reached the brain"
             );
         }
-        assert!(env.iter().any(|(k, _)| k == "Path"));
+        assert!(env.iter().any(|(k, _)| k == "PATH"));
+    }
+
+    fn sys() -> freefall_windows::open::SystemDirs {
+        freefall_windows::open::SystemDirs {
+            system32: r"C:\Windows\system32".into(),
+            windows: r"C:\Windows".into(),
+        }
+    }
+
+    const SYS_PATH: &str =
+        r"C:\Windows\system32;C:\Windows;C:\Windows\system32\Wbem;C:\Windows\system32\WindowsPowerShell\v1.0";
+
+    /// N7: the brain's environment is an allow list, not a deny list: an
+    /// OpenSSL config or module folder, any *_PROXY, a CA bundle, Node or
+    /// Python options and anything else the app does not know stay out.
+    /// SystemRoot, windir, SystemDrive and ComSpec come from the system,
+    /// not from the inherited values; PATH starts with the system folders
+    /// and keeps only the user's absolute drive folders after them (agent
+    /// CLIs such as Codex and node.exe are looked up there).
+    #[test]
+    fn the_child_env_is_an_allow_list() {
+        let base: Vec<(OsString, OsString)> = [
+            ("OPENSSL_CONF", r"C:\x\openssl.cnf"),
+            ("OPENSSL_MODULES", r"C:\x"),
+            ("OPENSSL_ENGINES", r"C:\x"),
+            ("WS_PROXY", "http://p"),
+            ("wss_proxy", "http://p"),
+            ("FTP_PROXY", "http://p"),
+            ("REQUESTS_CA_BUNDLE", r"C:\x\ca.pem"),
+            ("CURL_CA_BUNDLE", r"C:\x\ca.pem"),
+            ("NODE_EXTRA_CA_CERTS", r"C:\x\ca.pem"),
+            ("NODE_OPTIONS", "--require x"),
+            ("PYTHONPATH", r"C:\x"),
+            ("PYTHONSTARTUP", r"C:\x\s.py"),
+            ("SOMETHING_ELSE", "1"),
+            ("SystemRoot", r"D:\evil"),
+            ("windir", r"D:\evil"),
+            ("ComSpec", r"D:\evil\cmd.exe"),
+            ("SystemDrive", "D:"),
+            (
+                "Path",
+                r"C:\Users\u\AppData\Roaming\npm;.;relative\bin;;\\host\share\bin;C:\nvm4w\nodejs",
+            ),
+            ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
+            ("tmp", r"C:\Users\u\AppData\Local\Temp"),
+            ("USERPROFILE", r"C:\Users\u"),
+            ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+            ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+            ("ProgramFiles", r"C:\Program Files"),
+            ("USERNAME", "u"),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+            ("CODEX_HOME", r"C:\Users\u\.codex"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let env = child_env(base.clone(), &[], "tok", &sys());
+        let get = |env: &[(OsString, OsString)], name: &str| {
+            let hits: Vec<String> = env
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .collect();
+            assert!(hits.len() <= 1, "{name} once: {hits:?}");
+            hits.into_iter().next()
+        };
+        for gone in [
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "OPENSSL_ENGINES",
+            "WS_PROXY",
+            "WSS_PROXY",
+            "FTP_PROXY",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+            "PYTHONSTARTUP",
+            "SOMETHING_ELSE",
+        ] {
+            assert_eq!(get(&env, gone), None, "{gone} reached the brain");
+        }
+        assert_eq!(get(&env, "SystemRoot").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get(&env, "windir").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get(&env, "SystemDrive").as_deref(), Some("C:"));
+        assert_eq!(get(&env, "ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
+        assert_eq!(
+            get(&env, "PATH").unwrap(),
+            format!(r"{SYS_PATH};C:\Users\u\AppData\Roaming\npm;C:\nvm4w\nodejs")
+        );
+        for kept in [
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramFiles",
+            "USERNAME",
+            "PATHEXT",
+            "CODEX_HOME",
+        ] {
+            assert!(get(&env, kept).is_some(), "{kept} kept");
+        }
+        // The speech-model helper gets the same list, without keys or token.
+        let helper = helper_env(base, &sys());
+        assert_eq!(get(&helper, "OPENSSL_CONF"), None);
+        assert_eq!(get(&helper, "FREEFALL_OWNER_TOKEN"), None);
+        assert_eq!(get(&helper, "PYTHONUTF8").as_deref(), Some("1"));
+        assert_eq!(get(&helper, "ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
     }
 
     /// S7e: who listens on the brain's port, decided closed: an unreadable

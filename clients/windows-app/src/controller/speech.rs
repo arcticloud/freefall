@@ -234,7 +234,8 @@ impl SpeechPort for SpeechWorker {
 }
 
 /// The brain's `speech-model <args>` with no console window, inside a
-/// kill-on-close job, its stdout piped. No model keys in its environment.
+/// kill-on-close job, its stdout piped. Its environment is the brain's
+/// allow list without keys (N7).
 fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
@@ -244,16 +245,14 @@ fn start(args: &[&str]) -> Result<(Child, Option<freefall_windows::brain::Job>),
     cmd.args(&launcher.prefix)
         .arg("speech-model")
         .args(args)
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONUNBUFFERED", "1")
+        .env_clear()
+        .envs(crate::brainhost::helper_env(
+            std::env::vars_os(),
+            &freefall_windows::win::system_dirs(),
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_uppercase().ends_with("_API_KEY") {
-            cmd.env_remove(k);
-        }
-    }
     if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
         cmd.current_dir(dir);
     }
