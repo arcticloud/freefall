@@ -236,8 +236,9 @@ impl WinInput {
         // The window under each point, through Freefall's click-through
         // overlay (a real click passes through it; its confirm pill does not).
         let at = |x: f64, y: f64| probe::window_at(x.floor() as i32, y.floor() as i32, false);
-        // Every mode: never Freefall's own windows or its brain's (H1).
-        let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y));
+        // Every mode: never Freefall's own windows or its brain's (H1), nor
+        // on or near a waiting confirmation pill, click-through or not (U3-4).
+        let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y)) || crate::pillguard::covers(x, y);
         keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,

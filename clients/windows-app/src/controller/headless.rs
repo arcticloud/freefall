@@ -1,6 +1,17 @@
+//! `heffy --self-test [--out FILE] [--timeout SECS]` (every build) and
 //! `heffy --headless-test --script FILE [--out FILE] [--brain URL]
-//! [--no-brain] [--fake] [--timeout SECS]`: the controller with the real
-//! brain host and sessions, but no windows. The microphone is a scripted one
+//! [--no-brain] [--fake] [--timeout SECS]` (debug builds only): the
+//! controller with the real brain host and sessions, but no windows.
+//!
+//! The self-test is the one thing a release build runs without windows
+//! (U3-1): fixed steps (the bundled brain with a scripted model, connect,
+//! stay up), the fake screen and input, keys in memory and every file in a
+//! fresh folder of its own under `%TEMP%`. It never reads or writes the
+//! person's settings, History, memory or Credential Manager, so no command
+//! line can change what the app does next time it starts. `check-msi.ps1`
+//! runs it on the installed app.
+//!
+//! The rest of this comment is the debug-only script runner. The microphone is a scripted one
 //! fed from WAV files or tones; speech is silent. Every AppView change,
 //! overlay command, UI effect and session event is one JSON line on stdout
 //! and in `--out` (default `%TEMP%\freefall-headless.jsonl`). Exits 0 when
@@ -43,8 +54,8 @@ use serde_json::{Value, json};
 use super::applog::{self, log};
 use super::ports::*;
 use super::state::{Conn, Controller, Effect};
-use super::{Silent, parse_options, platform, real_ports, session};
-use crate::contracts::{CHUNK_BYTES, MicSource, Settings, UiAction};
+use super::{Silent, Store, parse_options, platform, ports_in, session};
+use crate::contracts::{CHUNK_BYTES, KEY_ENVS, KeyStatus, MicSource, Settings, UiAction};
 
 type ChunkFn = Box<dyn FnMut(Vec<u8>) + Send>;
 type LevelFn = Box<dyn FnMut(f32) + Send>;
@@ -156,6 +167,8 @@ struct Runner {
     mic: ScriptMic,
     sound: ScriptSound,
     actions: std::sync::mpsc::Sender<UiAction>,
+    /// Where this controller keeps History.
+    local_dir: PathBuf,
 }
 
 impl Runner {
@@ -279,7 +292,7 @@ impl Runner {
         }
         if let Some(status) = w.get("history").and_then(Value::as_str) {
             self.ctl.flush_history();
-            let h = crate::history::History::load_from(&crate::settings::local_dir());
+            let h = crate::history::History::load_from(&self.local_dir);
             return Ok(h.items().iter().any(|i| i.status == status));
         }
         if let Some(state) = w.get("brain").and_then(Value::as_str) {
@@ -290,13 +303,29 @@ impl Runner {
     }
 }
 
-/// A release build runs a script only with `--fake` (no real screen, input
-/// or capture); a debug build may drive the real back ends (S4i).
-pub fn allowed(fake: bool, debug: bool) -> Result<(), String> {
-    if fake || debug {
-        Ok(())
+/// What `heffy` was asked to run without windows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    /// The fixed self-test in a throwaway folder with in-memory keys.
+    SelfTest,
+    /// A script on the person's profile: debug builds only.
+    Script,
+}
+
+/// A release build runs the built-in self-test only (U3-1): a script could
+/// rewrite the sealed safety settings and the saved keys from one command
+/// line. A debug build keeps the script runner for development.
+pub fn mode(args: &[String], debug: bool) -> Result<Mode, String> {
+    if args.iter().any(|a| a == "--self-test") {
+        if let Some(a) = args.iter().find(|a| matches!(a.as_str(), "--headless-test" | "--script" | "--brain" | "--no-brain")) {
+            return Err(format!("--self-test runs fixed steps; {a} is not taken"));
+        }
+        return Ok(Mode::SelfTest);
+    }
+    if debug {
+        Ok(Mode::Script)
     } else {
-        Err("--headless-test needs --fake in a release build".into())
+        Err("this build runs no scripts; heffy --self-test checks that the app starts its brain and connects".into())
     }
 }
 
@@ -305,23 +334,124 @@ pub fn keys_from_env_allowed(debug: bool) -> bool {
     debug
 }
 
+/// The self-test's steps: the bundled brain on `port` with a scripted model
+/// (no key, nothing sent anywhere), connect, then stay up (check-msi
+/// uninstalls the app while it runs). Step 4 starting means connected.
+pub fn self_test_steps(port: u16) -> Vec<Value> {
+    vec![
+        json!({"settings": {"brain_url": format!("ws://127.0.0.1:{port}/v1/session"), "provider": "fake:demo", "decider": "local", "stt": "", "live_provider": "", "memory_enabled": false}}),
+        json!({"action": {"type": "accept_disclosure"}}),
+        json!({"wait": {"connected": true, "timeout": 120}}),
+        json!({"sleep": 600}),
+    ]
+}
+
+/// Keys that live and die with this process: the self-test never reads or
+/// writes Credential Manager (U3-1).
+#[derive(Default)]
+pub struct MemKeys {
+    keys: std::collections::HashMap<String, String>,
+    safety: Option<String>,
+}
+
+impl KeyPort for MemKeys {
+    fn set(&mut self, env: &str, value: &str) -> Result<(), String> {
+        self.keys.insert(env.into(), value.trim().into());
+        Ok(())
+    }
+    fn delete(&mut self, env: &str) -> Result<(), String> {
+        self.keys.remove(env);
+        Ok(())
+    }
+    fn status(&self) -> Vec<KeyStatus> {
+        KEY_ENVS
+            .iter()
+            .map(|e| KeyStatus {
+                env: (*e).to_string(),
+                set: self.keys.contains_key(*e),
+            })
+            .collect()
+    }
+    fn brain_keys(&self, s: &Settings) -> Vec<(String, String)> {
+        crate::brainhost::key_envs_for(s)
+            .iter()
+            .filter_map(|e| self.keys.get(*e).map(|v| ((*e).to_string(), v.clone())))
+            .collect()
+    }
+    fn safety_read(&self) -> crate::seal::Stored {
+        match &self.safety {
+            Some(json) => crate::seal::Stored::Found(json.clone()),
+            None => crate::seal::Stored::Missing,
+        }
+    }
+    fn safety_write(&mut self, s: &Settings) -> Result<(), String> {
+        self.safety = Some(crate::seal::Safety::of(s).to_json());
+        Ok(())
+    }
+}
+
+/// A new folder of this process's own under `base` (never one that
+/// exists already), with `Roaming` and `Local` inside.
+pub fn sandbox(base: &std::path::Path) -> Result<Store, String> {
+    let tag = crate::owner::new_token()?;
+    let home = base.join(format!("heffy-self-test-{}-{}", std::process::id(), &tag[..16]));
+    std::fs::create_dir(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let local_dir = home.join("Local");
+    Ok(Store {
+        keys: Box::new(MemKeys::default()),
+        data_dir: home.join("Roaming"),
+        brain_log: local_dir.join("logs").join("brain.log"),
+        local_dir,
+    })
+}
+
+/// A free port on 127.0.0.1 for the self-test's brain.
+fn free_port() -> Result<u16, String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    l.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+}
+
+/// A step as the trace shows it: a key value is never printed.
+fn shown_step(step: &Value) -> Value {
+    let mut v = step.clone();
+    if let Some(a) = v.get_mut("action").and_then(Value::as_object_mut) {
+        if a.contains_key("value") {
+            a.insert("value".into(), json!("[redacted]"));
+        }
+    }
+    v
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     platform::attach_console();
     platform::dpi_aware();
+    let mode = mode(args, cfg!(debug_assertions))?;
     let (mut opts, extra) = parse_options(args)?;
-    allowed(opts.fake, cfg!(debug_assertions))?;
     opts.trace = true;
     let get = |k: &str| extra.iter().find(|(f, _)| f == k).map(|(_, v)| v.clone());
-    let script_path = get("--script").ok_or("--headless-test needs --script FILE")?;
-    let out_path = get("--out")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("freefall-headless.jsonl"));
     let overall = Duration::from_secs(get("--timeout").and_then(|t| t.parse().ok()).unwrap_or(600));
-    let steps: Vec<Value> =
-        serde_json::from_slice(&std::fs::read(&script_path).map_err(|e| format!("{script_path}: {e}"))?)
-            .map_err(|e| format!("{script_path}: {e}"))?;
-    applog::init(&applog::default_path());
-    log("headless test starts");
+    let (store, steps, script_name, home) = match mode {
+        Mode::SelfTest => {
+            opts.fake = true;
+            let store = sandbox(&std::env::temp_dir())?;
+            let home = store.data_dir.parent().map(PathBuf::from).unwrap_or_default();
+            (store, self_test_steps(free_port()?), "self-test".to_string(), Some(home))
+        }
+        Mode::Script => {
+            let script_path = get("--script").ok_or("--headless-test needs --script FILE")?;
+            let steps: Vec<Value> =
+                serde_json::from_slice(&std::fs::read(&script_path).map_err(|e| format!("{script_path}: {e}"))?)
+                    .map_err(|e| format!("{script_path}: {e}"))?;
+            (Store::profile(), steps, script_path, None)
+        }
+    };
+    let out_path = get("--out").map(PathBuf::from).unwrap_or_else(|| match &home {
+        Some(h) => h.join("self-test.jsonl"),
+        None => std::env::temp_dir().join("freefall-headless.jsonl"),
+    });
+    let (data_dir, local_dir) = (store.data_dir.clone(), store.local_dir.clone());
+    applog::init(&local_dir.join("logs").join("app.log"));
+    log(if home.is_some() { "self-test starts" } else { "headless test starts" });
 
     let (atx, arx) = channel();
     let (wake_tx, wake_rx) = channel::<()>();
@@ -333,7 +463,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mic = ScriptMic::default();
     let sound = ScriptSound::default();
     let voice: session::SharedVoice = Arc::new(Mutex::new(None));
-    let ports = real_ports(
+    let ports = ports_in(
+        store,
         &opts,
         itx.clone(),
         wake.clone(),
@@ -355,14 +486,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         mic,
         sound,
         actions: atx,
+        local_dir: local_dir.clone(),
     };
-    r.out.line(json!({"kind": "start", "script": script_path, "fake": opts.fake, "no_brain": opts.no_brain, "brain": opts.brain_url, "data_dir": crate::settings::data_dir(), "local_dir": crate::settings::local_dir()}));
+    r.out.line(json!({"kind": "start", "script": script_name, "fake": opts.fake, "no_brain": opts.no_brain, "brain": opts.brain_url, "home": home, "data_dir": data_dir, "local_dir": local_dir}));
     r.ctl.start();
     r.pump_once(Duration::ZERO);
     let started = Instant::now();
     let mut result = Ok(());
     for (i, step) in steps.iter().enumerate() {
-        r.out.line(json!({"kind": "step", "n": i + 1, "step": step}));
+        r.out.line(json!({"kind": "step", "n": i + 1, "step": shown_step(step)}));
         if started.elapsed() > overall {
             result = Err(format!("the script ran over {} s", overall.as_secs()));
             break;
@@ -390,15 +522,85 @@ pub fn run(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// S4i: a release build runs scripts only against the fake screen and
-    /// input, and never writes a key into Credential Manager.
+    /// U3-1: a release build runs no script at all, only the fixed
+    /// self-test; a debug build keeps the script runner.
     #[test]
-    fn a_release_build_runs_scripts_on_fakes_only() {
-        assert!(allowed(true, false).is_ok(), "check-msi.ps1 runs --headless-test --fake on the installed app");
-        assert!(allowed(false, true).is_ok(), "a debug build may drive the real back ends");
-        let e = allowed(false, false).unwrap_err();
-        assert!(e.contains("--fake"), "{e}");
+    fn a_release_build_runs_the_self_test_only() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(mode(&a(&["--self-test"]), false), Ok(Mode::SelfTest));
+        assert_eq!(mode(&a(&["--self-test", "--out", "x.jsonl", "--timeout", "900"]), false), Ok(Mode::SelfTest));
+        for bad in [
+            &["--headless-test", "--fake", "--script", "s.json"][..],
+            &["--headless-test", "--script", "s.json"],
+            &["--headless-test"],
+        ] {
+            let e = mode(&a(bad), false).unwrap_err();
+            assert!(e.contains("--self-test"), "{e}");
+        }
+        for bad in [&["--self-test", "--script", "s.json"][..], &["--self-test", "--brain", "ws://127.0.0.1:1/v1/session"], &["--self-test", "--no-brain"]] {
+            assert!(mode(&a(bad), false).is_err(), "{bad:?}");
+            assert!(mode(&a(bad), true).is_err(), "{bad:?}");
+        }
+        assert_eq!(mode(&a(&["--headless-test", "--script", "s.json"]), true), Ok(Mode::Script));
         assert!(keys_from_env_allowed(true));
         assert!(!keys_from_env_allowed(false));
+    }
+
+    /// The self-test's steps are the ones check-msi.ps1 needs and nothing
+    /// that touches keys; they parse as the runner's steps.
+    #[test]
+    fn the_self_test_steps_are_fixed_and_hold_no_key() {
+        let steps = self_test_steps(8795);
+        assert_eq!(steps.len(), 4, "check-msi waits for step 4 to start");
+        assert_eq!(steps[0]["settings"]["brain_url"], "ws://127.0.0.1:8795/v1/session");
+        assert_eq!(steps[0]["settings"]["provider"], "fake:demo");
+        assert_eq!(steps[1]["action"]["type"], "accept_disclosure");
+        assert_eq!(steps[2]["wait"]["connected"], true);
+        assert!(steps[3]["sleep"].as_f64().unwrap() >= 300.0, "stays up for the uninstall");
+        let text = serde_json::to_string(&steps).unwrap();
+        for word in ["save_key", "delete_key", "value", "env"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        let base: Value = serde_json::to_value(Settings::default()).unwrap();
+        let mut merged = base.as_object().unwrap().clone();
+        for (k, v) in steps[0]["settings"].as_object().unwrap() {
+            assert!(merged.contains_key(k), "{k} is a settings field");
+            merged.insert(k.clone(), v.clone());
+        }
+        serde_json::from_value::<Settings>(Value::Object(merged)).unwrap();
+        serde_json::from_value::<UiAction>(steps[1]["action"].clone()).unwrap();
+    }
+
+    /// U3-1: the self-test's folders are new ones of its own, never the
+    /// profile's, and its keys never reach Credential Manager.
+    #[test]
+    fn the_self_test_keeps_everything_in_a_new_folder_and_in_memory() {
+        let base = crate::settings::temp_dir("selftest");
+        let s = sandbox(&base).unwrap();
+        let home = s.data_dir.parent().unwrap().to_path_buf();
+        assert_eq!(home.parent().unwrap(), base);
+        assert!(s.local_dir.starts_with(&home) && s.brain_log.starts_with(&s.local_dir));
+        assert_ne!(s.data_dir, crate::settings::data_dir());
+        assert_ne!(s.local_dir, crate::settings::local_dir());
+        let other = sandbox(&base).unwrap();
+        assert_ne!(other.data_dir, s.data_dir, "every run gets a new folder");
+        let mut keys = MemKeys::default();
+        keys.set("OPENROUTER_API_KEY", " sk-mem \n").unwrap();
+        assert!(keys.status().iter().any(|k| k.env == "OPENROUTER_API_KEY" && k.set));
+        assert_eq!(keys.safety_read(), crate::seal::Stored::Missing, "a copy of its own, in memory");
+        keys.safety_write(&Settings::default()).unwrap();
+        assert!(matches!(keys.safety_read(), crate::seal::Stored::Found(_)));
+        assert_eq!(MemKeys::default().safety_read(), crate::seal::Stored::Missing);
+        #[cfg(windows)]
+        assert_eq!(crate::keys::KeyStore::with_service("dev.heffy.app.never-used").get("OPENROUTER_API_KEY"), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_traced_step_never_shows_a_key_value() {
+        let step = json!({"action": {"type": "save_key", "env": "OPENROUTER_API_KEY", "value": "sk-or-secret"}});
+        let shown = shown_step(&step).to_string();
+        assert!(!shown.contains("sk-or-secret") && shown.contains("[redacted]"), "{shown}");
+        assert_eq!(shown_step(&json!({"sleep": 1})), json!({"sleep": 1}));
     }
 }

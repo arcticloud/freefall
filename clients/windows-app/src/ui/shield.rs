@@ -15,11 +15,45 @@ use freefall_client_core::protocol::DisplayInfo;
 
 /// Why frames are held, as the panel and `client.state` say it.
 pub const HELD: &str = "Heffy could not hide its own window from screen capture, so no frames go to the model.";
+const MENU: &str = "Heffy's tray menu is open. Close it to resume screen capture.";
+
+/// Windows creates the tray popup itself. Its lifetime can fit entirely
+/// inside one grab, so compare generations as well as checking visibility.
+#[derive(Debug, Default)]
+struct Menus {
+    open: usize,
+    generation: u64,
+}
+
+impl Menus {
+    fn begin(&mut self) {
+        self.open += 1;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn snapshot(&self) -> Result<u64, String> {
+        if self.open != 0 { Err(MENU.into()) } else { Ok(self.generation) }
+    }
+}
+
+pub struct TrayMenu(());
+
+pub fn tray_menu() -> TrayMenu {
+    lock().menus.begin();
+    TrayMenu(())
+}
+
+impl Drop for TrayMenu {
+    fn drop(&mut self) {
+        lock().menus.open -= 1;
+    }
+}
 
 /// The windows Windows would not hide from capture.
 #[derive(Debug, Default)]
 pub struct Shield {
     open: HashSet<isize>,
+    menus: Menus,
 }
 
 impl Shield {
@@ -86,7 +120,7 @@ pub fn held_now() -> Option<&'static str> {
     None
 }
 
-/// The capture with the check in front of every grab.
+/// Check both sides of the grab without holding a lock over the backend.
 pub struct Guarded {
     inner: Box<dyn Capture>,
     held: Box<dyn FnMut() -> Option<&'static str>>,
@@ -115,10 +149,18 @@ impl Capture for Guarded {
         self.inner.windows()
     }
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let before = lock().menus.snapshot()?;
         if let Some(why) = (self.held)() {
             return Err(why.into());
         }
-        self.inner.grab(display, plan)
+        let frame = self.inner.grab(display, plan)?;
+        if let Some(why) = (self.held)() {
+            return Err(why.into());
+        }
+        if lock().menus.snapshot()? != before {
+            return Err("Heffy's tray menu was visible during screen capture.".into());
+        }
+        Ok(frame)
     }
     fn pointer(&self) -> Option<[f64; 2]> {
         self.inner.pointer()
@@ -154,6 +196,29 @@ mod tests {
         s.report(9, true, false);
         s.report(9, true, true);
         assert_eq!(s.held(|_| Some(true)), None);
+    }
+
+    #[test]
+    fn a_menu_that_opens_and_closes_during_capture_discards_only_that_frame() {
+        let mut menus = Menus::default();
+        let before = menus.snapshot().unwrap();
+        menus.begin();
+        assert!(menus.snapshot().is_err());
+        menus.open -= 1;
+        let after = menus.snapshot().unwrap();
+        assert_ne!(before, after);
+        assert_eq!(menus.snapshot().unwrap(), after);
+    }
+
+    #[test]
+    fn a_frame_must_still_be_safe_when_the_grab_finishes() {
+        let (b, _) = freefall_client_core::fakes::backends(None);
+        let mut checks = [None, Some(HELD), None, None].into_iter();
+        let mut g = Guarded::new(b.capture, Box::new(move || checks.next().unwrap()));
+        let d = g.displays()[0].id;
+        let plan = CapturePlan { region: g.display_bounds(d).unwrap(), keep: None, windows: None };
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        assert!(g.grab(d, &plan).is_ok());
     }
 
     #[test]

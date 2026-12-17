@@ -211,11 +211,19 @@ pub fn allowed_url(url: &str) -> bool {
         "ollama.com",
         "lmstudio.ai",
         "github.com",
-        "freefall.ai",
     ];
     // S4d: on GitHub only the owner's repository (releases, source) and the
     // credit to upstream Freefall's front page, never another release page.
     let path = &rest[host.len()..];
+    // U3-9 (N6): no dot segments, escapes or backslashes, which a browser
+    // folds into another path (`/arcticloud/freefall/../../x/y`).
+    let lower = path.to_ascii_lowercase();
+    if path.contains('\\') || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    if path.split(['/', '?', '#']).any(|seg| seg == "." || seg == "..") {
+        return false;
+    }
     let github_ok = host != "github.com"
         || path == "/walidboulanouar/freefall"
         || path == "/arcticloud/freefall"
@@ -334,6 +342,16 @@ mod tests {
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
         assert!(!allowed_url("https://github.com/arcticloud/freefall-evil"));
         assert!(!allowed_url("https://github.com/"));
+        for url in [
+            "https://github.com/arcticloud/freefall/../../anyone/repo/releases",
+            "https://github.com/arcticloud/freefall/./../x",
+            "https://github.com/arcticloud/freefall/%2e%2e/%2E%2E/x/releases",
+            "https://github.com/arcticloud/freefall/..%2fx",
+            "https://github.com/arcticloud/freefall/\\..\\x",
+            "https://freefall.ai/download",
+        ] {
+            assert!(!allowed_url(url), "{url}");
+        }
         // The pages link only where this list lets them.
         let js = include_str!("../../ui/app.js");
         for url in js.split('\'').filter(|s| s.starts_with("https://")) {

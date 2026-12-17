@@ -59,6 +59,39 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $Here "out" }
 $Stage = Join-Path $Out "stage"
 
+# U3 N4: out\ holds what goes into the MSI (wix.exe, its extensions, the
+# staged exes and the brain): only this user, Administrators and SYSTEM may
+# change it. A new out\ gets exactly that ACL (nothing inherited); an
+# existing one that anybody else can write is refused, since a folder made
+# under C:\ lets every signed-in account change what is built there.
+function Protect-OutDir([string] $Path) {
+  $Me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $Admins = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544")
+  $System = [Security.Principal.SecurityIdentifier]::new("S-1-5-18")
+  if (-not (Test-Path -LiteralPath $Path)) {
+    New-Item -ItemType Directory -Path $Path | Out-Null
+    $Acl = [Security.AccessControl.DirectorySecurity]::new()
+    $Acl.SetAccessRuleProtection($true, $false)
+    foreach ($Sid in @($Me, $Admins, $System)) {
+      $Acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Sid, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow"))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $Acl
+  }
+  # Write or append data, write attributes, delete, change permissions or
+  # owner, delete children, and the generic write and all rights.
+  $Mask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+  $Trusted = @($Me.Value, $Admins.Value, $System.Value, "S-1-3-0",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+  foreach ($Rule in (Get-Acl -LiteralPath $Path).Access) {
+    if ($Rule.AccessControlType -ne "Allow") { continue }
+    $Sid = $Rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+    if ($Trusted -notcontains $Sid -and ([int64] $Rule.FileSystemRights -band $Mask)) {
+      throw "$Path can be changed by $($Rule.IdentityReference): pass an -OutDir only you and administrators can write"
+    }
+  }
+}
+Protect-OutDir $Out
+
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
@@ -74,8 +107,12 @@ Write-Host "1/4 desktop app and command-line client (release)"
 # them) and freefall-app's build-script output folder, which holds the .ico.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
+$PreviousEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $PreviousRequireIcon = $env:FREEFALL_REQUIRE_ICON
 try {
+  # CARGO_ENCODED_RUSTFLAGS would win over RUSTFLAGS and silently drop CFG,
+  # CET and the path remapping (U3 N5); the built exes are checked below.
+  Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
   $env:FREEFALL_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
@@ -83,6 +120,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
+  $env:CARGO_ENCODED_RUSTFLAGS = $PreviousEncodedRustFlags
   $env:FREEFALL_REQUIRE_ICON = $PreviousRequireIcon
 }
 $Built = @{}
@@ -282,6 +320,15 @@ $VcRedistVersion = (Get-Content -LiteralPath (Join-Path $Vs "VC\Auxiliary\Build\
 $Dumpbin = Join-Path $Vs "VC\Tools\MSVC\$VcTools\bin\Hostx64\x64\dumpbin.exe"
 $CrtDir = @(Get-ChildItem -LiteralPath (Join-Path $Vs "VC\Redist\MSVC\$VcRedistVersion\x64") -Directory -Filter "Microsoft.VC*.CRT")
 if (-not (Test-Path -LiteralPath $Dumpbin)) { throw "dumpbin.exe not found at $Dumpbin" }
+# U3 N5: the flags asked for CFG and CET; the staged exes must really have them.
+foreach ($Exe in @("heffy.exe", "freefall-windows.exe")) {
+  # Each header line trimmed and compared whole (no regex: the signer checks
+  # below must stay the only matching, and they match exactly too).
+  $Headers = @(& $Dumpbin /nologo /headers (Join-Path $Stage "bin\$Exe") | ForEach-Object { "$_".Trim() })
+  if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $Exe" }
+  if ($Headers -cnotcontains "Control Flow Guard") { throw "$Exe was built without Control Flow Guard" }
+  if ($Headers -cnotcontains "CET compatible") { throw "$Exe was built without CET compatibility" }
+}
 if ($CrtDir.Count -ne 1) { throw "expected one Microsoft.VC*.CRT folder in the redistributable $VcRedistVersion, found $($CrtDir.Count)" }
 $CrtDir = $CrtDir[0].FullName
 $CrtPattern = '^(msvcp140(_\w+)?|vcruntime140(_\w+)?|concrt140|vccorlib140)\.dll$'
@@ -443,14 +490,13 @@ $NuGetConfig = Join-Path $Feed "NuGet.Config"
 [IO.File]::WriteAllText($NuGetConfig,
   "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<configuration><packageSources><clear /><add key=`"pinned`" value=`"" +
   [Security.SecurityElement]::Escape($Feed) + "`" /></packageSources></configuration>`r`n", [Text.UTF8Encoding]::new($false))
-# Keep each pin in its own directory so changing -WixVersion or building
-# another release cannot silently reuse the previous wix.exe; "pinned" keeps
-# a wix.exe installed by an older, unpinned build from being reused.
+# wix.exe is installed afresh from the checked package on every build (U3
+# N4): a wix.exe already in the folder, from an older build or put there by
+# anything else, is never run.
 $Tools = Join-Path $Out ("tools\wix-pinned-" + [Uri]::EscapeDataString($WixVersion))
-if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
-  dotnet tool install --tool-path $Tools wix --version $WixVersion --configfile $NuGetConfig
-  if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
-}
+if (Test-Path -LiteralPath $Tools) { Remove-Item -LiteralPath $Tools -Recurse -Force }
+dotnet tool install --tool-path $Tools wix --version $WixVersion --configfile $NuGetConfig
+if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Heffy-$Version-x64.msi"
 # The UI extension (license, progress and last pages) and the Util extension

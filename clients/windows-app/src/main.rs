@@ -14,6 +14,7 @@ mod hotkeys;
 mod keys;
 mod overlay;
 mod owner;
+mod protect;
 mod seal;
 mod settings;
 mod ui;
@@ -53,6 +54,8 @@ fn main() {
     harden();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        // Developer tools: debug builds only (U3-1).
+        Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
         // Cycles every overlay state on every monitor; Esc twice or 30 s ends it.
         Some("--overlay-demo") => overlay::demo(),
         // The panel with a canned AppView, no brain.

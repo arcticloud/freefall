@@ -1489,7 +1489,7 @@ pub fn build_scene<'a>(
         s: 1.0,
         pill: None,
         confirm: None,
-        home: layout::confirm_home(&monitors),
+        home: layout::confirm_home(&monitors, model.confirm.as_ref().map(|c| c.place)),
         bubble: None,
         hover,
         pointer,
@@ -1520,6 +1520,22 @@ pub fn build_scene<'a>(
     sc
 }
 
+/// Whether the monitor surface at `r` has anything to draw (the pointer at
+/// `p`). A waiting confirmation always does on its monitor, whether the
+/// companion is shown or not (U3-8).
+pub fn surface_draws(sc: &Scene, r: Rect, p: Vec2) -> bool {
+    let m = sc.model;
+    (m.visible && (sc.group_bounds().intersects(&r) || !m.trail.is_empty() || m.ripple.is_some()))
+        || sc.confirm_px().is_some_and(|(pill, _, _)| pill.intersects(&r))
+        || m.board.items.iter().any(|it| {
+            if it.place.free {
+                r.contains(p)
+            } else {
+                it.place.rect.inset(-500.0, -500.0).intersects(&r) || r.contains(it.place.anchor)
+            }
+        })
+}
+
 /// Monochrome check that the module's matrix helpers compose like D2D.
 #[cfg(test)]
 mod tests {
@@ -1534,5 +1550,35 @@ mod tests {
         let r = rotate(90.0);
         let (x, y) = apply(r, 1.0, 0.0);
         assert!(x.abs() < 1e-6 && (y - 1.0).abs() < 1e-6, "clockwise on a y-down screen");
+    }
+
+    /// U3-8: with "Show companion" off, a question still draws its pill on
+    /// the pointer's monitor; with no question nothing draws.
+    #[test]
+    fn a_hidden_companion_still_shows_the_question() {
+        use crate::contracts::OverlayCmd;
+        let text = Text::new().expect("DirectWrite");
+        let mons = vec![(Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0), (Rect::new(1920.0, 0.0, 1920.0, 1080.0), 1.0)];
+        let p = Vec2::new(300.0, 300.0);
+        let mut m = Model::new();
+        m.fixed_place = Some((0.5, 0.4));
+        m.apply(OverlayCmd::Show { visible: false }, 0.0, p, 1.0);
+        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+        assert!(!surface_draws(&sc, mons[0].0, p) && !surface_draws(&sc, mons[1].0, p));
+        m.apply(
+            OverlayCmd::Confirm {
+                id: "c1".into(),
+                summary: "Send the email".into(),
+                seconds: 8.0,
+            },
+            0.1,
+            p,
+            1.0,
+        );
+        assert!(!m.visible, "the companion stays hidden");
+        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+        assert!(sc.confirm_px().is_some(), "the pill is laid out");
+        assert!(surface_draws(&sc, mons[0].0, p), "and drawn on the pointer's monitor");
+        assert!(!surface_draws(&sc, mons[1].0, p));
     }
 }

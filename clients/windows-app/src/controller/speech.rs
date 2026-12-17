@@ -437,6 +437,9 @@ mod tests {
         let base = vec![
             ("PATH".into(), "C:\\Windows".into()),
             ("HTTPS_PROXY".into(), "http://proxy:8080".into()),
+            ("http_proxy".into(), "http://proxy:8080".into()),
+            ("All_Proxy".into(), "http://proxy:8080".into()),
+            ("NO_PROXY".into(), "*".into()),
             ("OPENAI_API_KEY".into(), "sk-x".into()),
             ("freefall_brain_url".into(), "ws://evil".into()),
             ("FREEFALL_OWNER_TOKEN".into(), "t".into()),
@@ -444,7 +447,7 @@ mod tests {
         ];
         let env = speech_env(base);
         let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["PATH", "HTTPS_PROXY", "PYTHONUNBUFFERED", "PYTHONUTF8"]);
+        assert_eq!(names, ["PATH", "PYTHONUNBUFFERED", "PYTHONUTF8"]);
         assert!(env.iter().any(|(k, v)| k == "PYTHONUTF8" && v == "1"));
     }
 

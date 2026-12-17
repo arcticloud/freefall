@@ -27,6 +27,7 @@ pub mod frame;
 pub mod hooks;
 pub mod keys;
 pub mod open;
+pub mod pillguard;
 pub mod secure;
 pub mod uia;
 pub mod winlist;

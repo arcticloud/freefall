@@ -68,11 +68,13 @@ In a dev checkout the app starts `freefall serve` from PATH, so install the
 brain into the active environment first (`pip install -e ".[local-stt]"`), or
 set `FREEFALL_DEV=1` and point `FREEFALL_BRAIN_CMD` at a Python or a `freefall`
 program (without `FREEFALL_DEV=1` it is ignored with a warning). Options:
-`--brain ws://127.0.0.1:PORT/v1/session` uses another port, `--no-brain`
-never starts one, and `--fake` runs sessions on fake backends (nothing
-captured or touched).
+`--brain ws://127.0.0.1:PORT/v1/session` uses another port and `--no-brain`
+never starts one (debug builds only: a release build refuses both, since a
+shortcut or the sign-in entry could carry them past the sealed settings),
+and `--fake` runs sessions on fake backends (nothing captured or touched).
 
-For one part at a time, without the brain:
+For one part at a time, without the brain (debug builds only; a release
+build refuses these, so nothing on a person's PC can start them):
 
 - `--ui-demo`: the panel with a canned view that changes every 2 s, logging
   every action to the console it was started from. `FREEFALL_UI_DEMO_OPEN`
@@ -89,15 +91,21 @@ For one part at a time, without the brain:
   actions, keys from the environment, audio to feed, waits). Every view,
   overlay command and session event is one JSON line on stdout and in
   `--out`. It exits 0 when every step passed. The step format is at the top
-  of `src/controller/headless.rs`. The MSI's install check runs the installed
-  app this way against the bundled brain. A release build runs it only with
-  `--fake` and refuses `save_key_from_env`; the real screen, input and
-  Credential Manager are driven this way from a debug build only.
-  `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in debug builds
-  only. `scripts\wake-e2e.ps1` runs the wake word this way, offline: Windows
-  says "Heffy, scroll down." into a WAV, the app feeds it through the
-  microphone path, and it passes when the brain heard the name and the
-  request became a task.
+  of `src/controller/headless.rs`. It drives the profile's settings and
+  Credential Manager, so it is in debug builds only. `scripts\wake-e2e.ps1`
+  runs the wake word this way from a debug build, offline: Windows says
+  "Heffy, scroll down." into a WAV, the app feeds it through the microphone
+  path, and it passes when the brain heard the name and the request became a
+  task.
+
+`--self-test [--out FILE] [--timeout SECS]` is in every build and is what
+the MSI's install check runs: fixed steps (the bundled brain with a scripted
+model, connect, stay up), the fake screen and input, keys in memory, and
+settings, History and logs in a new folder of its own under `%TEMP%` (the
+first trace line names it). It never touches the person's settings, data or
+Credential Manager, so no command line can change what the app does at its
+next start. `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in
+debug builds only.
 
 Wake word (Settings > Voice > Wake word, off by default). When the brain is
 connected, says `wake: true` in `session.created` and the name detector's
@@ -124,10 +132,11 @@ silent room starts the request hands-free; otherwise the panel and the pill
 ask "Heard: ..." and only a real click on Yes starts it. Such a task never
 takes an instant command and always asks before risky steps. "Heffy, stop"
 always stops and the panel says a spoken stop was heard (and how often in
-the last 10 minutes). Turning it on, renaming it or raising its sensitivity
-waits until the agent stops and is part of the settings seal. To switch it
-off, turn off **Listen for the name**; turning it off and on also retries
-after the microphone failed.
+the last 10 minutes). Turning it on, renaming it, raising its sensitivity or
+turning its chime off waits until the agent stops, and all four are in the
+protected copy of the safety settings. To switch it off, turn off **Listen
+for the name**; turning it off and on also retries after the microphone
+failed.
 
 The unit tests cover the state machine with fakes, the brain host with a
 stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state

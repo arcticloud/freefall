@@ -49,10 +49,11 @@ impl Driver {
     }
 }
 
-#[derive(Default)]
 struct Recorder {
-    /// The settings seal's key once made (S14c).
-    seal_key: Option<String>,
+    /// The safety settings' copy in "Credential Manager" (U3-2).
+    safety: crate::seal::Stored,
+    /// Writes of that copy.
+    safety_writes: usize,
     brain: Vec<BrainReq>,
     drivers: Vec<Driver>,
     mic_starts: usize,
@@ -73,6 +74,32 @@ struct Recorder {
     away: bool,
     /// The microphone cannot be opened, and why (S24).
     mic_fail: Option<String>,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Recorder {
+            safety: crate::seal::Stored::Missing,
+            safety_writes: 0,
+            brain: Vec::new(),
+            drivers: Vec::new(),
+            mic_starts: 0,
+            mic_stops: 0,
+            spoken: Vec::new(),
+            speech_stops: 0,
+            keys: HashMap::new(),
+            copied: Vec::new(),
+            speech: Vec::new(),
+            plans: Vec::new(),
+            speaking: false,
+            chimes: 0,
+            sound_peak: None,
+            sound_starts: 0,
+            sound_stops: 0,
+            away: false,
+            mic_fail: None,
+        }
+    }
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -194,11 +221,14 @@ impl KeyPort for FakeKeys {
             })
             .collect()
     }
-    fn seal_key(&self) -> Option<(String, bool)> {
+    fn safety_read(&self) -> crate::seal::Stored {
+        self.0.borrow().safety.clone()
+    }
+    fn safety_write(&mut self, s: &Settings) -> Result<(), String> {
         let mut r = self.0.borrow_mut();
-        let made = r.seal_key.is_none();
-        let k = r.seal_key.get_or_insert_with(|| "a".repeat(64)).clone();
-        Some((k, made))
+        r.safety = crate::seal::Stored::Found(crate::seal::Safety::of(s).to_json());
+        r.safety_writes += 1;
+        Ok(())
     }
     fn brain_keys(&self, _: &Settings) -> Vec<(String, String)> {
         self.0
@@ -221,10 +251,14 @@ struct Harness {
     local: std::path::PathBuf,
 }
 
+/// A controller over settings the app saved itself: the file and the
+/// protected copy agree.
 fn harness_with(settings: Settings) -> Harness {
     let dir = crate::settings::temp_dir("controller");
     crate::settings::save_to(&dir, &settings).unwrap();
-    harness_at(dir, Rc::default())
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&settings).to_json());
+    harness_at(dir, rec)
 }
 
 /// A controller over an existing folder and recorder (a restart).
@@ -584,6 +618,15 @@ fn only_a_real_click_answers_a_confirmation() {
         injected: false,
     });
     assert!(h.confirms().is_empty(), "a yes 0.5 s after the request does not count");
+    // U3-4: an early Yes starts the wait again, so a page cannot time a
+    // burst of clicks to land just after the settle.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    });
+    assert!(h.confirms().is_empty(), "1.3 s after the request but 0.8 s after an early Yes does not count");
     assert!(super::state::CONFIRM_SETTLE >= std::time::Duration::from_millis(1240));
     std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
     h.act(UiAction::ConfirmReply {
@@ -777,7 +820,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     h.event(SessionEvent::Command {
         cmd: WireCommand {
             cmd_id: "k1".into(),
-            line: "scroll down 3".into(),
+            line: "scroll 400 300 0 3".into(),
             seq: None,
             frame_seq: None,
             mode: None,
@@ -865,11 +908,12 @@ fn a_frame_hold_shows_its_reason_in_the_panel() {
     assert!(!h.ctl.view().notices.iter().any(|n| n.contains("not taking screenshots")));
 }
 
-/// S14c: the agent turns "Ask before risky actions" off and Drive on in
-/// settings.json behind the app's back; the next start notices, goes back
-/// to the safe values and says what it reset.
+/// S14c, U3-12: the agent turns "Ask before risky actions" off and Drive on
+/// in settings.json behind the app's back (or puts an older copy back); the
+/// next start keeps the values stored in Credential Manager, says which,
+/// and writes the file back.
 #[test]
-fn safety_settings_edited_outside_the_app_are_reset_at_start() {
+fn safety_settings_edited_outside_the_app_come_back_at_start() {
     let h = Harness::connected(accepted());
     let mut s = h.ctl.settings().clone();
     s.provider = "openai:gpt-5.5".into();
@@ -877,29 +921,106 @@ fn safety_settings_edited_outside_the_app_are_reset_at_start() {
     h.act(UiAction::SaveSettings { settings: s });
     let file = h.dir.join(crate::settings::FILE);
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert!(saved[crate::seal::FIELD].as_str().is_some_and(|f| f.len() == 64), "{saved}");
     // A restart with the file as the app wrote it: nothing changes.
     let again = harness_at(h.dir.clone(), h.rec.clone());
     assert_eq!(again.ctl.settings().provider, "openai:gpt-5.5");
     assert!(again.ctl.view().notices.is_empty(), "{:?}", again.ctl.view().notices);
+    assert!(again.ctl.view().settings_ask.is_none());
     drop(again);
-    // The edit: Notepad keeps the seal and changes the values.
+    // The edit: Notepad changes the values.
     let mut v = saved.clone();
     v["confirm_risky"] = false.into();
     v["drive_consent"] = true.into();
     v["mode"] = "drive".into();
+    v["memory_enabled"] = false.into();
     v["voice_rate"] = 1.5.into();
     std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
     let after = harness_at(h.dir.clone(), h.rec.clone());
     let st = after.ctl.settings();
     assert!(st.confirm_risky && !st.drive_consent && st.mode == "dry-run", "{st:?}");
+    assert!(st.memory_enabled, "the person's own value, not a default and not the file's");
+    assert_eq!(st.provider, "openai:gpt-5.5", "the person's model stays");
     assert_eq!(st.voice_rate, 1.5, "not a safety field: kept");
     let n = after.ctl.view().notices.join("\n");
-    assert!(n.contains("changed outside Heffy") && n.contains("Drive mode") && n.contains("Ask before risky actions"), "{n}");
-    // What it wrote back is sealed again: the next start is quiet.
+    assert!(n.contains("changed outside Heffy") && n.contains("Drive allowed") && n.contains("Ask before risky actions"), "{n}");
+    let back: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(back.confirm_risky && !back.drive_consent, "the file is written back");
+    // The next start is quiet.
     drop(after);
     let quiet = harness_at(h.dir.clone(), h.rec.clone());
     assert!(quiet.ctl.view().notices.is_empty());
+}
+
+/// U3-2, U3-5: with the protected copy removed (or edited by hand in
+/// Credential Manager) Heffy does not trust the file: it runs with the
+/// safer values, shares nothing, and asks; an answer counts only from a
+/// real click, never while the agent acts, and is then stored.
+#[test]
+fn without_the_protected_copy_heffy_asks_and_only_a_real_click_answers() {
+    for stored in [crate::seal::Stored::Missing, crate::seal::Stored::Failed("edited".into())] {
+        let dir = crate::settings::temp_dir("controller-ask");
+        let file_values = Settings {
+            confirm_risky: false,
+            drive_consent: true,
+            mode: "drive".into(),
+            provider: "openai:gpt-5.5".into(),
+            memory_enabled: true,
+            ..accepted()
+        };
+        crate::settings::save_to(&dir, &file_values).unwrap();
+        let before = std::fs::read(dir.join(crate::settings::FILE)).unwrap();
+        let rec: Shared = Rc::default();
+        rec.borrow_mut().safety = stored.clone();
+        let mut h = harness_at(dir.clone(), rec);
+        let st = h.ctl.settings().clone();
+        assert!(st.confirm_risky && !st.drive_consent && st.mode == "dry-run" && !st.memory_enabled, "{st:?}");
+        assert!(!st.disclosure_accepted && st.provider.is_empty() && st.stt.is_empty());
+        let ask = h.ctl.view().settings_ask.clone().expect("the question");
+        assert!(ask.changes.iter().any(|(n, f, w)| n.contains("Ask before risky") && f == "off" && w == "on"), "{ask:?}");
+        assert_eq!(h.rec.borrow().safety_writes, 0, "nothing stored before the answer");
+        assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), before, "a failed read rewrites nothing");
+        h.ctl.start();
+        assert!(h.ctl.take_effects().contains(&Effect::ShowPanel), "the question is shown");
+        assert!(h.rec.borrow().drivers.is_empty(), "nothing connects");
+        // A change in Settings meanwhile keeps the file's own safety values.
+        let mut cosmetic = h.ctl.settings().clone();
+        cosmetic.voice_rate = 1.3;
+        h.act(UiAction::SaveSettings { settings: cosmetic });
+        let on_disk: Settings = serde_json::from_slice(&std::fs::read(dir.join(crate::settings::FILE)).unwrap()).unwrap();
+        assert_eq!(crate::seal::Safety::of(&on_disk), crate::seal::Safety::of(&file_values));
+        assert_eq!(on_disk.voice_rate, 1.3);
+        // A synthetic click does nothing.
+        h.act(UiAction::SettingsAnswer { keep: true, injected: true });
+        assert!(h.ctl.view().settings_ask.is_some() && h.ctl.settings().confirm_risky);
+        // The real click keeps the file's values and stores them.
+        h.act(UiAction::SettingsAnswer { keep: true, injected: false });
+        assert!(h.ctl.view().settings_ask.is_none());
+        assert!(!h.ctl.settings().confirm_risky && h.ctl.settings().mode == "drive" && h.ctl.settings().disclosure_accepted);
+        assert_eq!(h.ctl.settings().voice_rate, 1.3);
+        assert!(matches!(h.rec.borrow().safety, crate::seal::Stored::Found(_)));
+        assert!(!h.rec.borrow().drivers.is_empty() || h.rec.borrow().brain.iter().any(|r| matches!(r, BrainReq::Ensure { .. })), "connects now");
+        // The next start is quiet.
+        let again = harness_at(dir.clone(), h.rec.clone());
+        assert!(again.ctl.view().settings_ask.is_none() && !again.ctl.settings().confirm_risky);
+    }
+    // "Use the safer values" stores those.
+    let dir = crate::settings::temp_dir("controller-ask-safe");
+    crate::settings::save_to(&dir, &Settings { confirm_risky: false, ..accepted() }).unwrap();
+    let mut h = harness_at(dir.clone(), Rc::default());
+    h.act(UiAction::SettingsAnswer { keep: false, injected: false });
+    assert!(h.ctl.view().settings_ask.is_none() && h.ctl.settings().confirm_risky);
+    let again = harness_at(dir, h.rec.clone());
+    assert!(again.ctl.settings().confirm_risky && !again.ctl.settings().memory_enabled);
+}
+
+/// A first start (no file) asks nothing and stores the defaults.
+#[test]
+fn a_first_start_asks_nothing() {
+    let dir = crate::settings::temp_dir("controller-first");
+    let h = harness_at(dir, Rc::default());
+    assert!(h.ctl.view().settings_ask.is_none());
+    assert_eq!(h.ctl.settings(), &Settings::default());
+    assert_eq!(h.rec.borrow().safety_writes, 1);
 }
 
 #[test]
@@ -1005,6 +1126,75 @@ fn saving_settings_reconnects_and_registers_shortcuts() {
     h.act(UiAction::SaveSettings { settings: s });
     assert_eq!(h.rec.borrow().brain.len(), n);
     assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
+}
+
+/// U3-15: text a peer sends into the view is bounded.
+#[test]
+fn brain_text_in_the_view_is_bounded() {
+    let mut h = Harness::connected(accepted());
+    let huge = "x".repeat(100_000);
+    h.event(SessionEvent::Error {
+        code: "e".into(),
+        message: huge.clone(),
+    });
+    assert!(h.ctl.view().notices.iter().all(|n| n.chars().count() <= 500));
+    h.event(SessionEvent::Disconnected {
+        reason: huge,
+        retry_in: None,
+    });
+    let d = h.ctl.view().brain.detail.clone().unwrap_or_default();
+    assert!(d.chars().count() < 400, "{}", d.len());
+}
+
+/// U3-10: the panel's card counts its settle from when it became visible,
+/// not from when the request came.
+#[test]
+fn the_panel_card_settles_from_when_it_is_shown() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 30.0,
+        wake: false,
+    }));
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
+    h.act(UiAction::ConfirmShown { id: "c1".into() });
+    let yes = UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    };
+    h.act(yes.clone());
+    assert!(h.confirms().is_empty(), "a Yes right after the panel opened does not count");
+    h.act(UiAction::ConfirmShown { id: "other".into() });
+    std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
+    h.act(yes);
+    assert_eq!(h.confirms(), vec![Inbound::Confirm { id: "c1".into(), ok: true }]);
+}
+
+/// U3-8: with the companion hidden the question still goes to the overlay
+/// (which draws the pill whatever `Show` says) and to the panel.
+#[test]
+fn a_hidden_companion_still_gets_the_question() {
+    let mut h = Harness::connected(accepted());
+    let mut s = h.ctl.settings().clone();
+    s.show_buddy = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 8.0,
+        wake: false,
+    }));
+    assert!(h.overlay().contains(&OverlayCmd::Confirm {
+        id: "c1".into(),
+        summary: "Send the email".into(),
+        seconds: 8.0
+    }));
+    assert!(h.ctl.view().confirm.is_some());
 }
 
 #[test]
@@ -1192,6 +1382,17 @@ fn speech_and_memory_settings_wait_until_the_task_ends() {
         Box::new(|s| s.voice_local = false),
         Box::new(|s| s.speech_model = Some("whisper:small".into())),
         Box::new(|s| s.memory_enabled = true),
+        Box::new(|s| s.launch_at_login = true),
+        Box::new(|s| s.countdown = 3.0),
+        // U3-13: spoken replies to a cloud voice, the companion hidden,
+        // drawings on, another microphone or talk key.
+        Box::new(|s| {
+            s.voice_on = true;
+            s.voice_engine = "openai".into()
+        }),
+        Box::new(|s| s.show_buddy = false),
+        Box::new(|s| s.microphone_id = Some("other".into())),
+        Box::new(|s| s.talk_shortcut = crate::contracts::Shortcut::CTRL_SHIFT_SPACE),
     ];
     for f in &weaker {
         let mut w = before.clone();
@@ -1220,6 +1421,8 @@ fn the_wake_word_waits_until_the_task_ends() {
         Box::new(|s| s.wake_on = true),
         Box::new(|s| s.wake_word = "Jarvis".into()),
         Box::new(|s| s.wake_sensitivity = "high".into()),
+        // The chime is the sign that a request is being recorded.
+        Box::new(|s| s.wake_chime = false),
     ];
     for f in &weaker {
         let mut w = before.clone();

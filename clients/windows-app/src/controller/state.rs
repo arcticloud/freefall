@@ -93,6 +93,8 @@ const WAKE_UNSUPPORTED: &str = "The connected brain does not listen for a name (
 /// on the pill (`overlay::model::ANSWER_AFTER`: the fade-in, then a full
 /// second): a click already on its way cannot answer, and the person has
 /// time to read the question.
+/// How often a running app prunes History and memory to their retention.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 pub(crate) const CONFIRM_SETTLE: Duration = Duration::from_millis((crate::overlay::model::ANSWER_AFTER * 1000.0) as u64);
 /// The longest confirmation summary the panel shows (S14b).
 pub const MAX_CONFIRM_CHARS: usize = 4000;
@@ -183,8 +185,9 @@ enum Timer {
 
 pub struct Controller {
     ports: Ports,
-    /// The settings seal's key (S14c); None when Credential Manager failed.
-    seal_key: Option<String>,
+    /// The file's settings while Heffy asks whether to keep them (U3-2):
+    /// until then it runs with the safer values and keeps the file's own.
+    settings_ask: Option<(Settings, crate::seal::Why)>,
     opts: Options,
     settings: Settings,
     history: History,
@@ -224,6 +227,9 @@ pub struct Controller {
     desk_away: bool,
     timers: Vec<(Instant, Timer)>,
     last_state: Instant,
+    /// History and memory are pruned to their retention hourly too, not
+    /// only at start (U3-15).
+    last_prune: Instant,
 
     tasks: HashMap<String, TaskRec>,
     active_task: Option<String>,
@@ -285,6 +291,24 @@ fn now_unix() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+/// Brain text kept in the view at most this long (U3-15): a notice, the
+/// status label, a transcript, a disconnect reason. The view is posted to
+/// the panel on every change, so an unbounded string from a peer would
+/// freeze it (S15).
+const MAX_NOTICE_CHARS: usize = 500;
+const MAX_LABEL_CHARS: usize = 60;
+const MAX_TRANSCRIPT_CHARS: usize = 1000;
+const MAX_REASON_CHARS: usize = 200;
+
+/// `text` cut to `max` characters with an ellipsis.
+fn cap(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{cut}\u{2026}")
 }
 
 fn short(text: &str) -> String {
@@ -376,6 +400,18 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("speech recognition")
     } else if !old.memory_enabled && new.memory_enabled {
         Some("memory")
+    } else if old.launch_at_login != new.launch_at_login {
+        Some("opening Heffy at sign-in")
+    } else if old.countdown != new.countdown {
+        Some("the confirmation countdown")
+    } else if (new.voice_on && new.voice_engine != "system") && (old.voice_engine != new.voice_engine || !old.voice_on) {
+        Some("where spoken replies go")
+    } else if old.show_buddy && !new.show_buddy {
+        Some("the companion")
+    } else if !old.drawing_on && new.drawing_on {
+        Some("drawings")
+    } else if old.microphone_id != new.microphone_id || old.talk_shortcut != new.talk_shortcut || old.open_shortcut != new.open_shortcut {
+        Some("the microphone and its shortcuts")
     } else if wake_weaker(old, new) {
         Some("the wake word")
     } else {
@@ -385,13 +421,19 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
 
 /// S18: the wake word turned on, another name, or a higher sensitivity: the
 /// microphone listens for more, so it waits like the other safety settings.
+/// The chime turned off too: it is the sound that tells the person the
+/// microphone now records a request, as the companion is the sign that the
+/// agent acts.
 fn wake_weaker(old: &Settings, new: &Settings) -> bool {
     let rank = |s: &Settings| match WakeSensitivity::parse(s.wake_sensitivity.trim()) {
         Some(WakeSensitivity::Low) => 0,
         Some(WakeSensitivity::High) => 2,
         _ => 1,
     };
-    (!old.wake_on && new.wake_on) || old.wake_word.trim() != new.wake_word.trim() || rank(new) > rank(old)
+    (!old.wake_on && new.wake_on)
+        || old.wake_word.trim() != new.wake_word.trim()
+        || rank(new) > rank(old)
+        || (old.wake_chime && !new.wake_chime)
 }
 
 /// The app's capabilities beyond core's: Live, the brain's voice, and
@@ -448,32 +490,46 @@ impl Controller {
         wake: Wake,
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
-        // S14c: safety settings changed outside the app go back to safe values.
-        let (mut settings, seal, file) = crate::settings::load_sealed_from(&ports.data_dir);
-        let key = ports.keys.seal_key();
+        // S14c, U3-2: the safety fields' own copy is in Credential Manager;
+        // without a readable one Heffy runs safer and asks.
+        let (file_settings, exists) = crate::settings::load_present(&ports.data_dir);
+        let mut ports = ports;
         let mut seal_notice = None;
-        match crate::seal::check(&settings, seal.as_deref(), file, key.as_ref().map(|(k, made)| (k.as_str(), *made))) {
-            crate::seal::Check::Kept => {}
-            crate::seal::Check::Sealed => {
-                log("settings: sealed");
-                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
-                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
+        let mut settings_ask = None;
+        let settings = match crate::seal::start(&file_settings, exists, ports.keys.safety_read()) {
+            crate::seal::Start::Use { settings, write, notice } => {
+                if write {
+                    match ports.keys.safety_write(&settings) {
+                        Ok(()) => log("settings: protected copy written"),
+                        Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
+                    }
+                    if exists {
+                        let _ = crate::settings::save_to(&ports.data_dir, &settings);
+                    }
+                }
+                if let Some(n) = notice {
+                    log("settings: the file was changed outside the app; the stored values were kept");
+                    seal_notice = Some(n);
+                }
+                settings
             }
-            crate::seal::Check::Reset(safe, changed) => {
-                log(&format!("settings: changed outside the app, reset: {}", changed.join(", ")));
-                settings = safe;
-                let f = key.as_ref().and_then(|(k, _)| crate::seal::fingerprint(k, &settings).ok());
-                let _ = crate::settings::save_sealed_to(&ports.data_dir, &settings, f.as_deref());
-                seal_notice = Some(crate::seal::notice(&changed));
+            crate::seal::Start::Ask { running, file, why } => {
+                log(match why {
+                    crate::seal::Why::Missing => "settings: no protected copy; asking",
+                    crate::seal::Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
+                });
+                settings_ask = Some((file, why));
+                running
             }
-        }
+        };
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
         let mut history = History::load_from(&ports.local_dir);
-        if history.prune(now_unix()) > 0 {
-            let _ = history.save();
-        }
+        // Pruned, or scrubbed on load (an older version's typed text): on
+        // disk now, not at the next task (U3-15).
+        history.prune(now_unix());
+        let _ = history.flush();
         let memory = Memory::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),
@@ -490,8 +546,12 @@ impl Controller {
             detail: None,
         };
         view.notices.extend(seal_notice);
-        Controller {
-            seal_key: key.map(|(k, _)| k),
+        if memory.untrusted {
+            log("memory: the file was not written by Heffy; memory starts empty");
+            view.notices.push("Heffy's memory file was not written by this Heffy (changed outside it, or kept by an older version), so memory starts empty.".into());
+        }
+        let mut ctl = Controller {
+            settings_ask,
             ports,
             opts,
             settings,
@@ -526,6 +586,7 @@ impl Controller {
             desk_away: false,
             timers: Vec::new(),
             last_state: Instant::now(),
+            last_prune: Instant::now(),
             tasks: HashMap::new(),
             active_task: None,
             cmd_lines: HashMap::new(),
@@ -540,6 +601,45 @@ impl Controller {
             confirm: None,
             models: Models::default(),
             wake_word: WakeWord::default(),
+        };
+        ctl.view.settings_ask = ctl.ask_view();
+        ctl
+    }
+
+    /// The start-up question as the panel shows it.
+    fn ask_view(&self) -> Option<crate::contracts::SettingsAsk> {
+        let (file, why) = self.settings_ask.as_ref()?;
+        Some(crate::contracts::SettingsAsk {
+            reason: crate::seal::reason(why),
+            changes: crate::seal::changes(file, &self.settings)
+                .into_iter()
+                .map(|c| (c.name.to_string(), c.file, c.now))
+                .collect(),
+        })
+    }
+
+    /// U3-2: the person's answer to "keep the values from your settings
+    /// file?". Only a real click in the panel counts, never while the agent
+    /// acts. Either way the answer is stored, and the question goes.
+    fn settings_answer(&mut self, keep: bool, injected: bool) {
+        if injected || self.settings_ask.is_none() {
+            log("settings answer ignored");
+            return;
+        }
+        if self.busy() {
+            self.refuse("the safety settings");
+            return;
+        }
+        let Some((file, _)) = self.settings_ask.take() else { return };
+        log(if keep { "settings: kept the file's values" } else { "settings: kept the safer values" });
+        let chosen = if keep {
+            crate::seal::Safety::of(&file).apply(&self.settings)
+        } else {
+            self.settings.clone()
+        };
+        self.save_settings(chosen);
+        if self.settings.disclosure_accepted && self.conn == Conn::Off {
+            self.connect();
         }
     }
 
@@ -597,6 +697,9 @@ impl Controller {
         if !self.settings.onboarded || !self.settings.disclosure_accepted {
             self.effects.push(Effect::ShowOnboarding);
         }
+        if self.settings_ask.is_some() {
+            self.effects.push(Effect::ShowPanel);
+        }
         if self.settings.disclosure_accepted {
             self.connect();
         }
@@ -634,6 +737,13 @@ impl Controller {
         }
         self.run_timers();
         self.sync_wake();
+        if self.last_prune.elapsed() >= PRUNE_EVERY {
+            self.last_prune = Instant::now();
+            self.history.prune(now_unix());
+            if self.memory.prune(now_unix()) {
+                let _ = self.memory.save();
+            }
+        }
         self.history.save_due();
         if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
             self.last_state = Instant::now();
@@ -689,7 +799,7 @@ impl Controller {
     /// A notice whose text came from the brain or the model: shown, and
     /// logged by the caller as a code only (S7c).
     fn show_notice(&mut self, text: impl Into<String>) {
-        let t = text.into();
+        let t = cap(&text.into(), MAX_NOTICE_CHARS);
         self.view.notices.retain(|n| *n != t);
         self.view.notices.push(t);
         let extra = self.view.notices.len().saturating_sub(MAX_NOTICES);
@@ -720,6 +830,7 @@ impl Controller {
 
     fn refresh_view(&mut self) {
         self.view.settings = self.settings.clone();
+        self.view.settings_ask = self.ask_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
         self.view.mode = self.settings.mode.clone();
@@ -842,6 +953,10 @@ impl Controller {
         }
         if s.capture_mode.trim() == "private" && private_app(&s).is_none() {
             self.brain_failed("Private mode shares one app: pick it in Settings.".into());
+            return;
+        }
+        if s.provider.trim().is_empty() {
+            self.brain_failed("Pick a model in Settings.".into());
             return;
         }
         self.conn = Conn::Starting;
@@ -974,11 +1089,7 @@ impl Controller {
         cfg.drive_consent = s.drive_consent;
         cfg.confirm = ConfirmPolicy::Ask;
         cfg.confirmations = Some(s.confirm_risky);
-        cfg.confirm_countdown = if s.countdown.is_finite() && s.countdown > 0.0 {
-            s.countdown
-        } else {
-            10.0
-        };
+        cfg.confirm_countdown = crate::seal::clamp_countdown(s.countdown);
         cfg.extra_capabilities = capabilities(&s);
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
@@ -1033,6 +1144,12 @@ impl Controller {
                 self.send(Inbound::Stop);
             }
             UiAction::ConfirmReply { id, ok, injected } => self.confirm_reply(id, ok, injected),
+            UiAction::ConfirmShown { id } => {
+                if let Some(c) = self.confirm.as_mut().filter(|c| c.id == id) {
+                    c.shown = Instant::now();
+                }
+            }
+            UiAction::SettingsAnswer { keep, injected } => self.settings_answer(keep, injected),
             UiAction::SetMode { mode } => {
                 if mode.trim() == "drive" && self.settings.mode != "drive" && self.busy() {
                     self.refuse("Drive mode");
@@ -1179,9 +1296,12 @@ impl Controller {
             return;
         }
         if ok
-            && let Some(c) = self.confirm.as_ref().filter(|c| c.id == id)
+            && let Some(c) = self.confirm.as_mut().filter(|c| c.id == id)
             && c.shown.elapsed() < CONFIRM_SETTLE
         {
+            // U3-4: an early Yes starts the wait again (a double click's
+            // second press, a burst timed to the settle).
+            c.shown = Instant::now();
             log("confirm: a click right after the request appeared was ignored");
             self.trace("confirm_settle".into());
             return;
@@ -1387,9 +1507,19 @@ impl Controller {
         }
     }
 
+    /// Stores the settings: the safety fields' copy in Credential Manager,
+    /// then the file. While Heffy asks about the file's values (U3-2) the
+    /// file keeps its own safety values and nothing is stored in Credential
+    /// Manager, so a failed read there destroys nothing.
     fn persist(&mut self) {
-        let seal = self.seal_key.as_deref().and_then(|k| crate::seal::fingerprint(k, &self.settings).ok());
-        if let Err(e) = crate::settings::save_sealed_to(&self.ports.data_dir, &self.settings, seal.as_deref()) {
+        let mut file = self.settings.clone();
+        if let Some((asked, _)) = &self.settings_ask {
+            file = crate::seal::Safety::of(asked).apply(&file);
+        } else if let Err(e) = self.ports.keys.safety_write(&self.settings) {
+            self.notice(format!("Settings were not saved: {e}"));
+            return;
+        }
+        if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &file) {
             self.notice(format!("Settings were not saved: {e}"));
         }
     }
@@ -2047,7 +2177,7 @@ impl Controller {
                 }
             }
             SessionEvent::Connected(created) => {
-                log(&format!("connected: brain {}", created.brain));
+                log(&format!("connected: brain {}", applog::token(&created.brain)));
                 self.trace("connected".into());
                 self.conn = Conn::Connected;
                 self.brain_failures = 0;
@@ -2097,7 +2227,8 @@ impl Controller {
                 }
             }
             SessionEvent::Disconnected { reason, retry_in } => {
-                log(&format!("disconnected: {reason}"));
+                log(&format!("disconnected: {}", applog::kind(&reason)));
+                let reason = cap(&reason, MAX_REASON_CHARS);
                 self.view.brain_unverified = false;
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
@@ -2139,7 +2270,7 @@ impl Controller {
                 if state == BuddyState::Listening && !(self.listening || self.live_on || self.wake_word.heard) {
                     state = BuddyState::Idle;
                 }
-                self.view.label = l.label;
+                self.view.label = cap(&l.label, MAX_LABEL_CHARS);
                 self.buddy(state, None);
             }
             SessionEvent::Say(text) => {
@@ -2256,10 +2387,13 @@ impl Controller {
             }
             SessionEvent::LiveTranscript(t) => match t.role {
                 Who::User => {
-                    self.view.transcript = Some(t.text.clone());
-                    self.overlay(OverlayCmd::Transcript { text: t.text });
+                    let text = cap(&t.text, MAX_TRANSCRIPT_CHARS);
+                    self.view.transcript = Some(text.clone());
+                    self.overlay(OverlayCmd::Transcript { text });
                 }
-                Who::Agent => self.overlay(OverlayCmd::Say { text: t.text }),
+                Who::Agent => self.overlay(OverlayCmd::Say {
+                    text: cap(&t.text, MAX_TRANSCRIPT_CHARS),
+                }),
             },
             SessionEvent::LiveActivity(a) => {
                 if a.interrupted == Some(true) {
@@ -2287,7 +2421,7 @@ impl Controller {
             }
             SessionEvent::Error { code, message } => {
                 self.trace(format!("error:{code}"));
-                log(&format!("error {code}: {}", applog::kind(&message)));
+                log(&format!("error {}: {}", applog::token(&code), applog::kind(&message)));
                 if code == "insert" || code == "bad_event" {
                     self.insert_pending = None;
                 }
@@ -2320,7 +2454,7 @@ impl Controller {
                 if let Some(why) = why {
                     log(&format!("frames held: {}", applog::kind(&why)));
                     let text = format!(
-                        "Heffy is not taking screenshots: {why}. The agent waits and acts on nothing until it can see safely again."
+                        "Heffy is not taking screenshots: {why}. Until it can see the screen safely it refuses every click and keystroke the agent asks for; the task goes on by itself when it can, or press Stop."
                     );
                     self.held_notice = Some(text.clone());
                     self.show_notice(text);
@@ -2384,7 +2518,7 @@ impl Controller {
         };
         let key = format!("{}/{}", self.session_id.as_deref().unwrap_or_default(), task_id);
         self.trace(format!("task:{}:{}", t.state, t.title));
-        log(&format!("task {task_id}: {}", t.state));
+        log(&format!("task {}: {}", applog::token(&task_id), applog::token(&t.state)));
         let mode = self.session_mode.clone();
         let rec = self.tasks.entry(key.clone()).or_insert_with(|| TaskRec {
             id: key.clone(),

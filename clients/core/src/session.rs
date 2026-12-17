@@ -868,6 +868,11 @@ impl<T: Transport> Client<T> {
         at.iter().all(|v| v.is_finite() && v.abs() <= MAX_GLOBAL).then_some(at)
     }
 
+    /// The sequence number of the last frame sent (U3-7: the driver's gate).
+    pub fn frame_seq(&self) -> u32 {
+        self.seq
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -1095,7 +1100,8 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.note(format!("confirm {:?}: {}", approved, r.summary));
+                // The id and size only: the summary can hold typed text (U3-15).
+                self.note(format!("confirm {:?}: {} ({} characters)", approved, r.confirm_id, r.summary.chars().count()));
                 if self.events.is_some() {
                     self.emit(SessionEvent::ConfirmDone {
                         confirm_id: r.confirm_id.clone(),

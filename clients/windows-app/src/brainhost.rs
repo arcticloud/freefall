@@ -774,10 +774,19 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 
 /// Whether an inherited variable must not reach the app's brain: any model
 /// key (the app passes only the keys saved in it, public #1220) and any
-/// `FREEFALL_*` setting (base URLs, an old owner token, a test service).
+/// `FREEFALL_*` setting (base URLs, an old owner token, a test service),
+/// and any other secret by the names the brain's own redaction knows
+/// (`*_KEY`, `*_TOKEN`, `*_SECRET`: `HF_TOKEN`, `GITHUB_TOKEN`,
+/// `AWS_SECRET_ACCESS_KEY`), which nothing would redact in its log (N9).
 pub(crate) fn stripped(name: &OsStr) -> bool {
     let upper = name.to_string_lossy().to_uppercase();
-    upper.ends_with("_API_KEY") || upper.starts_with("FREEFALL_") || KEY_ENVS.contains(&upper.as_str())
+    upper.ends_with("_KEY")
+        || upper.ends_with("_PROXY")
+        || upper.ends_with("_TOKEN")
+        || upper.ends_with("_SECRET")
+        || upper.contains("_SECRET_")
+        || upper.starts_with("FREEFALL_")
+        || KEY_ENVS.contains(&upper.as_str())
 }
 
 /// The brain's environment from `base` (the app's own).
@@ -1121,6 +1130,12 @@ mod tests {
             ("FREEFALL_OWNER_TOKEN", "old-token"),
             ("FREEFALL_OPENAI_BASE_URL", "http://evil"),
             ("PYTHONUTF8", "0"),
+            ("HF_TOKEN", "hf-x"),
+            ("GITHUB_TOKEN", "gh-x"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-x"),
+            ("OPENAI_KEY", "oa-x"),
+            ("client_secret", "cs-x"),
+            ("Https_Proxy", "http://proxy:8080"),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
@@ -1144,6 +1159,10 @@ mod tests {
         assert_eq!(get("SystemRoot").as_deref(), Some("C:\\Windows"));
         assert_eq!(get("OPENROUTER_API_KEY").as_deref(), Some("from-store-1234"));
         assert_eq!(get("FOO_API_KEY"), None);
+        assert_eq!(get("HTTPS_PROXY"), None);
+        for name in ["HF_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_KEY", "CLIENT_SECRET"] {
+            assert_eq!(get(name), None, "{name} (N9)");
+        }
         assert_eq!(get("GEMINI_API_KEY"), None);
         assert_eq!(get("FREEFALL_OPENAI_BASE_URL"), None);
         assert_eq!(get("FREEFALL_OWNER_TOKEN").as_deref(), Some("tok"));

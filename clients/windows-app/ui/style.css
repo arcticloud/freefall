@@ -557,3 +557,10 @@ input[type="range"]:disabled { opacity: 0.4; }
 }
 .r .ctl > .segments { width: 300px; }
 .r .ctl .keycap { height: 26px; font-size: 12.5px; padding: 0 9px; color: var(--ink); }
+
+/* U3-2: "keep the settings from your settings file?" */
+.p-confirm .a-list { display: grid; gap: 3px; margin-top: 8px; font-size: 12px; }
+.p-confirm .a-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
+.p-confirm .a-name { opacity: .75; }
+.p-confirm .a-file { text-decoration: line-through; opacity: .7; overflow-wrap: anywhere; }
+.p-confirm .a-now { font-weight: 600; overflow-wrap: anywhere; }

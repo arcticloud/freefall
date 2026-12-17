@@ -52,12 +52,17 @@ def test_it_installs_only_under_program_files():
     # whoever can write there can replace heffy.exe or the brain's Python.
     pkg = wxs().find(f"{W}Package")
     (launch,) = pkg.findall(f"{W}Launch")
-    cond = launch.get("Condition")
-    assert cond.startswith("Installed OR NOT INSTALLFOLDER OR (")
-    assert "INSTALLFOLDER ~<< ProgramFiles64Folder" in cond
-    assert 'NOT INSTALLFOLDER >< ".."' in cond and "NOT INSTALLFOLDER >< \"'\"" in cond
+    # U3 N3: the folders' ids are private properties (a lowercase letter),
+    # which msiexec does not take from a command line, in any mode; a
+    # per-user install, whose ProgramFiles64Folder is in the profile, is
+    # refused.
+    assert launch.get("Condition") == "Installed OR (ALLUSERS = 1 AND NOT MSIINSTALLPERUSER)"
     assert "Program Files" in launch.get("Message")
-    (folder,) = [d for d in pkg.iter(f"{W}Directory") if d.get("Id") == "INSTALLFOLDER"]
+    ids = [d.get("Id") for d in pkg.iter(f"{W}Directory")]
+    assert ids == ["InstallDir", "BinDir"]
+    assert all(i != i.upper() for i in ids), "private ids only"
+    assert "INSTALL" + "FOLDER" not in WXS_TEXT and "BIN" + "FOLDER" not in WXS_TEXT
+    (folder,) = [d for d in pkg.iter(f"{W}Directory") if d.get("Id") == "InstallDir"]
     (parent,) = [s for s in pkg.findall(f"{W}StandardDirectory") if folder in list(s)]
     assert parent.get("Id") == "ProgramFiles64Folder"
 
@@ -68,12 +73,12 @@ def test_the_start_menu_entry_opens_the_app():
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Heffy" and link.get("Target") == "[BINFOLDER]heffy.exe"
-    assert link.get("WorkingDirectory") == "BINFOLDER"
+    assert link.get("Name") == "Heffy" and link.get("Target") == "[BinDir]heffy.exe"
+    assert link.get("WorkingDirectory") == "BinDir"
     (files,) = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramFiles64Folder"]
     (install,) = files.findall(f"{W}Directory")
-    assert install.get("Id") == "INSTALLFOLDER" and install.get("Name") == "Heffy"
-    assert [(d.get("Id"), d.get("Name")) for d in install.findall(f"{W}Directory")] == [("BINFOLDER", "bin")]
+    assert install.get("Id") == "InstallDir" and install.get("Name") == "Heffy"
+    assert [(d.get("Id"), d.get("Name")) for d in install.findall(f"{W}Directory")] == [("BinDir", "bin")]
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
@@ -86,9 +91,9 @@ def test_the_installer_has_pages_and_says_where_heffy_went():
     rtf = [v for v in pkg.findall(f"{W}WixVariable") if v.get("Id") == "WixUILicenseRtf"]
     assert rtf and rtf[0].get("Value") == "$(var.LicenseRtf)"
     (last,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WIXUI_EXITDIALOGOPTIONALTEXT"]
-    # Set at run time in the UI sequence, so [INSTALLFOLDER] is the real folder.
+    # Set at run time in the UI sequence, so [InstallDir] is the real folder.
     assert last.get("Sequence") == "ui" and last.get("After") == "CostFinalize"
-    assert "[INSTALLFOLDER]" in last.get("Value") and "Start menu" in last.get("Value")
+    assert "[InstallDir]" in last.get("Value") and "Start menu" in last.get("Value")
     assert len(last.get("Value")) <= 120, "the last page has room for about three short lines"
 
 
@@ -184,8 +189,20 @@ def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_ic
     assert '$UiExt = Join-Path $ExtDir "wixtoolset.ui.wixext\\wixext5\\WixToolset.UI.wixext.dll"' in SCRIPT
     assert '$UtilExt = Join-Path $ExtDir "wixtoolset.util.wixext\\wixext5\\WixToolset.Util.wixext.dll"' in SCRIPT
     assert "-ext $UiExt -ext $UtilExt" in SCRIPT
-    # Control Flow Guard and CET shadow-stack compatibility on both exes.
+    # Control Flow Guard and CET shadow-stack compatibility on both exes,
+    # asked for, not dropped by CARGO_ENCODED_RUSTFLAGS, and checked in the
+    # built files (U3 N5).
     assert "-C control-flow-guard -C link-arg=/CETCOMPAT" in SCRIPT
+    assert "Remove-Item Env:CARGO_ENCODED_RUSTFLAGS" in SCRIPT
+    assert 'throw "$Exe was built without Control Flow Guard"' in SCRIPT
+    assert 'throw "$Exe was built without CET compatibility"' in SCRIPT
+    assert 'foreach ($Exe in @("heffy.exe", "freefall-windows.exe"))' in SCRIPT
+    # U3 N4: wix.exe is installed afresh from the checked package every
+    # build, and out\ is writable by this user, Administrators and SYSTEM only.
+    assert "if (Test-Path -LiteralPath $Tools) { Remove-Item -LiteralPath $Tools -Recurse -Force }" in SCRIPT
+    assert 'if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe")))' not in SCRIPT
+    assert "Protect-OutDir $Out" in SCRIPT and "$Acl.SetAccessRuleProtection($true, $false)" in SCRIPT
+    assert SCRIPT.index("Protect-OutDir $Out") < SCRIPT.index("$CargoMessages = @(cargo build")
     assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT and '-d "IconFile=$IconFile"' in SCRIPT
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
@@ -216,7 +233,7 @@ def test_freefall_brain_cmd_works_by_name_from_path():
     sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
     finds both commands on the new PATH and starts the brain by name."""
     envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
-    assert [e.get("Value") for e in envs] == ["[INSTALLFOLDER]bin"], "PATH gets bin\\ and nothing else"
+    assert [e.get("Value") for e in envs] == ["[InstallDir]bin"], "PATH gets bin\\ and nothing else"
     # The machine PATH, taken away on uninstall (public #1131).
     assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
     shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
@@ -254,18 +271,18 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     # which fails there with error 2762, and after it is too late).
     # S15: only a heffy.exe of this install, found by its full path; never
     # taskkill /IM by name, which also ended other users' apps and any
-    # portable copy. No braces or brackets beyond [BINFOLDER] and
+    # portable copy. No braces or brackets beyond [BinDir] and
     # [System64Folder]: Windows Installer would read them as its own syntax.
     (kill,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixQuietExecCmdLine"]
     value = kill.get("Value")
     assert value == (
         '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command '
-        "\"Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' | "
-        "Where-Object ExecutablePath -eq '[BINFOLDER]heffy.exe' | Invoke-CimMethod -MethodName Terminate\""
+        "\"Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | "
+        "Where-Object ExecutablePath -eq '[BinDir]heffy.exe' | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20\""
     )
     assert "taskkill" not in value and "/IM" not in value
     assert "{" not in value and "}" not in value
-    assert re.findall(r"\[[^\]]*\]", value) == ["[System64Folder]", "[BINFOLDER]"]
+    assert re.findall(r"\[[^\]]*\]", value) == ["[System64Folder]", "[BinDir]"]
     assert kill.get("Before") == "EndHeffyApp" and kill.get("Sequence") == "execute"
     (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndHeffyApp"]
     assert end.get("DllEntry") == "WixQuietExec" and end.get("BinaryRef") == "Wix4UtilCA_X64"
@@ -294,7 +311,8 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
         "the uninstall did not end heffy.exe",
         "still runs after the uninstall",
         "the Open Heffy when I sign in value is still there after uninstall",
-        '"--headless-test", "--fake"',
+        '"--self-test", "--out"',
+        "the self-test did not keep its files in a folder of its own under TEMP",
     ):
         assert needle in CHECK, needle
 
@@ -360,3 +378,24 @@ def test_the_lock_tool_reads_and_writes_utf8():
     assert len(calls) >= 8
     for call in calls:
         assert 'encoding="utf-8"' in call, call
+
+
+def test_the_readme_check_names_the_released_file_and_fails_closed():
+    # U3-9: the README's hash check must name the file the release publishes,
+    # and every failure (no file, no line, two lines, another hash) is STOP;
+    # the attestation must come from the release workflow itself.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    released = re.search(r"out/(Freefall-windows-x64\.msi)", WORKFLOWS["release.yml"]).group(1)
+    (snippet,) = re.findall(r"```powershell\n(\$f = .*?)```", readme, re.S)
+    assert f'$f = "{released}"' in snippet
+    assert "Test-Path -LiteralPath $f" in snippet and "$line.Count -eq 1" in snippet
+    assert "if ($hash -and $line.Count -eq 1 -and" in snippet
+    assert snippet.count('"OK: matches SHA256SUMS"') == 1
+    assert (
+        f"gh attestation verify {released} --repo arcticloud/freefall "
+        "--signer-workflow arcticloud/freefall/.github/workflows/release.yml" in readme
+    )
+    # Windows readers are sent to this repository's releases, not upstream's.
+    for line in readme.splitlines():
+        if "Windows" in line and "/releases" in line:
+            assert "walidboulanouar/freefall/releases" not in line, line

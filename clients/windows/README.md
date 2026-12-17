@@ -168,8 +168,9 @@ byte-code) can otherwise pass Windows' 260-character path limit.
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Heffy was installed and that it is in the
   Start menu (WiX's UI extension, pinned by hash). It installs only under
-  Program Files: a launch condition refuses any other `INSTALLFOLDER`, so
-  the folder keeps Program Files' permissions and only administrators can
+  Program Files: the install and bin folders have private ids, which
+  msiexec does not take from a command line, and a launch condition refuses
+  a per-user install, so the folder keeps Program Files' permissions and only administrators can
   change the files the app and its brain run. The Start menu
   entry "Heffy" (all users) opens `bin\heffy.exe`, which starts its
   own brain from `brain\python\` (see `../windows-app/README.md`). Apps and
@@ -199,8 +200,8 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   speech loads with the bundled C++ runtime, and, with the PATH a new
   terminal gets, that `freefall-brain.cmd` and `freefall-windows` are found
   by name and the brain starts by name. It then runs the installed app
-  (`heffy --headless-test --fake`, no windows, with a throwaway
-  `APPDATA`) and waits until it has started the bundled brain and connected
+  (`heffy --self-test`: no windows, keys in memory, its files in a new
+  folder under `%TEMP%`) and waits until it has started the bundled brain and connected
   to it with a scripted model. With that app and brain still running and the
   sign-in value set, it uninstalls, and checks that both processes ended,
   that no restart was needed, and that the entry, the Start menu entry, the

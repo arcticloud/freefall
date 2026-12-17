@@ -14,8 +14,8 @@
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
     found by name there are the installed ones;
   - the installed app finds the bundled brain, starts it and connects to it
-    (heffy --headless-test --fake: no windows, nothing captured, with
-    its settings, keys folder and logs in a temporary APPDATA);
+    (heffy --self-test: fixed steps, no windows, nothing captured, keys in
+    memory, its settings and logs in a new folder under TEMP);
   - removing it while that app and its brain still run ends both, and takes
     away the entry, the Start menu entry, the folder, the PATH entry and the
     "Open Heffy when I sign in" value (set here as the app would).
@@ -141,46 +141,43 @@ if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 if ($LASTEXITCODE -ne 0) { throw "on-device speech does not load from the installed brain" }
 
 # The installed app finds the bundled brain (bin\..\brain\python\python.exe),
-# starts it and connects with its owner proof. A scripted model (fake:demo)
-# needs no key; --fake: no screen capture, no input hooks, no windows. Its
-# settings, history and logs go to a throwaway APPDATA and LOCALAPPDATA. The
-# last step keeps it running for the uninstall below.
+# starts it and connects with its owner proof: heffy --self-test, the one
+# thing a release build runs without windows. Fixed steps with a scripted
+# model (fake:demo, no key), the fake screen and input, keys in memory, and
+# settings, History and logs in a new folder of its own under %TEMP% (the
+# "start" line of the trace names it). Its last step keeps it running for
+# the uninstall below.
 $AppHome = Join-Path ([IO.Path]::GetTempPath()) ("heffy-check-" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path (Join-Path $AppHome "Roaming"), (Join-Path $AppHome "Local") | Out-Null
-$Listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-$Listener.Start()
-$Port = $Listener.LocalEndpoint.Port
-$Listener.Stop()
-$Script = Join-Path $AppHome "script.json"
-$Trace = Join-Path $AppHome "headless.jsonl"
-@(
-  @{ settings = @{ brain_url = "ws://127.0.0.1:$Port/v1/session"; provider = "fake:demo"; decider = "local"; stt = "" } },
-  @{ action = @{ type = "accept_disclosure" } },
-  @{ wait = @{ connected = $true; timeout = 120 } },
-  @{ sleep = 600 }
-) | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Script -Encoding utf8
-$SavedEnv = @{ APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA }
-$env:APPDATA = Join-Path $AppHome "Roaming"
-$env:LOCALAPPDATA = Join-Path $AppHome "Local"
-try {
-  $App = Start-Process -FilePath (Join-Path $InstallDir "bin\heffy.exe") -PassThru -WindowStyle Hidden `
-    -ArgumentList @("--headless-test", "--fake", "--script", "`"$Script`"", "--out", "`"$Trace`"", "--timeout", "900")
-} finally {
-  $env:APPDATA = $SavedEnv.APPDATA
-  $env:LOCALAPPDATA = $SavedEnv.LOCALAPPDATA
-}
+New-Item -ItemType Directory -Force -Path $AppHome | Out-Null
+$Trace = Join-Path $AppHome "self-test.jsonl"
+$App = Start-Process -FilePath (Join-Path $InstallDir "bin\heffy.exe") -PassThru -WindowStyle Hidden `
+  -ArgumentList @("--self-test", "--out", "`"$Trace`"", "--timeout", "900")
 $Deadline = (Get-Date).AddSeconds(150)
 $Connected = $false
 while ((Get-Date) -lt $Deadline -and -not $App.HasExited) {
   if ((Test-Path -LiteralPath $Trace) -and (Select-String -LiteralPath $Trace -SimpleMatch '"n":4' -Quiet)) { $Connected = $true; break }
   Start-Sleep -Milliseconds 500
 }
+$SelfTestHome = $null
+$Port = $null
+if (Test-Path -LiteralPath $Trace) {
+  foreach ($Line in Get-Content -LiteralPath $Trace) {
+    $Event = $Line | ConvertFrom-Json
+    if ($Event.kind -eq "start" -and $Event.home) { $SelfTestHome = [string] $Event.home }
+    if ($Event.kind -eq "step" -and $Event.n -eq 1) { $Port = ([uri] [string] $Event.step.settings.brain_url).Port }
+  }
+}
 if (-not $Connected) {
   if (Test-Path -LiteralPath $Trace) { Get-Content -LiteralPath $Trace -Tail 20 | ForEach-Object { Write-Host "  $_" } }
-  $BrainLog = Join-Path $AppHome "Local\Heffy\logs\brain.log"
-  if (Test-Path -LiteralPath $BrainLog) { Get-Content -LiteralPath $BrainLog -Tail 20 | ForEach-Object { Write-Host "  brain: $_" } }
+  if ($SelfTestHome) {
+    $BrainLog = Join-Path $SelfTestHome "Local\logs\brain.log"
+    if (Test-Path -LiteralPath $BrainLog) { Get-Content -LiteralPath $BrainLog -Tail 20 | ForEach-Object { Write-Host "  brain: $_" } }
+  }
   if (-not $App.HasExited) { Stop-Process -Id $App.Id -Force }
   throw "the installed heffy.exe did not start and connect to the bundled brain"
+}
+if (-not $SelfTestHome -or -not $SelfTestHome.StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)) {
+  throw "the self-test did not keep its files in a folder of its own under TEMP ('$SelfTestHome')"
 }
 $Running = @(Get-Installed)
 $Brain = @($Running | Where-Object { $_.Name -eq "python.exe" })
@@ -206,4 +203,5 @@ if (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyCon
   throw "the Open Heffy when I sign in value is still there after uninstall"
 }
 Remove-Item -LiteralPath $AppHome -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $SelfTestHome -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "install check: PASS"

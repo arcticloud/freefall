@@ -311,6 +311,12 @@ pub enum UiAction {
     /// Answer to a `confirm.request`. `injected` is true when the click was
     /// synthetic (`SendInput`): the controller ignores those.
     ConfirmReply { id: String, ok: bool, injected: bool },
+    /// The panel's card of question `id` became visible: its settle starts
+    /// again (U3-10). Can only make an answer wait longer.
+    ConfirmShown { id: String },
+    /// The answer to [`SettingsAsk`]: keep the file's values or the safer
+    /// ones. `injected` as for `ConfirmReply`.
+    SettingsAnswer { keep: bool, injected: bool },
     SetMode { mode: String },
     SaveSettings { settings: Settings },
     SaveKey { env: String, value: Secret },
@@ -431,6 +437,15 @@ pub fn clamp_answer(text: &str) -> String {
     format!("{head} \u{2026} [{} characters not shown]", n - keep)
 }
 
+/// The start-up question about the safety settings (U3-2): why, and each
+/// field with its value in the file and the safer value used until then.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SettingsAsk {
+    pub reason: String,
+    /// `[name, in the file, used now]`.
+    pub changes: Vec<(String, String, String)>,
+}
+
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON
 /// (`{"type":"view", ...}`) whenever it changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -451,6 +466,10 @@ pub struct AppView {
     pub task: Option<TaskView>,
     /// The confirmation the brain waits for, if any.
     pub confirm: Option<ConfirmView>,
+    /// Heffy could not read its protected copy of the safety settings and
+    /// asks whether to keep the file's values (U3-2).
+    #[serde(default)]
+    pub settings_ask: Option<SettingsAsk>,
     /// Last `say` text, shown in the answer card.
     pub answer: Option<String>,
     /// What the user said, as transcribed.

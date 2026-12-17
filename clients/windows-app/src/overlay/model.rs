@@ -18,6 +18,16 @@ pub const FADE_IN: f64 = 0.24;
 pub const SETTLE: f64 = 1.0;
 /// From the request to the first click that can count.
 pub const ANSWER_AFTER: f64 = FADE_IN + SETTLE;
+/// U3-4: after the settle the pointer must have been at least this far
+/// (points) from the pill once, then come onto Yes by the mouse ...
+pub const AWAY_PT: f64 = 40.0;
+/// The engine moves, presses and scrolls no closer than this to a waiting
+/// pill (points).
+pub const PILL_GUARD_PT: f64 = 60.0;
+/// ... and rest on it this long before a press counts.
+pub const DWELL: f64 = 0.4;
+/// Hovering the pill pauses its countdown, at most this long in all.
+pub const MAX_PAUSE: f64 = 30.0;
 /// The longest bubble text, in characters: a reply or transcript the
 /// model makes as long as it likes is cut with an ellipsis (a say keeps its
 /// start, a transcript its newest words).
@@ -41,6 +51,17 @@ pub fn cap_text(text: &str, max: usize, tail: bool) -> String {
         let s: String = text.chars().take(keep).collect();
         format!("{}\u{2026}", s.trim_end())
     }
+}
+
+/// A random spot in a monitor's middle for the pill: 30 to 70 % across, 30
+/// to 55 % down. Different for every question (U3-4).
+pub fn random_place() -> (f64, f64) {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let r = h.finish();
+    let unit = |bits: u64| (bits & 0xffff) as f64 / 65535.0;
+    (0.30 + 0.40 * unit(r), 0.30 + 0.25 * unit(r >> 16))
 }
 
 /// How long Guide points stay before the companion goes back to the pointer.
@@ -103,11 +124,20 @@ pub struct Confirm {
     pub start: f64,
     pub paused_for: f64,
     pub hover_start: Option<f64>,
-    /// When the pointer last entered Yes; None while it is off Yes. A Yes
-    /// counts only when this is after the pill was fully shown (S14a): a
-    /// pointer that was already there when the pill appeared must leave
-    /// and come back.
+    /// When the pointer came onto Yes by the mouse after the settle, having
+    /// been away first; None while it is off Yes (S14a, U3-4).
     pub yes_entered: Option<f64>,
+    /// The settle runs from here: the end of the fade-in, or the last press
+    /// that came too early (the second press of a double click restarts it
+    /// again, so it never counts: U3-4).
+    pub settle_from: f64,
+    /// The pointer was [`AWAY_PT`] or more from the pill after the settle,
+    /// moved by the mouse.
+    pub away: bool,
+    /// Where the pill stands: the pointer when the question came (its
+    /// monitor) and a random spot in that monitor's middle (fractions of
+    /// its width and height), so no page can say where Yes will be.
+    pub place: (Vec2, f64, f64),
 }
 
 impl Confirm {
@@ -117,16 +147,20 @@ impl Confirm {
     }
     /// No click counts before this.
     pub fn settled_at(&self) -> f64 {
-        self.start + ANSWER_AFTER
+        self.settle_from + SETTLE
     }
-    /// A press on Yes at `t` would count: settled, and the pointer came
-    /// onto Yes after the pill was fully shown and before the press.
+    /// A press on Yes at `t` would count (U3-4): settled; after the settle
+    /// the pointer was away from the pill, came onto Yes moved by the mouse
+    /// (not a program) and rested there [`DWELL`].
     pub fn yes_armed(&self, t: f64) -> bool {
-        t >= self.settled_at() && self.yes_entered.is_some_and(|e| e >= self.shown_at() && e <= t)
+        t >= self.settled_at()
+            && self.away
+            && self.yes_entered.is_some_and(|e| e >= self.settled_at() && e <= t && t - e >= DWELL)
     }
-    /// Seconds left; hovering the pill pauses the countdown.
+    /// Seconds left; hovering the pill pauses the countdown, at most
+    /// [`MAX_PAUSE`] in all.
     pub fn remaining(&self, t: f64) -> f64 {
-        let paused = self.paused_for + self.hover_start.map_or(0.0, |h| t - h);
+        let paused = (self.paused_for + self.hover_start.map_or(0.0, |h| t - h)).min(MAX_PAUSE);
         (self.total - (t - self.start - paused)).max(0.0)
     }
     pub fn hovering(&self) -> bool {
@@ -171,6 +205,9 @@ pub struct Model {
     pub wake_on: bool,
     pub bubble: Option<Bubble>,
     pub confirm: Option<Confirm>,
+    /// Where the next pill stands (fractions), instead of a random spot:
+    /// tests and the demo.
+    pub fixed_place: Option<(f64, f64)>,
     pub ripple: Option<(Vec2, f64)>,
     pub burst_start: Option<f64>,
     pub board: Board,
@@ -215,6 +252,7 @@ impl Model {
             wake_on: false,
             bubble: None,
             confirm: None,
+            fixed_place: None,
             ripple: None,
             burst_start: None,
             board: Board::default(),
@@ -285,6 +323,7 @@ impl Model {
             }
             OverlayCmd::Confirm { id, summary, seconds } => {
                 let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
+                let (fx, fy) = self.fixed_place.unwrap_or_else(random_place);
                 self.confirm = Some(Confirm {
                     id,
                     summary: cap_text(&freefall_client_core::safety::shown_text(&summary), MAX_SUMMARY_CHARS, false),
@@ -293,6 +332,9 @@ impl Model {
                     paused_for: 0.0,
                     hover_start: None,
                     yes_entered: None,
+                    settle_from: now + FADE_IN,
+                    away: false,
+                    place: (pointer, fx, fy),
                 });
                 self.set_state(BuddyState::Waiting, None, now);
             }
@@ -405,16 +447,37 @@ impl Model {
         }
     }
 
-    /// Which button of the confirmation pill the pointer is on now.
-    pub fn hover_button(&mut self, button: Option<ConfirmButton>, now: f64) {
+    /// Where the pointer is now (U3-4): on which button, whether it is
+    /// [`AWAY_PT`] or more from the pill (`far`), whether the mouse put it
+    /// there (`real`: the click witness saw a real move to this point), and
+    /// whether a program moved the pointer since the last call (`tainted`).
+    /// A program's move disarms Yes until the pointer goes away again.
+    pub fn pointer(&mut self, button: Option<ConfirmButton>, far: bool, real: bool, tainted: bool, now: f64) {
         let Some(c) = self.confirm.as_mut() else { return };
+        if tainted {
+            if c.away || c.yes_entered.is_some() {
+                self.log.push(format!("confirmation {}: a program moved the pointer; Yes disarmed", c.id));
+            }
+            c.away = false;
+            c.yes_entered = None;
+            return;
+        }
+        let settled = now >= c.settled_at();
+        if far && real && settled {
+            c.away = true;
+        }
         if button == Some(ConfirmButton::Yes) {
-            if c.yes_entered.is_none() {
+            if c.yes_entered.is_none() && c.away && real && settled {
                 c.yes_entered = Some(now);
             }
         } else {
             c.yes_entered = None;
         }
+    }
+
+    /// Kept for the demo and the tests: the mouse on `button`.
+    pub fn hover_button(&mut self, button: Option<ConfirmButton>, now: f64) {
+        self.pointer(button, button.is_none(), true, false, now);
     }
 
     /// A click on a confirmation button, `now` = when it was pressed.
@@ -439,19 +502,21 @@ impl Model {
                 injected: true,
             });
         }
-        if now < c.settled_at() {
+        if now < c.settled_at() || ok && !c.yes_armed(now) {
+            // Too early, or Yes not armed: the press does not count and the
+            // settle starts again, so a double click's second press does
+            // not count either (U3-4).
+            let why = if now < c.settled_at() { "before the pill settled" } else { "before Yes was armed" };
             self.log.push(format!(
-                "confirmation {}: click {:.2} s after the pill appeared ignored",
+                "confirmation {}: click {:.2} s after the pill appeared ignored ({why}); the settle restarts",
                 c.id,
                 now - c.start
             ));
-            return None;
-        }
-        if ok && !c.yes_armed(now) {
-            self.log.push(format!(
-                "confirmation {}: Yes ignored: the pointer did not come onto it after the pill was shown",
-                c.id
-            ));
+            if let Some(c) = self.confirm.as_mut() {
+                c.settle_from = now;
+                c.away = false;
+                c.yes_entered = None;
+            }
             return None;
         }
         let id = c.id.clone();
@@ -678,9 +743,10 @@ mod tests {
         let mut m = Model::new();
         confirm(&mut m, 10.0);
         assert_eq!(m.state, BuddyState::Waiting);
-        // Too soon: nothing.
+        // Too soon: nothing, and the settle starts again from this press.
         assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 10.2), None);
         assert!(m.confirm.is_some());
+        assert!((m.confirm.as_ref().unwrap().settled_at() - 11.2).abs() < 1e-9);
         // Injected: reported as injected, pill stays.
         assert_eq!(
             m.click_confirm(ConfirmButton::Yes, true, 11.0),
@@ -691,11 +757,12 @@ mod tests {
             })
         );
         assert!(m.confirm.is_some());
-        // Still settling a second after the fade-in.
-        assert_eq!(m.click_confirm(ConfirmButton::No, false, 11.2), None);
-        // The user's click counts once.
+        // Still settling: nothing, and the settle restarts again.
+        assert_eq!(m.click_confirm(ConfirmButton::No, false, 11.1), None);
+        assert_eq!(m.click_confirm(ConfirmButton::No, false, 12.0), None, "within the restarted second");
+        // The user's click after a quiet second counts once.
         assert_eq!(
-            m.click_confirm(ConfirmButton::No, false, 11.3),
+            m.click_confirm(ConfirmButton::No, false, 13.1),
             Some(UiAction::ConfirmReply {
                 id: "c1".into(),
                 ok: false,
@@ -703,31 +770,87 @@ mod tests {
             })
         );
         assert!(m.confirm.is_none());
-        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.4), None);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 13.4), None);
     }
 
-    /// S14a: the pointer was on the spot where Yes appeared (a click the
-    /// page lured the person into): that press never counts, however late.
+    fn yes() -> Option<UiAction> {
+        Some(UiAction::ConfirmReply { id: "c1".into(), ok: true, injected: false })
+    }
+
+    /// S14a, U3-4: the pointer was on the spot where Yes appeared (a click
+    /// the page lured the person into), or came there too early, or did not
+    /// rest: no Yes. Only: after the settle, away from the pill, then onto
+    /// Yes by the mouse, resting 0.4 s.
     #[test]
-    fn yes_counts_only_after_the_pointer_came_onto_it_once_shown() {
+    fn yes_needs_the_mouse_to_come_from_away_and_rest() {
         let mut m = Model::new();
         confirm(&mut m, 10.0);
         // Already on Yes while the pill fades in, and stays there.
-        m.hover_button(Some(ConfirmButton::Yes), 10.05);
-        m.hover_button(Some(ConfirmButton::Yes), 10.5);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 10.05);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 11.5);
         assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 12.0), None);
         assert!(m.confirm.is_some(), "the question still waits");
-        // Off and back on after the fade-in: now it counts, once settled.
-        m.hover_button(None, 12.1);
-        m.hover_button(Some(ConfirmButton::Yes), 12.2);
-        assert_eq!(
-            m.click_confirm(ConfirmButton::Yes, false, 12.3),
-            Some(UiAction::ConfirmReply {
-                id: "c1".into(),
-                ok: true,
-                injected: false
-            })
-        );
+        // Away and back, but pressed after 0.2 s on Yes: too quick.
+        m.pointer(None, true, true, false, 13.1);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 13.2);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 13.4), None);
+        // Away right after the settle, back onto Yes, resting: counts.
+        m.pointer(None, true, true, false, 14.5);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 14.6);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 15.1), yes());
+    }
+
+    /// U3-4: a program's pointer move (the agent's SendInput, SetCursorPos)
+    /// never arms Yes, and disarms it.
+    #[test]
+    fn a_program_moving_the_pointer_never_arms_yes() {
+        let mut m = Model::new();
+        confirm(&mut m, 10.0);
+        // Moved onto Yes by a program (the point was not a real move).
+        m.pointer(None, true, false, false, 11.5);
+        m.pointer(Some(ConfirmButton::Yes), false, false, false, 11.6);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 12.5), None);
+        // Armed by the mouse, then a program moves the pointer: disarmed.
+        m.pointer(None, true, true, false, 13.6);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 13.7);
+        m.pointer(Some(ConfirmButton::Yes), false, true, true, 13.9);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 14.0);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 14.4), None);
+    }
+
+    /// U3-4: a double click on the spot where the pill appears: neither
+    /// press counts, whenever they fall.
+    #[test]
+    fn a_double_click_never_answers() {
+        let mut m = Model::new();
+        confirm(&mut m, 10.0);
+        // The pill appears between the two presses.
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 10.9), None);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.25), None, "past the first settle, not the restarted one");
+        // Armed, then a double click: the first press counts (armed), the
+        // second has nothing left to answer. Unarmed, neither counts.
+        m.pointer(None, true, true, false, 12.4);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 12.5);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 12.6), None, "0.1 s on Yes");
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 12.8), None, "the second press: settle restarted");
+        assert!(m.confirm.is_some());
+    }
+
+    #[test]
+    fn hovering_pauses_the_countdown_at_most_thirty_seconds() {
+        let mut m = Model::new();
+        confirm(&mut m, 0.0);
+        m.hover_confirm(true, 1.0);
+        assert!((m.confirm.as_ref().unwrap().remaining(600.0) - 0.0).abs() < 1e-9, "not an hour");
+        assert!((m.confirm.as_ref().unwrap().remaining(20.0) - (8.0 - 1.0)).abs() < 1e-9);
+    }
+
+    /// U3-4: every pill stands somewhere else in the middle of a monitor.
+    #[test]
+    fn the_pill_stands_at_a_random_middle_spot() {
+        let spots: Vec<(f64, f64)> = (0..20).map(|_| random_place()).collect();
+        assert!(spots.iter().all(|(x, y)| (0.30..=0.70).contains(x) && (0.30..=0.55).contains(y)), "{spots:?}");
+        assert!(spots.windows(2).any(|w| w[0] != w[1]), "not one fixed spot");
     }
 
     /// S14b: what the pill shows has no reordering or invisible characters,
@@ -774,16 +897,12 @@ mod tests {
         let mut m = Model::new();
         confirm(&mut m, 10.0);
         assert!((ANSWER_AFTER - (FADE_IN + 1.0)).abs() < 1e-9 && SETTLE >= 1.0);
-        m.hover_button(Some(ConfirmButton::Yes), 10.3);
-        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.0), None, "0.7 s is too soon");
-        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.23), None);
-        assert!(m.click_confirm(ConfirmButton::Yes, false, 11.25).is_some());
-        // A press made before the pointer came onto Yes does not count.
-        confirm(&mut m, 20.0);
-        m.hover_button(Some(ConfirmButton::Yes), 22.0);
-        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 21.9), None);
-        // No needs no entry, only the settle time.
-        assert!(m.click_confirm(ConfirmButton::No, false, 21.3).is_some());
+        // Away before the settle does not count as away.
+        m.pointer(None, true, true, false, 10.5);
+        m.pointer(Some(ConfirmButton::Yes), false, true, false, 11.0);
+        assert_eq!(m.click_confirm(ConfirmButton::Yes, false, 11.6), None);
+        // No needs no entry, only a quiet settle.
+        assert!(m.click_confirm(ConfirmButton::No, false, 12.7).is_some());
     }
 
     #[test]

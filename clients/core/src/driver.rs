@@ -244,75 +244,196 @@ pub const ACT_STATE: Duration = Duration::from_secs(5);
 pub fn reports_state(task: bool, live: bool, last_cmd: Option<Instant>, now: Instant) -> bool {
     task || live || last_cmd.is_some_and(|t| now.saturating_duration_since(t) < ACT_STATE)
 }
-/// Every grab failed this long: the brain is told frames are held (S8).
+/// Held this long (from the first failed grab): the brain and the app are
+/// told frames are held (S8). The client refuses screen lines from the
+/// first failed grab on, without waiting for this (U3-7).
 pub const HOLD_AFTER: Duration = Duration::from_secs(2);
-/// Still held this long after that: the task stops and says why (S8).
-pub const HOLD_STOP_AFTER: Duration = Duration::from_secs(20);
+/// Held without a break this long past that: the task stops and says why.
+/// Until then it is paused, not ended: it goes on by itself when frames
+/// flow again, so a page cannot end a task at will (U3-7).
+pub const HOLD_STOP_AFTER: Duration = Duration::from_secs(300);
+/// Held: more than half of the grabs of the last this long failed (a
+/// budget, not a streak: one good frame does not clear it, U3-7).
+pub const HOLD_WINDOW: Duration = Duration::from_secs(6);
+/// This many holds begun within [`FLAP_WINDOW`] are reported as a hold that
+/// comes and goes, even when none lasts [`HOLD_AFTER`].
+pub const FLAPS: usize = 3;
+pub const FLAP_WINDOW: Duration = Duration::from_secs(60);
 /// The longest hold reason sent (protocol: maxLength 200).
 const MAX_HOLD_REASON: usize = 200;
+/// Frames the gate remembers (the session keeps fewer).
+const GATE_FRAMES: usize = 64;
 
 /// What a grab's outcome changes about the frame hold.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HoldStep {
     Nothing,
-    /// Held for [`HOLD_AFTER`]: why, and the session time the hold began.
+    /// Held for [`HOLD_AFTER`], or on and off: why, and the session time
+    /// the hold began.
     Held(String, f64),
-    /// A frame went out again.
+    /// Frames go out again.
     Cleared,
     /// Held [`HOLD_STOP_AFTER`] past that: stop the task, saying why.
     Stop(String),
 }
 
-/// Failed grabs in a row (S8): Windows used to drop them as one log line,
-/// and the agent kept acting on the last frame it had.
+/// What the client knows about its own frames, read before every command
+/// the brain sends (U3-7): the client itself refuses to act on the screen
+/// while it cannot see it, whatever the brain does.
 #[derive(Debug, Default)]
-pub struct HoldWatch {
-    /// First failure of this run: when, session time, the latest reason.
-    since: Option<(Instant, f64, String)>,
-    reported: bool,
-    stopped: bool,
+pub struct FrameGate {
+    /// Refusing, and why: the last grab failed, or most grabs of late did.
+    held: Option<String>,
+    /// The last failed grab.
+    last_fail: Option<Instant>,
+    /// Frames that went out: sequence number and when, newest last.
+    sent: std::collections::VecDeque<(u32, Instant)>,
 }
 
-impl HoldWatch {
-    /// A grab at `now` (session time `t`): Ok when a frame went out, Err
-    /// with why when none could.
-    pub fn grab(&mut self, outcome: Result<(), String>, now: Instant, t: f64) -> HoldStep {
-        match outcome {
-            Ok(()) => {
-                let was = self.reported;
-                *self = HoldWatch::default();
-                if was { HoldStep::Cleared } else { HoldStep::Nothing }
-            }
-            Err(why) => {
-                let why: String = why.chars().take(MAX_HOLD_REASON).collect();
-                let (first, at) = match &mut self.since {
-                    Some((first, at, reason)) => {
-                        *reason = why.clone();
-                        (*first, *at)
-                    }
-                    None => {
-                        self.since = Some((now, t, why.clone()));
-                        (now, t)
-                    }
-                };
-                let held = now.saturating_duration_since(first);
-                if !self.reported && held >= HOLD_AFTER {
-                    self.reported = true;
-                    return HoldStep::Held(why, at);
-                }
-                if self.reported && !self.stopped && held >= HOLD_AFTER + HOLD_STOP_AFTER {
-                    self.stopped = true;
-                    return HoldStep::Stop(why);
-                }
-                HoldStep::Nothing
-            }
+/// A refused line's error.
+pub const FRAMES_HELD: &str = "frames_held";
+
+impl FrameGate {
+    /// Frame `seq` went out at `at`.
+    pub fn sent(&mut self, seq: u32, at: Instant) {
+        self.sent.push_back((seq, at));
+        while self.sent.len() > GATE_FRAMES {
+            self.sent.pop_front();
         }
     }
 
-    /// The task ended or was stopped: no hold to report any more.
+    /// May the line `line`, mapped through frame `seq`, run now? Lines
+    /// that do not act on the screen (waits, notes, drawings, `release`,
+    /// `open`) always may. A line that moves the pointer, clicks, scrolls,
+    /// presses keys or types is refused while frames are held, and when its
+    /// frame was taken before the last failed grab (the screen may have
+    /// changed into what was held).
+    pub fn check(&self, line: &str, seq: Option<u32>) -> Result<(), String> {
+        use crate::lines::Line;
+        let Ok(parsed) = crate::lines::parse(line) else { return Ok(()) };
+        if !parsed.posts_input() || matches!(parsed, Line::Release { .. } | Line::Open { .. }) {
+            return Ok(());
+        }
+        if let Some(why) = &self.held {
+            return Err(format!(
+                "{FRAMES_HELD}: Heffy cannot see the screen safely ({why}); it acts on nothing until it can"
+            ));
+        }
+        if let Some(fail) = self.last_fail {
+            let at = seq.and_then(|s| self.sent.iter().rev().find(|(n, _)| *n == s).map(|(_, at)| *at));
+            if at.is_none_or(|at| at < fail) {
+                return Err(format!(
+                    "{FRAMES_HELD}: this line maps through a frame taken before the screen was last held; look again"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, held: Option<String>, failed_at: Option<Instant>) {
+        self.held = held;
+        if failed_at.is_some() {
+            self.last_fail = failed_at;
+        }
+    }
+}
+
+fn locked(g: &std::sync::Mutex<FrameGate>) -> std::sync::MutexGuard<'_, FrameGate> {
+    g.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The frame hold (S8, U3-7): which grabs failed, from which on frames are
+/// held, when to tell, and when a hold has lasted so long that the task
+/// stops. Feeds the [`FrameGate`].
+#[derive(Debug, Default)]
+pub struct HoldWatch {
+    /// The grabs of the last [`FLAP_WINDOW`]: when, and whether a frame went out.
+    grabs: std::collections::VecDeque<(Instant, bool)>,
+    /// Held since (when, session time), from the first failed grab.
+    since: Option<(Instant, f64)>,
+    /// The latest reason.
+    why: String,
+    /// When each hold of the last [`FLAP_WINDOW`] began.
+    starts: std::collections::VecDeque<Instant>,
+    reported: bool,
+    stopped: bool,
+    gate: Arc<std::sync::Mutex<FrameGate>>,
+}
+
+impl HoldWatch {
+    /// The gate the session's line hook reads.
+    pub fn gate(&self) -> Arc<std::sync::Mutex<FrameGate>> {
+        self.gate.clone()
+    }
+
+    /// Frame `seq` went out at `now`.
+    pub fn frame_sent(&self, seq: u32, now: Instant) {
+        locked(&self.gate).sent(seq, now);
+    }
+
+    /// A grab at `now` (session time `t`): Ok when a frame went out, Err
+    /// with why when none could.
+    pub fn grab(&mut self, outcome: Result<(), String>, now: Instant, t: f64) -> HoldStep {
+        let ok = outcome.is_ok();
+        if let Err(why) = outcome {
+            self.why = why.chars().take(MAX_HOLD_REASON).collect();
+        }
+        self.grabs.push_back((now, ok));
+        while self.grabs.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= FLAP_WINDOW) {
+            self.grabs.pop_front();
+        }
+        let recent = || {
+            self.grabs
+                .iter()
+                .filter(|(at, _)| now.saturating_duration_since(*at) < HOLD_WINDOW)
+        };
+        let fails = recent().filter(|(_, ok)| !ok).count();
+        let held = !ok || fails * 2 > recent().count();
+        if !held {
+            self.since = None;
+        } else if self.since.is_none() {
+            self.since = Some((now, t));
+            self.starts.push_back(now);
+        }
+        while self.starts.front().is_some_and(|at| now.saturating_duration_since(*at) >= FLAP_WINDOW) {
+            self.starts.pop_front();
+        }
+        locked(&self.gate).set(held.then(|| self.why.clone()), (!ok).then_some(now));
+        let flapping = self.starts.len() >= FLAPS;
+        let held_for = self.since.map(|(at, _)| now.saturating_duration_since(at));
+        if !self.reported && (held_for.is_some_and(|d| d >= HOLD_AFTER) || flapping) {
+            self.reported = true;
+            let why = if held_for.is_some_and(|d| d >= HOLD_AFTER) {
+                self.why.clone()
+            } else {
+                format!("on and off: {}", self.why).chars().take(MAX_HOLD_REASON).collect()
+            };
+            return HoldStep::Held(why, self.since.map_or(t, |(_, at)| at));
+        }
+        if self.reported && !held && !flapping {
+            self.reported = false;
+            self.stopped = false;
+            return HoldStep::Cleared;
+        }
+        if self.reported && !self.stopped && held_for.is_some_and(|d| d >= HOLD_AFTER + HOLD_STOP_AFTER) {
+            self.stopped = true;
+            return HoldStep::Stop(self.why.clone());
+        }
+        HoldStep::Nothing
+    }
+
+    /// The task ended or was stopped: no hold to report any more, and no
+    /// line is refused for it.
     pub fn reset(&mut self) -> HoldStep {
         let was = self.reported;
+        let gate = self.gate.clone();
         *self = HoldWatch::default();
+        self.gate = gate;
+        {
+            let mut g = locked(&self.gate);
+            g.held = None;
+            g.last_fail = None;
+        }
         if was { HoldStep::Cleared } else { HoldStep::Nothing }
     }
 }
@@ -336,8 +457,8 @@ fn on_hold<T: Transport>(c: &mut Client<T>, step: HoldStep, out: &Out) -> Result
             out.send(SessionEvent::Error {
                 code: "frames_held".into(),
                 message: format!(
-                    "Stopped: no screenshot could be taken safely for {} s ({why}). The agent does not act on an old one.",
-                    (HOLD_AFTER + HOLD_STOP_AFTER).as_secs()
+                    "Stopped: no screenshot could be taken safely for {} minutes ({why}). The agent does not act on an old one.",
+                    (HOLD_AFTER + HOLD_STOP_AFTER).as_secs() / 60
                 ),
             });
             c.user_stop()
@@ -412,7 +533,8 @@ fn run<T, C, B, M>(
     loop {
         attempt = attempt.saturating_add(1);
         out.send(SessionEvent::Connecting { attempt });
-        let reason = match open(&cfg, &mut connect, &mut parts, &mut client, &mut opts, &out) {
+        let gate = kept.hold.gate();
+        let reason = match open(&cfg, &mut connect, &mut parts, &mut client, &mut opts, &gate, &out) {
             Ok(c) => {
                 attempt = 0;
                 match serve(c, &inbound, &mut kept, &out) {
@@ -446,6 +568,7 @@ fn open<'a, T, C>(
     parts: &mut Option<(Backends, Option<UserMonitor>)>,
     client: &'a mut Option<Client<T>>,
     opts: &mut DriverOptions,
+    gate: &Arc<std::sync::Mutex<FrameGate>>,
     out: &Out,
 ) -> Result<&'a mut Client<T>, String>
 where
@@ -469,9 +592,16 @@ where
             if let Some(voice) = opts.voice.take() {
                 c.set_voice_sink(voice);
             }
-            if let Some(hook) = opts.line_hook.take() {
-                c.set_line_hook(hook);
-            }
+            // U3-7: every line passes the frame gate first, then the app's
+            // own lines (drawing) go to its hook.
+            let mut inner = opts.line_hook.take();
+            let gate = gate.clone();
+            c.set_line_hook(Box::new(move |cmd, ctx| {
+                if let Err(e) = locked(&gate).check(&cmd.line, cmd.frame_seq.or(cmd.seq)) {
+                    return Some(Err(e));
+                }
+                inner.as_mut().and_then(|h| h(cmd, ctx))
+            }));
             client.insert(c)
         }
     };
@@ -526,15 +656,32 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             last_cmd = Some(Instant::now());
         }
         if wake_request {
-            let captured = c.capture_once().map(drop);
+            // As a typed request's frame (`fresh`): the frame is known to the
+            // hold watch, so a line mapped through it is not refused as one
+            // from before a failed grab, and a failed grab counts (U3-7).
+            let captured = c.capture_once();
             last_frame = Some(Instant::now());
-            if let Err(e) = quiet(c, captured, out) {
+            if matches!(captured, Ok(true)) {
+                kept.hold.frame_sent(c.frame_seq(), Instant::now());
+            }
+            let step = match grab_outcome(c, &captured) {
+                Some(o) if !c.link_broken() => kept.hold.grab(o, Instant::now(), c.now()),
+                _ => HoldStep::Nothing,
+            };
+            if let Err(e) = quiet(c, captured.map(drop), out) {
+                return e;
+            }
+            let held = on_hold(c, step, out);
+            if let Err(e) = check(c, held, "client", out) {
                 return e;
             }
         }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             let captured = c.capture_once();
             last_frame = Some(Instant::now());
+            if matches!(captured, Ok(true)) {
+                kept.hold.frame_sent(c.frame_seq(), Instant::now());
+            }
             let step = match grab_outcome(c, &captured) {
                 Some(o) if !c.link_broken() => kept.hold.grab(o, Instant::now(), c.now()),
                 _ => HoldStep::Nothing,
@@ -587,6 +734,9 @@ fn request<T: Transport>(
         c.report_state(ui)?;
         let captured = c.capture_once();
         *last_frame = Some(Instant::now());
+        if matches!(captured, Ok(true)) {
+            hold.frame_sent(c.frame_seq(), Instant::now());
+        }
         if let Some(o) = grab_outcome(c, &captured).filter(|_| !c.link_broken()) {
             let step = hold.grab(o, Instant::now(), c.now());
             on_hold(c, step, out)?;
@@ -755,10 +905,11 @@ mod tests {
         assert!(!reports_state(false, false, Some(now), now + ACT_STATE * 2));
     }
 
-    /// S8: two seconds of failed grabs tell the brain and the app, a frame
-    /// clears it, and a hold that does not end stops the task by name.
+    /// S8, U3-7: two seconds held tell the brain and the app, frames that
+    /// flow again clear it, and only a hold without a break for minutes
+    /// stops the task, by name.
     #[test]
-    fn a_frame_hold_is_reported_cleared_and_ends_the_task() {
+    fn a_frame_hold_is_reported_cleared_and_stops_only_after_minutes() {
         let t0 = Instant::now();
         let at = |s: f64| t0 + Duration::from_secs_f64(s);
         let mut w = HoldWatch::default();
@@ -770,22 +921,108 @@ mod tests {
             HoldStep::Held("focus on a password field without bounds".into(), 50.0)
         );
         assert_eq!(w.grab(fail(), at(3.0), 53.0), HoldStep::Nothing, "said once");
-        assert_eq!(w.grab(Ok(()), at(4.0), 54.0), HoldStep::Cleared);
+        // One good frame is not enough: most of the last 6 s still failed.
+        assert_eq!(w.grab(Ok(()), at(4.0), 54.0), HoldStep::Nothing);
         assert_eq!(w.grab(Ok(()), at(5.0), 55.0), HoldStep::Nothing);
-        // A hold that lasts: stopped once, by name.
-        for s in 0..22 {
-            let step = w.grab(Err("x".repeat(500)), at(10.0 + s as f64), 60.0 + s as f64);
+        assert_eq!(w.grab(Ok(()), at(6.0), 56.0), HoldStep::Cleared);
+        assert_eq!(w.grab(Ok(()), at(7.0), 57.0), HoldStep::Nothing);
+        // A hold that lasts pauses; it stops the task only after minutes.
+        let start = 70.0;
+        let mut steps = vec![];
+        let mut s = 0.0;
+        while s < (HOLD_AFTER + HOLD_STOP_AFTER).as_secs_f64() {
+            let step = w.grab(Err("x".repeat(500)), at(start + s), start + s);
             if let HoldStep::Held(why, _) = &step {
                 assert_eq!(why.chars().count(), MAX_HOLD_REASON, "fits the protocol");
             }
+            if step != HoldStep::Nothing {
+                steps.push((s, step));
+            }
+            s += 1.0;
         }
-        match w.grab(Err("still".into()), at(32.0), 82.0) {
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(matches!(steps[0], (2.0, HoldStep::Held(_, _))));
+        match w.grab(Err("still".into()), at(start + s), start + s) {
             HoldStep::Stop(why) => assert_eq!(why, "still"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(w.grab(Err("still".into()), at(40.0), 90.0), HoldStep::Nothing, "stopped once");
+        assert_eq!(w.grab(Err("still".into()), at(start + s + 1.0), 0.0), HoldStep::Nothing, "stopped once");
         assert_eq!(w.reset(), HoldStep::Cleared);
         assert_eq!(w.reset(), HoldStep::Nothing);
-        assert!(HOLD_AFTER <= Duration::from_secs(2) && HOLD_STOP_AFTER <= Duration::from_secs(30));
+        assert!(HOLD_AFTER <= Duration::from_secs(2) && HOLD_STOP_AFTER >= Duration::from_secs(120));
+    }
+
+    /// U3-7: a page that lets one frame through now and then does not reset
+    /// the hold (fail 1.9 s, pass once, repeat).
+    #[test]
+    fn one_good_frame_now_and_then_does_not_clear_a_hold() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut w = HoldWatch::default();
+        let mut steps = vec![];
+        for i in 0..60 {
+            let ok = i % 3 == 2;
+            let o = if ok { Ok(()) } else { Err("held".to_string()) };
+            let step = w.grab(o, at(i as f64), i as f64);
+            if step != HoldStep::Nothing {
+                steps.push((i, step));
+            }
+        }
+        assert_eq!(steps, vec![(2, HoldStep::Held("held".into(), 0.0))], "reported once, never cleared");
+    }
+
+    /// U3-7: short holds that keep coming back are reported too, and clear
+    /// once they have stopped for a minute.
+    #[test]
+    fn a_hold_that_comes_and_goes_is_reported() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut w = HoldWatch::default();
+        let mut steps = vec![];
+        for i in 0..70 {
+            let o = if i < 10 && i % 4 == 0 { Err("held".to_string()) } else { Ok(()) };
+            let step = w.grab(o, at(i as f64), i as f64);
+            if step != HoldStep::Nothing {
+                steps.push((i, step));
+            }
+        }
+        assert_eq!(
+            steps,
+            vec![(8, HoldStep::Held("on and off: held".into(), 8.0)), (60, HoldStep::Cleared)]
+        );
+    }
+
+    /// U3-7: the client itself refuses to act on the screen from the first
+    /// failed grab, and refuses a line mapped through a frame from before
+    /// the last failed grab; waits, releases and opening go through.
+    #[test]
+    fn the_client_refuses_screen_lines_while_it_cannot_see() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut w = HoldWatch::default();
+        let gate = w.gate();
+        let check = |line: &str, seq: Option<u32>| locked(&gate).check(line, seq);
+        w.frame_sent(1, at(0.0));
+        assert_eq!(w.grab(Ok(()), at(0.0), 0.0), HoldStep::Nothing);
+        assert!(check("click 10 20", Some(1)).is_ok());
+        assert_eq!(w.grab(Err("held".into()), at(1.0), 1.0), HoldStep::Nothing, "not told yet");
+        for line in ["click 10 20", "move 1 2", "type hello", "press Enter", "scroll 1 2 0 3", "drag 1 2 3 4", "press #3"] {
+            let e = check(line, Some(1)).unwrap_err();
+            assert!(e.starts_with(FRAMES_HELD), "{line}: {e}");
+        }
+        for line in ["wait 100", "release all", "release mouse", "open notepad", "x-draw something"] {
+            assert!(check(line, Some(1)).is_ok(), "{line}");
+        }
+        // Frames flow again: a new frame's lines run, the old frame's do not.
+        for i in 2..=6u32 {
+            w.frame_sent(i, at(i as f64));
+            w.grab(Ok(()), at(i as f64), i as f64);
+        }
+        assert!(check("click 10 20", Some(6)).is_ok());
+        assert!(check("click 10 20", Some(1)).unwrap_err().starts_with(FRAMES_HELD));
+        assert!(check("click 10 20", None).unwrap_err().starts_with(FRAMES_HELD));
+        // The task ended: nothing is refused for that hold any more.
+        w.reset();
+        assert!(check("click 10 20", Some(1)).is_ok());
     }
 }
