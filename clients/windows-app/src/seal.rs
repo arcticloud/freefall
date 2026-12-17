@@ -597,7 +597,8 @@ mod tests {
         let mut remaining: Vec<_> = file.as_object().unwrap().keys()
             .filter(|k| protected.get(*k).is_none()).map(String::as_str).collect();
         remaining.sort_unstable();
-        assert_eq!(remaining, ["follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // `companion` only picks which drawing shows; hiding it (`show_buddy`) is protected.
+        assert_eq!(remaining, ["companion", "follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// S14c, U3-12: the stored copy wins over the file, whatever the file

@@ -179,11 +179,17 @@ impl Flight {
         )
     }
     pub fn pose(&self, t: f64) -> FlightPose {
+        self.pose_heading(t, -135.0, buddy::MAX_TILT)
+    }
+
+    /// The pose of a companion whose hotspot points `heading` degrees at
+    /// rest (screen: 0 right, -90 up): it turns toward travel, at most
+    /// `max_tilt` degrees.
+    pub fn pose_heading(&self, t: f64, heading: f64, max_tilt: f64) -> FlightPose {
         let u = self.progress(t);
         let e = ease_in_out_cubic(u);
         let tan = self.tangent(e);
-        // The Drop's tip points up-left (-135 deg) at rest: rotate toward travel.
-        let mut angle = tan.y.atan2(tan.x).to_degrees() + 135.0;
+        let mut angle = tan.y.atan2(tan.x).to_degrees() - heading;
         while angle > 180.0 {
             angle -= 360.0;
         }
@@ -191,7 +197,9 @@ impl Flight {
             angle += 360.0;
         }
         let w = (std::f64::consts::PI * u).sin();
-        let tilt = (angle * w).clamp(-buddy::MAX_TILT, buddy::MAX_TILT);
+        // Turn in fast and out late, so it points along its path most of the way.
+        let w_turn = w.sqrt();
+        let tilt = (angle * w_turn).clamp(-max_tilt, max_tilt);
         FlightPose {
             point: self.point(e),
             tilt,

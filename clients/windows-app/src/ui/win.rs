@@ -358,8 +358,8 @@ fn force_dark_menus() {
 fn register_class(name: PCWSTR, brush: Option<HBRUSH>) {
     unsafe {
         let dpi = GetDpiForSystem();
-        let big = icon::drop_icon(GetSystemMetricsForDpi(SM_CXICON, dpi) as u32);
-        let small = icon::drop_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32);
+        let big = icon::mark_icon(GetSystemMetricsForDpi(SM_CXICON, dpi) as u32);
+        let small = icon::mark_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi) as u32);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -819,7 +819,7 @@ impl Shell {
         copy_wide(&mut nid.szInfoTitle, title);
         copy_wide(&mut nid.szInfo, body);
         nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-        let big = icon::drop_icon(unsafe { GetSystemMetricsForDpi(SM_CXICON, GetDpiForSystem()) } as u32);
+        let big = icon::mark_icon(unsafe { GetSystemMetricsForDpi(SM_CXICON, GetDpiForSystem()) } as u32);
         if let Some(b) = big {
             nid.hBalloonIcon = b;
         }
@@ -861,7 +861,7 @@ impl Shell {
                 let fresh = if self.tray_listening {
                     icon::listening_icon(size)
                 } else {
-                    icon::drop_icon(size)
+                    icon::mark_icon(size)
                 };
                 if let Some(i) = fresh {
                     let mut nid = self.nid();
@@ -922,7 +922,7 @@ impl Shell {
             self.tray_icon = if self.tray_listening {
                 icon::listening_icon(size)
             } else {
-                icon::drop_icon(size)
+                icon::mark_icon(size)
             };
             let mut nid = self.nid();
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;

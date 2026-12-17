@@ -20,6 +20,10 @@ freefall-windows = { path = "../windows" }
 serde.workspace = true
 serde_json.workspace = true
 
+# build.rs reads the companion mark (companions/mark.json) to draw the .ico.
+[build-dependencies]
+serde_json.workspace = true
+
 # The same Microsoft projection the CLI client pins, with the extra features
 # the app needs (audio, tray, Direct2D overlay, Credential Manager, BCrypt,
 # WinRT speech). One version for the whole workspace.

@@ -58,18 +58,21 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Heffy's palette (no orange): cobalt for activity, pollen for "waiting
+    /// for you", berry for errors, mint for done. The dark variants are
+    /// lighter so they read on dark material.
     pub fn new(dark: bool) -> Self {
         if dark {
             Palette {
                 dark,
-                canopy: Rgba::hex(0xFF7246),
-                canopy_hi: Rgba::hex(0xFF9C73),
-                canopy_deep: Rgba::hex(0xF0582B),
+                canopy: Rgba::hex(0x7B93FF),
+                canopy_hi: Rgba::hex(0xA3B3FF),
+                canopy_deep: Rgba::hex(0x5A74FF),
                 sky: Rgba::hex(0x7EAFFF),
-                hold: Rgba::hex(0xFFBB2E),
-                hold_deep: Rgba::hex(0xE8A010),
-                cutaway: Rgba::hex(0xFF5577),
-                landed: Rgba::hex(0x38C98B),
+                hold: Rgba::hex(0xFFCE3A),
+                hold_deep: Rgba::hex(0xE8B21F),
+                cutaway: Rgba::hex(0xFF4A6B),
+                landed: Rgba::hex(0x22C993),
                 ink: Rgba::hex(0xF3F4F7),
                 ink2: Rgba::hex(0xA4A9B5),
                 ink3: Rgba::hex(0x6D7380),
@@ -82,14 +85,14 @@ impl Palette {
         } else {
             Palette {
                 dark,
-                canopy: Rgba::hex(0xFF6233),
-                canopy_hi: Rgba::hex(0xFF8F61),
-                canopy_deep: Rgba::hex(0xE34A1C),
+                canopy: Rgba::hex(0x3457FF),
+                canopy_hi: Rgba::hex(0x5B78FF),
+                canopy_deep: Rgba::hex(0x2337C8),
                 sky: Rgba::hex(0x5E9BFF),
-                hold: Rgba::hex(0xF2A600),
-                hold_deep: Rgba::hex(0xD48A00),
-                cutaway: Rgba::hex(0xE3365A),
-                landed: Rgba::hex(0x1FA971),
+                hold: Rgba::hex(0xE8A90F),
+                hold_deep: Rgba::hex(0xC9920F),
+                cutaway: Rgba::hex(0xE5395B),
+                landed: Rgba::hex(0x14A979),
                 ink: Rgba::hex(0x15171C),
                 ink2: Rgba::hex(0x5A606C),
                 ink3: Rgba::hex(0x8C919C),
@@ -111,41 +114,16 @@ impl Palette {
             _ => self.canopy,
         }
     }
-
-    /// Body gradient stops, top-left to bottom-right (macOS `Gradient.colors`).
-    pub fn body(&self, s: BuddyState) -> [Rgba; 3] {
-        match s {
-            BuddyState::Waiting | BuddyState::Paused => [self.hold.alpha(0.85), self.hold, self.hold_deep],
-            BuddyState::Error => [self.cutaway.alpha(0.85), self.cutaway, self.cutaway],
-            _ => [self.canopy_hi, self.canopy, self.canopy_deep],
-        }
-    }
-
-    /// Glow under the body: colour, blur radius, y offset (macOS `BuddyView.glow`).
-    pub fn glow(&self, s: BuddyState) -> (Rgba, f32, f32) {
-        match s {
-            BuddyState::Waiting | BuddyState::Paused => (self.hold.alpha(0.45), 7.0, 4.0),
-            BuddyState::Error => (self.cutaway.alpha(0.4), 6.0, 4.0),
-            BuddyState::Working => (self.canopy.alpha(0.55), 10.0, 6.0),
-            _ => (self.canopy.alpha(0.40), 6.0, 4.0),
-        }
-    }
 }
 
-/// The companion ("the Drop"): sizes in points.
+/// How the companion moves (its drawing and size come from its asset,
+/// `crate::companion`): points and seconds.
 pub mod buddy {
-    /// The body box; the tip (hotspot) is at (3, 3), the disc centre at (16, 16).
-    pub const SIZE: f64 = 28.0;
-    pub const TIP: (f64, f64) = (3.0, 3.0);
-    pub const TIP_TO_CENTER: (f64, f64) = (13.0, 13.0);
-    /// Where the tip rests relative to the user's pointer.
+    /// Where the hotspot rests relative to the user's pointer.
     pub const REST_OFFSET: (f64, f64) = (24.0, 20.0);
-    pub const BREATH_PERIOD: f64 = 3.6;
     pub const TRAIL_SAMPLES: usize = 12;
     pub const TRAIL_STEP: f64 = 0.022;
     pub const MAX_TILT: f64 = 40.0;
-    /// Gap from the body centre to the pill.
-    pub const PILL_GAP: f64 = 22.0;
 
     /// Seconds to fly `d` points (macOS `flightDuration`, normal speed).
     pub fn flight_duration(d: f64) -> f64 {

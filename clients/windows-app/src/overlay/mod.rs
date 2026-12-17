@@ -18,6 +18,8 @@ mod theme;
 #[cfg(windows)]
 mod render;
 #[cfg(windows)]
+mod sheet;
+#[cfg(windows)]
 mod win;
 
 use crate::contracts::{OverlayCmd, UiAction};
@@ -117,6 +119,12 @@ fn spawn_with(
 
 #[cfg(windows)]
 mod demo;
+
+/// `heffy --companion-sheet DIR`: every companion state to PNG, no window.
+#[cfg(windows)]
+pub fn sheet(dir: Option<&String>) -> Result<(), String> {
+    sheet::run(dir)
+}
 
 /// `--overlay-demo [--visible-to-capture]`: every state, mic levels, a
 /// transcript and a reply, flights to every monitor, drawings and a

@@ -244,6 +244,12 @@ pub const MARK_H: f64 = 15.0;
 /// model's words (a `say`), headed by `MODEL_MARK`; a transcript (the
 /// person's own words) is not.
 pub fn bubble(m: &dyn Measure, text: &str, bounds: &Rect, marked: bool) -> BubbleLayout {
+    bubble_at(m, text, bounds, marked, 16.0)
+}
+
+/// [`bubble`] starting `left` points right of the body centre (or as far
+/// left of it when it flips at the monitor's edge).
+pub fn bubble_at(m: &dyn Measure, text: &str, bounds: &Rect, marked: bool, left: f64) -> BubbleLayout {
     let inner = size::BUBBLE_MAX_W - 24.0;
     let (tw, th) = m.measure(text, Font::Bubble, inner, size::BUBBLE_LINES);
     let mark = if marked { MARK_H } else { 0.0 };
@@ -252,8 +258,8 @@ pub fn bubble(m: &dyn Measure, text: &str, bounds: &Rect, marked: bool) -> Bubbl
     let tail = size::BUBBLE_TAIL;
     let w = tw + 24.0 + tail;
     let h = th + 18.0 + mark;
-    let flip = 24.0 + size::BUBBLE_MAX_W > bounds.right();
-    let x = if flip { -16.0 - w } else { 16.0 };
+    let flip = left + 8.0 + size::BUBBLE_MAX_W > bounds.right();
+    let x = if flip { -left - w } else { left };
     let rect = clamp_y(Rect::new(x, -h / 2.0, w, h), bounds);
     let body = if flip {
         Rect::new(rect.x, rect.y, w - tail, h)

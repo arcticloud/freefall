@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 256" width="352" height="256">
+<g id="keyline" transform="rotate(0.00 34.00 34.00) translate(34.00 34.00)">
+<g fill="#FBF8F2" stroke="#FBF8F2" stroke-width="43.96" stroke-linejoin="round">
+<path d="M0.00,0.00 L48.10,26.87 L55.71,22.31 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L41.09,39.27 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L39.90,39.99 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L48.10,26.87 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L32.89,35.98 Z"/>
+<path d="M0.00,0.00 L32.89,35.98 L25.28,40.53 Z"/>
+<path d="M48.10,26.87 L185.01,103.34 L214.27,85.82 L55.71,22.31 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L146.98,140.48 L41.09,39.27 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L142.73,143.03 L39.90,39.99 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L185.01,103.34 L48.10,26.87 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L126.50,138.37 L32.89,35.98 Z"/>
+<path d="M32.89,35.98 L126.50,138.37 L97.25,155.89 L25.28,40.53 Z"/>
+</g>
+</g>
+<g id="body" transform="rotate(0.00 34.00 34.00) translate(34.00 34.00)">
+<g fill="#171A33" stroke="#171A33" stroke-width="25.96" stroke-linejoin="round">
+<path d="M0.00,0.00 L48.10,26.87 L55.71,22.31 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L41.09,39.27 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L39.90,39.99 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L48.10,26.87 Z"/>
+<path d="M0.00,0.00 L40.50,31.42 L32.89,35.98 Z"/>
+<path d="M0.00,0.00 L32.89,35.98 L25.28,40.53 Z"/>
+<path d="M48.10,26.87 L185.01,103.34 L214.27,85.82 L55.71,22.31 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L146.98,140.48 L41.09,39.27 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L142.73,143.03 L39.90,39.99 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L185.01,103.34 L48.10,26.87 Z"/>
+<path d="M40.50,31.42 L155.76,120.86 L126.50,138.37 L32.89,35.98 Z"/>
+<path d="M32.89,35.98 L126.50,138.37 L97.25,155.89 L25.28,40.53 Z"/>
+</g>
+<path d="M0.00,0.00 L48.10,26.87 L55.71,22.31 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,0.00 L40.50,31.42 L41.09,39.27 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,0.00 L40.50,31.42 L39.90,39.99 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,0.00 L40.50,31.42 L48.10,26.87 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,0.00 L40.50,31.42 L32.89,35.98 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M0.00,0.00 L32.89,35.98 L25.28,40.53 Z" fill="#FFCE3A" stroke="#FFCE3A" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.10,26.87 L185.01,103.34 L214.27,85.82 L55.71,22.31 Z" fill="#3457FF" stroke="#3457FF" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M40.50,31.42 L155.76,120.86 L146.98,140.48 L41.09,39.27 Z" fill="#DCD5C6" stroke="#DCD5C6" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M40.50,31.42 L155.76,120.86 L142.73,143.03 L39.90,39.99 Z" fill="#2337C8" stroke="#2337C8" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M40.50,31.42 L155.76,120.86 L185.01,103.34 L48.10,26.87 Z" fill="#F3EEE3" stroke="#F3EEE3" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M40.50,31.42 L155.76,120.86 L126.50,138.37 L32.89,35.98 Z" fill="#F3EEE3" stroke="#F3EEE3" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M32.89,35.98 L126.50,138.37 L97.25,155.89 L25.28,40.53 Z" fill="#3457FF" stroke="#3457FF" stroke-width="0.8" stroke-linejoin="round"/>
+</g>
+<g id="eyes" transform="rotate(0.00 34.00 34.00) translate(34.00 34.00)">
+<clipPath id="epstopped10"><ellipse cx="68.37" cy="55.15" rx="21.31" ry="28.79" transform="rotate(0.0 68.37 55.15)"/></clipPath>
+<g><ellipse cx="68.37" cy="55.15" rx="21.31" ry="28.79" transform="rotate(0.0 68.37 55.15)" fill="#FFFDF8"/>
+<g clip-path="url(#epstopped10)">
+<circle cx="68.37" cy="55.94" r="12.78" fill="#171A33"/>
+<circle cx="63.90" cy="51.08" r="3.84" fill="#FFFDF8"/>
+<g transform="rotate(0.0 68.37 43.63)"><rect x="4.45" y="-71.54" width="127.84" height="115.17" fill="#FFFDF8"/><line x1="4.45" y1="43.63" x2="132.29" y2="43.63" stroke="#171A33" stroke-width="7.79"/></g>
+</g>
+<ellipse cx="68.37" cy="55.15" rx="21.31" ry="28.79" transform="rotate(0.0 68.37 55.15)" fill="none" stroke="#171A33" stroke-width="7.79"/>
+</g>
+<clipPath id="epstopped11"><ellipse cx="104.66" cy="50.05" rx="21.31" ry="28.79" transform="rotate(0.0 104.66 50.05)"/></clipPath>
+<g><ellipse cx="104.66" cy="50.05" rx="21.31" ry="28.79" transform="rotate(0.0 104.66 50.05)" fill="#FFFDF8"/>
+<g clip-path="url(#epstopped11)">
+<circle cx="104.66" cy="50.84" r="12.78" fill="#171A33"/>
+<circle cx="100.19" cy="45.98" r="3.84" fill="#FFFDF8"/>
+<g transform="rotate(0.0 104.66 38.53)"><rect x="40.74" y="-76.64" width="127.84" height="115.17" fill="#FFFDF8"/><line x1="40.74" y1="38.53" x2="168.58" y2="38.53" stroke="#171A33" stroke-width="7.79"/></g>
+</g>
+<ellipse cx="104.66" cy="50.05" rx="21.31" ry="28.79" transform="rotate(0.0 104.66 50.05)" fill="none" stroke="#171A33" stroke-width="7.79"/>
+</g>
+</g>
+<g id="mouth" transform="rotate(0.00 34.00 34.00) translate(34.00 34.00)">
+<path d="M90.92,94.02 L108.02,94.02" fill="none" stroke="#171A33" stroke-width="10.71" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="prop-1">
+<g transform="translate(252.27 82.00) scale(1.400) translate(-252.27 -82.00)">
+<circle cx="292.2657403811818" cy="72.0" r="26" fill="#FBF8F2" stroke="#FBF8F2" stroke-width="16.76" stroke-linejoin="round"/>
+<rect x="281.4497403811818" y="61.08" width="8.112" height="21.84" rx="3.3800000000000003" fill="#FBF8F2" stroke="#FBF8F2" stroke-width="10.00" stroke-linejoin="round"/>
+<rect x="294.9697403811818" y="61.08" width="8.112" height="21.84" rx="3.3800000000000003" fill="#FBF8F2" stroke="#FBF8F2" stroke-width="10.00" stroke-linejoin="round"/>
+<circle cx="292.2657403811818" cy="72.0" r="26" fill="#8C92A8" stroke="#171A33" stroke-width="6.760000000000001"/>
+<rect x="281.4497403811818" y="61.08" width="8.112" height="21.84" rx="3.3800000000000003" fill="#171A33"/>
+<rect x="294.9697403811818" y="61.08" width="8.112" height="21.84" rx="3.3800000000000003" fill="#171A33"/>
+</g>
+</g>
+</svg>

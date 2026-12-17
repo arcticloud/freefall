@@ -1,8 +1,10 @@
 //! The exe's icon and version information, for Explorer, the taskbar, Task
 //! Manager and the installer (the tray icon is drawn at run time).
 //!
-//! Writes `freefall.ico` (the Drop from `src/ui/dropmark.rs` at the sizes
-//! Windows asks for) and `freefall-app.rc` into OUT_DIR, compiles them with
+//! Embeds the companion assets (`companions/*.json`, see
+//! `companions/README.md`) and the mark for `src/companion`, and writes
+//! `freefall.ico` (the Heffy mark, the paper plane of `companions/mark.json`,
+//! drawn by `src/companion/raster.rs` at the sizes Windows asks for) and `freefall-app.rc` into OUT_DIR, compiles them with
 //! the Windows SDK's `rc.exe` and links the `.res` into the binary. No crate:
 //! the linker takes a `.res` file as an input.
 //!
@@ -13,9 +15,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod dropmark {
+mod geom {
     #![allow(dead_code)]
-    include!("src/ui/dropmark.rs");
+    include!("src/companion/geom.rs");
+}
+mod raster {
+    #![allow(dead_code)]
+    use super::geom::*;
+    include!("src/companion/raster.rs");
 }
 
 /// What an .ico holds: small sizes for lists and the tray, 256 for large icons.
@@ -23,8 +30,13 @@ const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/ui/dropmark.rs");
+    println!("cargo:rerun-if-changed=src/companion/geom.rs");
+    println!("cargo:rerun-if-changed=src/companion/raster.rs");
+    println!("cargo:rerun-if-changed=companions");
     println!("cargo:rerun-if-env-changed=RC");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let mark = embed_companions(&out);
+
     println!("cargo:rerun-if-env-changed=FREEFALL_REQUIRE_ICON");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -38,9 +50,8 @@ fn main() {
     // the same for what loads later (SetDefaultDllDirectories).
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let required = std::env::var("FREEFALL_REQUIRE_ICON").as_deref() == Ok("1");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
 
-    std::fs::write(out.join("freefall.ico"), ico()).expect("write freefall.ico");
+    std::fs::write(out.join("freefall.ico"), ico(&mark)).expect("write freefall.ico");
     std::fs::write(out.join("freefall-app.rc"), rc_script()).expect("write freefall-app.rc");
 
     let Some(rc) = find_rc() else {
@@ -65,6 +76,48 @@ fn main() {
             println!("cargo:warning={why}; heffy.exe is built without its icon");
         }
     }
+}
+
+/// Every `companions/<id>.json` (not the mark) as `BUILTIN`, the mark as
+/// `MARK`, for `src/companion/mod.rs`: adding a companion is adding a file.
+/// Returns the mark's text.
+fn embed_companions(out: &Path) -> String {
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("companions");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("companions folder")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != "mark.json"))
+        .collect();
+    files.sort();
+    let mut code = String::from("/// Built-in companion assets: (file name, JSON).\npub const BUILTIN: &[(&str, &str)] = &[\n");
+    for f in &files {
+        println!("cargo:rerun-if-changed={}", f.display());
+        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        code.push_str(&format!("    ({name:?}, include_str!({:?})),\n", f.display().to_string()));
+    }
+    code.push_str("];\n");
+    let mark = dir.join("mark.json");
+    println!("cargo:rerun-if-changed={}", mark.display());
+    code.push_str(&format!("/// The Heffy mark (app and tray icon).\npub const MARK: &str = include_str!({:?});\n", mark.display().to_string()));
+    std::fs::write(out.join("companions.rs"), code).expect("write companions.rs");
+    std::fs::read_to_string(&mark).expect("companions/mark.json")
+}
+
+/// The mark's shapes for `px` pixels (simpler drawings for small sizes).
+fn mark_paint(mark: &serde_json::Value, px: u32) -> Vec<raster::Paint> {
+    let key = if px <= 24 { "small" } else if px <= 48 { "medium" } else { "large" };
+    let colour = |v: &serde_json::Value| v.as_str().and_then(|c| geom::parse_colour(c).ok());
+    mark[key]
+        .as_array()
+        .expect("mark sizes")
+        .iter()
+        .map(|s| raster::Paint {
+            segs: geom::parse_d(s["d"].as_str().expect("d")).expect("mark path"),
+            fill: colour(&s["fill"]),
+            stroke: colour(&s["stroke"]).map(|c| (c, s["width"].as_f64().unwrap_or(1.0))),
+        })
+        .collect()
 }
 
 /// `RC`, then rc.exe on PATH, then the newest Windows 10/11 SDK's x64 one.
@@ -142,8 +195,9 @@ fn rc_script() -> String {
 
 /// An .ico of 32-bit images (BGRA with alpha, bottom-up rows, an all-zero
 /// AND mask), one per size in [`SIZES`].
-fn ico() -> Vec<u8> {
-    let images: Vec<Vec<u8>> = SIZES.iter().map(|&s| dib(s)).collect();
+fn ico(mark: &str) -> Vec<u8> {
+    let mark: serde_json::Value = serde_json::from_str(mark).expect("companions/mark.json");
+    let images: Vec<Vec<u8>> = SIZES.iter().map(|&s| dib(&mark, s)).collect();
     let mut out = Vec::new();
     out.extend_from_slice(&[0, 0, 1, 0]);
     out.extend_from_slice(&(SIZES.len() as u16).to_le_bytes());
@@ -163,8 +217,8 @@ fn ico() -> Vec<u8> {
     out
 }
 
-fn dib(size: u32) -> Vec<u8> {
-    let px = dropmark::drop_bgra(size);
+fn dib(mark: &serde_json::Value, size: u32) -> Vec<u8> {
+    let px = raster::rasterize(&mark_paint(mark, size), 256.0, 256.0, size, if size > 64 { 3 } else { 6 });
     let mask_row = size.div_ceil(32) * 4;
     let mut out = Vec::new();
     out.extend_from_slice(&40u32.to_le_bytes());

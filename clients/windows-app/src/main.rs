@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod audio;
+mod companion;
 mod autostart;
 mod brainhost;
 mod contracts;
@@ -80,6 +81,7 @@ fn main() {
         Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
         // Cycles every overlay state on every monitor; Esc twice or 30 s ends it.
         Some("--overlay-demo") => overlay::demo(),
+        Some("--companion-sheet") => overlay::sheet(args.get(1)),
         // The panel with a canned AppView, no brain.
         Some("--ui-demo") => ui::demo(),
         // 3 s from the default microphone, prints chunk count and level.

@@ -693,6 +693,9 @@ impl Controller {
         self.overlay(OverlayCmd::Show {
             visible: self.settings.show_buddy,
         });
+        self.overlay(OverlayCmd::Companion {
+            id: self.settings.companion.clone(),
+        });
         if self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);
         }
@@ -1590,6 +1593,9 @@ impl Controller {
         }
         if old.show_buddy != s.show_buddy {
             self.overlay(OverlayCmd::Show { visible: s.show_buddy });
+        }
+        if old.companion != s.companion {
+            self.overlay(OverlayCmd::Companion { id: s.companion.clone() });
         }
         if old.see_freefall != s.see_freefall {
             self.overlay(OverlayCmd::VisibleToCapture {
