@@ -13,7 +13,7 @@ from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
-USER_AGENT = "freefall/0.1"
+USER_AGENT = "heffy/0.2"  # the name model providers see
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),

@@ -258,7 +258,7 @@ def test_a_paste_since_the_last_return_is_named(paste):
     assert "pasted" in out[2].reason and "cannot read" in out[2].reason, out[2].reason
     # The Return ended that line: the next one has no paste.
     assert "pasted" not in out[3].reason
-    assert "Freefall typed nothing" in out[3].reason
+    assert "Heffy typed nothing" in out[3].reason
 
 
 def test_a_paste_typed_as_a_chord_is_named():
