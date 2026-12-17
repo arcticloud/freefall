@@ -588,7 +588,18 @@ impl BrainHost {
     /// or when its port is held by anyone else right now (S5). The driver
     /// asks on every (re)connect, after its socket is open, so a program that
     /// took the port while the brain was away never gets a proof.
-    pub fn owner(&self) -> Option<OwnerAuth> {
+    pub fn owner_for(&self, endpoints: Option<(SocketAddr, SocketAddr)>) -> Option<OwnerAuth> {
+        let (client, server) = endpoints?;
+        let r = self.running.as_ref()?;
+        if server != r.addr || !freefall_windows::brain::connection_is_ours(client, server, &|pid| {
+            pid == r.child.id() || r._job.as_ref().is_some_and(|job| job.contains(pid))
+        }) {
+            return None;
+        }
+        self.owner()
+    }
+
+    fn owner(&self) -> Option<OwnerAuth> {
         let r = self.running.as_ref()?;
         if self.ours_listening(r.addr) != Listen::Ours {
             lock(&r.log).line("--- the brain's port is not held by our brain alone: no owner proof sent");
@@ -2016,6 +2027,13 @@ sys.stdin.buffer.read()
         );
         assert!(reports >= 1);
         assert!(host.owner().is_some());
+        // The listener is ready before it reads any application messages.
+        // Checking the established connection must not require session.create.
+        let socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let pair = (socket.local_addr().unwrap(), socket.peer_addr().unwrap());
+        assert!(host.owner_for(Some(pair)).is_some());
+        assert!(host.owner_for(None).is_none());
+        drop(socket);
         let report: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(format!("report-{port}.json"))).unwrap()).unwrap();
         let names: Vec<&str> = report["names"]

@@ -111,7 +111,7 @@ impl BrainPort for FakeBrain {
     }
     fn owner(&self) -> Option<OwnerSource> {
         if self.1 {
-            Some(Box::new(|| {
+            Some(Box::new(|_| {
                 Ok(freefall_client_core::session::OwnerAuth {
                     nonce: "n".repeat(64),
                     app_proof: "a".into(),

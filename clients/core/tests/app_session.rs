@@ -698,7 +698,7 @@ fn the_driver_sends_nothing_to_a_listener_the_owner_source_refuses() {
     let (connect, brains) = connector();
     let mut asked = 0u32;
     let opts = DriverOptions {
-        owner: Some(Box::new(move || {
+        owner: Some(Box::new(move |_| {
             asked += 1;
             if asked == 1 {
                 return Err("the brain's port is held by another program".into());
@@ -776,7 +776,7 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     let w = woken.clone();
     let mut owners = 0u32;
     let opts = DriverOptions {
-        owner: Some(Box::new(move || {
+        owner: Some(Box::new(move |_| {
             owners += 1;
             Ok(OwnerAuth {
                 nonce: format!("{owners:0>32}"),
@@ -1024,7 +1024,7 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
         || Ok(fakes::backends(None).0),
         || Ok(Box::new(Vec::new)),
         DriverOptions {
-            owner: Some(Box::new(move || {
+            owner: Some(Box::new(move |_| {
                 n += 1;
                 Ok(OwnerAuth {
                     nonce: format!("{n:0>32}"),
@@ -1438,7 +1438,7 @@ fn a_yes_to_a_heard_request_the_app_did_not_report_still_needs_a_frame() {
 fn a_refused_listener_is_hung_up_on_at_once() {
     let (connect, brains) = connector();
     let opts = DriverOptions {
-        owner: Some(Box::new(|| Err("the brain's port is held by another program".into()))),
+        owner: Some(Box::new(|_| Err("the brain's port is held by another program".into()))),
         retry_first: Duration::from_secs(5),
         retry_max: Duration::from_secs(5),
         ..Default::default()

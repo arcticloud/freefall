@@ -13,6 +13,7 @@
 //! goes away it reconnects with backoff and says so with `Disconnected`
 //! and `Connecting`; the macOS app restarts its session the same way.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
@@ -89,7 +90,7 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 /// Makes the owner proof of one connection, called after the socket opened
 /// and before anything is sent. Err: the listener is not the brain the app
 /// started (S5); nothing goes to it and the driver tries again later.
-pub type OwnerSource = Box<dyn FnMut() -> Result<OwnerAuth, String> + Send>;
+pub type OwnerSource = Box<dyn FnMut(Option<(SocketAddr, SocketAddr)>) -> Result<OwnerAuth, String> + Send>;
 /// Plays PCM16 24 kHz mono on the session thread.
 pub type VoicePlayer = Box<dyn FnMut(&[u8]) + Send>;
 
@@ -619,7 +620,7 @@ where
     let mut t = connect()?;
     // Asked once the socket is open (S5); a listener that is refused is
     // hung up on at once, with nothing written to it.
-    let owner = match opts.owner.as_mut().map(|o| o()) {
+    let owner = match opts.owner.as_mut().map(|o| o(t.endpoints())) {
         Some(Err(e)) => {
             t.close();
             return Err(e);

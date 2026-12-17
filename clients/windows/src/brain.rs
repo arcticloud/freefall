@@ -185,6 +185,20 @@ pub fn listeners(addr: SocketAddr) -> std::io::Result<Vec<Listener>> {
     }
 }
 
+/// Verify the server end of the app's loopback connection before sending
+/// session.create. The listener alone cannot identify an accepted socket.
+pub fn connection_is_ours(client: SocketAddr, server: SocketAddr, ours: &dyn Fn(u32) -> bool) -> bool {
+    #[cfg(windows)]
+    {
+        client.ip().is_loopback() && server.ip().is_loopback() && job_win::verified(client, server, ours)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (client, server, ours);
+        false
+    }
+}
+
 /// A process's program file name ("python.exe"), for messages.
 pub fn process_name(pid: u32) -> Option<String> {
     #[cfg(windows)]
@@ -435,6 +449,8 @@ mod job_win {
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
     const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+    const TCP_TABLE_OWNER_PID_CONNECTIONS: i32 = 4;
+    const MIB_TCP_STATE_ESTAB: u32 = 5;
     const NO_ERROR: u32 = 0;
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
@@ -467,10 +483,14 @@ mod job_win {
     }
 
     fn table(af: u32) -> std::io::Result<Vec<u32>> {
+        tcp_table(af, TCP_TABLE_OWNER_PID_LISTENER)
+    }
+
+    fn tcp_table(af: u32, class: i32) -> std::io::Result<Vec<u32>> {
         let mut size = 0u32;
         let mut buf: Vec<u32> = Vec::new();
         for _ in 0..4 {
-            let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, class, 0) };
             match r {
                 NO_ERROR => {
                     buf.truncate(size as usize / 4);
@@ -487,16 +507,48 @@ mod job_win {
         Err(std::io::Error::other("the TCP table kept growing"))
     }
 
+    /// Only a unique established row with the server as the local endpoint
+    /// and our client as the remote endpoint can authenticate this socket.
+    pub(super) fn verified(client: std::net::SocketAddr, server: std::net::SocketAddr, ours: &dyn Fn(u32) -> bool) -> bool {
+        use std::net::SocketAddr;
+        let (af, width) = if server.is_ipv4() { (AF_INET, 6) } else { (AF_INET6, 14) };
+        let Ok(t) = tcp_table(af, TCP_TABLE_OWNER_PID_CONNECTIONS) else {
+            return false;
+        };
+        let port = |word: u32| u16::from_be(word as u16);
+        let mut matches = t[1..].chunks_exact(width).take(t[0] as usize).filter(|r| {
+            match (server, client) {
+                (SocketAddr::V4(s), SocketAddr::V4(c)) => {
+                    r[0] == MIB_TCP_STATE_ESTAB
+                        && port(r[2]) == s.port() && port(r[4]) == c.port()
+                        && r[1].to_ne_bytes() == s.ip().octets() && r[3].to_ne_bytes() == c.ip().octets()
+                }
+                (SocketAddr::V6(s), SocketAddr::V6(c)) => {
+                    r[12] == MIB_TCP_STATE_ESTAB
+                        && port(r[5]) == s.port() && port(r[11]) == c.port()
+                        && r[4] == s.scope_id() && r[10] == c.scope_id()
+                        && ipv6(&r[..4]) == *s.ip() && ipv6(&r[6..10]) == *c.ip()
+                }
+                _ => false,
+            }
+        });
+        matches.next().is_some_and(|r| ours(r[width - 1])) && matches.next().is_none()
+    }
+
+    fn ipv6(words: &[u32]) -> std::net::Ipv6Addr {
+        let mut b = [0u8; 16];
+        for (dst, w) in b.chunks_exact_mut(4).zip(words) {
+            dst.copy_from_slice(&w.to_ne_bytes());
+        }
+        std::net::Ipv6Addr::from(b)
+    }
+
     /// MIB_TCP6TABLE_OWNER_PID rows: local address (16 bytes), scope,
     /// port, remote address (16), scope, port, state, pid.
     fn v6_rows(t: &[u32]) -> impl Iterator<Item = (std::net::Ipv6Addr, u16, u32)> + '_ {
         let n = t.first().copied().unwrap_or(0) as usize;
         t.get(1..).unwrap_or(&[]).chunks_exact(14).take(n).map(|row| {
-            let mut b = [0u8; 16];
-            for (i, w) in row[0..4].iter().enumerate() {
-                b[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
-            }
-            (std::net::Ipv6Addr::from(b), u16::from_be(row[5] as u16), row[13])
+            (ipv6(&row[..4]), u16::from_be(row[5] as u16), row[13])
         })
     }
 
@@ -544,6 +596,18 @@ mod job_win {
         found.sort_unstable();
         found.dedup();
         Ok(found)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_local_connection_has_the_expected_server_process() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        let stream = std::net::TcpStream::connect(server).unwrap();
+        let (_accepted, client) = listener.accept().unwrap();
+        assert_eq!(client, stream.local_addr().unwrap());
+        assert!(super::connection_is_ours(client, server, &|pid| pid == std::process::id()));
+        assert!(!super::connection_is_ours(client, server, &|_| false));
     }
 
     #[cfg(test)]

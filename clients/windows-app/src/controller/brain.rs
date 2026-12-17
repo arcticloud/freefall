@@ -102,15 +102,16 @@ impl BrainPort for BrainWorker {
 
     fn owner(&self) -> Option<OwnerSource> {
         let host = self.host.clone();
-        Some(Box::new(move || match lock(&host).owner() {
-            Some(o) => Ok(OwnerAuth {
+        Some(Box::new(move |endpoints| {
+            // A start or restart holds this lock. Retry on a new socket
+            // instead of keeping the current one waiting for up to 60 s.
+            let host = host.try_lock().map_err(|_| "The brain is busy. Retrying.".to_string())?;
+            let o = host.owner_for(endpoints).ok_or_else(|| OWNER_REFUSED.to_string())?;
+            Ok(OwnerAuth {
                 nonce: o.nonce,
                 app_proof: o.app_proof,
                 expected_brain_proof: o.expected_brain_proof,
-            }),
-            // Ours is gone, or another program holds its port (S5): nothing
-            // goes to the listener, not even session.create.
-            None => Err(OWNER_REFUSED.into()),
+            })
         }))
     }
 }
