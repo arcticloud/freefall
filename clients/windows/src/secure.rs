@@ -105,6 +105,7 @@ pub fn focus_counts(element_is_target: Option<bool>, foreground_is_target: Optio
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScanWindow {
     pub hwnd: isize,
+    pub pid: u32,
     pub rect: [f64; 4],
     pub visible: Vec<[f64; 4]>,
 }
@@ -116,6 +117,7 @@ pub struct ScanWindow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub hwnd: isize,
+    pub pid: u32,
     pub rect: [f64; 4],
     pub covers: bool,
 }
@@ -184,6 +186,7 @@ pub fn screen_windows(candidates: &[Candidate], region: [f64; 4]) -> Vec<ScanWin
         if !visible.is_empty() {
             out.push(ScanWindow {
                 hwnd: c.hwnd,
+                pid: c.pid,
                 rect: c.rect,
                 visible,
             });
@@ -195,10 +198,20 @@ pub fn screen_windows(candidates: &[Candidate], region: [f64; 4]) -> Vec<ScanWin
     out
 }
 
+/// A later layout alone cannot describe the pixels already captured. Retry
+/// if ownership, geometry, stacking or visible portions changed (S9b).
+pub fn check_capture_windows(before: &[ScanWindow], after: &[ScanWindow]) -> Result<(), &'static str> {
+    if before != after {
+        return Err("frame held: windows changed during the password check");
+    }
+    Ok(())
+}
+
 /// What the scan found in one window: where the window was, how old the
 /// scan is, and the password fields (None: the scan of it failed).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scanned {
+    pub pid: u32,
     pub rect: [f64; 4],
     pub age_ms: u64,
     pub fields: Option<Vec<[f64; 4]>>,
@@ -232,8 +245,9 @@ pub fn seen(index: usize, w: &ScanWindow, front: bool, scanned: Option<&Scanned>
     }
     let ttl = ttl_ms(front);
     match scanned {
-        Some(s) if s.rect == w.rect && s.age_ms < ttl => match s.fields {
+        Some(s) if w.pid != 0 && s.pid == w.pid && s.rect == w.rect && s.age_ms < ttl => match &s.fields {
             None => Seen::Failed,
+            Some(fields) if !fields.iter().copied().all(usable) => Seen::Failed,
             Some(_) if s.age_ms >= ttl / 2 => Seen::Due,
             Some(_) => Seen::Fresh,
         },
@@ -456,8 +470,50 @@ mod tests {
     fn w(hwnd: isize, rect: [f64; 4]) -> ScanWindow {
         ScanWindow {
             hwnd,
+            pid: 10,
             rect,
             visible: vec![rect],
+        }
+    }
+
+    #[test]
+    fn a_capture_needs_the_same_windows_and_usable_scan_bounds() {
+        let a = w(1, [0.0, 0.0, 800.0, 600.0]);
+        let stable = std::slice::from_ref(&a);
+        assert!(check_capture_windows(stable, stable).is_ok());
+        assert!(check_capture_windows(stable, &[]).is_err());
+        assert!(check_capture_windows(stable, &[w(1, [5.0, 0.0, 800.0, 600.0])]).is_err());
+        let mut other = a.clone();
+        other.pid += 1;
+        assert!(check_capture_windows(stable, &[other.clone()]).is_err());
+        let mut scan = Scanned {
+            pid: a.pid,
+            rect: a.rect,
+            age_ms: 10,
+            fields: Some(vec![]),
+        };
+        assert_eq!(seen(0, &other, true, Some(&scan)), Seen::Pending);
+        for r in [[0.0; 4], [f64::NAN; 4]] {
+            scan.fields = Some(vec![r]);
+            assert_eq!(
+                scan_rects(stable, Some(1), &|_| Some(scan.clone())),
+                (vec![a.rect], vec![1])
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_focus_and_bounded_unknowns_still_deliver_frames() {
+        let root = [0.0, 0.0, 800.0, 600.0];
+        for (answer, kind, masks) in [
+            (PasswordProp::No, DOCUMENT, vec![]),
+            (PasswordProp::NotSupported, 50007, vec![]), // Explorer list item
+            (PasswordProp::NotSupported, WINDOW, vec![root]),
+            (PasswordProp::NotSupported, 50033, vec![root]), // pane
+            (PasswordProp::Yes, 50004, vec![root]),
+        ] {
+            let focus = focus_of(is_password(answer, Some(kind)), Some(root));
+            assert_eq!(verdict(&[focus, Focus::Plain], vec![]), Ok(masks));
         }
     }
 
@@ -471,7 +527,12 @@ mod tests {
     fn each_window_is_judged_by_its_own_scan() {
         let a = w(1, [0.0, 0.0, 800.0, 600.0]);
         let field = [10.0, 10.0, 100.0, 20.0];
-        let s = |rect: [f64; 4], age_ms: u64, fields: Option<Vec<[f64; 4]>>| Scanned { rect, age_ms, fields };
+        let s = |rect: [f64; 4], age_ms: u64, fields: Option<Vec<[f64; 4]>>| Scanned {
+            pid: 10,
+            rect,
+            age_ms,
+            fields,
+        };
         let ok = |age| s(a.rect, age, Some(vec![field]));
         assert_eq!(seen(0, &a, false, Some(&ok(100))), Seen::Fresh);
         assert_eq!(seen(0, &a, true, Some(&ok(100))), Seen::Fresh);
@@ -500,6 +561,7 @@ mod tests {
         let front = w(2, [0.0, 0.0, 400.0, 300.0]);
         let hung = ScanWindow {
             hwnd: 3,
+            pid: 10,
             rect: [0.0, 0.0, 800.0, 600.0],
             visible: vec![[400.0, 0.0, 400.0, 600.0], [0.0, 300.0, 400.0, 300.0]],
         };
@@ -530,7 +592,12 @@ mod tests {
     #[test]
     fn the_whole_screen_scans_every_window_of_the_monitor() {
         let monitor = [0.0, 0.0, 1920.0, 1080.0];
-        let c = |hwnd: isize, rect: [f64; 4], covers: bool| Candidate { hwnd, rect, covers };
+        let c = |hwnd: isize, rect: [f64; 4], covers: bool| Candidate {
+            hwnd,
+            pid: 10,
+            rect,
+            covers,
+        };
         let picked = screen_windows(
             &[
                 c(1, [100.0, 100.0, 300.0, 200.0], true),    // a dialog in front

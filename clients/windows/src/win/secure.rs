@@ -52,6 +52,7 @@ fn client() -> Option<IUIAutomation> {
 /// The scan of one window: where it was, when its scan started, the fields
 /// (None: the scan of it failed).
 struct Entry {
+    pid: u32,
     rect: [f64; 4],
     at: Instant,
     fields: Option<Vec<[f64; 4]>>,
@@ -68,6 +69,7 @@ impl Cache {
     fn look(&self, now: Instant) -> impl Fn(isize) -> Option<Scanned> + '_ {
         move |h| {
             self.entries.get(&h).map(|e| Scanned {
+                pid: e.pid,
                 rect: e.rect,
                 age_ms: now.saturating_duration_since(e.at).as_millis() as u64,
                 fields: e.fields.clone(),
@@ -129,6 +131,7 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
             .filter(|(_, w)| w.owner == t)
             .map(|(hwnd, w)| ScanWindow {
                 hwnd,
+                pid: w.owner.pid,
                 rect: w.rect,
                 visible: vec![w.rect],
             })
@@ -147,6 +150,7 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
 fn candidate(w: &winlist::RawWindow, own: u32) -> Option<Candidate> {
     (w.on_screen() && !winlist::is_overlay(&w.class, w.pid)).then(|| Candidate {
         hwnd: w.hwnd,
+        pid: w.pid,
         rect: w.rect(),
         covers: w.covers() && w.pid != own,
     })
@@ -219,12 +223,15 @@ impl SecureMask {
             };
             let front = GetForegroundWindow();
             if let Some(t) = target {
-                let is_target = |pid: u32| pid == t.pid && probe::start_time(pid) == Some(t.start_time);
-                let element = e.CurrentProcessId().ok().map(|p| is_target(p as u32));
+                let is_target = |pid: u32| match pid {
+                    0 => None,
+                    p if p != t.pid => Some(false),
+                    p => probe::start_time(p).map(|time| time == t.start_time),
+                };
+                let element = e.CurrentProcessId().ok().and_then(|p| is_target(p as u32));
                 let foreground = (!front.0.is_null())
                     .then(|| probe::owner_of(front).0)
-                    .filter(|pid| *pid != 0)
-                    .map(is_target);
+                    .and_then(is_target);
                 if !secure::focus_counts(element, foreground) {
                     return Focus::Plain;
                 }
@@ -235,13 +242,13 @@ impl SecureMask {
                 [
                     r.left as f64,
                     r.top as f64,
-                    (r.right - r.left) as f64,
-                    (r.bottom - r.top) as f64,
+                    r.right as f64 - r.left as f64,
+                    r.bottom as f64 - r.top as f64,
                 ]
             });
             let mut is_password = secure::is_password(prop, control_type);
             // N4: a classic console's text is plain.
-            if is_password.is_none()
+            if prop == PasswordProp::NotSupported
                 && !front.0.is_null()
                 && secure::plain_console(&probe::class_of(front.0 as isize), control_type)
             {
@@ -390,6 +397,7 @@ fn scan_loop(rx: Receiver<Ask>, cache: Arc<(Mutex<Cache>, Condvar)>) {
                     c.entries.insert(
                         w.hwnd,
                         Entry {
+                            pid: w.pid,
                             rect: w.rect,
                             at,
                             fields,
@@ -446,7 +454,9 @@ impl Query {
                 Err(_) if !IsWindow(Some(h)).as_bool() => return Scan::Gone,
                 Err(_) => return Scan::Fields(None),
             };
-            let n = found.Length().unwrap_or(0);
+            let Ok(n) = found.Length() else {
+                return Scan::Fields(None);
+            };
             if n as usize > MAX_FIELDS {
                 return Scan::Fields(None);
             }
@@ -458,8 +468,8 @@ impl Query {
                 out.push([
                     r.left as f64,
                     r.top as f64,
-                    (r.right - r.left) as f64,
-                    (r.bottom - r.top) as f64,
+                    r.right as f64 - r.left as f64,
+                    r.bottom as f64 - r.top as f64,
                 ]);
             }
             Scan::Fields(Some(out))
