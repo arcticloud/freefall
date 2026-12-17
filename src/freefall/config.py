@@ -205,13 +205,23 @@ def _app_env_kept(name: str, value: str) -> bool:
     return False
 
 
+# Certificate roots and a TLS key log for the programs the brain starts (the
+# Codex CLI of the ChatGPT plan): a planted root plus a proxy would read the
+# frames and the session token there (B2 review, N14). The brain's own
+# connections never read them (net.ssl_context: certifi only, no key log).
+# A proxy variable alone sees host names only, and some networks need one to
+# reach the provider at all, so HTTPS_PROXY and friends stay.
+APP_ENV_DROPPED = frozenset({"SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"})
+
+
 def _drop_app_env() -> None:
     """Remove the FREEFALL_* variables an app-started brain does not take,
-    and say which in one line (names only, never values)."""
+    and the certificate variables of APP_ENV_DROPPED, and say which in one
+    line (names only, never values)."""
     dropped = sorted(
         name
         for name, value in os.environ.items()
-        if name.upper().startswith("FREEFALL_") and not _app_env_kept(name, value)
+        if (name.upper().startswith("FREEFALL_") and not _app_env_kept(name, value)) or name.upper() in APP_ENV_DROPPED
     )
     for name in dropped:
         os.environ.pop(name, None)
