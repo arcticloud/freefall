@@ -152,8 +152,10 @@ origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
 the origin.
 
 The client stops the stream, or sends `wake.stop`, while push to talk is
-held (push-to-talk audio must never reach the detector) and while its own
-voice plays, so the agent cannot wake itself. `wake.start` again with
+held (push-to-talk audio must never reach the detector), while the
+computer is locked, disconnected or on a secure desktop, and while its own
+voice is queued, rendered or played, for the name and for the request
+after it alike, so the agent cannot wake itself or speak into a request. `wake.start` again with
 another name or sensitivity applies at once. Esc twice drops a request being
 said and keeps listening for the name.
 

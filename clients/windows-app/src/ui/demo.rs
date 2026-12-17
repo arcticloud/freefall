@@ -102,6 +102,7 @@ pub fn base_view() -> AppView {
             heard: false,
             heard_as: vec!["HEH-fee".into(), "\u{0445}\u{0435}\u{0444}\u{0444}\u{0438}".into()],
             error: None,
+            paused: false,
             model: SpeechModelView {
                 spec: WAKE_MODEL.into(),
                 name: "Wake word".into(),

@@ -341,6 +341,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Box::new(Silent),
         voice,
         Box::new(sound.clone()),
+        Box::new(super::ports::NeverAway),
     )?;
     let ctl = Controller::new(opts.clone(), ports, arx, wake, (itx, irx));
     let mut r = Runner {

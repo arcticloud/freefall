@@ -958,7 +958,8 @@
       let state = '';
       if (w.error) state = w.error;
       else if (w.heard) state = 'Heard the name. Listening to your request.';
-      else if (w.listening) state = 'Listening for \u201C' + (S().wake_word || 'Heffy') + '\u201D. It pauses while you hold the talk keys, while Live is on and while Heffy speaks.';
+      else if (w.paused) state = 'Paused while Windows is locked or shows a secure screen. The microphone is closed until you are back.';
+      else if (w.listening) state = 'Listening for \u201C' + (S().wake_word || 'Heffy') + '\u201D. It pauses while you hold the talk keys, while Live is on, while Heffy speaks and while Windows is locked.';
       else if (S().wake_on && m.progress != null) state = 'Downloading the name detector. Listening starts when it is done.';
       else if (S().wake_on && v.brain.state !== 'ready') state = 'Listening starts when the brain is connected.';
       setText(wakeState, state);

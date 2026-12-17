@@ -212,6 +212,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DPICHANGED if role == ROLE_PANEL => return LRESULT(0),
+        WM_WTSSESSION_CHANGE => {
+            crate::desk::session_change(wp.0 as u32);
+            TICK_DUE.set(true);
+            return LRESULT(0);
+        }
         WM_DPICHANGED if role == ROLE_TRAY => {
             push(Ev::TrayRecreate);
             return LRESULT(0);
@@ -564,6 +569,17 @@ impl Shell {
         set_role(msg_hwnd, ROLE_MSG);
         let tray_hwnd = make(w!("FreefallShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
         set_role(tray_hwnd, ROLE_TRAY);
+        // S21: lock, unlock, disconnect and connect of this session, so the
+        // wake word stops listening at once (desk.rs also checks the input
+        // desktop, which covers the secure desktop and a failed register).
+        if let Err(e) = unsafe {
+            windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(
+                tray_hwnd,
+                windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION,
+            )
+        } {
+            eprintln!("heffy: no session notifications: {e}");
+        }
         let panel = make(w!("FreefallPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
         set_role(panel, ROLE_PANEL);
         set_capture_affinity(panel, false);
@@ -1578,6 +1594,7 @@ impl Shell {
             h.stop();
         }
         unsafe {
+            let _ = windows::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(self.tray_hwnd);
             if self.tray_added {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid());
                 self.tray_added = false;

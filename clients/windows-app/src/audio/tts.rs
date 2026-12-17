@@ -10,7 +10,7 @@
 //! Lines are queued and spoken in order on one worker thread (MTA).
 //! `stop()` drops the line playing and every line queued.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -37,6 +37,9 @@ enum Cmd {
 pub struct Speaker {
     tx: Option<mpsc::Sender<Cmd>>,
     generation: Arc<AtomicU64>,
+    /// Lines queued, rendering or playing (S21, GLM W4): Heffy is "speaking"
+    /// from the moment a line is queued, not only once its sound starts.
+    lines: Arc<Lines>,
     player: Arc<Mutex<VoicePlayer>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -48,15 +51,17 @@ impl Speaker {
     pub fn new(voice: Option<&str>, rate: f64) -> Result<Self, String> {
         let player = Arc::new(Mutex::new(VoicePlayer::new()?));
         let generation = Arc::new(AtomicU64::new(0));
+        let lines = Arc::new(Lines::default());
         let (tx, rx) = mpsc::channel();
-        let (p2, g2) = (player.clone(), generation.clone());
+        let (p2, g2, l2) = (player.clone(), generation.clone(), lines.clone());
         let thread = std::thread::Builder::new()
             .name("freefall-tts".into())
-            .spawn(move || worker(rx, p2, g2))
+            .spawn(move || worker(rx, p2, g2, l2))
             .map_err(|e| format!("could not start the speech thread: {e}"))?;
         let s = Self {
             tx: Some(tx),
             generation,
+            lines,
             player,
             thread: Some(thread),
         };
@@ -77,7 +82,10 @@ impl Speaker {
         if t.is_empty() {
             return;
         }
-        self.send(Cmd::Say(self.generation.load(Ordering::SeqCst), t.to_owned()));
+        self.lines.queued();
+        if !self.send(Cmd::Say(self.generation.load(Ordering::SeqCst), t.to_owned())) {
+            self.lines.done();
+        }
     }
 
     /// Stops now and drops everything queued (talk key, Esc, barge-in).
@@ -100,10 +108,17 @@ impl Speaker {
         self.player.lock().map(|p| !p.is_idle()).unwrap_or(false)
     }
 
-    fn send(&self, c: Cmd) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(c);
-        }
+    /// True from the moment a line is queued until it has played out (or a
+    /// stop dropped it): rendering a long line can take longer than any
+    /// fixed pause, so the wake word stays muted the whole time (S21). The
+    /// chime is not a line: it plays as the request starts and must not
+    /// mute the person's first words.
+    pub fn is_busy(&self) -> bool {
+        self.lines.busy()
+    }
+
+    fn send(&self, c: Cmd) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(c).is_ok())
     }
 
     /// Installed voice names for the Settings picker ("Microsoft Irina").
@@ -250,7 +265,30 @@ fn render(synth: &SpeechSynthesizer, text: &str) -> Result<Vec<i16>, String> {
     Ok(out)
 }
 
-fn worker(rx: mpsc::Receiver<Cmd>, player: Arc<Mutex<VoicePlayer>>, generation: Arc<AtomicU64>) {
+/// Spoken lines not finished yet: queued by `speak`, done by the worker
+/// after the line played out or was dropped.
+#[derive(Default)]
+pub struct Lines(AtomicUsize);
+
+impl Lines {
+    pub fn queued(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn done(&self) {
+        let mut n = self.0.load(Ordering::SeqCst);
+        while n > 0 {
+            match self.0.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return,
+                Err(now) => n = now,
+            }
+        }
+    }
+    pub fn busy(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+fn worker(rx: mpsc::Receiver<Cmd>, player: Arc<Mutex<VoicePlayer>>, generation: Arc<AtomicU64>, lines: Arc<Lines>) {
     let Ok(_com) = ComGuard::mta() else { return };
     let Ok(synth) = SpeechSynthesizer::new() else { return };
     let mut cfg = Config {
@@ -265,40 +303,47 @@ fn worker(rx: mpsc::Receiver<Cmd>, player: Arc<Mutex<VoicePlayer>>, generation: 
                 cfg.rate = rate;
             }
             Cmd::Say(g, text) => {
-                if g != generation.load(Ordering::SeqCst) {
-                    continue;
-                }
-                // One voice for the whole line, chosen from all of it.
-                cfg.apply(&synth, &text);
-                // Sentence by sentence: speech starts after the first one is
-                // rendered; the rest render (much faster than real time)
-                // while it plays, queued back to back.
-                for piece in speech_pieces(&text, PIECE_CHARS) {
-                    if g != generation.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Ok(pcm) = render(&synth, &piece) else { continue };
-                    // Play under the lock and re-check: a stop() between
-                    // render and here bumped the generation, and its flush
-                    // is ordered after this play by the same lock.
-                    if let Ok(mut p) = player.lock() {
-                        if g == generation.load(Ordering::SeqCst) {
-                            p.play_samples(&pcm);
-                        }
-                    }
-                }
-                // Wait for this line before rendering the next, so a stop()
-                // never leaves rendered-but-unplayed lines behind.
-                loop {
-                    let idle = player
-                        .lock()
-                        .map(|p| p.wait_idle(Duration::from_millis(20)))
-                        .unwrap_or(true);
-                    if idle || g != generation.load(Ordering::SeqCst) {
-                        break;
-                    }
-                }
+                say(&synth, &mut cfg, &player, &generation, g, &text);
+                lines.done();
             }
+        }
+    }
+}
+
+/// One line: rendered piece by piece and played; returns once it played
+/// out or a stop dropped it.
+fn say(synth: &SpeechSynthesizer, cfg: &mut Config, player: &Mutex<VoicePlayer>, generation: &AtomicU64, g: u64, text: &str) {
+    if g != generation.load(Ordering::SeqCst) {
+        return;
+    }
+    // One voice for the whole line, chosen from all of it.
+    cfg.apply(synth, text);
+    // Sentence by sentence: speech starts after the first one is
+    // rendered; the rest render (much faster than real time)
+    // while it plays, queued back to back.
+    for piece in speech_pieces(text, PIECE_CHARS) {
+        if g != generation.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(pcm) = render(synth, &piece) else { continue };
+        // Play under the lock and re-check: a stop() between
+        // render and here bumped the generation, and its flush
+        // is ordered after this play by the same lock.
+        if let Ok(mut p) = player.lock()
+            && g == generation.load(Ordering::SeqCst)
+        {
+            p.play_samples(&pcm);
+        }
+    }
+    // Wait for this line before rendering the next, so a stop()
+    // never leaves rendered-but-unplayed lines behind.
+    loop {
+        let idle = player
+            .lock()
+            .map(|p| p.wait_idle(Duration::from_millis(20)))
+            .unwrap_or(true);
+        if idle || g != generation.load(Ordering::SeqCst) {
+            break;
         }
     }
 }
@@ -306,6 +351,23 @@ fn worker(rx: mpsc::Receiver<Cmd>, player: Arc<Mutex<VoicePlayer>>, generation: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S21: a line counts from its queueing to its end; a stray done never
+    /// goes below zero.
+    #[test]
+    fn lines_count_from_queued_to_done() {
+        let l = Lines::default();
+        assert!(!l.busy());
+        l.queued();
+        l.queued();
+        l.done();
+        assert!(l.busy(), "one still queued or rendering");
+        l.done();
+        l.done();
+        assert!(!l.busy());
+        l.queued();
+        assert!(l.busy());
+    }
 
     /// `FREEFALL_AUDIO_E2E=1`: the default voice renders speech (no playback).
     #[test]

@@ -99,7 +99,8 @@ impl Speech for WinSpeech {
         }
     }
     fn speaking(&self) -> bool {
-        self.speaker.as_ref().is_some_and(|s| s.is_speaking())
+        // S21: a line queued or rendering counts, not only one playing.
+        self.speaker.as_ref().is_some_and(|s| s.is_busy())
     }
     fn chime(&mut self) {
         if self.speaker.is_none() && !self.tried {
@@ -132,6 +133,7 @@ impl Speech for Silent {
 }
 
 /// The real ports; `mic` and `speech` are passed in (headless uses fakes).
+#[allow(clippy::too_many_arguments)]
 pub fn real_ports(
     opts: &Options,
     internal: Sender<Internal>,
@@ -140,6 +142,7 @@ pub fn real_ports(
     speech: Box<dyn Speech>,
     voice: session::SharedVoice,
     sound: Box<dyn wakesound::SoundMeter>,
+    desk: Box<dyn DeskPort>,
 ) -> Result<Ports, String> {
     let brain = brain::BrainWorker::spawn(crate::brainhost::BrainHost::new(), internal.clone(), wake.clone())?;
     let speech_models = speech::SpeechWorker::spawn(internal, wake.clone())?;
@@ -150,6 +153,7 @@ pub fn real_ports(
         mic,
         speech,
         sound,
+        desk,
         keys: Box::new(crate::keys::KeyStore::new()),
         cursor: Box::new(platform::cursor),
         clipboard: Box::new(platform::copy_text),
@@ -262,7 +266,9 @@ fn run_app(mut opts: Options, instance_notice: Option<String>) -> Result<(), Str
             Box::new(wakesound::NoMeter)
         }
     };
-    let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice, sound)?;
+    // S21: no listening for the name while Windows is locked or on the secure desktop.
+    let desk: Box<dyn DeskPort> = Box::new(crate::desk::RealDesk::new());
+    let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice, sound, desk)?;
     let mut ctl = Controller::new(opts, ports, arx, wake, (itx, irx));
     ctl.start();
     if let Some(n) = first_notice {

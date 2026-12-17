@@ -56,6 +56,9 @@ const MAX_NOTICES: usize = 5;
 /// A reply about to be spoken: wake word listening pauses this long even
 /// before the voice starts (its first sentence is still being made).
 const SAY_MUTE: Duration = Duration::from_millis(1500);
+/// After Heffy's voice ends, the wake stream stays muted this much longer
+/// (the room's echo; S21).
+const SAY_TAIL: Duration = Duration::from_millis(400);
 /// How long the brain has to answer wake.start before the app gives up
 /// listening for the name (S20). Loading the detector takes a few seconds.
 const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
@@ -190,6 +193,8 @@ pub struct Controller {
     brain_wake: bool,
     /// How long the brain has to answer wake.start (S20; shorter in tests).
     wake_answer_wait: Duration,
+    /// Windows is locked, disconnected or on the secure desktop (S21).
+    desk_away: bool,
     timers: Vec<(Instant, Timer)>,
     last_state: Instant,
 
@@ -230,6 +235,8 @@ struct WakeWord {
     refused: Option<(String, String)>,
     /// A reply is about to play until then: no listening for the name.
     mute_until: Option<Instant>,
+    /// Heffy's voice was on at the last pass: its end starts the tail (S21).
+    was_speaking: bool,
     /// The model was fetched once by itself this run (wake turned on without it).
     auto_installed: bool,
     /// When the name was heard (wake.detected): the sound report looks back from here (S17).
@@ -488,6 +495,7 @@ impl Controller {
             voice_local_brain: false,
             brain_wake: false,
             wake_answer_wait: WAKE_ANSWER_WAIT,
+            desk_away: false,
             timers: Vec::new(),
             last_state: Instant::now(),
             tasks: HashMap::new(),
@@ -1696,6 +1704,7 @@ impl Controller {
             && !self.listening
             && !self.live_on
             && self.brain_wake
+            && !self.desk_away
             && self.view.wake.model.installed
             && self.wake_key().is_some_and(|k| self.wake_word.refused.as_ref() != Some(&k))
     }
@@ -1704,6 +1713,12 @@ impl Controller {
     /// and the state (each pass of the UI thread), and pauses it while a
     /// reply plays so Heffy does not wake itself.
     fn sync_wake(&mut self) {
+        // S21: not while Windows is locked, disconnected or on the secure desktop.
+        self.desk_away = self.settings.wake_on && self.ports.desk.away();
+        if self.view.wake.paused != self.desk_away {
+            self.view.wake.paused = self.desk_away;
+            log(if self.desk_away { "wake: paused, Windows is locked" } else { "wake: Windows is back" });
+        }
         if self.settings.wake_on
             && self.conn == Conn::Connected
             && self.session.is_some()
@@ -1723,8 +1738,18 @@ impl Controller {
                 log("wake: name or sensitivity changed");
                 self.send_wake_start(&key);
             }
-            let mute = !self.wake_word.heard
-                && (self.ports.speech.speaking() || self.wake_word.mute_until.is_some_and(|t| Instant::now() < t));
+            // Heffy's own voice is muted for the name and for the request
+            // after it alike (S21, F10): while a line is queued, rendered or
+            // played (GLM W4), and a moment after it ends.
+            let now = Instant::now();
+            let speaking = self.ports.speech.speaking();
+            if speaking {
+                self.wake_word.was_speaking = true;
+            } else if std::mem::take(&mut self.wake_word.was_speaking) {
+                let tail = now + SAY_TAIL;
+                self.wake_word.mute_until = Some(self.wake_word.mute_until.map_or(tail, |t| t.max(tail)));
+            }
+            let mute = speaking || self.wake_word.mute_until.is_some_and(|t| now < t);
             self.set_wake_mute(mute);
             return;
         }
@@ -1857,6 +1882,7 @@ impl Controller {
         self.wake_word.mic = false;
         self.wake_word.sent = None;
         self.wake_word.mute_until = None;
+        self.wake_word.was_speaking = false;
         self.wake_word.heard_at = None;
         self.wake_word.muted.clear();
         {
@@ -2042,9 +2068,13 @@ impl Controller {
                 {
                     task.answer = Some(t.clone());
                 }
-                if self.settings.voice_on && !self.live_on && !self.stopped {
+                if self.wake_word.heard {
+                    // S21: a request is being said after the name: the reply
+                    // shows, but is not spoken over it (nor recorded into it).
+                    log("say: shown, not spoken while a request is said");
+                } else if self.settings.voice_on && !self.live_on && !self.stopped {
                     self.ports.speech.speak(&t);
-                    if self.wake_word.mic && !self.wake_word.heard {
+                    if self.wake_word.mic {
                         self.wake_word.mute_until = Some(Instant::now() + SAY_MUTE);
                         self.set_wake_mute(true);
                     }

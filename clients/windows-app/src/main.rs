@@ -8,6 +8,7 @@ mod autostart;
 mod brainhost;
 mod contracts;
 mod controller;
+mod desk;
 mod history;
 mod hotkeys;
 mod keys;

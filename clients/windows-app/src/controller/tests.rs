@@ -69,6 +69,8 @@ struct Recorder {
     sound_peak: Option<f32>,
     sound_starts: usize,
     sound_stops: usize,
+    /// Windows is locked, disconnected or on the secure desktop (S21).
+    away: bool,
 }
 
 type Shared = Rc<RefCell<Recorder>>;
@@ -161,6 +163,13 @@ impl super::wakesound::SoundMeter for FakeSound {
     }
 }
 
+struct FakeDesk(Shared);
+impl DeskPort for FakeDesk {
+    fn away(&mut self) -> bool {
+        self.0.borrow().away
+    }
+}
+
 struct FakeKeys(Shared);
 impl KeyPort for FakeKeys {
     fn set(&mut self, env: &str, value: &str) -> Result<(), String> {
@@ -237,6 +246,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         mic: Box::new(mic.clone()),
         speech: Box::new(FakeSpeech(rec.clone())),
         sound: Box::new(FakeSound(rec.clone())),
+        desk: Box::new(FakeDesk(rec.clone())),
         keys: Box::new(FakeKeys(rec.clone())),
         cursor: Box::new(|| Some(Point { x: 10.0, y: 20.0 })),
         clipboard: {
@@ -1477,8 +1487,10 @@ fn a_reply_being_spoken_pauses_listening_for_the_name() {
     assert!(audio(&h).is_empty(), "still speaking");
     h.rec.borrow_mut().speaking = false;
     h.ctl.tick();
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    h.ctl.tick();
     h.chunk(3);
-    assert_eq!(audio(&h), vec![Inbound::Audio(vec![3; 4])]);
+    assert_eq!(audio(&h), vec![Inbound::Audio(vec![3; 4])], "after the voice and its short tail");
 }
 
 #[test]
@@ -1644,6 +1656,69 @@ fn the_brain_turning_listening_off_closes_the_microphone() {
     assert!(h.overlay().contains(&OverlayCmd::Wake { on: false }));
 }
 
+// ------------------------------------------------------------------ S21: when not to listen
+
+/// S21: while Windows is locked, the session disconnected or the secure
+/// desktop up, the microphone is closed for the name (a request being said
+/// is dropped); it is asked again when the person is back.
+#[test]
+fn no_listening_while_windows_is_locked() {
+    let mut h = Harness::listening_for_name(wake_on());
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.sent();
+    let stops = h.rec.borrow().mic_stops;
+    h.rec.borrow_mut().away = true;
+    h.ctl.tick();
+    assert!(h.sent().contains(&Inbound::WakeStop), "the request being said is dropped");
+    assert_eq!(h.rec.borrow().mic_stops, stops + 1);
+    assert!(!h.ctl.view().wake.listening && !h.ctl.view().wake.heard);
+    assert!(h.ctl.view().wake.paused, "Settings says why");
+    h.ctl.tick();
+    assert!(h.sent().is_empty(), "nothing asked while away");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+
+    h.rec.borrow_mut().away = false;
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    assert!(!h.ctl.view().wake.paused);
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 2);
+}
+
+/// S21 (F10, GLM W4): Heffy's own voice is muted for the request being said
+/// as well as for the name, for as long as the speech port says a line is
+/// queued, rendering or playing, and a moment after; a reply that arrives
+/// while the request is said is shown, not spoken.
+#[test]
+fn heffys_voice_is_muted_while_a_request_is_said_too() {
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.sent();
+    h.chunk(1);
+    assert_eq!(h.sent(), vec![Inbound::Audio(vec![1; 4])], "the request is heard");
+
+    h.event(SessionEvent::Say("Opening the page".into()));
+    assert!(h.rec.borrow().spoken.is_empty(), "not spoken over the request");
+    assert_eq!(h.ctl.view().answer.as_deref(), Some("Opening the page"));
+
+    // Speech still playing (a line from before, a slow stop): muted.
+    h.rec.borrow_mut().speaking = true;
+    h.ctl.tick();
+    h.chunk(2);
+    assert!(h.sent().is_empty(), "Heffy's voice is not recorded as the request");
+    h.rec.borrow_mut().speaking = false;
+    h.ctl.tick();
+    h.chunk(3);
+    assert!(h.sent().is_empty(), "a moment after it ends, still muted");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.ctl.tick();
+    h.chunk(4);
+    let audio: Vec<Inbound> = h.sent().into_iter().filter(|m| matches!(m, Inbound::Audio(_))).collect();
+    assert_eq!(audio, vec![Inbound::Audio(vec![4; 4])]);
+}
+
 // ------------------------------------------------------------------ S17: a heard request is not a key
 
 impl Harness {
@@ -1703,6 +1778,7 @@ fn heffys_own_voice_while_muted_is_not_counted_as_playing() {
     // Heffy is quiet again (and the reply's mute ran out): the playing
     // output from then on counts.
     h.rec.borrow_mut().speaking = false;
+    h.ctl.tick();
     std::thread::sleep(std::time::Duration::from_millis(1600));
     h.ctl.tick();
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));

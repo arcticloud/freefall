@@ -227,6 +227,8 @@ pub struct WakeView {
     pub heard_as: Vec<String>,
     /// Why it does not listen.
     pub error: Option<String>,
+    /// Paused: Windows is locked, disconnected or on the secure desktop (S21).
+    pub paused: bool,
     /// The detector's model (spec `wake`): installed, download progress.
     pub model: SpeechModelView,
 }

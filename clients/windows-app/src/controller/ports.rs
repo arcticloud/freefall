@@ -200,6 +200,8 @@ pub struct Ports {
     pub speech: Box<dyn Speech>,
     /// Is this computer playing sound (S17): read while the wake stream is open.
     pub sound: Box<dyn super::wakesound::SoundMeter>,
+    /// Windows locked, disconnected or on the secure desktop (S21).
+    pub desk: Box<dyn DeskPort>,
     pub keys: Box<dyn KeyPort>,
     /// The pointer in virtual-screen pixels.
     pub cursor: Box<dyn Fn() -> Option<Point>>,
@@ -211,6 +213,21 @@ pub struct Ports {
     pub data_dir: PathBuf,
     /// history.json, memory.json (`%LOCALAPPDATA%\Heffy`, S10).
     pub local_dir: PathBuf,
+}
+
+/// Is the person away from this desktop (S21): the session locked or
+/// disconnected, or the input desktop not theirs (the lock screen, the
+/// secure desktop). The wake word does not listen then.
+pub trait DeskPort {
+    fn away(&mut self) -> bool;
+}
+
+/// Never away (headless runs, which have no person at the desktop).
+pub struct NeverAway;
+impl DeskPort for NeverAway {
+    fn away(&mut self) -> bool {
+        false
+    }
 }
 
 /// Command-line overrides (never saved).
