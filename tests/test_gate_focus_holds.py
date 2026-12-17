@@ -294,7 +294,7 @@ def test_typing_a_space_into_a_focused_delete_button_asks(monkeypatch):
     ran, asked, _ = run(
         monkeypatch, [REPORT, DELETE], 'type " "\ndone "x"\n', focus=dict(role="AXButton", title="Delete selected")
     )
-    assert asked == ['type " " (button "Delete selected")'] and 'type " "' not in ran
+    assert asked == ['type (button "Delete selected"): 1 character, " "'] and 'type " "' not in ran
 
 
 def test_the_focus_name_stays_out_of_the_planner_prompt(monkeypatch):

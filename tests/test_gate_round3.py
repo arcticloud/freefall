@@ -165,7 +165,9 @@ def test_a_lone_modifier_does_not_move_focus(monkeypatch):
 # ------------------------------------------------ F4: typed text with unknown focus
 def test_tab_then_typing_with_a_space_asks(monkeypatch):
     ran, asked = run(monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD)
-    assert asked == ['type "Bob Smith" (the focused element is unknown)'] and 'type "Bob Smith"' not in ran
+    assert (
+        asked == ['type (the focused element is unknown): 9 characters, "Bob Smith"'] and 'type "Bob Smith"' not in ran
+    )
 
 
 def test_typing_into_a_known_field_runs(monkeypatch):

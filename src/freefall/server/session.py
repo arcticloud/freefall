@@ -256,6 +256,12 @@ class Session:
         self.stopping = False
         self.stopped = set()
         self.state = {}
+        # The current line's computer.safety.started, still to go out
+        # (cmd_id, target or None, frame_seq), and the cmd_id whose target was
+        # shown: only once the gate allowed that line unasked
+        # (dispatch.WireGate.finalize, S14a).
+        self.preview = None
+        self.preview_shown = None
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.

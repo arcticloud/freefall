@@ -2,6 +2,7 @@
 
 import base64
 import math
+import unicodedata
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -12,11 +13,11 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, element_text, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, clip_middle
 from ..tasks.routines import Recording
 
 
@@ -137,6 +138,83 @@ def stale(cmd, frame, latest, now):
     return pixels(frame) != pixels(latest)
 
 
+# S14b: the confirmation's question. The person reads it on a one-line pill
+# or a three-line card, so it says what matters first: the action, where it
+# lands, the keys held with it, and only then the text, which for `type` is
+# its length with its head and tail (a long text cannot hide what matters
+# behind a harmless start). Control and format characters (bidi overrides,
+# zero-width marks, escapes) are stripped; a line break or tab is shown,
+# since it acts (a line break is Return).
+TEXT_VERBS = {"type", "el_type", "open"}
+SUMMARY_ACTION_CHARS = 120
+
+
+def plain(text: str) -> str:
+    """`text` with control and format characters stripped, and line breaks
+    and tabs shown as ⏎ and ⇥."""
+    out = []
+    for ch in str(text).replace("\r\n", "\n"):
+        if ch in "\r\n":
+            out.append(" \u23ce ")
+        elif ch == "\t":
+            out.append(" \u21e5 ")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs"):
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def summary_action(cmd) -> str:
+    """The line without its text: `type`, `type #4`, `open`, or the line."""
+    if cmd.verb == "type":
+        return "type"
+    if cmd.verb == "el_type":
+        return f"type #{cmd.args.get('el')}"
+    if cmd.verb == "open":
+        return "open"
+    line = plain(cmd.raw).strip()
+    return line if len(line) <= SUMMARY_ACTION_CHARS else line[: SUMMARY_ACTION_CHARS - 1] + "\u2026"
+
+
+def confirm_summary(cmd, target: str, held) -> str:
+    """Action, target, held keys, then the text (S14b)."""
+    out = summary_action(cmd)
+    if target:
+        out += f" ({plain(target)})"
+    if held:
+        out += " (held: " + ", ".join(sorted(plain(k) for k in held)) + ")"
+    if cmd.verb in TEXT_VERBS:
+        text = str(cmd.args.get("text") or "")
+        shown = plain(clip_middle(plain(text)))
+        if cmd.verb == "open":
+            out += f': "{shown}"'
+        else:
+            out += f': {len(text)} character{"" if len(text) == 1 else "s"}, "{shown}"'
+    return out
+
+
+# S14e: a keyboard line the person approved acts on whatever has focus when
+# it goes out. If the client reported another focused control while the
+# question was open, the approval was for something else: the line is not
+# sent. A report Freefall cannot read (its own panel, which the person may
+# have clicked to answer, or none) does not count as a change.
+RECHECKED_AFTER_ANSWER = frozenset({"press", "type", "hold"})
+
+
+def focus_report(state) -> tuple | None:
+    f = state.get("ax_focus") if isinstance(state, dict) else None
+    if not isinstance(f, dict):
+        return None
+    key = tuple(_clean_text(f.get(k)) for k in ("role", "title", "context", "program"))
+    return key if key[0] else None
+
+
+def describe_focus(key: tuple) -> str:
+    role, title = key[0], key[1]
+    return f'{role} "{title[:60]}"' if title else role
+
+
 def _reported_name(name: str) -> str:
     """A client's held-key name as the gate names it: mouse_left -> mouse,
     ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
@@ -170,6 +248,7 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self._refocused = ""  # set by ask: the focus changed while the question was open
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -205,22 +284,49 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if not target and (el := element_text(cmd)):
+            target = el
+        before, asked_t = focus_report(s.state), s.clock.now()
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=confirm_summary(cmd, target, self.held),
             countdown_s=60,
         )
         await s.label("Working")
+        if (
+            approved is True
+            and cmd.verb in RECHECKED_AFTER_ANSWER
+            and not (cmd.verb == "hold" and cmd.args.get("key") == "mouse")
+        ):
+            after = focus_report(s.state)
+            if getattr(s, "state_t", 0.0) > asked_t and before and after and after != before:
+                self._refocused = (
+                    f"the focused control changed while you answered (from {describe_focus(before)} "
+                    f"to {describe_focus(after)}), so the approved line was not sent"
+                )
+                return False
         return approved is True
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
         s = self.s
+        # S14a: computer.safety.started goes out once the gate decided, and
+        # names where the line will act only when the gate lets it through
+        # unasked. A line that asks shows no point before the person answered
+        # (the model must not choose where the question appears); after a
+        # Yes the command itself carries its target.
+        preview = getattr(s, "preview", None)
+        if preview and preview[0] == s.cmd_id:
+            s.preview = None
+            if v.action == "allow" and preview[1]:
+                await s.emit("computer.safety.started", cmd_id=s.cmd_id, target=preview[1], frame_seq=preview[2])
+                s.preview_shown = s.cmd_id
+            else:
+                await s.emit("computer.safety.started", cmd_id=s.cmd_id)
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
@@ -228,7 +334,13 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        self._refocused = ""
+        v = await super().finalize(cmd, v)
+        if self._refocused:
+            v.action, v.reason = "deny", self._refocused
+            self._refocused = ""
+            await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="block", risk=v.risk, reason=v.reason)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -573,14 +685,14 @@ class SessionBrain(Brain):
         # and a denied or stopped line never reaches the client).
         preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
         cmd_id = s.cmd_id
-        if preview:
-            await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
-        else:
-            await s.emit("computer.safety.started", cmd_id=cmd_id)
+        # computer.safety.started goes out when the gate decided, with the
+        # point only for a line it allowed unasked (WireGate.finalize, S14a).
+        s.preview = (cmd_id, preview, frame.seq)
+        s.preview_shown = None
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
-            if preview and s.sent_cmd_id != cmd_id:
+            if s.preview_shown == cmd_id and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
                 # takes the overlay back instead of leaving it on that target.
