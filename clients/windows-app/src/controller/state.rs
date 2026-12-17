@@ -53,6 +53,8 @@ const MAX_NOTICES: usize = 5;
 /// on the pill (`overlay::model::ANSWER_AFTER`: the fade-in, then a full
 /// second): a click already on its way cannot answer, and the person has
 /// time to read the question.
+/// How often a running app prunes History and memory to their retention.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 pub(crate) const CONFIRM_SETTLE: Duration = Duration::from_millis((crate::overlay::model::ANSWER_AFTER * 1000.0) as u64);
 /// The longest confirmation summary the panel shows (S14b).
 pub const MAX_CONFIRM_CHARS: usize = 4000;
@@ -175,6 +177,9 @@ pub struct Controller {
     voice_local_brain: bool,
     timers: Vec<(Instant, Timer)>,
     last_state: Instant,
+    /// History and memory are pruned to their retention hourly too, not
+    /// only at start (U3-15).
+    last_prune: Instant,
 
     tasks: HashMap<String, TaskRec>,
     active_task: Option<String>,
@@ -376,9 +381,10 @@ impl Controller {
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
         let mut history = History::load_from(&ports.local_dir);
-        if history.prune(now_unix()) > 0 {
-            let _ = history.save();
-        }
+        // Pruned, or scrubbed on load (an older version's typed text): on
+        // disk now, not at the next task (U3-15).
+        history.prune(now_unix());
+        let _ = history.flush();
         let memory = Memory::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),
@@ -430,6 +436,7 @@ impl Controller {
             voice_local_brain: false,
             timers: Vec::new(),
             last_state: Instant::now(),
+            last_prune: Instant::now(),
             tasks: HashMap::new(),
             active_task: None,
             cmd_lines: HashMap::new(),
@@ -566,6 +573,13 @@ impl Controller {
             self.on_session(e);
         }
         self.run_timers();
+        if self.last_prune.elapsed() >= PRUNE_EVERY {
+            self.last_prune = Instant::now();
+            self.history.prune(now_unix());
+            if self.memory.prune(now_unix()) {
+                let _ = self.memory.save();
+            }
+        }
         self.history.save_due();
         if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
             self.last_state = Instant::now();

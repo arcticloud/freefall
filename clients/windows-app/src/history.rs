@@ -98,10 +98,18 @@ pub fn scrub_step(s: &mut String) {
 }
 
 /// History and memory used to roam in `%APPDATA%\Heffy`; they move to
-/// `local` once (S10).
+/// `local` once (S10). A roaming copy that comes back once a local one
+/// exists (a roaming profile from another PC) is deleted, and an old
+/// `history.json.bad`, never scrubbed, is not carried over (U3-15).
 pub fn move_to_local(roaming: &Path, local: &Path) {
-    for name in [FILE, "history.json.bad", crate::controller::book::MEMORY_FILE] {
+    for name in [FILE, crate::controller::book::MEMORY_FILE] {
         crate::settings::move_once(roaming, local, name);
+        if roaming != local && local.join(name).is_file() && roaming.join(name).is_file() {
+            let _ = std::fs::remove_file(roaming.join(name));
+        }
+    }
+    if roaming != local {
+        let _ = std::fs::remove_file(roaming.join("history.json.bad"));
     }
 }
 
@@ -123,8 +131,11 @@ impl History {
         };
         sort(&mut items);
         items.truncate(CAP);
+        let before = items.clone();
         items.iter_mut().for_each(clamp_item);
-        History { items, ..History::empty(path) }
+        // Scrubbed or clamped: written back (U3-15).
+        let dirty = items != before;
+        History { items, dirty, ..History::empty(path) }
     }
 
     fn empty(path: PathBuf) -> Self {
@@ -377,6 +388,33 @@ mod tests {
         assert_eq!(History::load_from(&local).items().len(), 1);
         std::fs::remove_dir_all(&roaming).unwrap();
         std::fs::remove_dir_all(local.parent().unwrap()).unwrap();
+    }
+
+    /// U3-15: a scrub on load is written back at once (no item old enough
+    /// to prune), an old roaming `.bad` is not carried over, and a roaming
+    /// copy that comes back after the move is deleted.
+    #[test]
+    fn a_scrub_is_written_back_and_roaming_leftovers_go() {
+        let roaming = temp_dir("history-roam2");
+        let local = temp_dir("history-local2");
+        let mut t = task("t", 2_000_000_000.0);
+        t.steps = vec!["Typed \"hunter2\"".into()];
+        write_json(&roaming.join(FILE), &vec![t.clone()]).unwrap();
+        std::fs::write(roaming.join("history.json.bad"), b"[{\"steps\": [\"Typed \\\"hunter2\\\"\"]}]").unwrap();
+        move_to_local(&roaming, &local);
+        assert!(!roaming.join("history.json.bad").exists() && !local.join("history.json.bad").exists());
+        let mut h = History::load_from(&local);
+        assert_eq!(h.prune(2_000_000_000.0), 0);
+        h.flush().unwrap();
+        let disk = std::fs::read_to_string(local.join(FILE)).unwrap();
+        assert!(!disk.contains("hunter2") && disk.contains("Typed 7 characters"), "{disk}");
+        // A roaming copy comes back (another PC): deleted, the local one kept.
+        write_json(&roaming.join(FILE), &vec![t]).unwrap();
+        move_to_local(&roaming, &local);
+        assert!(!roaming.join(FILE).exists());
+        assert!(!std::fs::read_to_string(local.join(FILE)).unwrap().contains("hunter2"));
+        std::fs::remove_dir_all(&roaming).unwrap();
+        std::fs::remove_dir_all(&local).unwrap();
     }
 
     #[test]
