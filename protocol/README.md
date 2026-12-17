@@ -1,4 +1,4 @@
-# Freefall protocol
+# The client-brain protocol
 
 `freefall-protocol.v1.json` is the client-brain wire contract as JSON Schema
 (draft 2020-12). One WebSocket per session at `ws://127.0.0.1:8765/v1/session`.
@@ -82,7 +82,7 @@ on one side and not here fails the tests.
   click, double click, drag, mouse press or release goes out in a session
   without an element table (or on no entry of its table), the brain asks the client to name the control
   under the point (`ax.result.at`: role, name, dialog text, program; never a
-  value, never Freefall's own windows, never another app than the target). The
+  value, never the app's own windows, never another app than the target). The
   safety gate asks before a click on Send, Pay, Delete or OK in such a dialog;
   when nothing names the control and the checker does not see the screenshot,
   it asks too ("the target under the pointer is unknown"). Only a control role

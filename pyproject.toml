@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "freefall"
 version = "0.2.0"
-description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with an experimental Windows CLI"
+description = "The brain of Heffy, an open-source voice and screen assistant for Windows that works with the model you pick"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-authors = [{ name = "Freefall contributors" }]
+authors = [{ name = "Heffy contributors" }]
 classifiers = [
   "Operating System :: MacOS :: MacOS X",
   "Operating System :: Microsoft :: Windows",
