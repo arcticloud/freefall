@@ -134,7 +134,7 @@ pub enum Effect {
     ShowSettings,
     ShowHistory,
     ShowOnboarding,
-    /// The onboarding window on the model step alone ("Connect a model").
+    /// The onboarding window on the model step alone ("Connect a brain").
     ShowConnect,
     SetShortcuts { talk: Shortcut, open: Shortcut },
     /// "Open Freefall when I sign in": set or remove the Run value.
@@ -979,8 +979,8 @@ impl Controller {
             return;
         }
         if s.provider.trim().is_empty() {
-            self.view.connect.needed = Some("No model is connected yet.".into());
-            self.brain_failed("No model is connected yet.".into());
+            self.view.connect.needed = Some("No brain is connected yet.".into());
+            self.brain_failed("No brain is connected yet.".into());
             return;
         }
         self.conn = Conn::Starting;

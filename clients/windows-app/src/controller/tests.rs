@@ -2548,7 +2548,7 @@ fn the_panel_knows_when_no_model_can_run() {
     s.provider = String::new();
     let mut h = harness_with(s);
     h.ctl.start();
-    assert_eq!(h.ctl.view().connect.needed.as_deref(), Some("No model is connected yet."));
+    assert_eq!(h.ctl.view().connect.needed.as_deref(), Some("No brain is connected yet."));
 
     let mut s = accepted();
     s.provider = "lmstudio:qwen2.5-vl-7b-instruct".into();

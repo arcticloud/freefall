@@ -355,7 +355,7 @@ pub enum UiAction {
     OpenSettings,
     OpenHistory,
     OpenOnboarding,
-    /// The model step on its own ("Connect a model" in the panel, or the
+    /// The model step on its own ("Connect a brain" in the panel, or the
     /// model name there): the onboarding window on that step.
     OpenConnect,
     /// Check a provider and list its models (the model step). `key`: one
@@ -459,7 +459,7 @@ pub struct ConnectView {
     /// ChatGPT plan, signed in): the model step may end.
     pub verified: Option<String>,
     /// No model can run: no key, no sign-in, nothing picked, or the server
-    /// on this PC is not running. The panel offers "Connect a model".
+    /// on this PC is not running. The panel offers "Connect a brain".
     pub needed: Option<String>,
     /// Custom endpoints (their base URLs) with a key saved.
     pub custom_keys: Vec<String>,

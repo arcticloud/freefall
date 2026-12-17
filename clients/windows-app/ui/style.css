@@ -661,3 +661,16 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-model .icon { width: 13px; height: 13px; flex: none; }
 .p-connect { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
 .p-connect:not(:has(> :not(.hidden))) { display: none; }
+/* The brain step: the welcome line, and what a brain needs. */
+.ob-kick { margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--canopy-text); }
+.cn-step { display: flex; flex-direction: column; gap: 14px; }
+.cn-needs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.cn-need { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border-radius: 12px; border: 1px solid #33363f; background: #1c1e24; }
+.cn-need .cn-gic { flex: none; margin: 0; }
+.cn-need .nm { font-size: 13.5px; font-weight: 600; }
+.cn-need .ds { margin-top: 2px; font-size: 12.5px; line-height: 1.4; color: #b4b9c4; }
+.cn-row.no .cn-nm { opacity: 0.62; }
+.cn-ask { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.05); background: rgba(255, 187, 46, 0.08); }
+.cn-ask > .icon { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--hold); }
+.cn-ask p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.45; color: #e6dcc4; }
+.cn-ask .row { gap: 14px; }

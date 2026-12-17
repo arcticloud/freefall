@@ -970,7 +970,7 @@ pub fn missing_key_line(provider: &str, keys: &[(String, String)]) -> Option<Str
     let vendor = key_vendor(provider)?;
     let env = key_env(&vendor)?;
     let have = keys.iter().any(|(k, v)| k == env && !v.is_empty());
-    (!have).then(|| format!("Heffy has no {} key yet. Connect a model to start.", vendor_name(&vendor)))
+    (!have).then(|| format!("Heffy has no {} key yet. Connect a brain to start.", vendor_name(&vendor)))
 }
 
 fn is_key_name(name: &str) -> bool {
@@ -1430,7 +1430,7 @@ mod tests {
         let keys = vec![("OPENAI_API_KEY".to_string(), "x".repeat(20))];
         assert_eq!(
             missing_key_line("openrouter:google/gemini-3.1-flash-lite", &keys).as_deref(),
-            Some("Heffy has no OpenRouter key yet. Connect a model to start.")
+            Some("Heffy has no OpenRouter key yet. Connect a brain to start.")
         );
         assert_eq!(missing_key_line("openai:gpt-5", &keys), None);
         assert_eq!(missing_key_line("ollama:qwen3", &[]), None);
@@ -1831,7 +1831,7 @@ mod tests {
 
         s.auto_start_brain = true;
         let v = host.ensure(&s, &[]);
-        assert_eq!(v.detail.as_deref(), Some("Heffy has no OpenRouter key yet. Connect a model to start."));
+        assert_eq!(v.detail.as_deref(), Some("Heffy has no OpenRouter key yet. Connect a brain to start."));
         let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
         assert_eq!(v.state, BrainState::Failed);
         assert!(v.detail.unwrap().starts_with("Could not start the brain"));

@@ -79,6 +79,7 @@
     hand: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.6 2.2c.6 0 1 .4 1 1V7h.6V2.1c0-.6.4-1 1-1s1 .4 1 1V7h.6V2.9c0-.6.4-1 1-1s1 .4 1 1V8l.6-1c.3-.5 1-.7 1.5-.4.5.3.6.9.3 1.4l-2.3 4.2A4.5 4.5 0 0 1 9 14.8H8a4 4 0 0 1-4-4V3.2c0-.6.4-1 1-1z"/></svg>',
     lock: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 7V5.2a3.5 3.5 0 0 1 7 0V7h.3c.7 0 1.2.5 1.2 1.2v5c0 .7-.5 1.3-1.2 1.3H4.2c-.7 0-1.2-.6-1.2-1.3v-5C3 7.5 3.5 7 4.2 7zm1.6 0h3.8V5.2a1.9 1.9 0 0 0-3.8 0z"/></svg>',
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.6"/></svg>',
+    bolt: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9.2 1.5L3.6 9h4l-.8 5.5L12.4 7h-4l.8-5.5z"/></svg>',
     eye: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
     arrow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>',
     plan: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8"/><path d="M1.8 6.6h12.4M4.4 10h2.6" stroke-linecap="round"/></svg>',
@@ -376,8 +377,8 @@
     const probIcon = h('span');
     const probText = h('p', { class: 'sel' });
     const retry = link('Retry', () => send({ type: 'retry_brain' }), 'accent');
-    // No model can run: one way back to the model step.
-    const connectBtn = button('Connect a model', 'small primary', () => send({ type: 'open_connect' }));
+    // No model can run: one way back to the brain step.
+    const connectBtn = button('Connect a brain', 'small primary', () => send({ type: 'open_connect' }));
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'small primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }), 'accent');
@@ -584,7 +585,7 @@
       const ready = b.state === 'ready' && !needs;
       let word, color, pulse = false;
       if (needs) {
-        word = 'No model'; color = 'var(--cutaway)';
+        word = 'No brain'; color = 'var(--cutaway)';
       } else if (!ready) {
         word = { starting: 'Starting', foreign: 'Port busy', failed: 'Not running', stopped: 'Stopped' }[b.state] || 'Not connected';
         color = b.state === 'starting' || b.state === 'foreign' ? 'var(--hold)' : b.state === 'stopped' ? 'var(--ink3)' : 'var(--cutaway)';
@@ -878,8 +879,8 @@
   function Models() {
     // The same parts as the model step: connect, switch between the
     // providers whose keys are saved, pick from each one's own list.
-    const planner = h('div', { class: 'group' }, h('h3', null, 'Planner'),
-      h('div', { class: 'rows cn-rows' }, h('div', { class: 'r note' }, 'The model that plans every step. A change takes effect right away: Heffy checks the model first, then restarts its brain with it.'),
+    const planner = h('div', { class: 'group' }, h('h3', null, 'Brain'),
+      h('div', { class: 'rows cn-rows' }, h('div', { class: 'r note' }, 'The brain is the AI model that sees your screen and plans every step. It must read images, because Heffy shows it screenshots. It does not need audio or video, because Heffy turns your speech into text on its own. A small, fast model makes each step quicker. A change takes effect as soon as the new model passes Heffy\u2019s check.'),
         h('div', { class: 'cn-in-settings' }, ConnectBox({ compact: true }))));
 
     const deciderSel = selectEl('Decider', () => {
@@ -1245,7 +1246,7 @@
   // "OpenAI, gpt-6-luna": what the panel and the step show as connected.
   function modelLabel(s) {
     const p = providerOf(s.provider || '');
-    if (!s.provider) return 'No model';
+    if (!s.provider) return 'No brain';
     if (p.vendor === 'fake') return 'Demo model';
     if (p.vendor === 'chatgpt' || p.vendor === 'codex') return 'ChatGPT plan, ' + (p.model || 'Codex\u2019s default model');
     if (p.vendor === CUSTOM) return ((customOf(s.provider_base_url) || {}).name || 'Your own server') + ', ' + (p.model || 'no model');
@@ -1261,6 +1262,14 @@
     if (c.verified === s.provider) return true;
     return !!(v && v.brain && v.brain.state === 'ready' && !c.needed && !v.brain_unverified);
   }
+  // The model in use as its provider's list describes it, if the list has it.
+  function modelInUse(s) {
+    const p = providerOf(s.provider || '');
+    const c = CX();
+    const list = LOCAL_GROUP.includes(p.vendor) ? ((c.local || {})[p.vendor] || {}).models
+      : (c.models || {})[p.vendor === CUSTOM ? targetOf(CUSTOM, s.provider_base_url) : p.vendor];
+    return (list || []).find((m) => m.id === p.model) || null;
+  }
   function money(x) {
     if (x == null) return '';
     if (x === 0) return 'free';
@@ -1268,13 +1277,13 @@
   }
 
   // What a check of `target` says: being checked, connected, or what is wrong.
-  function checkLine(target, name, local) {
+  function checkLine(target, name, local, models) {
     const el = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
     on((v) => {
       const c = v.connect || {};
       const busy = (c.busy || []).includes(target());
       const r = (c.checks || {})[target()];
-      const sig = JSON.stringify([busy, r]);
+      const sig = JSON.stringify([busy, r, ((models && models()) || []).length]);
       if (el.dataset.sig === sig) return;
       el.dataset.sig = sig;
       let kids = null, cls = '';
@@ -1284,7 +1293,9 @@
           : 'Checking with ' + name() + '. This takes a few seconds.')];
       } else if (r && r.ok && r.pinged) {
         cls = 'ok';
-        kids = [icon('check'), h('span', null, 'Connected. Heffy now plans every step with ', h('b', { class: 'mono' }, r.model), '.')];
+        const m = ((models && models()) || []).find((x) => x.id === r.model);
+        kids = [icon('check'), h('span', null, 'Connected. Heffy now plans every step with ', h('b', { class: 'mono' }, r.model), '.',
+          m && m.vision === false ? ' This model cannot read images, so it will not see your screen. Pick one marked Sees images if tasks go wrong.' : '')];
       } else if (r && !r.ok) {
         cls = 'bad';
         kids = [icon('warn'), h('span', { class: 'sel' }, r.message || 'That did not work.')];
@@ -1304,6 +1315,21 @@
     const info = h('div', { class: 'cn-pinfo' });
     const el = h('div', { class: 'cn-picker' }, h('label', { class: 'cn-search' }, icon('search'), search), list, info);
     let sig = '';
+    // A model that cannot read images cannot see the screen, so picking one
+    // asks first instead of connecting it.
+    let asking = null;
+    function pick(id) {
+      const m = (o.models() || []).find((x) => x.id === id);
+      if (m && m.vision === false && asking !== id) {
+        asking = id;
+        draw(true);
+        const q = list.querySelector('.cn-ask');
+        if (q) q.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      asking = null;
+      o.onPick(id);
+    }
     const matches = (m, q) => !q || m.id.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q);
     function draw(force) {
       const all = o.models() || [];
@@ -1311,7 +1337,7 @@
       const cur = o.current();
       const used = o.inUse();
       const busy = o.busy();
-      const s = JSON.stringify([all.length, all[0] && all[0].id, q, cur, used, busy, o.empty()]);
+      const s = JSON.stringify([all.length, all[0] && all[0].id, q, cur, used, busy, o.empty(), asking]);
       if (!force && s === sig) return;
       sig = s;
       let shown = all.filter((m) => matches(m, q));
@@ -1319,25 +1345,31 @@
         const top = shown.findIndex((m) => m.id === cur);
         if (top > 0) shown = [shown[top]].concat(shown.slice(0, top), shown.slice(top + 1));
       }
-      const rows = shown.slice(0, 150).map((m) => {
+      const rows = shown.slice(0, 150).flatMap((m) => {
         const tags = [];
         if (m.id === used) tags.push(h('span', { class: 'tag ok' }, icon('check'), 'In use'));
         else if (m.id === cur) tags.push(h('span', { class: 'tag pick' }, 'Chosen'));
         if (m.id === o.suggested && m.id !== used && m.id !== cur) tags.push(h('span', { class: 'tag' }, 'Suggested'));
         if (m.tested) tags.push(h('span', { class: 'tag ok', title: 'Passed Heffy\u2019s own test of real tasks' }, 'Tested'));
         if (m.vision === true) tags.push(h('span', { class: 'tag sky', title: 'Takes images, so it can see your screen' }, icon('eye'), 'Sees images'));
-        if (m.vision === false) tags.push(h('span', { class: 'tag faint', title: 'Takes text only and cannot see your screen' }, 'Text only'));
+        if (m.vision === false) tags.push(h('span', { class: 'tag warn', title: 'Takes text only, so it cannot see your screen. Heffy needs a model that reads images.' }, 'Cannot read images'));
         const price = m.price_in != null && m.price_out != null
           ? h('span', { class: 'cn-price mono', title: 'US dollars per million tokens, in / out, from ' + o.name() + '\u2019s list' },
             m.price_in === 0 && m.price_out === 0 ? 'free' : money(m.price_in) + ' / ' + money(m.price_out)) : null;
         const label = m.name && m.name !== m.id ? m.name : m.id;
-        return h('button', { class: 'cn-row' + (m.id === cur ? ' on' : ''), type: 'button', role: 'option', 'aria-selected': String(m.id === cur), title: m.id, onclick: () => o.onPick(m.id) },
+        const row = h('button', { class: 'cn-row' + (m.id === cur ? ' on' : '') + (m.vision === false ? ' no' : ''), type: 'button', role: 'option', 'aria-selected': String(m.id === cur), title: m.id, onclick: () => pick(m.id) },
           h('span', { class: 'cn-nm' }, h('span', { class: 't' }, label), label !== m.id ? h('span', { class: 'id mono' }, m.id) : null),
           h('span', { class: 'cn-tags' }, tags), price);
+        if (asking !== m.id) return [row];
+        const ask = h('div', { class: 'cn-ask', role: 'alert' }, icon('warn'),
+          h('div', { class: 'grow' }, h('p', null, h('b', null, label), ' cannot read images, so it will not see your screen, and Heffy plans every step from what is on the screen. Pick a model marked Sees images.'),
+            h('div', { class: 'row' }, button('Pick another model', 'small primary', () => { asking = null; draw(true); search.focus(); }),
+              link('Use it anyway', () => { asking = null; o.onPick(m.id); }, 'accent'))));
+        return [row, ask];
       });
       const typed = search.value.trim();
       if (typed && !all.some((m) => m.id.toLowerCase() === typed.toLowerCase())) {
-        rows.push(h('button', { class: 'cn-row free', type: 'button', role: 'option', onclick: () => o.onPick(typed) },
+        rows.push(h('button', { class: 'cn-row free', type: 'button', role: 'option', onclick: () => pick(typed) },
           icon('arrow'), h('span', { class: 'cn-nm' }, h('span', { class: 't' }, 'Use \u201C' + typed + '\u201D'), h('span', { class: 'id' }, 'A model name that is not in the list'))));
       }
       if (!rows.length) {
@@ -1349,6 +1381,7 @@
       else if (all.length) notes.push(all.length + (all.length === 1 ? ' model' : ' models') + ' in ' + o.name() + '\u2019s list.');
       if (all.some((m) => m.price_in != null)) notes.push('Prices are US dollars per million tokens, in / out.');
       if (all.length && all.every((m) => m.vision == null)) notes.push(o.name() + '\u2019s list does not say which models read images. Heffy needs one that does.');
+      else if (all.some((m) => m.vision === false)) notes.push('Models marked Cannot read images will not see your screen, so Heffy asks before it uses one.');
       if (cur && all.length && !all.some((m) => m.id === cur)) notes.push(cur + ' is not in the list, so it may not work.');
       setText(info, notes.join(' '));
       show(info, notes.length > 0);
@@ -1363,7 +1396,7 @@
       const all = o.models() || [];
       const exact = all.find((m) => m.id.toLowerCase() === typed.toLowerCase());
       const shown = all.filter((m) => matches(m, typed.toLowerCase()));
-      o.onPick(exact ? exact.id : shown.length === 1 ? shown[0].id : typed);
+      pick(exact ? exact.id : shown.length === 1 ? shown[0].id : typed);
     });
     on(() => draw(false));
     return el;
@@ -1396,6 +1429,9 @@
       if (c.error) {
         cls = 'bad';
         kids = [icon('warn'), h('span', { class: 'sel' }, 'Heffy could not run its model check: ' + c.error)];
+      } else if (isConnected(v) && (modelInUse(s) || {}).vision === false) {
+        cls = 'warn';
+        kids = [icon('warn'), h('span', null, 'Connected: ', h('b', null, modelLabel(s)), '. This model cannot read images, so it will not see your screen.')];
       } else if (isConnected(v)) {
         cls = 'ok';
         kids = [h('span', { class: 'dot' }), h('span', null, 'Connected: ', h('b', null, modelLabel(s)))];
@@ -1411,7 +1447,7 @@
       show(nowLine, !!kids);
     });
 
-    const groups = h('div', { class: 'cn-groups', role: 'radiogroup', 'aria-label': 'How to connect a model' });
+    const groups = h('div', { class: 'cn-groups', role: 'radiogroup', 'aria-label': 'How to connect a brain' });
     const groupEls = GROUPS.map((g) => {
       const b = h('button', { class: 'prov cn-group', type: 'button', role: 'radio', onclick: () => pickGroup(g.id) },
         h('span', { class: 'cn-gic' }, icon(g.ic)), h('span', { class: 'nm' }, g.t), h('span', { class: 'ds' }, g.d));
@@ -1609,7 +1645,7 @@
       const el = h('div', { class: 'cn-body' },
         h('div', { class: 'cn-head' }, h('div', { class: 'grow' }, h('div', { class: 'cn-title' }, p.t + ' API key'), h('div', { class: 'callout' }, p.about)),
           link([icon('ext'), 'Get a key'], () => openUrl(p.url), 'accent cn-get')),
-        kb.el, checkLine(() => p.v, () => p.t, false),
+        kb.el, checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v]),
         p.note ? h('div', { class: 'cn-hint warn' }, p.note) : null,
         h('div', { class: 'ob-label cn-ml' }, 'Model'), picker);
       return {
@@ -1669,14 +1705,14 @@
           h('span', { class: 'ob-label' }, 'Address'), urlIn,
           h('span', { class: 'ob-label' }, 'Key'), kb.el,
           h('span', { class: 'ob-label' }, 'Model'), h('div', { class: 'row' }, modelIn, go)),
-        checkLine(target, () => nameIn.value.trim() || 'your server', false),
+        checkLine(target, () => nameIn.value.trim() || 'your server', false, () => (CX().models || {})[target()]),
         h('div', { class: 'ob-label cn-ml' }, 'Models on this server'), picker);
       return { el, url: () => trimUrl(urlIn.value) };
     }
 
     // ---- On this PC
     function LocalPane() {
-      const intro = h('div', { class: 'cn-hint' }, 'The model runs on your own computer, so nothing leaves it and it costs nothing. Heffy needs a model that reads images, because it plans from what is on your screen. Small models are slower and make more mistakes than the big cloud ones.');
+      const intro = h('div', { class: 'cn-hint' }, 'The model runs on your own computer, so nothing leaves it and it costs nothing. A model on a PC is usually slower and makes more mistakes than the big cloud ones.');
       const servers = PROVIDERS.filter((p) => LOCAL_GROUP.includes(p.v)).map((p) => {
         const tag = h('span');
         const body = h('div', { class: 'cn-body' });
@@ -1691,7 +1727,7 @@
           empty: () => p.t + ' has no models yet. Download one that reads images in ' + p.t + ', for example ' + p.model + ', then press Check again.',
           onPick: (id) => { chosen = id; send({ type: 'connect_check', vendor: p.v, model: id, ping: true }); },
         });
-        const check = checkLine(() => p.v, () => p.t, true);
+        const check = checkLine(() => p.v, () => p.t, true, () => ((CX().local || {})[p.v] || {}).models);
         const again = link('Check again', () => send({ type: 'connect_local' }), 'accent');
         const running = h('div', { class: 'cn-body' }, check, h('div', { class: 'ob-label cn-ml' }, 'Pick a model'), picker);
         on((v) => {
@@ -1728,20 +1764,31 @@
     return h('div', { class: 'cn' + (compact ? ' compact' : '') }, nowLine, groups, paneBox, demo);
   }
 
+  // What a brain needs for Heffy's job, on the brain step.
+  function BrainNeeds() {
+    const item = (ic, t, d) => h('div', { class: 'cn-need' }, h('span', { class: 'cn-gic' }, icon(ic)),
+      h('div', null, h('div', { class: 'nm' }, t), h('div', { class: 'ds' }, d)));
+    return h('div', { class: 'cn-needs', role: 'group', 'aria-label': 'What the brain needs' },
+      item('eye', 'It must read images', 'Heffy shows it a screenshot of your screen at every step.'),
+      item('mic', 'No audio or video', 'Heffy turns your speech into text on its own, before the brain sees it.'),
+      item('bolt', 'Small models are quicker', 'Each step waits for the brain, so a small, fast model saves time.'));
+  }
+
   // ---------------------------------------------------------------- Onboarding
 
   function OnboardingPage() {
     const STEPS = ['agent', 'share', 'permissions', 'voice', 'practice'];
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, practice: -1 };
-    const TABS = ['Model', 'Permissions', 'Voice'];
+    const TABS = ['Brain', 'Permissions', 'Voice'];
     let step = 'agent';
     const pills = h('div', { class: 'pills', role: 'img' });
     const top = h('div', { class: 'ob-top' }, drop(22), h('span', { class: 'name' }, 'Heffy'), pills);
     const hero = h('div', { class: 'ob-hero', 'aria-hidden': 'true' });
+    const kick = h('div', { class: 'ob-kick' }, 'Welcome to Heffy');
     const h1 = h('h1');
     const sub = h('div', { class: 'sub' });
     const body = h('div', { class: 'ob-body' });
-    const scroll = h('div', { class: 'ob-scroll' }, h('div', { class: 'ob-step' }, h1, sub, body));
+    const scroll = h('div', { class: 'ob-scroll' }, h('div', { class: 'ob-step' }, kick, h1, sub, body));
     const back = h('button', { class: 'btn', type: 'button', onclick: () => move(-1) }, icon('back'), 'Back');
     const note = h('span', { class: 'note' });
     const skip = h('button', { class: 'link', type: 'button', style: { 'font-size': '13.5px' }, onclick: () => skipStep() }, 'Skip');
@@ -1750,16 +1797,16 @@
     root.append(h('div', { class: 'ob' }, top, hero, scroll, foot));
 
     const COPY = {
-      agent: ['Connect a model', 'Heffy needs an AI model to plan each step. Use a plan you already pay for, an API key, or a free model on this PC.'],
+      agent: ['Connect a brain', 'The brain is the AI model that sees your screen and decides every click. Heffy cannot do anything without one.'],
       share: ['What is sent, and to whom', 'Nothing leaves your PC until you agree.'],
       permissions: ['Let Heffy hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
       voice: ['Talk to it', 'Pick a speech model to keep your voice on this PC. Answers appear written on screen.'],
       practice: ['Try it safely', 'Optional. A practice app, right here; nothing on your PC is touched.'],
     };
-    const bodies = { agent: ConnectBox(), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
+    const bodies = { agent: h('div', { class: 'cn-step' }, BrainNeeds(), ConnectBox()), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
     const heroes = { agent: null, share: ShareHero(), permissions: PermHero(), voice: null, practice: practice.hero };
-    // `solo`: the model step alone, opened from the panel or Settings after
-    // the first run ("Connect a model").
+    // `solo`: the brain step alone, opened from the panel or Settings after
+    // the first run ("Connect a brain").
     let solo = false;
     // Skipping the model step asks once more: nothing works without a model.
     let skipArmed = false;
@@ -1777,6 +1824,7 @@
       hero.replaceChildren(...(hr ? [hr.el || hr] : []));
       hero.style.height = hr ? (step === 'practice' ? '196px' : step === 'share' ? '150px' : '132px') : '0px';
       show(hero, !!hr);
+      show(kick, step === 'agent' && !solo);
       setText(h1, COPY[step][0]);
       setText(sub, COPY[step][1]);
       body.replaceChildren(bodies[step]);
@@ -1803,8 +1851,8 @@
       note.classList.toggle('warn', skipArmed);
       let n = '';
       if (step === 'practice' && !S().disclosure_accepted) n = 'Agree to what is sent first';
-      else if (step === 'agent' && skipArmed) n = 'Heffy will not work until a model is connected. You can connect one later from the Heffy panel.';
-      else if (step === 'agent' && !solo && !isConnected(v)) n = 'Connect a model to continue';
+      else if (step === 'agent' && skipArmed) n = 'Heffy will not work until a brain is connected. You can connect one later from the Heffy panel.';
+      else if (step === 'agent' && !solo && !isConnected(v)) n = 'Connect a brain to continue';
       setText(note, n);
     });
     function skipStep() {

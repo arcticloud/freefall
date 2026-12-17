@@ -12,7 +12,7 @@
 //!   models. A brain whose planner is on this PC is checked against it, so
 //!   "Ready" never stands for a server that is not running.
 //! - `view.connect.needed` says why no model can run: the panel then shows
-//!   one button, "Connect a model".
+//!   one button, "Connect a brain".
 
 use super::*;
 use crate::brainhost::{custom_key_env, custom_url, is_custom, key_env, missing_key_line};
@@ -327,7 +327,7 @@ impl Controller {
     pub(super) fn model_needed(&self, s: &Settings, keys: &[(String, String)]) -> Option<String> {
         let vendor = vendor_of(&s.provider);
         if s.provider.trim().is_empty() {
-            return Some("No model is connected yet.".into());
+            return Some("No brain is connected yet.".into());
         }
         if let Some(line) = missing_key_line(&s.provider, keys) {
             return Some(line);
