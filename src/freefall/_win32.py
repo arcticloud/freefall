@@ -42,3 +42,136 @@ def ensure_dpi_aware() -> None:
         if shcore.GetProcessDpiAwareness(None, ctypes.byref(current)) != 0 or current.value != per_monitor:
             raise RuntimeError("Per-monitor DPI awareness unavailable. Run Freefall in a fresh Python process.")
     _DPI_AWARE = True
+
+
+# ------------------------------------------------------------------ file ownership
+# Who may own, or be granted write access to, a program Freefall runs (the
+# Codex CLI): this user and the accounts that can already act as the system,
+# like root and admin on macOS. OWNER RIGHTS stands for the owner, who is
+# checked on its own.
+_SYSTEM_SIDS = frozenset(
+    {
+        "S-1-5-18",  # LocalSystem
+        "S-1-5-32-544",  # BUILTIN\Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+        "S-1-3-4",  # OWNER RIGHTS
+    }
+)
+# Rights that let a holder change the file or folder, or what it contains:
+# write or append data (add a file or a folder), delete a child, delete,
+# change the permissions or the owner, generic write and generic all.
+_WRITE_RIGHTS = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+_INHERIT_ONLY_ACE = 0x08
+_ACCESS_ALLOWED_ACE = 0x00
+_ACCESS_ALLOWED_CALLBACK_ACE = 0x09
+_DENIED_TYPES = {0x01, 0x06, 0x0A, 0x0C}  # access denied, object, callback, callback object
+_AUDIT_TYPES = {0x02, 0x03, 0x07, 0x08, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13}  # system audit and alarm, labels
+
+
+def _sid_string(advapi32, kernel32, psid) -> str | None:
+    out = ctypes.c_wchar_p()
+    if not advapi32.ConvertSidToStringSidW(psid, ctypes.byref(out)):
+        return None
+    try:
+        return out.value
+    finally:
+        kernel32.LocalFree(out)
+
+
+def current_user_sid() -> str | None:
+    """This process's user SID as a string (S-1-5-21-...), or None."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return None
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+        if not size.value:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+            return None
+        # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field is the SID pointer.
+        psid = ctypes.c_void_p.from_buffer(buf).value
+        return _sid_string(advapi32, kernel32, psid)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def only_trusted_can_write(path: str, user_sid: str | None = None) -> bool:
+    """Windows: `path` (a file or folder) is owned by this user or the system
+    (SYSTEM, Administrators, TrustedInstaller), and its DACL grants write,
+    delete or permission changes to nobody else. False when it cannot tell
+    (no such path, no DACL, an entry it does not understand)."""
+    if sys.platform != "win32":
+        return False
+    from ctypes import wintypes
+
+    user_sid = user_sid or current_user_sid()
+    if not user_sid:
+        return False
+    trusted = _SYSTEM_SIDS | {user_sid}
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    err = advapi32.GetNamedSecurityInfoW(
+        str(path), 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(sd)
+    )
+    if err != 0:
+        return False
+    try:
+        if _sid_string(advapi32, kernel32, owner) not in trusted:
+            return False
+        if not dacl.value:
+            return False  # a NULL DACL grants everyone everything
+        # ACL header: AclRevision (1), Sbz1 (1), AclSize (2), AceCount (2), Sbz2 (2).
+        count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        for i in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)):
+                return False
+            kind = ctypes.c_ubyte.from_address(ace.value).value
+            flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+            if kind in _DENIED_TYPES or kind in _AUDIT_TYPES or flags & _INHERIT_ONLY_ACE:
+                continue  # takes rights away, or applies only to what is created inside
+            if kind not in (_ACCESS_ALLOWED_ACE, _ACCESS_ALLOWED_CALLBACK_ACE):
+                return False  # an object ACE: not expected on files, so not trusted
+            mask = ctypes.c_uint32.from_address(ace.value + 4).value
+            if mask & _WRITE_RIGHTS and _sid_string(advapi32, kernel32, ace.value + 8) not in trusted:
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(sd)

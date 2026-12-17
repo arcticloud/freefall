@@ -1,4 +1,4 @@
-"""Agent CLIs signed in on this computer ("Signed in on this Mac").
+"""Agent CLIs signed in on this computer ("Signed in on this Mac" in the app).
 
 Runs each CLI's own status command, all at once, each with its own
 deadline: `codex login status`, `claude auth status`, `agy login --status`.
@@ -119,9 +119,10 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
         if folder in seen or not chatgpt._safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
-        if found:
-            return found
+        for name in chatgpt.program_names(cli.binary):
+            found = chatgpt.trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
