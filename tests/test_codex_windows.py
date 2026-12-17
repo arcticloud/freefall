@@ -61,6 +61,25 @@ def test_off_windows_nothing_is_trusted_by_acl(tmp_path):
     assert _win32.only_trusted_can_write(str(tmp_path)) is False
 
 
+def test_owner_rights_is_an_entry_for_the_owner_never_an_owner():
+    # Round 2 seam with S3 (f45b284): the same rule as the Rust port's
+    # `trust::decide`. OWNER RIGHTS (S-1-3-4) may hold write rights in the
+    # DACL, since it stands for the owner checked on its own, but it is
+    # never an owner itself.
+    me, users, write, read = "S-1-5-21-1-2-3-1001", "S-1-5-32-545", 0x2, 0x1200A9
+    assert _win32.trusted_security(me, [(0x00, 0, write, "S-1-3-4")], me)
+    assert not _win32.trusted_security("S-1-3-4", [], me)
+    assert _win32.trusted_security("S-1-5-18", [], me)
+    assert not _win32.trusted_security(me, [(0x00, 0, write, users)], me)
+    # A deny entry or one for children only takes nothing away from the check.
+    assert _win32.trusted_security(me, [(0x01, 0, write, users), (0x00, 0, read, users)], me)
+    assert _win32.trusted_security(me, [(0x00, 0x08, write, users)], me)
+    # An object entry, or a SID that cannot be named, is not understood.
+    assert not _win32.trusted_security(me, [(0x05, 0, read, users)], me)
+    assert not _win32.trusted_security(me, [(0x00, 0, write, None)], me)
+    assert not _win32.trusted_security(None, [], me)
+
+
 @windows
 def test_the_user_sid_is_read_and_ownership_checks_are_available():
     sid = _win32.current_user_sid()

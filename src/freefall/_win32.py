@@ -47,16 +47,18 @@ def ensure_dpi_aware() -> None:
 # ------------------------------------------------------------------ file ownership
 # Who may own, or be granted write access to, a program Freefall runs (the
 # Codex CLI): this user and the accounts that can already act as the system,
-# like root and admin on macOS. OWNER RIGHTS stands for the owner, who is
-# checked on its own.
+# like root and admin on macOS. The same rule as the Windows client's
+# `trust::decide` (clients/windows/src/trust.rs).
 _SYSTEM_SIDS = frozenset(
     {
         "S-1-5-18",  # LocalSystem
         "S-1-5-32-544",  # BUILTIN\Administrators
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
-        "S-1-3-4",  # OWNER RIGHTS
     }
 )
+# OWNER RIGHTS stands for the owner, who is checked on its own: an entry for
+# it may hold write rights, but it is never an owner itself.
+_OWNER_RIGHTS = "S-1-3-4"
 # Rights that let a holder change the file or folder, or what it contains:
 # write or append data (add a file or a folder), delete a child, delete,
 # change the permissions or the owner, generic write and generic all.
@@ -127,7 +129,6 @@ def only_trusted_can_write(path: str, user_sid: str | None = None) -> bool:
     user_sid = user_sid or current_user_sid()
     if not user_sid:
         return False
-    trusted = _SYSTEM_SIDS | {user_sid}
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
@@ -153,25 +154,41 @@ def only_trusted_can_write(path: str, user_sid: str | None = None) -> bool:
     if err != 0:
         return False
     try:
-        if _sid_string(advapi32, kernel32, owner) not in trusted:
-            return False
         if not dacl.value:
             return False  # a NULL DACL grants everyone everything
         # ACL header: AclRevision (1), Sbz1 (1), AclSize (2), AceCount (2), Sbz2 (2).
         count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        aces = []
         for i in range(count):
             ace = ctypes.c_void_p()
             if not advapi32.GetAce(dacl, i, ctypes.byref(ace)):
                 return False
             kind = ctypes.c_ubyte.from_address(ace.value).value
             flags = ctypes.c_ubyte.from_address(ace.value + 1).value
-            if kind in _DENIED_TYPES or kind in _AUDIT_TYPES or flags & _INHERIT_ONLY_ACE:
-                continue  # takes rights away, or applies only to what is created inside
-            if kind not in (_ACCESS_ALLOWED_ACE, _ACCESS_ALLOWED_CALLBACK_ACE):
-                return False  # an object ACE: not expected on files, so not trusted
             mask = ctypes.c_uint32.from_address(ace.value + 4).value
-            if mask & _WRITE_RIGHTS and _sid_string(advapi32, kernel32, ace.value + 8) not in trusted:
-                return False
-        return True
+            sid = _sid_string(advapi32, kernel32, ace.value + 8) if kind in _ALLOWED_TYPES else None
+            aces.append((kind, flags, mask, sid))
+        return trusted_security(_sid_string(advapi32, kernel32, owner), aces, user_sid)
     finally:
         kernel32.LocalFree(sd)
+
+
+_ALLOWED_TYPES = (_ACCESS_ALLOWED_ACE, _ACCESS_ALLOWED_CALLBACK_ACE)
+
+
+def trusted_security(owner: str | None, aces, user_sid: str) -> bool:
+    """The rule of `only_trusted_can_write` on a read security descriptor:
+    `owner` its owner SID, `aces` its DACL entries in order as (type, flags,
+    access mask, SID string or None). Owned by this user or the system, and
+    no entry grants write, delete or permission changes to anyone else."""
+    trusted = _SYSTEM_SIDS | {user_sid}
+    if owner not in trusted:
+        return False
+    for kind, flags, mask, sid in aces:
+        if kind in _DENIED_TYPES or kind in _AUDIT_TYPES or flags & _INHERIT_ONLY_ACE:
+            continue  # takes rights away, or applies only to what is created inside
+        if kind not in _ALLOWED_TYPES:
+            return False  # an object ACE: not expected on files, so not trusted
+        if mask & _WRITE_RIGHTS and (sid is None or (sid != _OWNER_RIGHTS and sid not in trusted)):
+            return False
+    return True
