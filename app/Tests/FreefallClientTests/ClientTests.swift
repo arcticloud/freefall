@@ -121,9 +121,10 @@ import Testing
     }
 
     @Test func privateDriveStopsTypingWhenFocusMovesBetweenChunks() {
-        // In front for the first two checks, then another app comes forward.
+        // In front for the first three checks (the first one is whether
+        // Heffy itself is in front), then another app comes forward.
         var checks = 0
-        let (e, poster) = privateDrive(front: { checks += 1; return checks <= 2 ? 42 : 999 })
+        let (e, poster) = privateDrive(front: { checks += 1; return checks <= 3 ? 42 : 999 })
         let long = String(repeating: "abcdefghij", count: 40)  // several unicode chunks
         let out = e.execute(.type(text: long), mapping: nil)
         #expect(!out.ok && out.error == Executor.targetChanged && out.via == "pid-events")
@@ -133,8 +134,9 @@ import Testing
 
     @Test func privateDriveReleasesHeldKeysWhenTheTargetLeaves() {
         // cmd goes down while the target is in front; before the next key it is not.
+        // (The first check is whether Heffy itself is in front.)
         var checks = 0
-        let (e, poster) = privateDrive(front: { checks += 1; return checks <= 2 ? 42 : 999 })
+        let (e, poster) = privateDrive(front: { checks += 1; return checks <= 3 ? 42 : 999 })
         let out = e.execute(.press(keys: ["cmd", "shift", "t"]), mapping: nil)
         #expect(!out.ok && out.error == Executor.targetChanged)
         let downs = poster.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.key)

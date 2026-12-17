@@ -42,24 +42,25 @@ jobs:
           sw_vers
           uname -m
           swift --version
-      - name: swift build and swift test
-        id: swift
+      - name: swift build and swift test (the whole suite; tests that draw need Metal, not on this image)
         continue-on-error: true
         run: make ci-swift
+      - name: swift test, the suites Heffy's changes touch (no drawing)
+        id: swift
+        working-directory: app
+        run: scripts/test.sh --no-parallel --filter 'WakeClientTests|WakeWordTests|OwnWindowTests|ProtocolSpecTests|ProtocolTests|ConfirmPillTests|ClientTests|OpenCommandTests|SafetyTests'
       - name: Build the app and FixtureApp (debug)
         id: debug
         working-directory: app
         run: |
           swift build --product FreefallApp
           swift build --product FixtureApp
-      - name: Main windows and onboarding, light and dark (History needs Metal, not on this image)
+      - name: Main windows, light and dark (History and onboarding need Metal, not on this image)
         id: shots
         working-directory: app
         env:
           HEFFY_SHOTS_SKIP: history
-        run: |
-          .build/debug/FreefallApp --render-shots ../shots/windows
-          .build/debug/FreefallApp --render-onboarding ../shots/onboarding
+        run: .build/debug/FreefallApp --render-shots ../shots/windows
       - name: Drawings and answer cards over FixtureApp
         continue-on-error: true
         working-directory: app

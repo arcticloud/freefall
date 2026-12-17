@@ -69,7 +69,7 @@ struct SettingsView: View {
                             Spacer(minLength: 0)
                             Button("Stop") { state.stop() }.buttonStyle(LinkButton())
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .contain)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
