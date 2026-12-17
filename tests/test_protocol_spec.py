@@ -96,6 +96,20 @@ def test_envelope_enum_and_dispatch_cover_every_event_once():
     assert routed == {**c2b, **b2c}
 
 
+def test_every_capability_the_brain_reads_is_in_the_spec():
+    """After merges that each added a capability (wake, ax.at, open): the
+    brain reads none the spec does not list, and the spec lists none that
+    neither the brain nor a client uses."""
+    src = ROOT / "src" / "freefall"
+    read = set()
+    for path in src.rglob("*.py"):
+        read |= set(re.findall(r'"([a-z.]+)" (?:not )?in self\.capabilities', path.read_text(encoding="utf-8")))
+    listed = set(SPEC["x-capabilities"])
+    assert read and read <= listed, sorted(read - listed)
+    # Client-side only: the brain never checks them by name.
+    assert listed - read <= {"ax.elements", "live", "voice.out"}, sorted(listed - read)
+
+
 def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
