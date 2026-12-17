@@ -452,8 +452,9 @@ class SessionBrain(Brain):
     def client_focus(self):
         """The focused element of the target app (the frontmost app without
         one) from the client's last client.state `ax_focus`: {role, title,
-        context?}, where context is the title and text of the dialog around
-        it. Untrusted app text, read only by the safety gate.
+        context?, program?}, where context is the title and text of the
+        dialog around it and program the file name of the app it belongs to.
+        Untrusted app text, read only by the safety gate.
 
         None when the report may predate the last line that moved focus.
         `after_cmd` names the last command the client had run when it started
@@ -481,6 +482,13 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
+        # The file name of the program the element belongs to (Windows:
+        # `WindowsTerminal.exe`). The gate reads it only to ask before a
+        # Return into a terminal: a lying client can add a confirmation with
+        # it, never remove one. Absent from older clients and other OSes.
+        program = _clean_text(f.get("program"))
+        if program:
+            el["program"] = program[:64]
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):

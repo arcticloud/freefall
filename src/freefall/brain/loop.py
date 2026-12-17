@@ -48,6 +48,7 @@ from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
+    LINE_BREAKS,
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
@@ -434,6 +435,11 @@ class Brain:
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
+        # The client's last fresh focus report, kept while only typing and
+        # Return-like keys follow (`_plan`): typing marks the report stale,
+        # yet the keys stay in the same terminal. The gate reads it only to
+        # ask before a Return into a terminal, never to allow anything.
+        self._focus_hint: dict | None = None
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
         # line may bring another forward (`_plan`); None = unknown.
@@ -867,17 +873,24 @@ class Brain:
         - hold mouse / release mouse: the element under the pointer (the last
           point a line moved it to), since a button fires where it is
           released.
-        - press or hold of Space or Return, and typing a space or line break:
-          the focused element (`_focused`).
+        - press or hold of Space or Return, typing a space or line break,
+          and Control+M or Control+J (Return in a terminal): the focused
+          element (`_focused`).
         held: keys a `hold` line before this one keeps down, so `hold cmd`
         then `press return` is checked as Cmd+Return.
         app: the bundle id of the app keys went to when the turn began
         (`_plan_app`, read by `front_bundle()`), until a line planned before
         this one may have sent keys elsewhere (`keeps_app`); then None for the
-        rest of the turn."""
+        rest of the turn.
+        recent: the client's last fresh focus report while only typing and
+        Return-like keys followed it (`_focus_hint`), for the gate's terminal
+        check only: a terminal stays one while the agent types into it."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
+        if not self._client_stale and (f := self.client_focus()):
+            self._focus_hint = f
+        hint = [self._focus_hint] if self._focus_hint else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("click", "double") and "x" in a:
@@ -890,7 +903,11 @@ class Brain:
             and self._pointer_at is not None
         ):
             out.append(self._hit(*self._pointer_at))
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+        elif focus_key or (v == "type" and any(c == " " or c in LINE_BREAKS for c in a["text"])):
+            out += self._focused()
+        elif v in ("press", "hold", "type") and self.gate.enters_line(cmd, held):
+            # Control+M and Control+J run the line like Return (S1): the gate
+            # needs the focused element to tell a terminal or a text box.
             out += self._focused()
         targets = [e for e in out if e]
         # Planned state after this line.
@@ -907,6 +924,11 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
+        if moves_focus(cmd) and not (
+            (v == "type" and leaves_field_at(a["text"]) < 0) or self.gate.enters_line(cmd, held)
+        ):
+            # Anything but plain typing and a Return may leave the terminal.
+            self._focus_hint = None
         if moves_focus(cmd):
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
@@ -933,7 +955,7 @@ class Brain:
             hit = None
         if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
-        return {"targets": targets, "held": held, "app": app}
+        return {"targets": targets, "held": held, "app": app, "recent": hint}
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an

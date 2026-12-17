@@ -1,6 +1,6 @@
 """The Windows download-and-run patterns (S1) stay linear on adversarial input.
 
-WINDOWS_FETCH_RUN and WINDOWS_FETCH_PROGRAM are kept
+WINDOWS_FETCH_RUN, WINDOWS_FETCH_PROGRAM and the `open` name check are kept
 apart from the deny patterns the Rust gate compiles, so they are swept here,
 the way tests/test_gate_backtracking.py sweeps those: every prefix with every
 unit, repeated n times and to the 2,000-character `type` cap. A search must
@@ -100,6 +100,7 @@ UNITS = [
 CHECKS = {
     "fetch_runs": g.windows_fetch_runs,
     "fetch_program": g.WINDOWS_FETCH_PROGRAM.search,
+    "opens_shell": g.opens_shell,
 }
 SIZES = (10, 20, 40, 80)
 CAP = 2000
