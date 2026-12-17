@@ -10,7 +10,7 @@
   // What changes the agent's own safety (settings, keys, mode, the screen
   // sharing consent) goes only from a person's own input event: never from
   // an event a script made (isTrusted false) or from no event at all.
-  const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure']);
+  const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure', 'wake_setup', 'check_stt']);
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
   const send = (o) => {
@@ -215,7 +215,14 @@
     const out = [];
     const add = (c) => { if (c && !out.includes(c)) out.push(c); };
     add(providerOf(s.provider).preset ? providerOf(s.provider).preset.co : (providerOf(s.provider).vendor === 'fake' ? null : providerOf(s.provider).vendor));
-    if (!s.voice_local && String(s.stt).startsWith('openai')) add('OpenAI');
+    if (!s.voice_local) {
+      // Where the voice goes: the speech-to-text service picked in Settings > Voice.
+      const sv = sttVendor(s.stt);
+      const svc = STT_SERVICES.find((x) => x.v === sv);
+      if (svc) add(svc.v === 'gemini' ? 'Google' : svc.t);
+      else if (sv === CUSTOM_STT) add('your own speech server');
+      else if (String(s.stt).startsWith('openai')) add('OpenAI');
+    }
     if (live) add(String(s.live_provider).startsWith('gemini') ? 'Google' : 'OpenAI');
     return out;
   }
@@ -956,6 +963,239 @@
     return h('div', null, h('div', { class: 'group' }, h('h3', null, 'API keys'), rowsBox), h('div', { class: 'group' }, note));
   }
 
+  // ---------------------------------------------------------------- speech to text
+
+  // Speech to text, in three groups (TASK-VOICE 2): a model on this PC, a
+  // service with an API key, or your own server. The cloud lines say what
+  // trying costs only where the service's own page states it; every one
+  // links to that page.
+  const STT_SERVICES = [
+    { v: 'groq', t: 'Groq', model: 'whisper-large-v3-turbo', key: 'GROQ_API_KEY', trial: 'Free plan with usage limits', price: 'https://groq.com/pricing', keyUrl: 'https://console.groq.com/keys', keyHost: 'console.groq.com' },
+    { v: 'assemblyai', t: 'AssemblyAI', model: 'assemblyai-stt-3-7', key: 'ASSEMBLYAI_API_KEY', trial: '$50 free credit when you sign up, no card needed', price: 'https://www.assemblyai.com/pricing', keyUrl: 'https://www.assemblyai.com/dashboard/api-keys', keyHost: 'assemblyai.com' },
+    { v: 'deepgram', t: 'Deepgram', model: 'nova-3', key: 'DEEPGRAM_API_KEY', trial: '$200 free credit when you sign up, no card needed', price: 'https://deepgram.com/pricing', keyUrl: 'https://console.deepgram.com/', keyHost: 'console.deepgram.com' },
+    { v: 'gemini', t: 'Gemini', model: 'gemini-3.5-flash-lite', key: 'GEMINI_API_KEY', trial: 'Free tier with usage limits', price: 'https://ai.google.dev/gemini-api/docs/pricing', keyUrl: 'https://aistudio.google.com/apikey', keyHost: 'aistudio.google.com' },
+    { v: 'openai', t: 'OpenAI', model: 'gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY', trial: 'Pay as you go', price: 'https://developers.openai.com/api/docs/pricing', keyUrl: 'https://platform.openai.com/api-keys', keyHost: 'platform.openai.com' },
+  ];
+  const CUSTOM_STT = 'custom-stt';
+  const sttVendor = (spec) => String(spec || '').split(':')[0];
+  const sttModel = (spec) => { const s = String(spec || ''); const i = s.indexOf(':'); return i < 0 ? '' : s.slice(i + 1); };
+  const keySaved = (env) => !!((V && V.keys) || []).find((k) => k.env === env && k.set);
+  const bestFor = (lang) => ((V && V.speech_models) || []).find((m) => (m.best_for || []).includes(lang)) || null;
+  // Can Heffy turn speech into text with what is chosen now? Why not, if not.
+  function sttProblem(s) {
+    if (s.voice_local) {
+      const m = ((V && V.speech_models) || []).find((x) => x.spec === s.speech_model);
+      if (!m || !m.installed) return 'Download a speech model or pick a service first';
+      return null;
+    }
+    const v = sttVendor(s.stt);
+    if (v === CUSTOM_STT) return String(s.stt_base_url || '').trim() ? null : 'Type your server’s address first';
+    const svc = STT_SERVICES.find((x) => x.v === v);
+    if (svc && !keySaved(svc.key)) return 'Save the ' + svc.t + ' key first';
+    if (!svc && !String(s.stt || '').trim()) return 'Pick how Heffy turns speech into text';
+    return null;
+  }
+  // The last key check, when it is about `spec` (and `url` for your server).
+  function checkOf(spec, url) {
+    const c = V && V.stt_check;
+    return c && c.spec === spec && (sttVendor(spec) !== CUSTOM_STT || c.base_url === (url || '')) ? c : null;
+  }
+  function checkLine(el, c) {
+    if (!c) { el.replaceChildren(); show(el, false); return; }
+    show(el, true);
+    el.className = 'stt-check' + (c.running ? '' : c.ok ? ' ok' : ' bad');
+    el.replaceChildren(c.running ? h('span', { class: 'spinner' }) : icon(c.ok ? 'check' : 'warn'), h('span', { class: 'sel' }, c.running ? 'Checking…' : c.message));
+  }
+  // A key field for `env`: paste and save, or saved with Replace and Remove.
+  function keyEditor(env, name) {
+    let replacing = false;
+    const input = h('input', { class: 'field mono', type: 'password', placeholder: 'Paste the ' + name + ' key', autocomplete: 'off', spellcheck: 'false', 'aria-label': name + ' key' });
+    const saveBtn = button('Save key', 'small primary', () => {
+      const value = input.value.trim();
+      if (!value) return;
+      send({ type: 'save_key', env, value });
+      input.value = '';
+      replacing = false;
+      saveBtn.disabled = true;
+      render();
+    });
+    saveBtn.disabled = true;
+    input.addEventListener('input', () => { saveBtn.disabled = !input.value.trim(); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !saveBtn.disabled) saveBtn.click(); });
+    const saved = h('span', { class: 'tag ok' }, icon('check'), 'Key saved');
+    const replace = button('Replace', 'small', () => { replacing = true; render(); input.focus(); });
+    const remove = button('Remove', 'small danger', () => send({ type: 'delete_key', env }));
+    const el = h('div', { class: 'stt-key row' });
+    on(() => {
+      const want = keySaved(env) && !replacing ? [saved, replace, remove] : [input, saveBtn];
+      if (want.some((w, i) => el.children[i] !== w) || el.children.length !== want.length) el.replaceChildren(...want);
+    });
+    return el;
+  }
+
+  // The three groups. `ob`: the onboarding's look (bigger cards).
+  function SttPicker(ob) {
+    const wrap = h('div', { class: 'stt' + (ob ? ' ob' : '') });
+    const head = (title, desc) => h('div', { class: 'stt-head' }, h('span', { class: 't' }, title), desc ? h('span', { class: 'd' }, desc) : null);
+
+    // Russian (or another language a model is best at): suggest that model.
+    const suggest = h('div', { class: 'stt-suggest' });
+    on((v) => {
+      const s = S();
+      const m = bestFor(s.voice_language);
+      const using = m && s.voice_local && s.speech_model === m.spec;
+      const sig = JSON.stringify([m && [m.spec, m.installed, m.progress != null], using, s.voice_language]);
+      if (suggest.dataset.sig === sig) return;
+      suggest.dataset.sig = sig;
+      show(suggest, !!m && !using);
+      if (!m || using) return;
+      const lang = (LANGUAGES.find((l) => l[0] === s.voice_language) || [0, s.voice_language])[1];
+      const act = m.installed ? button('Use ' + m.name, 'small primary', () => save({ voice_local: true, speech_model: m.spec }))
+        : m.progress != null ? h('span', { class: 'caption' }, 'Downloading…')
+          : button([icon('download'), 'Download ' + m.name + ' (' + sizeText(m.size_mb) + ')'], 'small primary', () => send({ type: 'install_speech_model', spec: m.spec }), { disabled: modelsBusy(v) || !!v.speech_problem });
+      suggest.replaceChildren(icon('info'), h('span', { class: 'grow' }, 'For ' + lang + ', ' + m.name + ' is the most accurate model on this PC, and your voice stays here.'), act);
+    });
+
+    // On this PC.
+    const local = h('div', { class: 'rows' });
+    on((v) => {
+      const s = S();
+      const sig = JSON.stringify([v.speech_models, v.speech_problem, s.speech_model, s.voice_local, s.voice_language]);
+      if (local.dataset.sig === sig) return;
+      local.dataset.sig = sig;
+      const busy = modelsBusy(v);
+      const rows = (v.speech_models || []).map((m) => {
+        const chosen = s.voice_local && s.speech_model === m.spec;
+        const pick = () => { if (m.installed && !m.removing) save({ voice_local: true, speech_model: m.spec }); };
+        const radio = h('button', { class: 'radio', type: 'button', role: 'radio', 'aria-checked': String(chosen), 'aria-label': 'Use ' + m.name, disabled: !m.installed || m.removing, onclick: pick });
+        let right;
+        if (m.checking) right = [h('span', { class: 'spinner', title: 'Checking' })];
+        else if (m.progress != null) {
+          const pct = Math.round(m.progress * 100);
+          right = [h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })),
+            h('span', { class: 'pct' }, pct + '%'), button('Cancel', 'small', () => send({ type: 'cancel_speech_model' }))];
+        } else if (m.removing) right = [h('span', { class: 'spinner' }), h('span', { class: 'caption' }, 'Removing')];
+        else if (m.installed) {
+          right = [chosen ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : h('span', { class: 'tag' }, 'On this PC')];
+          if (!ob) right.push(button('Remove', 'small', () => send({ type: 'remove_speech_model', spec: m.spec }), { disabled: busy }));
+        } else right = [button([icon('download'), 'Download'], 'small', () => send({ type: 'install_speech_model', spec: m.spec }), { disabled: busy || !!v.speech_problem })];
+        const best = (m.best_for || []).length ? h('span', { class: 'tag best' }, 'Best for ' + (m.best_for || []).map((c) => (LANGUAGES.find((l) => l[0] === c) || [0, c])[1]).join(', ')) : null;
+        const facts = [m.languages, m.speed].filter(Boolean).join(' · ');
+        return h('div', { class: 'model-row' + (m.error ? ' has-err' : '') + (chosen ? ' on' : ''), onclick: (e) => { if (!e.target.closest('button')) pick(); } }, radio,
+          h('div', { class: 'grow' }, h('div', { class: 'nm' }, m.name, h('span', { class: 'mb' }, sizeText(m.size_mb)), best),
+            h('div', { class: 'sz' }, facts), h('div', { class: 'sz' }, m.note),
+            m.error ? h('div', { class: 'err sel' }, m.error) : null),
+          h('div', { class: 'ctl row' }, right));
+      });
+      if (v.speech_problem) rows.unshift(h('div', { class: 'r note' }, v.speech_problem));
+      local.replaceChildren(...rows);
+    });
+
+    // With an API key.
+    const cloud = h('div', { class: 'rows' });
+    for (const svc of STT_SERVICES) {
+      const spec = () => (sttVendor(S().stt) === svc.v && sttModel(S().stt) ? S().stt : svc.v + ':' + svc.model);
+      const chosen = () => !S().voice_local && sttVendor(S().stt) === svc.v;
+      const pick = () => { if (!chosen()) save({ voice_local: false, stt: svc.v + ':' + svc.model }); };
+      const radio = h('button', { class: 'radio', type: 'button', role: 'radio', 'aria-label': 'Use ' + svc.t, onclick: pick });
+      const tag = h('span');
+      const checkBtn = button('Check the key', 'small', () => send({ type: 'check_stt', spec: spec(), base_url: '' }));
+      const result = h('div', { class: 'stt-check' });
+      const more = h('div', { class: 'stt-more' }, keyEditor(svc.key, svc.t),
+        h('div', { class: 'row', style: { gap: '10px', 'flex-wrap': 'wrap' } }, checkBtn, result),
+        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'No key yet? ', link('Get one at ' + svc.keyHost, () => openUrl(svc.keyUrl), 'accent'),
+          '. It is kept in Windows Credential Manager and goes only to the brain on this PC.'));
+      const row = h('div', { class: 'model-row stt-svc', onclick: (e) => { if (!e.target.closest('button, input, a')) pick(); } }, radio,
+        h('div', { class: 'grow' }, h('div', { class: 'nm' }, svc.t, h('span', { class: 'mb' }, svc.model)),
+          h('div', { class: 'sz' }, svc.trial, ' · ', link('Prices', () => openUrl(svc.price), 'accent')), more),
+        h('div', { class: 'ctl row' }, tag));
+      on(() => {
+        const on_ = chosen();
+        radio.setAttribute('aria-checked', String(on_));
+        row.classList.toggle('on', on_);
+        show(more, on_);
+        const has = keySaved(svc.key);
+        const want = has ? 'ok' : 'none';
+        if (tag.dataset.k !== want) { tag.dataset.k = want; tag.replaceChildren(has ? h('span', { class: 'tag ok' }, icon('check'), 'Key saved') : h('span', { class: 'tag' }, 'No key')); }
+        show(checkBtn, has);
+        checkBtn.disabled = !!(checkOf(spec()) && checkOf(spec()).running);
+        checkLine(result, has ? checkOf(spec()) : null);
+      });
+      cloud.append(row);
+    }
+
+    // Your own server.
+    const custom = h('div', { class: 'rows' });
+    {
+      const chosen = () => !S().voice_local && sttVendor(S().stt) === CUSTOM_STT;
+      const pick = () => { if (!chosen()) save({ voice_local: false, stt: CUSTOM_STT + ':' + (sttModel(S().stt) && sttVendor(S().stt) === CUSTOM_STT ? sttModel(S().stt) : 'whisper-1') }); };
+      const radio = h('button', { class: 'radio', type: 'button', role: 'radio', 'aria-label': 'Use your own server', onclick: pick });
+      const url = textField('Server address', () => S().stt_base_url, (x) => save({ stt_base_url: x }), { class: 'field mono', placeholder: 'For example https://speech.example.com/v1' });
+      const model = textField('Model', () => sttModel(S().stt), (x) => save({ stt: CUSTOM_STT + ':' + (x || 'whisper-1') }), { class: 'field mono', placeholder: 'whisper-1' });
+      const urlErr = h('div', { class: 'err' });
+      on(() => {
+        const u = String(S().stt_base_url || '').trim();
+        const bad = u && !/^https:\/\/[^/@\s]+/i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(u);
+        setText(urlErr, bad ? 'Use https://, or plain http:// only for a server on this PC.' : '');
+        show(urlErr, !!bad);
+      });
+      const checkBtn = button('Check the server', 'small', () => send({ type: 'check_stt', spec: S().stt, base_url: S().stt_base_url || '' }));
+      const result = h('div', { class: 'stt-check' });
+      const more = h('div', { class: 'stt-more' },
+        h('div', { class: 'stt-fields' }, h('label', null, h('span', null, 'Address'), url), h('label', null, h('span', null, 'Model'), model)), urlErr,
+        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'Key, if your server needs one:'), keyEditor('CUSTOM_STT_API_KEY', 'server'),
+        h('div', { class: 'row', style: { gap: '10px', 'flex-wrap': 'wrap' } }, checkBtn, result));
+      const row = h('div', { class: 'model-row stt-svc', onclick: (e) => { if (!e.target.closest('button, input, a, label')) pick(); } }, radio,
+        h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Your own server'),
+          h('div', { class: 'sz' }, 'Any OpenAI-compatible speech server, like a Whisper server on your network. Your voice goes only there.'), more));
+      on(() => {
+        const on_ = chosen();
+        radio.setAttribute('aria-checked', String(on_));
+        row.classList.toggle('on', on_);
+        show(more, on_);
+        const c = checkOf(S().stt, String(S().stt_base_url || '').trim());
+        checkBtn.disabled = !String(S().stt_base_url || '').trim() || !!(c && c.running);
+        checkLine(result, c);
+      });
+      custom.append(row);
+    }
+
+    // What is chosen now, and whether it works: the first thing to read.
+    const now = h('div', { class: 'stt-now' });
+    on((v) => {
+      const s = S();
+      const problem = sttProblem(s);
+      let what;
+      if (s.voice_local) {
+        const m = (v.speech_models || []).find((x) => x.spec === s.speech_model);
+        what = (m ? m.name : (s.speech_model || 'a speech model')) + ' on this PC';
+      } else if (sttVendor(s.stt) === CUSTOM_STT) what = 'your own server';
+      else {
+        const svc = STT_SERVICES.find((x) => x.v === sttVendor(s.stt));
+        what = svc ? svc.t : (s.stt || 'nothing yet');
+      }
+      const sig = JSON.stringify([what, problem]);
+      if (now.dataset.sig === sig) return;
+      now.dataset.sig = sig;
+      now.className = 'stt-now' + (problem ? ' warn' : ' ok');
+      let text = 'Now: ' + what + '.';
+      if (problem && s.voice_local) text = 'Nothing is set up yet. Download a model below, or pick a service.';
+      else if (problem && sttVendor(s.stt) === CUSTOM_STT) text = 'Now: your own server, but it has no address yet. Type it below.';
+      else if (problem) text = 'Now: ' + what + ', but no key is saved. Save the key below, or pick another choice.';
+      now.replaceChildren(icon(problem ? 'warn' : 'check'), h('span', null, text));
+    });
+    wrap.append(now, suggest,
+      head('On this PC', 'Your voice never leaves the computer. Needs a download and a reasonably fast PC.'), local,
+      head('With an API key', 'For a slow or older PC: the service does the work. Your voice goes to the company you pick, only while you talk.'), cloud,
+      head('Your own server', null), custom);
+    return wrap;
+  }
+
+  // The language you speak: helps speech to text and suggests the best model for it.
+  function languageSelect() {
+    return selectEl('Language', () => LANGUAGES, () => S().voice_language || 'auto', (x) => save({ voice_language: x }));
+  }
+
   function Voice() {
     const micSel = selectEl('Microphone', () => [['', 'System default']].concat((V.microphones || []).map(([id, name]) => [id, name])),
       () => S().microphone_id || '', (id) => save({ microphone_id: id || null }), '');
@@ -1034,6 +1274,7 @@
       else if (w.heard) state = 'Heard the name. Listening to your request.';
       else if (w.paused) state = 'Paused while Windows is locked or shows a secure screen. The microphone is closed until you are back.';
       else if (w.listening) state = 'Listening for \u201C' + (S().wake_word || 'Heffy') + '\u201D. It pauses while you hold the talk keys, while Live is on, while Heffy speaks and while Windows is locked.';
+      else if (S().wake_on && !w.armed) state = 'Starts when you finish setting up Heffy.';
       else if (S().wake_on && m.progress != null) state = 'Downloading the name detector. Listening starts when it is done.';
       else if (S().wake_on && v.brain.state !== 'ready') state = 'Listening starts when the brain is connected.';
       setText(wakeState, state);
@@ -1059,50 +1300,9 @@
     wakeGroup.append(h('div', { style: { height: '10px' } }), wakeModelRow);
     wakeGroup.dataset.anchor = 'wake';
 
-    const models = h('div', { class: 'rows' });
-    on((v) => {
-      const s = S();
-      const sig = JSON.stringify([v.speech_models, v.speech_problem, s.speech_model, s.voice_local]);
-      if (models.dataset.sig === sig) return;
-      models.dataset.sig = sig;
-      const busy = modelsBusy(v);
-      const rows = (v.speech_models || []).map((m) => {
-        const chosen = s.voice_local && s.speech_model === m.spec;
-        const radio = h('button', { class: 'radio', type: 'button', role: 'radio', 'aria-checked': String(chosen), 'aria-label': 'Use ' + speechName(m.spec),
-          disabled: !m.installed || m.removing, onclick: () => save({ voice_local: true, speech_model: m.spec }) });
-        let right;
-        if (m.checking) {
-          right = [h('span', { class: 'spinner', title: 'Checking' })];
-        } else if (m.progress != null) {
-          const pct = Math.round(m.progress * 100);
-          right = [h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })),
-            h('span', { class: 'pct' }, pct + '%'), button('Cancel', 'small', () => send({ type: 'cancel_speech_model' }))];
-        } else if (m.removing) {
-          right = [h('span', { class: 'spinner' }), h('span', { class: 'caption' }, 'Removing')];
-        } else if (m.installed) {
-          right = [chosen ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : h('span', { class: 'tag' }, 'On this PC'),
-            button('Remove', 'small', () => send({ type: 'remove_speech_model', spec: m.spec }), { disabled: busy })];
-        } else {
-          right = [button([icon('download'), 'Download'], 'small', () => send({ type: 'install_speech_model', spec: m.spec }), { disabled: busy || !!v.speech_problem })];
-        }
-        const size = sizeText(m.size_mb);
-        return h('div', { class: 'model-row' + (m.error ? ' has-err' : '') }, radio,
-          h('div', { class: 'grow' }, h('div', { class: 'nm' }, speechName(m.spec), size ? h('span', { class: 'mb' }, size) : null),
-            h('div', { class: 'sz' }, speechNote(m.spec)),
-            m.error ? h('div', { class: 'err sel' }, m.error) : null),
-          h('div', { class: 'ctl row' }, right));
-      });
-      if (v.speech_problem) rows.unshift(h('div', { class: 'r note' }, v.speech_problem));
-      models.replaceChildren(...rows);
-    });
-    const sttRow = row('Cloud speech to text', 'Used when your voice does not stay on this PC.', textField('Cloud speech to text', () => S().stt, (x) => save({ stt: x }), { class: 'field mono', style: { width: '280px' } }));
-    on(() => show(sttRow, !S().voice_local));
-    const stt = h('div', { class: 'group', 'data-anchor': 'models' }, h('h3', null, 'Speech to text'),
-      h('div', { class: 'rows' },
-        toggleRow('Voice stays on this PC', 'A speech model on this PC turns your voice into text. The text of your request still goes to your model. Live stays off while this is on.', 'voice_local'),
-        row('Language', 'The language you speak. Helps speech to text and the model.', selectEl('Language', () => LANGUAGES, () => S().voice_language || 'auto', (x) => save({ voice_language: x }))),
-        sttRow),
-      h('div', { style: { height: '10px' } }), models);
+    const stt = h('div', { 'data-anchor': 'models' },
+      group('Speech to text', row('Language', 'The language you speak. Helps speech to text and the model.', languageSelect())),
+      SttPicker(false));
 
     const off = () => !S().voice_on;
     // OpenAI voices need the cloud voice of the macOS app, which this build
@@ -1225,7 +1425,7 @@
     const scroll = h('div', { class: 'ob-scroll' }, h('div', { class: 'ob-step' }, h1, sub, body));
     const back = h('button', { class: 'btn', type: 'button', onclick: () => move(-1) }, icon('back'), 'Back');
     const note = h('span', { class: 'note' });
-    const skip = h('button', { class: 'link', type: 'button', style: { 'font-size': '13.5px' }, onclick: () => move(1, true) }, 'Skip');
+    const skip = h('button', { class: 'link', type: 'button', style: { 'font-size': '13.5px' }, onclick: () => skipStep() }, 'Skip');
     const primary = h('button', { class: 'btn primary big', type: 'button', onclick: () => next() });
     const foot = h('div', { class: 'ob-foot' }, back, h('span', { class: 'grow' }), note, skip, primary);
     root.append(h('div', { class: 'ob' }, top, hero, scroll, foot));
@@ -1234,7 +1434,7 @@
       agent: ['Pick your agent', 'It plans every step. Any provider works, or a model on this PC.'],
       share: ['What is sent, and to whom', 'Nothing leaves your PC until you agree.'],
       permissions: ['Let Heffy hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
-      voice: ['Talk to it', 'Pick a speech model to keep your voice on this PC. Answers appear written on screen.'],
+      voice: ['Talk to it', 'Hold the keys or say its name, then speak. Below, pick how your voice becomes text.'],
       practice: ['Try it safely', 'Optional. A practice app, right here; nothing on your PC is touched.'],
     };
     const bodies = { agent: AgentStep(), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
@@ -1262,11 +1462,39 @@
       primary.textContent = step === 'share' ? 'I understand' : step === 'practice' ? 'Done' : 'Continue';
       render();
     }
-    on(() => {
+    on((v) => {
+      let label = step === 'share' ? 'I understand' : step === 'practice' ? 'Done' : 'Continue';
+      let why = step === 'practice' && !S().disclosure_accepted ? 'Agree to what is sent first' : '';
+      let skipLabel = 'Skip';
       if (step === 'share') primary.disabled = S().capture_mode === 'private' && !S().private_app;
-      else primary.disabled = false;
-      setText(note, step === 'practice' && !S().disclosure_accepted ? 'Agree to what is sent first' : '');
+      else if (step === 'voice') {
+        // TASK-VOICE: the step ends with speech to text working and the
+        // wake word listening, or off; never half set up.
+        const st = wakeStepState(v);
+        const problem = sttProblem(S());
+        if (st.kind === 'before') label = 'Start listening';
+        primary.disabled = !!problem || st.kind === 'busy' || st.kind === 'bad';
+        why = problem ? 'Set up speech to text first' : st.kind === 'busy' ? 'Setting up the wake word' : '';
+        skipLabel = st.kind === 'busy' || st.kind === 'bad' ? 'Continue without the wake word' : 'Skip voice for now';
+      } else primary.disabled = false;
+      setText(primary, label);
+      setText(note, why);
+      setText(skip, skipLabel);
     });
+    // Skipping the voice step leaves the wake word off: it would hear the
+    // name with no way to turn the request into text.
+    function skipStep() {
+      if (step === 'voice') {
+        if (S().wake_on) save({ wake_on: false });
+        if (wakeStepState(V).kind === 'busy' || wakeStepState(V).kind === 'bad') {
+          if (wakeModel(V).progress != null) send({ type: 'cancel_speech_model' });
+          if (sttProblem(S())) return;
+          move(1);
+          return;
+        }
+      }
+      move(1, true);
+    }
     function move(d, skipping) {
       let i = STEPS.indexOf(step) + d;
       // Skip never passes the disclosure.
@@ -1276,6 +1504,11 @@
       draw();
     }
     function next() {
+      if (step === 'voice' && S().wake_on && !(V.wake && V.wake.armed)) {
+        // Stay: the card shows the download, then listening or why not.
+        send({ type: 'wake_setup' });
+        return;
+      }
       if (step === 'share') send({ type: 'accept_disclosure' });
       if (step === 'practice') {
         save({ onboarded: true });
@@ -1449,6 +1682,27 @@
     return box;
   }
 
+  // The onboarding's wake word box and what happened after Continue
+  // (TASK-VOICE 1): downloading, listening, or exactly why not, with a retry.
+  function wakeStepState(v) {
+    const s = S();
+    const w = v.wake || {};
+    const m = wakeModel(v);
+    if (!s.wake_on) return { kind: 'off' };
+    if (!w.armed) return { kind: 'before' };
+    if ((v.ui && v.ui.mic_access) === 'denied') return { kind: 'bad', text: 'Windows blocks the microphone for desktop apps, so Heffy cannot listen for its name.', fix: 'mic' };
+    if (m.progress != null) return { kind: 'busy', text: 'Downloading the name detector', progress: m.progress };
+    if (m.error) return { kind: 'bad', text: 'The name detector did not download. ' + m.error, fix: 'retry' };
+    if (w.error) return { kind: 'bad', text: w.error, fix: 'retry' };
+    if (w.listening || w.heard) return { kind: 'ok', text: 'Listening for \u201C' + (s.wake_word || 'Heffy') + '\u201D. The Heffy icon in the tray now has a red dot.' };
+    if (w.paused) return { kind: 'busy', text: 'Paused while Windows is locked. It listens again when you are back.' };
+    if (m.checking) return { kind: 'busy', text: 'Checking the name detector' };
+    if (!m.installed) return { kind: 'bad', text: 'The name detector is not on this PC yet.', fix: 'retry' };
+    if (v.brain.state === 'failed' || v.brain.state === 'foreign' || v.brain.state === 'stopped') return { kind: 'bad', text: 'Heffy\u2019s brain is not running, so nothing listens yet. ' + (v.brain.detail || ''), fix: 'brain' };
+    if (v.brain.state !== 'ready') return { kind: 'busy', text: 'Starting Heffy\u2019s brain' };
+    return { kind: 'busy', text: 'Starting to listen' };
+  }
+
   function VoiceStep() {
     const keysRow = h('div', { class: 'bigkeys' });
     on((v) => {
@@ -1459,47 +1713,62 @@
       partsOf(talk).forEach((p, i) => { if (i) caps.push(h('span', { class: 'faint' }, '+')); caps.push(h('span', { class: 'keycap' }, p)); });
       keysRow.replaceChildren('Hold', ...caps, 'to talk, in any app.');
     });
-    const models = h('div', { style: { display: 'flex', 'flex-direction': 'column', gap: '8px', 'margin-top': '8px' } });
-    on((v) => {
-      const s = S();
-      const sig = JSON.stringify([v.speech_models, s.speech_model, s.voice_local]);
-      if (models.dataset.sig === sig) return;
-      models.dataset.sig = sig;
-      const busy = modelsBusy(v);
-      const opts = (v.speech_models || []).map((m) => {
-        const chosen = s.voice_local && s.speech_model === m.spec;
-        let right;
-        if (m.checking) right = h('span', { class: 'spinner' });
-        else if (m.progress != null) right = h('div', { class: 'row' }, h('div', { class: 'progress', style: { width: '120px' } }, h('i', { style: { width: Math.round(m.progress * 100) + '%' } })), h('span', { class: 'pct mono' }, Math.round(m.progress * 100) + '%'),
-          button('Cancel', 'small', (e) => { e.stopPropagation(); send({ type: 'cancel_speech_model' }); }));
-        else if (!m.installed) right = button([icon('download'), 'Download ' + sizeText(m.size_mb)], 'small', (e) => { e.stopPropagation(); send({ type: 'install_speech_model', spec: m.spec }); }, { disabled: busy || !!v.speech_problem });
-        else right = chosen ? h('span', { class: 'tag ok' }, icon('check'), 'Selected') : h('span', { class: 'tag' }, 'On this PC');
-        return h('div', { class: 'ob-card' + (chosen ? ' on' : ''), style: { cursor: m.installed ? 'pointer' : 'default' }, onclick: () => { if (m.installed) save({ voice_local: true, speech_model: m.spec }); } },
-          h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' }, h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, speechName(m.spec)),
-            h('div', { class: 'callout', style: { color: '#b4b9c4' } }, speechNote(m.spec) + '. Your voice stays on this PC.')), right));
-      });
-      const cloud = !s.voice_local;
-      opts.push(h('div', { class: 'ob-card' + (cloud ? ' on' : ''), style: { cursor: 'pointer' }, onclick: () => save({ voice_local: false }) },
-        h('div', { class: 'row', style: { gap: '12px' } }, h('div', { class: 'grow' }, h('div', { style: { 'font-weight': '600', 'font-size': '14px' } }, 'Cloud'),
-          h('div', { class: 'callout', style: { color: '#b4b9c4' } }, 'No download. Your voice goes with your request, to the companies you agreed to.')),
-          cloud ? h('span', { class: 'tag ok' }, icon('check'), 'Selected') : null)));
-      models.replaceChildren(...opts);
-    });
-    const speak = h('div', { class: 'ob-card', style: { 'margin-top': '14px' } }, h('div', { class: 'sw-row' },
-      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Also speak replies'), h('div', { class: 'd' }, 'Off by default. Answers are always written on screen; this reads them out loud too.')),
-      switchEl('Also speak replies', () => S().voice_on, (x) => save({ voice_on: x }))));
+
+    // The wake word: a checked box, one line, then what happened.
+    const box = h('button', { class: 'check', type: 'button', role: 'checkbox', 'aria-labelledby': 'wake-box-t', onclick: () => save({ wake_on: !S().wake_on }) }, icon('check'));
+    const title = h('div', { class: 't', id: 'wake-box-t' });
+    const line = h('div', { class: 'd' }, 'The microphone listens on this PC for the name only, and nothing leaves your computer until you say it. While it listens, the Heffy icon in the tray has a red dot.');
+    const status = h('div', { class: 'wake-status', role: 'status' });
     const obWakeAudio = h('div');
     on((v) => {
-      const sig = JSON.stringify([v.wake && v.wake.audio_to, v.wake && v.wake.local_offer]);
-      if (obWakeAudio.dataset.k === sig) return;
-      obWakeAudio.dataset.k = sig;
-      const el = wakeAudio(v);
-      obWakeAudio.replaceChildren(...(el ? [el] : []));
+      box.setAttribute('aria-checked', String(!!S().wake_on));
+      setText(title, 'Wake word: say \u201C' + (S().wake_word || 'Heffy') + ', \u2026\u201D to start');
+      const st = wakeStepState(v);
+      const m = wakeModel(v);
+      const sig = JSON.stringify([st, m.installed, sizeText(m.size_mb)]);
+      if (status.dataset.sig !== sig) {
+        status.dataset.sig = sig;
+        status.className = 'wake-status ' + st.kind;
+        let kids = [];
+        if (st.kind === 'before') {
+          kids = [h('span', { class: 'faint' }, m.installed ? 'It starts listening when you continue.' : 'When you continue, Heffy downloads the name detector (' + sizeText(m.size_mb) + ') and starts listening.')];
+        } else if (st.kind === 'busy') {
+          const pct = st.progress != null ? Math.round(st.progress * 100) : null;
+          kids = [h('span', { class: 'spinner' }), h('span', { class: 'grow' }, st.text + (pct != null ? ', ' + pct + '% of ' + sizeText(m.size_mb) : '') + '\u2026')];
+          if (pct != null) kids.push(h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: { width: pct + '%' } })));
+        } else if (st.kind === 'ok') {
+          kids = [icon('check'), h('span', { class: 'grow' }, st.text)];
+        } else if (st.kind === 'bad') {
+          const fix = st.fix === 'mic' ? button('Open Windows Settings', 'small', () => openUrl('ms-settings:privacy-microphone'))
+            : st.fix === 'brain' ? button('Try again', 'small', () => send({ type: 'retry_brain' }))
+              : button('Try again', 'small', () => send({ type: 'wake_setup' }));
+          kids = [icon('warn'), h('span', { class: 'grow sel' }, st.text), fix];
+        }
+        status.replaceChildren(...kids);
+        show(status, kids.length > 0);
+      }
+      const sig2 = JSON.stringify([v.wake && v.wake.audio_to, v.wake && v.wake.local_offer]);
+      if (obWakeAudio.dataset.k !== sig2) {
+        obWakeAudio.dataset.k = sig2;
+        const el = wakeAudio(v);
+        obWakeAudio.replaceChildren(...(el ? [el] : []));
+      }
     });
-    const wake = h('div', { class: 'ob-card', style: { 'margin-top': '10px' } }, h('div', { class: 'sw-row' },
-      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Wake me with \u201CHeffy\u201D'), h('div', { class: 'd' }, WAKE_LINE)),
-      switchEl('Wake me with Heffy', () => S().wake_on, (x) => save({ wake_on: x }))), obWakeAudio);
-    return h('div', null, keysRow, h('div', { class: 'ob-label', style: { margin: '20px 0 0' } }, 'Speech to text'), models, speak, wake);
+    const wake = h('div', { class: 'ob-card wake-card' + '' },
+      h('div', { class: 'sw-row' }, box, h('div', { class: 'grow' }, title, line)), status, obWakeAudio);
+    on(() => wake.classList.toggle('on', !!S().wake_on));
+
+    const lang = languageSelect();
+    lang.style.width = '220px';
+    const sttHead = h('div', { class: 'row', style: { margin: '22px 0 0', gap: '12px' } },
+      h('div', { class: 'grow' }, h('div', { class: 'ob-label' }, 'Speech to text'),
+        h('div', { class: 'faint', style: { 'font-size': '12.5px', 'margin-top': '2px' } }, 'How Heffy turns what you say into text.')),
+      h('span', { class: 'caption' }, 'I speak'), lang);
+
+    const speak = h('div', { class: 'ob-card', style: { 'margin-top': '16px' } }, h('div', { class: 'sw-row' },
+      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Also speak replies'), h('div', { class: 'd' }, 'Off by default. Answers are always written on screen; this reads them out loud too.')),
+      switchEl('Also speak replies', () => S().voice_on, (x) => save({ voice_on: x }))));
+    return h('div', null, keysRow, h('div', { style: { height: '16px' } }), wake, sttHead, SttPicker(true), speak);
   }
 
   // The practice run: Background mode on a directory drawn in the window.
