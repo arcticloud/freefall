@@ -240,6 +240,18 @@ struct Kept {
     pointer: Option<Point>,
     frontmost: Option<TargetBinding>,
     memory: Option<String>,
+    /// Push to talk now (N1).
+    talk: Talk,
+}
+
+/// One push-to-talk utterance. A frame taken at its start lets its sound
+/// stream to the brain (which transcribes early); without one the sound is
+/// kept here and goes out only after a frame at the end, or not at all.
+#[derive(Default)]
+struct Talk {
+    started: bool,
+    framed: bool,
+    kept: Vec<Vec<u8>>,
 }
 
 fn run<T, C, B, M>(
@@ -427,27 +439,33 @@ fn request<T: Transport>(
     // A request about the screen gets a fresh frame first, so the planner
     // never starts from a stale one (N1): a held frame is asked for again for
     // a moment; without one the request is not sent and the user hears why.
-    let mut fresh = |c: &mut Client<T>| -> Result<bool, String> {
+    // None: a frame went out; Some: why none did.
+    let mut try_fresh = |c: &mut Client<T>, wait: Duration| -> Result<Option<String>, String> {
         let started = Instant::now();
-        let why = loop {
+        loop {
             let captured = c.capture_once();
             *last_frame = Some(Instant::now());
             match captured {
-                Ok(true) => return Ok(true),
+                Ok(true) => return Ok(None),
                 Err(e) if c.link_broken() => return Err(e),
-                Err(e) if started.elapsed() + FRESH_RETRY < FRESH_WAIT => {
+                Err(e) if started.elapsed() + FRESH_RETRY < wait => {
                     out.send(SessionEvent::Log(format!("no frame yet: {e}")));
                     std::thread::sleep(FRESH_RETRY);
                 }
-                Err(e) => break e,
-                Ok(false) => break "nothing on screen may be shown in this mode".into(),
+                Err(e) => return Ok(Some(e)),
+                Ok(false) => return Ok(Some("nothing on screen may be shown in this mode".into())),
             }
-        };
+        }
+    };
+    let refuse = |why: String| {
         out.send(SessionEvent::Error {
             code: "no_frame".into(),
             message: format!("Not sent: Heffy has no current picture of the screen ({why})."),
         });
-        Ok(false)
+    };
+    let mut fresh = |c: &mut Client<T>| -> Result<bool, String> {
+        let why = try_fresh(c, FRESH_WAIT)?;
+        Ok(why.map(refuse).is_none())
     };
     match msg {
         Inbound::Ask { text, replay } => {
@@ -460,16 +478,39 @@ fn request<T: Transport>(
                 c.send_text(&text)
             }
         }
-        Inbound::Audio(pcm) => c.send_audio(&pcm),
+        Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
+        Inbound::Audio(pcm) => {
+            if !std::mem::replace(&mut kept.talk.started, true) {
+                kept.talk.framed = try_fresh(c, Duration::ZERO)?.is_none();
+            }
+            if kept.talk.framed {
+                c.send_audio(&pcm)
+            } else {
+                kept.talk.kept.push(pcm);
+                Ok(())
+            }
+        }
         Inbound::AudioEnd { pointer } => {
             c.resume();
-            if !fresh(c)? {
-                return Ok(());
+            let talk = std::mem::take(&mut kept.talk);
+            match try_fresh(c, FRESH_WAIT)? {
+                None => {}
+                // Its sound already went out after the frame of its start:
+                // that frame stands.
+                Some(why) if talk.framed => out.send(SessionEvent::Log(format!("no frame at the end: {why}"))),
+                Some(why) => {
+                    refuse(why);
+                    return Ok(());
+                }
+            }
+            for pcm in talk.kept {
+                c.send_audio(&pcm)?;
             }
             c.end_audio(pointer)
         }
         Inbound::LiveStart { provider, speak } => {
             c.resume();
+            kept.talk = Talk::default(); // the brain drops a recording when Live starts
             if !fresh(c)? {
                 return Ok(());
             }
@@ -568,14 +609,18 @@ fn offline<T: Transport>(
                     let _ = c.user_stop(); // nothing to tell the brain; this stops locally
                 }
             }
-            Inbound::Ask { .. }
-            | Inbound::AudioEnd { .. }
-            | Inbound::LiveStart { .. }
-            | Inbound::InsertAnswer(_)
-            | Inbound::Task { .. } => out.send(SessionEvent::Error {
-                code: "offline".into(),
-                message: "Not connected to the brain yet. Try again in a moment.".into(),
-            }),
+            Inbound::AudioEnd { .. } => {
+                kept.talk = Talk::default();
+                out.send(SessionEvent::Error {
+                    code: "offline".into(),
+                    message: "Not connected to the brain yet. Try again in a moment.".into(),
+                });
+            }
+            Inbound::Ask { .. } | Inbound::LiveStart { .. } | Inbound::InsertAnswer(_) | Inbound::Task { .. } => out
+                .send(SessionEvent::Error {
+                    code: "offline".into(),
+                    message: "Not connected to the brain yet. Try again in a moment.".into(),
+                }),
         }
     }
 }

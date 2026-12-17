@@ -635,7 +635,10 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     h.send(Inbound::AudioEnd {
         pointer: Some(Point { x: 1.0, y: 2.0 }),
     });
-    let audio = brain.until("media");
+    let mut audio = brain.until("media");
+    while audio["kind"] == json!(1) {
+        audio = brain.until("media"); // the fresh frame goes first
+    }
     assert_eq!((audio["kind"].clone(), audio["seq"].clone()), (json!(2), json!(1)));
     assert_eq!(brain.until("input.audio.end"), json!({"pointer": {"x": 1.0, "y": 2.0}}));
 
@@ -810,9 +813,17 @@ impl freefall_client_core::backend::Capture for HeldCapture {
     }
 }
 
+type Held = std::sync::Arc<std::sync::atomic::AtomicI32>;
+
 fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain) {
+    let (h, brain, _) = held_driver_with(held);
+    (h, brain)
+}
+
+fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
     let (connect, brains) = connector();
     let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
+    let handle = held.clone();
     let h = spawn_session_with(
         app_config(),
         connect,
@@ -832,7 +843,80 @@ fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain
     brain.expect("session.create");
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
-    (h, brain)
+    (h, brain, handle)
+}
+
+/// N1: push to talk without a frame. The utterance is not sent, and none
+/// of its sound reaches the brain either (the brain keeps sound until
+/// input.audio.end, so it would be glued in front of the next utterance).
+/// The next utterance goes out alone, after its frame.
+#[test]
+fn an_utterance_without_a_frame_is_dropped_whole() {
+    let (h, mut brain, held) = held_driver_with(i32::MAX);
+    h.send(Inbound::Audio(vec![1; 1920]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
+    );
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Some(m) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            assert!(k == "client.state", "nothing but state reaches the brain: {k} {d}");
+        }
+    }
+    held.store(0, std::sync::atomic::Ordering::SeqCst);
+    h.send(Inbound::Audio(vec![2; 960]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !seen.iter().any(|(k, _): &(String, Value)| k == "input.audio.end") {
+        if let Some(m) = brain.0.recv(Duration::from_millis(100)).unwrap() {
+            let (k, d) = Brain::decode(m);
+            if k != "client.state" {
+                seen.push((k, d));
+            }
+        }
+    }
+    let kinds: Vec<String> = seen
+        .iter()
+        .map(|(k, d)| {
+            if k == "media" {
+                format!("media:{}", d["kind"])
+            } else {
+                k.clone()
+            }
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "media:1",
+            "media.frame.meta",
+            "media:2",
+            "media:1",
+            "media.frame.meta",
+            "input.audio.end"
+        ],
+        "a frame at the start, the sound streamed, a frame at the end"
+    );
+    let sound: Vec<&Value> = seen
+        .iter()
+        .filter(|(k, d)| k == "media" && d["kind"] == json!(2))
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(sound.len(), 1);
+    assert_eq!(sound[0]["len"], json!(960), "only the new utterance's sound");
+
+    // A frame at the start but none at the end: the sound already went out
+    // after that frame, so the utterance ends; it is not left hanging.
+    h.send(Inbound::Audio(vec![3; 960]));
+    assert_eq!(brain.until("media")["kind"], json!(1));
+    held.store(i32::MAX, std::sync::atomic::Ordering::SeqCst);
+    h.send(Inbound::AudioEnd { pointer: None });
+    brain.until("input.audio.end");
+    h.shutdown();
 }
 
 /// N1: the first frame after a pause can be held for a moment (the
