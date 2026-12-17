@@ -165,6 +165,8 @@ pub struct Controller {
     remembered: HashSet<String>,
     replays: Vec<String>,
     insert_pending: bool,
+    /// The panel's notice while frames are held (S8).
+    held_notice: Option<String>,
     trace: Vec<String>,
     quit: bool,
     confirm: Option<Pending>,
@@ -363,6 +365,7 @@ impl Controller {
             remembered: HashSet::new(),
             replays: Vec::new(),
             insert_pending: false,
+            held_notice: None,
             trace: Vec::new(),
             quit: false,
             confirm: None,
@@ -1672,6 +1675,23 @@ impl Controller {
                 self.trace(format!("nack:{scope:?}"));
                 if scope == NackScope::Escape && self.live_on {
                     self.end_live(true);
+                }
+            }
+            SessionEvent::FramesHeld(why) => {
+                self.trace(format!("frames_held:{}", why.is_some()));
+                if let Some(old) = self.held_notice.take() {
+                    self.view.notices.retain(|n| *n != old);
+                }
+                if let Some(why) = why {
+                    log(&format!("frames held: {}", applog::kind(&why)));
+                    let text = format!(
+                        "Heffy is not taking screenshots: {why}. The agent waits and acts on nothing until it can see safely again."
+                    );
+                    self.held_notice = Some(text.clone());
+                    self.show_notice(text);
+                    self.buddy(BuddyState::Paused, Some("Screen held".into()));
+                } else {
+                    log("frames held: over");
                 }
             }
             SessionEvent::Stopped => {

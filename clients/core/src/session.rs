@@ -148,6 +148,9 @@ pub enum SessionEvent {
         cmd_ids: Vec<String>,
         released: Vec<String>,
     },
+    /// Frames have been held for about 2 s (S8): why, or None once a frame
+    /// went out again. Set by the driver.
+    FramesHeld(Option<String>),
     /// Esc twice or Stop: nothing runs until `resume` (or a new request).
     Stopped,
     Resumed,
@@ -263,6 +266,8 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
+    /// The frame hold `client.state` reports (S8): reason, session time it began.
+    pub frames_held: Option<(String, f64)>,
     t: T,
     b: Backends,
     started: Instant,
@@ -322,6 +327,7 @@ struct StateKey {
     pointer: (i64, i64),
     frontmost: Option<String>,
     focus: Option<brain::AxFocus>,
+    frames_held: Option<String>,
 }
 
 impl StateKey {
@@ -332,6 +338,7 @@ impl StateKey {
             pointer: (coarse(s.pointer.x), coarse(s.pointer.y)),
             frontmost: s.frontmost_app.clone(),
             focus: s.ax_focus.clone(),
+            frames_held: s.frames_held.clone(),
         }
     }
 }
@@ -345,6 +352,7 @@ impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
         Client {
+            frames_held: None,
             cfg,
             t,
             b,
@@ -1462,6 +1470,8 @@ impl<T: Transport> Client<T> {
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             ax_focus,
+            frames_held: self.frames_held.as_ref().map(|(why, _)| why.clone()),
+            frames_held_since: self.frames_held.as_ref().map(|(_, t)| *t),
         }
     }
 

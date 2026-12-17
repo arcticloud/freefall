@@ -308,6 +308,13 @@ pub struct ClientState {
     /// the client cannot tell (the brain then asks before Space or Return).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax_focus: Option<brain::AxFocus>,
+    /// While the client has held every frame for about 2 s (S8): why, at
+    /// most 200 characters. The brain starts no turn until it is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held: Option<String>,
+    /// Session clock time the hold began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held_since: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

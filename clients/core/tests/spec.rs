@@ -176,6 +176,8 @@ fn client_payloads_fit_the_spec() {
                 context: Some("Sign in".into()),
                 after_cmd: Some("c_000000000001".into()),
             }),
+            frames_held: Some("a password field without bounds".into()),
+            frames_held_since: Some(12.5),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };

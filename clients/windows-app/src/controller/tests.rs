@@ -783,6 +783,19 @@ fn history_keeps_how_much_was_typed_never_the_text() {
     assert!(disk.contains("Typed 14 characters"), "{disk}");
 }
 
+/// S8: the panel says why the agent waits while frames are held, and the
+/// notice goes when frames flow again.
+#[test]
+fn a_frame_hold_shows_its_reason_in_the_panel() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::FramesHeld(Some("focus on a password field without bounds".into())));
+    let notice = h.ctl.view().notices.iter().find(|n| n.contains("password field without bounds")).cloned();
+    assert!(notice.as_deref().is_some_and(|n| n.contains("not taking screenshots")), "{:?}", h.ctl.view().notices);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Paused);
+    h.event(SessionEvent::FramesHeld(None));
+    assert!(!h.ctl.view().notices.iter().any(|n| n.contains("not taking screenshots")));
+}
+
 #[test]
 fn replay_runs_in_dry_run_and_is_not_remembered() {
     let mut s = accepted();

@@ -221,6 +221,117 @@ impl Out {
 const PUMP: Duration = Duration::from_millis(20);
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 const STATE_EVERY: Duration = Duration::from_millis(500);
+/// Every grab failed this long: the brain is told frames are held (S8).
+pub const HOLD_AFTER: Duration = Duration::from_secs(2);
+/// Still held this long after that: the task stops and says why (S8).
+pub const HOLD_STOP_AFTER: Duration = Duration::from_secs(20);
+/// The longest hold reason sent (protocol: maxLength 200).
+const MAX_HOLD_REASON: usize = 200;
+
+/// What a grab's outcome changes about the frame hold.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HoldStep {
+    Nothing,
+    /// Held for [`HOLD_AFTER`]: why, and the session time the hold began.
+    Held(String, f64),
+    /// A frame went out again.
+    Cleared,
+    /// Held [`HOLD_STOP_AFTER`] past that: stop the task, saying why.
+    Stop(String),
+}
+
+/// Failed grabs in a row (S8): Windows used to drop them as one log line,
+/// and the agent kept acting on the last frame it had.
+#[derive(Debug, Default)]
+pub struct HoldWatch {
+    /// First failure of this run: when, session time, the latest reason.
+    since: Option<(Instant, f64, String)>,
+    reported: bool,
+    stopped: bool,
+}
+
+impl HoldWatch {
+    /// A grab at `now` (session time `t`): Ok when a frame went out, Err
+    /// with why when none could.
+    pub fn grab(&mut self, outcome: Result<(), String>, now: Instant, t: f64) -> HoldStep {
+        match outcome {
+            Ok(()) => {
+                let was = self.reported;
+                *self = HoldWatch::default();
+                if was { HoldStep::Cleared } else { HoldStep::Nothing }
+            }
+            Err(why) => {
+                let why: String = why.chars().take(MAX_HOLD_REASON).collect();
+                let (first, at) = match &mut self.since {
+                    Some((first, at, reason)) => {
+                        *reason = why.clone();
+                        (*first, *at)
+                    }
+                    None => {
+                        self.since = Some((now, t, why.clone()));
+                        (now, t)
+                    }
+                };
+                let held = now.saturating_duration_since(first);
+                if !self.reported && held >= HOLD_AFTER {
+                    self.reported = true;
+                    return HoldStep::Held(why, at);
+                }
+                if self.reported && !self.stopped && held >= HOLD_AFTER + HOLD_STOP_AFTER {
+                    self.stopped = true;
+                    return HoldStep::Stop(why);
+                }
+                HoldStep::Nothing
+            }
+        }
+    }
+
+    /// The task ended or was stopped: no hold to report any more.
+    pub fn reset(&mut self) -> HoldStep {
+        let was = self.reported;
+        *self = HoldWatch::default();
+        if was { HoldStep::Cleared } else { HoldStep::Nothing }
+    }
+}
+
+/// Act on a hold step: tell the brain (client.state), the app, and stop
+/// the task when it has waited long enough.
+fn on_hold<T: Transport>(c: &mut Client<T>, step: HoldStep, out: &Out) -> Result<(), String> {
+    match step {
+        HoldStep::Nothing => Ok(()),
+        HoldStep::Held(why, since) => {
+            c.frames_held = Some((why.clone(), since));
+            out.send(SessionEvent::FramesHeld(Some(why)));
+            c.report_state(None).map(drop)
+        }
+        HoldStep::Cleared => {
+            c.frames_held = None;
+            out.send(SessionEvent::FramesHeld(None));
+            c.report_state(None).map(drop)
+        }
+        HoldStep::Stop(why) => {
+            out.send(SessionEvent::Error {
+                code: "frames_held".into(),
+                message: format!(
+                    "Stopped: no screenshot could be taken safely for {} s ({why}). The agent does not act on an old one.",
+                    (HOLD_AFTER + HOLD_STOP_AFTER).as_secs()
+                ),
+            });
+            c.user_stop()
+        }
+    }
+}
+
+/// The outcome of `capture_once` for the hold watch: a frame went out, or
+/// why not. Nothing when no grab was tried (stopped).
+fn grab_outcome<T: Transport>(c: &Client<T>, r: &Result<bool, String>) -> Option<Result<(), String>> {
+    match r {
+        Ok(true) => Some(Ok(())),
+        Ok(false) if c.stopped() => None,
+        Ok(false) => Some(Err("no frame could be taken safely".into())),
+        Err(e) => Some(Err(e.clone())),
+    }
+}
 
 /// Why the connected loop ended.
 enum Exit {
@@ -234,6 +345,7 @@ struct Kept {
     pointer: Option<Point>,
     frontmost: Option<TargetBinding>,
     memory: Option<String>,
+    hold: HoldWatch,
 }
 
 fn run<T, C, B, M>(
@@ -380,9 +492,23 @@ fn serve<T: Transport>(c: &mut Client<T>, inbound: &Receiver<Inbound>, kept: &mu
             return e;
         }
         if (c.task_running() || c.live_on()) && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
-            let captured = c.capture_once().map(drop);
+            let captured = c.capture_once();
             last_frame = Some(Instant::now());
-            if let Err(e) = quiet(c, captured, out) {
+            let step = match grab_outcome(c, &captured) {
+                Some(o) if !c.link_broken() => kept.hold.grab(o, Instant::now(), c.now()),
+                _ => HoldStep::Nothing,
+            };
+            if let Err(e) = quiet(c, captured.map(drop), out) {
+                return e;
+            }
+            let held = on_hold(c, step, out);
+            if let Err(e) = check(c, held, "client", out) {
+                return e;
+            }
+        } else if !(c.task_running() || c.live_on()) {
+            let step = kept.hold.reset();
+            let cleared = on_hold(c, step, out);
+            if let Err(e) = check(c, cleared, "client", out) {
                 return e;
             }
         }
@@ -410,10 +536,15 @@ fn request<T: Transport>(
 ) -> Result<(), String> {
     // A request about the screen gets a fresh frame first, so the planner
     // never starts from a stale one.
+    let hold = &mut kept.hold;
     let mut fresh = |c: &mut Client<T>| -> Result<(), String> {
-        let captured = c.capture_once().map(drop);
+        let captured = c.capture_once();
         *last_frame = Some(Instant::now());
-        match captured {
+        if let Some(o) = grab_outcome(c, &captured).filter(|_| !c.link_broken()) {
+            let step = hold.grab(o, Instant::now(), c.now());
+            on_hold(c, step, out)?;
+        }
+        match captured.map(drop) {
             Err(e) if !c.link_broken() => {
                 out.send(SessionEvent::Log(format!("no frame: {e}")));
                 Ok(())
@@ -544,5 +675,44 @@ fn offline<T: Transport>(
                 message: "Not connected to the brain yet. Try again in a moment.".into(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S8: two seconds of failed grabs tell the brain and the app, a frame
+    /// clears it, and a hold that does not end stops the task by name.
+    #[test]
+    fn a_frame_hold_is_reported_cleared_and_ends_the_task() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut w = HoldWatch::default();
+        let fail = || Err::<(), String>("focus on a password field without bounds".into());
+        assert_eq!(w.grab(fail(), at(0.0), 50.0), HoldStep::Nothing);
+        assert_eq!(w.grab(fail(), at(1.0), 51.0), HoldStep::Nothing);
+        assert_eq!(
+            w.grab(fail(), at(2.0), 52.0),
+            HoldStep::Held("focus on a password field without bounds".into(), 50.0)
+        );
+        assert_eq!(w.grab(fail(), at(3.0), 53.0), HoldStep::Nothing, "said once");
+        assert_eq!(w.grab(Ok(()), at(4.0), 54.0), HoldStep::Cleared);
+        assert_eq!(w.grab(Ok(()), at(5.0), 55.0), HoldStep::Nothing);
+        // A hold that lasts: stopped once, by name.
+        for s in 0..22 {
+            let step = w.grab(Err("x".repeat(500)), at(10.0 + s as f64), 60.0 + s as f64);
+            if let HoldStep::Held(why, _) = &step {
+                assert_eq!(why.chars().count(), MAX_HOLD_REASON, "fits the protocol");
+            }
+        }
+        match w.grab(Err("still".into()), at(32.0), 82.0) {
+            HoldStep::Stop(why) => assert_eq!(why, "still"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(w.grab(Err("still".into()), at(40.0), 90.0), HoldStep::Nothing, "stopped once");
+        assert_eq!(w.reset(), HoldStep::Cleared);
+        assert_eq!(w.reset(), HoldStep::Nothing);
+        assert!(HOLD_AFTER <= Duration::from_secs(2) && HOLD_STOP_AFTER <= Duration::from_secs(30));
     }
 }
