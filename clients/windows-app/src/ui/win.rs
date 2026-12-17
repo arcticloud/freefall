@@ -1526,6 +1526,7 @@ impl Shell {
             let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
             let (x, y) = cursor();
             let _ = SetForegroundWindow(self.tray_hwnd);
+            let guard = super::shield::tray_menu();
             let cmd = TrackPopupMenuEx(
                 menu,
                 (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN).0,
@@ -1536,6 +1537,7 @@ impl Shell {
             );
             let _ = PostMessageW(Some(self.tray_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
+            drop(guard);
             match cmd.0 as usize {
                 MENU_OPEN => {
                     let _ = self.actions.send(UiAction::OpenPanel);
