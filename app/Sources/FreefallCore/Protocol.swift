@@ -25,6 +25,9 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
+    /// Listen for the assistant's name / stop listening (capability wake; not used by the Mac app yet).
+    public static let wakeStart = "wake.start"
+    public static let wakeStop = "wake.stop"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -41,6 +44,9 @@ public enum EventType {
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
+    public static let wakeState = "wake.state"
+    public static let wakeDetected = "wake.detected"
+    public static let wakeEnded = "wake.ended"
 }
 
 /// `{"type", "id", "session", "ts", "data"}`.

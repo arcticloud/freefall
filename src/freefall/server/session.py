@@ -40,6 +40,8 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .wake_listen import WakeListening
+from ..audio.wake import strip_name
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -221,7 +223,7 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
-class Session:
+class Session(WakeListening):
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
@@ -245,6 +247,7 @@ class Session:
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
+        self.init_wake()  # wake word listening (wake_listen.py): off until wake.start
         self.job = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
@@ -486,6 +489,12 @@ class Session:
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
+        if kind == 2 and self.wake is not None:
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            # Before the name: the local detector only (wake_listen.py).
+            self.wake_media(payload)
+            return
         if kind == 2:
             if len(payload) % 2:
                 self.drop_audio()
@@ -574,7 +583,7 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    async def listen(self, pcm, early=None, wake_word=None):
         try:
             failure = None
             text = None
@@ -590,6 +599,9 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if text and wake_word:
+                # Heard after the name: "Heffy, open mail" asks to open mail.
+                text = strip_name(text, wake_word)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -649,6 +661,8 @@ class Session:
     async def receive(self, msg):
         if isinstance(msg, bytes):
             self.media(msg)
+            if self._wake_out:
+                await self.wake_flush()
             return
         event = json.loads(msg)
         d = event["data"]
@@ -776,6 +790,10 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "wake.start":
+                await self.wake_start(d)
+            case "wake.stop":
+                await self.wake_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1507,6 +1525,12 @@ class Session:
             tools = []
             self.drop_audio()
             self.audio_overflow = False
+            dropped_wake = self.wake_request is not None
+            if dropped_wake:
+                # Esc twice also drops a request being said after the name;
+                # the detector keeps listening for the name.
+                self.wake_request = None
+                self.wake.reset()
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
@@ -1534,6 +1558,8 @@ class Session:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
             self.stopping = False
+        if dropped_wake and notify:
+            await self.emit("wake.ended", heard=False)
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
@@ -1546,6 +1572,7 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            cleanup.callback(self.wake_drop)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
