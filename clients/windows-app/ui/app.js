@@ -1261,7 +1261,7 @@
     const c = V && V.stt_check;
     return c && c.spec === spec && (sttVendor(spec) !== CUSTOM_STT || c.base_url === (url || '')) ? c : null;
   }
-  function checkLine(el, c) {
+  function sttCheckLine(el, c) {
     if (!c) { el.replaceChildren(); show(el, false); return; }
     show(el, true);
     el.className = 'stt-check' + (c.running ? '' : c.ok ? ' ok' : ' bad');
@@ -1380,7 +1380,7 @@
         if (tag.dataset.k !== want) { tag.dataset.k = want; tag.replaceChildren(has ? h('span', { class: 'tag ok' }, icon('check'), 'Key saved') : h('span', { class: 'tag' }, 'No key')); }
         show(checkBtn, has);
         checkBtn.disabled = !!(checkOf(spec()) && checkOf(spec()).running);
-        checkLine(result, has ? checkOf(spec()) : null);
+        sttCheckLine(result, has ? checkOf(spec()) : null);
       });
       cloud.append(row);
     }
@@ -1416,7 +1416,7 @@
         show(more, on_);
         const c = checkOf(S().stt, String(S().stt_base_url || '').trim());
         checkBtn.disabled = !String(S().stt_base_url || '').trim() || !!(c && c.running);
-        checkLine(result, c);
+        sttCheckLine(result, c);
       });
       custom.append(row);
     }

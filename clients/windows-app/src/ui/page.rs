@@ -300,6 +300,24 @@ mod tests {
         assert_eq!(nonce().len(), 32);
     }
 
+    /// Two branches each added a helper called `checkLine`; in one script the
+    /// later declaration silently replaces the earlier one, the onboarding
+    /// threw on its first view and drew nothing. No two functions at the top
+    /// of app.js may share a name.
+    #[test]
+    fn no_two_functions_in_the_page_script_share_a_name() {
+        let mut seen = std::collections::HashMap::new();
+        for (n, line) in JS.lines().enumerate() {
+            let rest = line.strip_prefix("  function ").or_else(|| line.strip_prefix("  async function "));
+            let Some(rest) = rest else { continue };
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect();
+            if let Some(first) = seen.insert(name.clone(), n + 1) {
+                panic!("app.js declares {name} twice, on lines {first} and {}", n + 1);
+            }
+        }
+        assert!(seen.contains_key("checkLine") && seen.contains_key("sttCheckLine"), "{:?}", seen.len());
+    }
+
     /// Merge 3, the onboarding of four branches: Connect a brain first
     /// (connect), then the disclosure, permissions, voice with the wake word
     /// box (voice), Choose your companion (companion) and practice. Every
