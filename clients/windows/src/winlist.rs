@@ -24,6 +24,69 @@ pub fn stale_monitor_keys(old: &[(isize, [i32; 4])], new: &[(isize, [i32; 4])]) 
     stale
 }
 
+/// The monitor a global point is on (index into `rects`, each
+/// `[left, top, right, bottom]`, right and bottom exclusive). A point in a
+/// gap between monitors, or off every one, goes to the nearest monitor.
+/// Full-screen capture follows the pointer with this.
+pub fn display_at(point: (i32, i32), rects: &[[i32; 4]]) -> Option<usize> {
+    let (x, y) = (point.0 as i64, point.1 as i64);
+    if let Some(i) = rects
+        .iter()
+        .position(|r| (r[0] as i64..r[2] as i64).contains(&x) && (r[1] as i64..r[3] as i64).contains(&y))
+    {
+        return Some(i);
+    }
+    let gap = |lo: i32, hi: i32, v: i64| {
+        let (lo, hi) = (lo as i64, (hi as i64 - 1).max(lo as i64));
+        if v < lo {
+            lo - v
+        } else if v > hi {
+            v - hi
+        } else {
+            0
+        }
+    };
+    rects
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, r)| {
+            let (dx, dy) = (gap(r[0], r[2], x), gap(r[1], r[3], y));
+            dx * dx + dy * dy
+        })
+        .map(|(i, _)| i)
+}
+
+/// The window class of Freefall's own overlay windows (the companion, ink,
+/// the confirmation pill): click-through, top-most, drawn by the app on
+/// every monitor. They are never content: window lists leave them out, and
+/// the hit test that checks a point is on the target looks through them.
+pub const OVERLAY_CLASS: &str = "FreefallOverlay";
+
+/// The class is Freefall's overlay (exact match, as GetClassNameW reports it).
+pub fn is_overlay(class: &str) -> bool {
+    class == OVERLAY_CLASS
+}
+
+/// The top-level window a point hits, topmost first, looking through any
+/// click-through window (WS_EX_LAYERED plus WS_EX_TRANSPARENT, which mouse
+/// input passes through too) and, with `all_overlays`, through every
+/// Freefall overlay window, also one that takes clicks (the confirmation
+/// pill). Background mode posts messages to the window it finds, so it looks
+/// through all of them; drive mode sends real input, which a pill would
+/// catch, so it looks through click-through ones only. Both check the result
+/// against the target, so an overlay over the target never turns an action
+/// into `off_target_window`.
+pub fn hit_top_level(windows: &[RawWindow], point: (i32, i32), all_overlays: bool) -> Option<isize> {
+    windows
+        .iter()
+        .filter(|w| w.on_screen() && !w.click_through && !(all_overlays && is_overlay(&w.class)))
+        .find(|w| {
+            let [l, t, r, b] = w.bounds;
+            (l..r).contains(&point.0) && (t..b).contains(&point.1)
+        })
+        .map(|w| w.hwnd)
+}
+
 /// A FILETIME (100 ns ticks since 1601) as one number: the process creation
 /// time that pins a pid to one process instance.
 pub fn filetime(low: u32, high: u32) -> u64 {
@@ -53,6 +116,9 @@ pub struct RawWindow {
     /// The window's own process image is ApplicationFrameHost.exe (read only
     /// for windows of FRAME_HOST_CLASS).
     pub frame_host: bool,
+    /// WS_EX_LAYERED plus WS_EX_TRANSPARENT: mouse input passes through it
+    /// (an overlay), so a hit test looks below it.
+    pub click_through: bool,
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to
@@ -108,10 +174,11 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding), and so are Freefall's own overlay
+/// windows ([`OVERLAY_CLASS`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !is_overlay(&w.class))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -479,6 +546,90 @@ mod tests {
         };
         assert_eq!(find_target(&list, "powershell", &image).unwrap(), shell);
         assert_eq!(find_target(&list, "PowerShell.exe", &image).unwrap(), shell);
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
+        RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            bounds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn overlays_are_never_listed_as_windows() {
+        let mut overlay = raw(1, 77, [-2560, 0, 2560, 1440]);
+        overlay.class = OVERLAY_CLASS.into();
+        overlay.click_through = true;
+        let app = raw(2, 10, [100, 100, 500, 400]);
+        let list = window_infos(&[overlay, app], &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![2]);
+        assert!(!is_overlay("FreefallOverlayX") && !is_overlay("freefalloverlay"));
+    }
+
+    #[test]
+    fn the_hit_test_looks_through_overlays_and_click_through_windows() {
+        let mut overlay = raw(1, 77, [0, 0, 2560, 1440]);
+        overlay.class = OVERLAY_CLASS.into();
+        overlay.click_through = true;
+        // The confirmation pill takes clicks (not click-through) but is ours.
+        let mut pill = raw(2, 77, [200, 200, 300, 240]);
+        pill.class = OVERLAY_CLASS.into();
+        let mut ghost = raw(3, 55, [0, 0, 800, 800]);
+        ghost.click_through = true;
+        let mut hidden = raw(4, 56, [0, 0, 800, 800]);
+        hidden.visible = false;
+        let mut minimized = raw(5, 57, [0, 0, 800, 800]);
+        minimized.iconic = true;
+        let target = raw(6, 10, [100, 100, 500, 400]);
+        let below = raw(7, 11, [0, 0, 2560, 1440]);
+        let z = [overlay, pill, ghost, hidden, minimized, target, below];
+        assert_eq!(
+            hit_top_level(&z, (250, 220), true),
+            Some(6),
+            "under the pill: the target"
+        );
+        assert_eq!(
+            hit_top_level(&z, (250, 220), false),
+            Some(2),
+            "drive: a real click would land on the pill, so it stays in the way"
+        );
+        assert_eq!(
+            hit_top_level(&z, (150, 150), false),
+            Some(6),
+            "the click-through overlay never blocks drive"
+        );
+        assert_eq!(hit_top_level(&z, (100, 100), true), Some(6), "top-left edge is inside");
+        assert_eq!(
+            hit_top_level(&z, (500, 400), true),
+            Some(7),
+            "right and bottom edges are outside"
+        );
+        assert_eq!(hit_top_level(&z, (-5, 0), true), None, "off every window");
+    }
+
+    #[test]
+    fn the_pointer_picks_its_monitor_on_this_three_monitor_layout() {
+        // Primary 2560x1440 at (0,0), one to its left, a 1920x1080 below
+        // both (the developer's desk): negative origins included.
+        let rects = [[0, 0, 2560, 1440], [-2560, 0, 0, 1440], [-1265, 1440, 655, 2520]];
+        assert_eq!(display_at((10, 10), &rects), Some(0));
+        assert_eq!(display_at((-1, 0), &rects), Some(1), "one pixel left of the primary");
+        assert_eq!(display_at((-1265, 1440), &rects), Some(2));
+        assert_eq!(display_at((654, 2519), &rects), Some(2), "the last pixel");
+        assert_eq!(display_at((2559, 1439), &rects), Some(0));
+        // In a gap (below the primary's right part) or far off: the nearest.
+        assert_eq!(display_at((2000, 1500), &rects), Some(0));
+        assert_eq!(display_at((700, 2000), &rects), Some(2));
+        assert_eq!(display_at((-9000, 100), &rects), Some(1));
+        assert_eq!(display_at((0, 0), &[]), None);
     }
 }
 

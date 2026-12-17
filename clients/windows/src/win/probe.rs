@@ -5,15 +5,17 @@
 use std::ffi::c_void;
 
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumChildWindows, EnumWindows,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -184,9 +186,54 @@ fn raw_window(h: HWND) -> RawWindow {
             cloaked,
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
+            click_through: ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0,
             bounds: [r.left, r.top, r.right, r.bottom],
         }
     }
+}
+
+/// The window under a global point, as `WindowFromPoint` answers it, but
+/// looking through Freefall's own overlay windows ([`winlist::OVERLAY_CLASS`]),
+/// which sit top-most over every monitor. When the point lands on an overlay
+/// the input would pass through (`all_overlays`: background mode, which
+/// posts messages; otherwise only a click-through one), the first other
+/// top-level window under it in z-order is taken ([`winlist::hit_top_level`])
+/// and walked down to its deepest visible, enabled child, as
+/// `WindowFromPoint` does.
+pub fn window_at(x: i32, y: i32, all_overlays: bool) -> HWND {
+    let p = POINT { x, y };
+    // SAFETY: plain queries; a null or stale handle fails harmlessly.
+    let (h, root) = unsafe {
+        let h = WindowFromPoint(p);
+        (h, GetAncestor(h, GA_ROOT))
+    };
+    if h.0.is_null() || !winlist::is_overlay(&class_name(root)) {
+        return h;
+    }
+    if !all_overlays && !raw_window(root).click_through {
+        return h; // a real click would land on it
+    }
+    let Some(top) = winlist::hit_top_level(&raw_windows(), (x, y), all_overlays) else {
+        return HWND::default();
+    };
+    let mut at = hwnd(top);
+    // Down the child chain, as WindowFromPoint does (bounded, so a window
+    // tree changing under the walk cannot spin).
+    for _ in 0..64 {
+        let mut local = p;
+        // SAFETY: a window handle and an out pointer; a failed call ends the walk.
+        let child = unsafe {
+            if !ScreenToClient(at, &mut local).as_bool() {
+                break;
+            }
+            ChildWindowFromPointEx(at, local, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT)
+        };
+        if child.0.is_null() || child == at {
+            break;
+        }
+        at = child;
+    }
+    at
 }
 
 /// Visible top-level windows with their app instance, topmost first.

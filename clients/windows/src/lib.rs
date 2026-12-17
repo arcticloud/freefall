@@ -4,7 +4,7 @@
 //! `freefall-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
-//!   monitor item. Private mode (opt-in): one item per top-level window of
+//!   monitor item, the monitor under the pointer. Private mode (opt-in): one item per top-level window of
 //!   the bound process (pid plus creation time), composited on black; no
 //!   window, no frame ([`frame`], [`winlist`], `win::capture`).
 //! - accessibility: UI Automation, one cache request on the target's own
@@ -34,6 +34,13 @@ pub mod win;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
+/// The window class of Freefall's own overlay windows (click-through,
+/// top-most, one per monitor, drawn by the app). The backends never treat
+/// them as content: window lists leave them out and the background and drive
+/// hit tests look through them, so an overlay over the target never turns
+/// an action into `off_target_window`.
+pub use winlist::OVERLAY_CLASS;
+
 pub const CLIENT_NAME: &str = concat!(
     "freefall-windows/",
     env!("CARGO_PKG_VERSION_MAJOR"),
@@ -45,7 +52,7 @@ pub const CLIENT_NAME: &str = concat!(
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => "your full screen (the monitor under the pointer, following it between monitors)".into(),
     };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \

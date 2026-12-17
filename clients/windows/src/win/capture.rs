@@ -18,7 +18,7 @@ use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HMODULE, LPARAM, RECT};
+use windows::Win32::Foundation::{HMODULE, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRIMARY};
 use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
@@ -300,6 +300,10 @@ impl WinCapture {
             .get(display.wrapping_sub(1) as usize)
             .ok_or("capture: unknown display")?;
         let key = -(display as isize);
+        // One monitor is shared at a time: when capture follows the pointer
+        // to another monitor, the old one's session closes (its yellow
+        // border goes) and its last frame can never be sent for the new one.
+        self.streams.retain(|k, _| *k >= 0 || *k == key);
         if !self.streams.contains_key(&key) {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
@@ -359,6 +363,17 @@ impl Capture for WinCapture {
                 origin: [m.rect[0] as f64, m.rect[1] as f64],
             })
             .collect()
+    }
+
+    fn active_display(&self) -> Option<u32> {
+        // Full screen follows the user, as the macOS app does: the monitor
+        // under the pointer now (a gap between monitors: the nearest).
+        // GetCursorPos fails on a secure desktop: keep the session's display.
+        let mut p = POINT::default();
+        // SAFETY: a valid out pointer.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        let rects: Vec<[i32; 4]> = self.monitors.iter().map(|m| m.rect).collect();
+        winlist::display_at((p.x, p.y), &rects).map(|i| i as u32 + 1)
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {

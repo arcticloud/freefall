@@ -25,6 +25,13 @@ pub trait Capture {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
+    /// Full screen only: the display to capture this cycle, read after
+    /// `refresh` (Windows: the monitor under the pointer, so capture follows
+    /// the user between monitors). None, the default, keeps the session's
+    /// display. Private mode never asks.
+    fn active_display(&self) -> Option<u32> {
+        None
+    }
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
