@@ -1766,7 +1766,7 @@ fn settings_name_who_gets_the_audio_after_the_name() {
 /// app as in the brain, so no wake.start goes out for it.
 #[test]
 fn a_name_without_a_vowel_is_refused() {
-    for bad in ["\u{042A}\u{044A}", "Hmm", "Brr-zzt"] {
+    for bad in ["\u{042A}\u{044A}\u{044A}", "Hmm", "Brr-zzt"] {
         assert!(crate::contracts::check_wake_word(bad).unwrap_err().contains("vowel"), "{bad}");
     }
     for good in ["Heffy", "Nyx", "\u{0425}\u{0435}\u{0444}\u{0444}\u{0438}", "Hey Nova"] {
@@ -1774,7 +1774,25 @@ fn a_name_without_a_vowel_is_refused() {
     }
     let mut h = Harness::listening_for_name(wake_on());
     let mut s = h.ctl.settings().clone();
-    s.wake_word = "\u{042A}\u{044A}".into();
+    s.wake_word = "\u{042A}\u{044A}\u{044A}".into();
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+}
+
+/// S24 (GLM W3): two letters or only everyday words ("ok", "Hey you",
+/// "привет") would wake Heffy on ordinary speech: refused like the brain does.
+#[test]
+fn a_short_or_everyday_name_is_refused() {
+    for short in ["ok", "hi", "\u{0434}\u{0430}"] {
+        assert!(crate::contracts::check_wake_word(short).unwrap_err().contains("3 to 20"), "{short}");
+    }
+    for common in ["Okay", "Hey-you", "STOP", "\u{041F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}", "\u{0435}\u{0449}\u{0451}"] {
+        assert!(crate::contracts::check_wake_word(common).unwrap_err().contains("everyday"), "{common}");
+    }
+    assert!(crate::contracts::check_wake_word("Hey Heffy").is_ok());
+    let mut h = Harness::listening_for_name(wake_on());
+    let mut s = h.ctl.settings().clone();
+    s.wake_word = "Hello".into();
     h.act(UiAction::SaveSettings { settings: s });
     assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
 }

@@ -599,7 +599,7 @@ pub struct LiveState {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WakeStart {
-    /// One name: 2 to 20 Latin or Cyrillic letters.
+    /// One name: 3 to 20 Latin or Cyrillic letters, not only everyday words.
     pub words: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitivity: Option<WakeSensitivity>,

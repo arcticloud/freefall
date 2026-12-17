@@ -17,6 +17,7 @@ import struct
 import sys
 import tarfile
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -33,7 +34,7 @@ RATE = 24000
 
 # ------------------------------------------------------------------ the name
 @pytest.mark.parametrize("word", ["Heffy", "Хеффи", "Hey Nova", "Jean-Luc", "  Heffy  "])
-def test_a_name_is_2_to_20_latin_or_cyrillic_letters(word):
+def test_a_name_is_3_to_20_latin_or_cyrillic_letters(word):
     assert wake.check_word(word) == " ".join(word.split())
 
 
@@ -43,7 +44,45 @@ def test_other_names_are_refused_with_a_reason(word):
         wake.check_word(word)
 
 
-@pytest.mark.parametrize("word", ["Ъъ", "Hmm", "Brr-zzt"])
+@pytest.mark.parametrize("word", ["ok", "hi", "да", "Ну"])
+def test_a_two_letter_name_is_refused(word):
+    """S24 (GLM W3): two letters fire on ordinary speech."""
+    with pytest.raises(ValueError, match="3 to 20 letters"):
+        wake.check_word(word)
+
+
+@pytest.mark.parametrize("word", ["Okay", "hey", "Hello", "STOP", "Hey-you", "привет", "Слушай", "окей", "ещё", "вот это"])
+def test_an_everyday_word_is_refused_as_the_name(word):
+    """S24 (GLM W3): a word said all the time would wake Heffy all the time."""
+    with pytest.raises(ValueError, match="everyday"):
+        wake.check_word(word)
+
+
+@pytest.mark.parametrize("word", ["Hey Heffy", "Okay Nova", "Привет Хеффи", "Nyx", "Jarvis"])
+def test_a_name_with_one_rarer_word_is_kept(word):
+    assert wake.check_word(word) == word
+
+
+def test_the_app_and_the_panel_refuse_the_same_names_as_the_brain():
+    """S24: contracts.rs and app.js carry the brain's list of everyday words and its minimum."""
+    import re
+
+    root = Path(__file__).resolve().parents[1] / "clients" / "windows-app"
+
+    def words(text, name):
+        body = re.search(name + r"\b[^=]*=(.*?);", text, re.S).group(1)
+        quoted = re.findall(r"(?:'|\")((?:[^'\"\\]|\\.)*)(?:'|\")", body)
+        return {re.sub(r"\\u\{?([0-9A-Fa-f]{4})\}?", lambda m: chr(int(m.group(1), 16)), q) for q in quoted}
+
+    rs = (root / "src" / "contracts.rs").read_text(encoding="utf-8")
+    js = (root / "ui" / "app.js").read_text(encoding="utf-8")
+    assert words(rs, "WAKE_COMMON") == set(wake.COMMON_WORDS)
+    assert words(js, "WAKE_COMMON") == set(wake.COMMON_WORDS)
+    assert f"{wake.MIN_LETTERS}..={wake.MAX_LETTERS}" in rs
+    assert f"letters < {wake.MIN_LETTERS} || letters > {wake.MAX_LETTERS}" in js
+
+
+@pytest.mark.parametrize("word", ["Ъъъ", "Hmm", "Brr-zzt"])
 def test_a_name_without_a_vowel_cannot_be_heard(word):
     """S24: refused with the same reason the app gives."""
     with pytest.raises(ValueError, match="vowel"):

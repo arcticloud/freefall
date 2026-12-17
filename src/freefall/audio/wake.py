@@ -67,7 +67,22 @@ GATE_PREROLL_S = 0.5  # fed to the models when the gate opens
 GATE_HANGOVER_S = 1.2  # how long the gate stays open after the last loud chunk
 GATE_RESET_S = 3.0  # closed this long: the next opening starts fresh streams
 DECODE_S = 0.1  # feed the models in 100 ms pieces
-MIN_LETTERS, MAX_LETTERS = 2, 20
+# S24 (GLM W3): two letters ("ok", "да") and the everyday words below come up
+# in ordinary speech and video all the time, so a name made only of them would
+# wake Heffy all the time. The app (contracts.rs) and the panel (app.js) carry
+# the same minimum and the same list; tests/test_wake.py keeps them equal.
+MIN_LETTERS, MAX_LETTERS = 3, 20
+COMMON_WORDS = frozenset(
+    # English
+    "hey hello hiya yes yeah yep yup nope okay alright sure fine good great cool right well "
+    "stop wait cancel please thanks sorry what why who how where when the and you your "
+    "this that then there here now just like really maybe not but for all one two "
+    # Russian
+    "нет вот так это как что где кто там тут уже еще ещё привет пока окей ага угу стоп алло "
+    "слушай спасибо пожалуйста давай ладно хорошо понятно короче блин мне меня тебя его она "
+    "они надо можно нужно сейчас потом тоже просто очень здесь извини".split()
+)
+EVERYDAY = "That word comes up in everyday speech, so Heffy would wake all the time. Pick a name people rarely say."
 SENSITIVITIES = ("low", "normal", "high")
 # (threshold, boosting score) per model and sensitivity; tuned on the bench
 # (the numbers above). Higher threshold: harder to trigger.
@@ -386,6 +401,8 @@ def check_word(word) -> str:
     if not _VOWEL.search(w):
         # S24: "Ъъ" or "Hmm" give the models nothing to listen for.
         raise ValueError(NO_VOWEL)
+    if all(part.lower() in COMMON_WORDS for part in re.split(r"[ -]", w)):
+        raise ValueError(EVERYDAY)
     return w
 
 

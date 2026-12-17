@@ -193,15 +193,18 @@
       offer ? button('Use ' + offer.name + ' on this PC instead', 'small', () => save({ voice_local: true, speech_model: w.local_offer })) : null);
   }
   const WAKE_LINE = 'Say \u201CHeffy, open the browser\u201D. A small model on this PC listens for the name, and nothing leaves your computer until you say it.';
+  // Everyday words a name may not be made of alone (S24): wake.COMMON_WORDS in the brain.
+  const WAKE_COMMON = new Set(['hey', 'hello', 'hiya', 'yes', 'yeah', 'yep', 'yup', 'nope', 'okay', 'alright', 'sure', 'fine', 'good', 'great', 'cool', 'right', 'well', 'stop', 'wait', 'cancel', 'please', 'thanks', 'sorry', 'what', 'why', 'who', 'how', 'where', 'when', 'the', 'and', 'you', 'your', 'this', 'that', 'then', 'there', 'here', 'now', 'just', 'like', 'really', 'maybe', 'not', 'but', 'for', 'all', 'one', 'two', '\u043D\u0435\u0442', '\u0432\u043E\u0442', '\u0442\u0430\u043A', '\u044D\u0442\u043E', '\u043A\u0430\u043A', '\u0447\u0442\u043E', '\u0433\u0434\u0435', '\u043A\u0442\u043E', '\u0442\u0430\u043C', '\u0442\u0443\u0442', '\u0443\u0436\u0435', '\u0435\u0449\u0435', '\u0435\u0449\u0451', '\u043F\u0440\u0438\u0432\u0435\u0442', '\u043F\u043E\u043A\u0430', '\u043E\u043A\u0435\u0439', '\u0430\u0433\u0430', '\u0443\u0433\u0443', '\u0441\u0442\u043E\u043F', '\u0430\u043B\u043B\u043E', '\u0441\u043B\u0443\u0448\u0430\u0439', '\u0441\u043F\u0430\u0441\u0438\u0431\u043E', '\u043F\u043E\u0436\u0430\u043B\u0443\u0439\u0441\u0442\u0430', '\u0434\u0430\u0432\u0430\u0439', '\u043B\u0430\u0434\u043D\u043E', '\u0445\u043E\u0440\u043E\u0448\u043E', '\u043F\u043E\u043D\u044F\u0442\u043D\u043E', '\u043A\u043E\u0440\u043E\u0447\u0435', '\u0431\u043B\u0438\u043D', '\u043C\u043D\u0435', '\u043C\u0435\u043D\u044F', '\u0442\u0435\u0431\u044F', '\u0435\u0433\u043E', '\u043E\u043D\u0430', '\u043E\u043D\u0438', '\u043D\u0430\u0434\u043E', '\u043C\u043E\u0436\u043D\u043E', '\u043D\u0443\u0436\u043D\u043E', '\u0441\u0435\u0439\u0447\u0430\u0441', '\u043F\u043E\u0442\u043E\u043C', '\u0442\u043E\u0436\u0435', '\u043F\u0440\u043E\u0441\u0442\u043E', '\u043E\u0447\u0435\u043D\u044C', '\u0437\u0434\u0435\u0441\u044C', '\u0438\u0437\u0432\u0438\u043D\u0438']);
   // The name as the brain takes it (contracts.rs check_wake_word).
   function checkWakeWord(word) {
     const w = String(word || '').trim().split(/\s+/).filter(Boolean).join(' ');
     const letters = [...w].filter((c) => /\p{L}/u.test(c)).length;
-    if (letters < 2 || letters > 20) return { err: 'The name needs 2 to 20 letters.' };
+    if (letters < 3 || letters > 20) return { err: 'The name needs 3 to 20 letters.' };
     const parts = w.split(/[ -]/);
     const all = (re) => parts.every((p) => p && re.test(p));
     if (!(all(/^[A-Za-z]+$/) || all(/^[\u0410-\u044F\u0401\u0451]+$/))) return { err: 'Use only Latin or only Cyrillic letters, with a space or hyphen between words.' };
     if (!/[AEIOUYaeiouy\u0410\u0415\u0401\u0418\u041E\u0423\u042B\u042D\u042E\u042F\u0430\u0435\u0451\u0438\u043E\u0443\u044B\u044D\u044E\u044F]/.test(w)) return { err: 'The name needs a vowel, or Heffy cannot hear it.' };
+    if (parts.every((p) => WAKE_COMMON.has(p.toLowerCase()))) return { err: 'That word comes up in everyday speech, so Heffy would wake all the time. Pick a name people rarely say.' };
     return { w };
   }
   function listWords(a) {
@@ -928,7 +931,7 @@
       const w = v.wake || {};
       setText(nameDesc, w.listening && (w.heard_as || []).length
         ? 'Heard as ' + w.heard_as.join(' \u00B7 ') + '. Say it at the start of a request.'
-        : '2 to 20 letters, Latin or Cyrillic. A name with clear sounds works best.');
+        : '3 to 20 letters, Latin or Cyrillic. A rare name with clear sounds works best; everyday words are refused.');
     });
     const nameRow = h('div', { class: 'r' }, h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Name'), nameDesc, nameErr), h('div', { class: 'ctl' }, nameInput));
     const SENS = [

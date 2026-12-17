@@ -141,7 +141,7 @@ pub struct Settings {
     /// default; the brain's local detector hears the name, nothing leaves the
     /// PC before it.
     pub wake_on: bool,
-    /// The name: 2 to 20 Latin or Cyrillic letters.
+    /// The name: 3 to 20 Latin or Cyrillic letters, not only everyday words.
     pub wake_word: String,
     /// `low`, `normal` or `high`.
     pub wake_sensitivity: String,
@@ -195,13 +195,19 @@ pub const WAKE_WORD_DEFAULT: &str = "Heffy";
 /// The speech worker's name for the wake word model (`freefall wake-model`).
 pub const WAKE_MODEL: &str = "wake";
 
-/// The name as the brain accepts it (2 to 20 Latin or Cyrillic letters,
-/// words split by one space or hyphen), tidied; `Err` says why not.
+/// Everyday words a name may not be made of alone (S24, GLM W3): said all the
+/// time, they would wake Heffy all the time. The brain's `wake.COMMON_WORDS`,
+/// word for word; tests/test_wake.py keeps the copies equal.
+const WAKE_COMMON: &[&str] = &["hey", "hello", "hiya", "yes", "yeah", "yep", "yup", "nope", "okay", "alright", "sure", "fine", "good", "great", "cool", "right", "well", "stop", "wait", "cancel", "please", "thanks", "sorry", "what", "why", "who", "how", "where", "when", "the", "and", "you", "your", "this", "that", "then", "there", "here", "now", "just", "like", "really", "maybe", "not", "but", "for", "all", "one", "two", "\u{043D}\u{0435}\u{0442}", "\u{0432}\u{043E}\u{0442}", "\u{0442}\u{0430}\u{043A}", "\u{044D}\u{0442}\u{043E}", "\u{043A}\u{0430}\u{043A}", "\u{0447}\u{0442}\u{043E}", "\u{0433}\u{0434}\u{0435}", "\u{043A}\u{0442}\u{043E}", "\u{0442}\u{0430}\u{043C}", "\u{0442}\u{0443}\u{0442}", "\u{0443}\u{0436}\u{0435}", "\u{0435}\u{0449}\u{0435}", "\u{0435}\u{0449}\u{0451}", "\u{043F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}", "\u{043F}\u{043E}\u{043A}\u{0430}", "\u{043E}\u{043A}\u{0435}\u{0439}", "\u{0430}\u{0433}\u{0430}", "\u{0443}\u{0433}\u{0443}", "\u{0441}\u{0442}\u{043E}\u{043F}", "\u{0430}\u{043B}\u{043B}\u{043E}", "\u{0441}\u{043B}\u{0443}\u{0448}\u{0430}\u{0439}", "\u{0441}\u{043F}\u{0430}\u{0441}\u{0438}\u{0431}\u{043E}", "\u{043F}\u{043E}\u{0436}\u{0430}\u{043B}\u{0443}\u{0439}\u{0441}\u{0442}\u{0430}", "\u{0434}\u{0430}\u{0432}\u{0430}\u{0439}", "\u{043B}\u{0430}\u{0434}\u{043D}\u{043E}", "\u{0445}\u{043E}\u{0440}\u{043E}\u{0448}\u{043E}", "\u{043F}\u{043E}\u{043D}\u{044F}\u{0442}\u{043D}\u{043E}", "\u{043A}\u{043E}\u{0440}\u{043E}\u{0447}\u{0435}", "\u{0431}\u{043B}\u{0438}\u{043D}", "\u{043C}\u{043D}\u{0435}", "\u{043C}\u{0435}\u{043D}\u{044F}", "\u{0442}\u{0435}\u{0431}\u{044F}", "\u{0435}\u{0433}\u{043E}", "\u{043E}\u{043D}\u{0430}", "\u{043E}\u{043D}\u{0438}", "\u{043D}\u{0430}\u{0434}\u{043E}", "\u{043C}\u{043E}\u{0436}\u{043D}\u{043E}", "\u{043D}\u{0443}\u{0436}\u{043D}\u{043E}", "\u{0441}\u{0435}\u{0439}\u{0447}\u{0430}\u{0441}", "\u{043F}\u{043E}\u{0442}\u{043E}\u{043C}", "\u{0442}\u{043E}\u{0436}\u{0435}", "\u{043F}\u{0440}\u{043E}\u{0441}\u{0442}\u{043E}", "\u{043E}\u{0447}\u{0435}\u{043D}\u{044C}", "\u{0437}\u{0434}\u{0435}\u{0441}\u{044C}", "\u{0438}\u{0437}\u{0432}\u{0438}\u{043D}\u{0438}"];
+
+/// The name as the brain accepts it (3 to 20 Latin or Cyrillic letters,
+/// words split by one space or hyphen, not only everyday words), tidied;
+/// `Err` says why not.
 pub fn check_wake_word(word: &str) -> Result<String, String> {
     let w = word.split_whitespace().collect::<Vec<_>>().join(" ");
     let letters = w.chars().filter(|c| c.is_alphabetic()).count();
-    if !(2..=20).contains(&letters) {
-        return Err("The name needs 2 to 20 letters.".into());
+    if !(3..=20).contains(&letters) {
+        return Err("The name needs 3 to 20 letters.".into());
     }
     let latin = |c: char| c.is_ascii_alphabetic();
     let cyr = |c: char| matches!(c, '\u{0410}'..='\u{044F}' | '\u{0401}' | '\u{0451}');
@@ -215,6 +221,11 @@ pub fn check_wake_word(word: &str) -> Result<String, String> {
     let vowel = |c: char| "AEIOUYaeiouy\u{0410}\u{0415}\u{0401}\u{0418}\u{041E}\u{0423}\u{042B}\u{042D}\u{042E}\u{042F}\u{0430}\u{0435}\u{0451}\u{0438}\u{043E}\u{0443}\u{044B}\u{044D}\u{044E}\u{044F}".contains(c);
     if !w.chars().any(vowel) {
         return Err("The name needs a vowel, or Heffy cannot hear it.".into());
+    }
+    if w.split([' ', '-']).all(|part| WAKE_COMMON.contains(&part.to_lowercase().as_str())) {
+        return Err(
+            "That word comes up in everyday speech, so Heffy would wake all the time. Pick a name people rarely say.".into(),
+        );
     }
     Ok(w)
 }
