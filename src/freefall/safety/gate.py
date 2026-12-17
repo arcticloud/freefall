@@ -1632,16 +1632,16 @@ class SafetyGate:
         keys |= self.held_keys(held) & {"control"}
         return any(c <= keys for c in RETURN_CHORDS)
 
-    def pastes(self, cmd: Command) -> bool:
+    def pastes(self, cmd: Command, held: Iterable[str] = ()) -> bool:
         """The line may paste: Control+V (also with Shift, as terminals
         take it), Shift+Insert, Cmd+V, a v typed under a held Control or Cmd,
         or a right or middle click (a terminal pastes on it)."""
         if cmd.verb == "click":
             return cmd.args.get("button") in ("right", "middle")
         if cmd.verb in TEXT_VERBS:
-            mods = self.held_keys() & {"control", "cmd"}
+            mods = self.held_keys(held) & {"control", "cmd"}
             return bool(mods) and any(typed_key(ch) == "v" for ch in cmd.args["text"])
-        keys = self.keys_down(cmd)
+        keys = self.keys_down(cmd, held)
         return {"control", "v"} <= keys or {"cmd", "v"} <= keys or {"shift", "insert"} <= keys
 
     def terminal_focus(self, cmd: Command, targets: Sequence[dict] = (), app: str | None = None) -> str:
@@ -1937,7 +1937,7 @@ class SafetyGate:
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
         lets Return in a text area run without asking. `recent`: what had
-        focus before only typing and Return-like keys followed; read only to
+        focus before typing, pasting or Return-like keys; read only to
         tell a terminal (terminal_focus), so it can only add a confirmation."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":

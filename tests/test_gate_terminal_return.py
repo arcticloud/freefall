@@ -335,6 +335,16 @@ def test_a_windows_terminal_report_asks_and_shows_the_typed_line(monkeypatch):
     assert "terminal (WindowsTerminal.exe)" in asked[0] and '"whoami"' in asked[0], asked
 
 
+@pytest.mark.parametrize("paste", ["press control+v", "press control+shift+v", "hold control\npress v\nrelease control"])
+def test_terminal_question_after_paste_names_the_unreadable_text(monkeypatch, paste):
+    from test_gate_focus_holds import run as replay
+
+    # The session has one focus report for the whole batch of commands.
+    ran, asked, _ = replay(monkeypatch, [], f'{paste}\npress return\ndone "ok"\n', focus=WT, platform="windows")
+    assert len(asked) == 1 and "press return" not in ran
+    assert "WindowsTerminal.exe" in asked[0] and "pasted" in asked[0] and "cannot read" in asked[0]
+
+
 def test_a_click_after_the_report_drops_it(monkeypatch):
     from test_gate_focus_holds import run as replay
 
