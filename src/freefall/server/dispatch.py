@@ -14,7 +14,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..decide.local import LocalDecider
+from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
@@ -22,6 +22,7 @@ from ..commands import (
     MUTATING,
     Command,
     element_text,
+    format_command,
     parse_line,
     wire_line,
 )
@@ -179,24 +180,57 @@ TEXT_VERBS = {"type", "el_type", "open"}
 SUMMARY_ACTION_CHARS = 120
 
 
+# Combining marks kept on one base letter in the question: two cover Thai
+# (vowel and tone mark) and decomposed Vietnamese; thirty strike-through
+# marks on "Send" do not get through (B2 review, N9).
+MAX_MARKS_SHOWN = 2
+
+
 def plain(text: str) -> str:
-    """`text` with format characters stripped, other control characters and
-    line or paragraph separators written as escapes, and line breaks and
-    tabs shown as ⏎ and ⇥."""
+    """`text` with format characters and invisible fillers stripped (the
+    Hangul fillers of the risk word matcher: ten of them push the rest of a
+    name out of view), combining marks past MAX_MARKS_SHOWN per letter
+    dropped, other control characters and line or paragraph separators
+    written as escapes, and line breaks and tabs shown as ⏎ and ⇥."""
     out = []
-    for ch in str(text).replace("\r\n", "\n"):
+    marks = 0
+    for ch in _INVISIBLE.sub("", str(text).replace("\r\n", "\n")):
         cat = unicodedata.category(ch)
+        if cat in ("Cf", "Co", "Cs"):
+            continue  # also never splits a run of marks
+        if cat in ("Mn", "Me"):
+            marks += 1
+            if marks > MAX_MARKS_SHOWN:
+                continue
+        else:
+            marks = 0
         if ch in "\r\n":
             out.append(" \u23ce ")
         elif ch == "\t":
             out.append(" \u21e5 ")
-        elif cat in ("Cf", "Co", "Cs"):
-            continue
         elif cat in ("Cc", "Zl", "Zp"):
             out.append(ch.encode("unicode_escape").decode("ascii"))
         else:
             out.append(ch)
     return "".join(out)
+
+
+def pointer_line(cmd) -> str:
+    """A pointer line rebuilt from its arguments, or "" for other lines."""
+    a = cmd.args
+    try:
+        if cmd.verb in ("move", "double", "drag", "scroll"):
+            return format_command(cmd)
+        if cmd.verb == "click":
+            button = "" if a.get("button", "left") == "left" else f" {a['button']}"
+            count = f" x{a['count']}" if a.get("count", 1) > 1 else ""
+            return f"click {a['x']} {a['y']}{button}{count}"
+        if cmd.verb in ("hold", "release") and a.get("key") == "mouse":
+            button = "" if a.get("button", "left") == "left" else f" {a['button']}"
+            return f"{cmd.verb} mouse{button}"
+    except (KeyError, TypeError):
+        return ""
+    return ""
 
 
 def summary_action(cmd) -> str:
@@ -207,8 +241,10 @@ def summary_action(cmd) -> str:
         return f"type #{cmd.args.get('el')}"
     if cmd.verb == "open":
         return "open"
-    # A key line as the client will press it (S13): canonical key names.
-    line = plain(wire_line(cmd)).strip()
+    # A key line as the client will press it (S13): canonical key names. A
+    # pointer line from its parsed numbers, never the model's raw text (B2
+    # review, N9: "double 4 6 on the harmless Cancel button").
+    line = plain(pointer_line(cmd) or wire_line(cmd)).strip()
     return line if len(line) <= SUMMARY_ACTION_CHARS else line[: SUMMARY_ACTION_CHARS - 1] + "\u2026"
 
 

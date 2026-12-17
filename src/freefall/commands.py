@@ -462,6 +462,10 @@ def parse_line(
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+        if len(tokens) > 2:
+            # Words after the coordinates ("double 4 6 on the Cancel
+            # button") used to ride along into the question (B2 review, N9).
+            return bad(f"{verb} takes X Y only")
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
@@ -490,6 +494,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("drag needs X1 Y1 X2 Y2")
+        if len(tokens) > 4:
+            return bad("drag takes X1 Y1 X2 Y2 only")
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
@@ -498,6 +504,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("scroll needs X Y DX DY")
+        if len(tokens) > 4:
+            return bad("scroll takes X Y DX DY only")
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
@@ -541,6 +549,8 @@ def parse_line(
             button = tokens[1].lower() if len(tokens) > 1 else "left"
             if button not in {"left", "right", "middle"}:
                 return bad(f"unknown mouse button {tokens[1]!r}")
+            if len(tokens) > 2:
+                return bad(f"{verb} mouse takes one button: {verb} mouse left")
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
         key = normalize_key(tokens[0])
         if key is None and not (verb == "release" and tokens[0].lower() == "all"):

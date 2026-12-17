@@ -576,6 +576,10 @@ pub fn parse_line(
                     None
                 };
             };
+            if tokens.len() > 2 {
+                // No words after the coordinates (B2 review, N9).
+                return bad(format!("{verb} takes X Y only"));
+            }
             if !bounds.contains(xy[0], xy[1]) {
                 return bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
             }
@@ -620,6 +624,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("drag needs X1 Y1 X2 Y2".into());
             };
+            if tokens.len() > 4 {
+                return bad("drag takes X1 Y1 X2 Y2 only".into());
+            }
             if !(bounds.contains(v[0], v[1]) && bounds.contains(v[2], v[3])) {
                 return bad("drag point outside screenshot".into());
             }
@@ -629,6 +636,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("scroll needs X Y DX DY".into());
             };
+            if tokens.len() > 4 {
+                return bad("scroll takes X Y DX DY only".into());
+            }
             if !bounds.contains(v[0], v[1]) {
                 return bad("scroll point outside screenshot".into());
             }
@@ -681,6 +691,9 @@ pub fn parse_line(
                 let button = tokens.get(1).map_or("left".to_string(), |b| lower(b));
                 if !["left", "right", "middle"].contains(&button.as_str()) {
                     return bad(format!("unknown mouse button {}", repr(tokens[1])));
+                }
+                if tokens.len() > 2 {
+                    return bad(format!("{verb} mouse takes one button: {verb} mouse left"));
                 }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
