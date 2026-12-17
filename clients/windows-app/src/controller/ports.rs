@@ -176,4 +176,7 @@ pub struct Options {
     pub fake: bool,
     /// Keep a trace of session events (headless test).
     pub trace: bool,
+    /// The real shell opens, hides and copies by itself and forwards those
+    /// actions only to inform the controller.
+    pub shell_pages: bool,
 }

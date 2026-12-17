@@ -173,8 +173,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     run_app(opts)
 }
 
+/// First run (no settings file yet): the talk key that suits this PC
+/// (Ctrl+Shift+Space when a CJK input method owns Ctrl+Space).
 #[cfg(windows)]
-fn run_app(opts: Options) -> Result<(), String> {
+fn first_run_talk_key() -> Option<String> {
+    let dir = crate::settings::data_dir();
+    if dir.join(crate::settings::FILE).exists() {
+        return None;
+    }
+    let (talk, notice) = crate::hotkeys::platform_default_talk();
+    let s = Settings {
+        talk_shortcut: talk,
+        ..Settings::default()
+    };
+    if let Err(e) = crate::settings::save_to(&dir, &s) {
+        log(&format!("first run: {e}"));
+    }
+    notice
+}
+
+#[cfg(windows)]
+fn run_app(mut opts: Options) -> Result<(), String> {
+    opts.shell_pages = true;
+    let first_notice = first_run_talk_key();
     let (atx, arx) = channel();
     let mut shell = crate::ui::Shell::new(atx.clone())?;
     let waker = shell.waker();
@@ -200,6 +221,9 @@ fn run_app(opts: Options) -> Result<(), String> {
     let ports = real_ports(&opts, itx.clone(), wake.clone(), mic, speech, voice)?;
     let mut ctl = Controller::new(opts, ports, arx, wake, (itx, irx));
     ctl.start();
+    if let Some(n) = first_notice {
+        ctl.add_notice(n);
+    }
     let result = shell.run(|shell| {
         ctl.tick();
         for e in ctl.take_effects() {

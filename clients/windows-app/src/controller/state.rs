@@ -35,7 +35,8 @@ const CLIENT_STATE_EVERY: Duration = Duration::from_millis(500);
 const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
 const INSERT_DELAY: Duration = Duration::from_millis(350);
 const MAX_NOTICES: usize = 5;
-const RECENT: usize = 10;
+/// The History page shows `recent` in full; the panel the first three.
+const RECENT: usize = crate::history::CAP;
 const SHORT: usize = 40;
 
 /// What the windows must do. The real loop applies these to the shell and
@@ -692,7 +693,8 @@ impl Controller {
                 self.key_changed(&env, r);
             }
             UiAction::CopyAnswer => {
-                if let Some(a) = self.view.answer.clone() {
+                // The real shell copies by itself and only tells us.
+                if let Some(a) = self.view.answer.clone().filter(|_| !self.opts.shell_pages) {
                     match (self.ports.clipboard)(&a) {
                         Ok(()) => self.notice("Copied"),
                         Err(e) => self.notice(format!("Could not copy: {e}")),
@@ -741,20 +743,28 @@ impl Controller {
                 self.persist();
                 self.effects.push(Effect::ShowPanel);
             }
-            UiAction::OpenPanel => self.effects.push(Effect::ShowPanel),
+            // The real shell opens and hides its pages itself and forwards
+            // the action; headless and tests get the effect from here.
+            UiAction::OpenPanel => self.page(Effect::ShowPanel),
             UiAction::OpenSettings => {
                 self.view.microphones = (self.ports.microphones)();
-                self.effects.push(Effect::ShowSettings);
+                self.page(Effect::ShowSettings);
             }
-            UiAction::OpenHistory => self.effects.push(Effect::ShowHistory),
-            UiAction::OpenOnboarding => self.effects.push(Effect::ShowOnboarding),
-            UiAction::HidePanel => self.effects.push(Effect::HidePanel),
+            UiAction::OpenHistory => self.page(Effect::ShowHistory),
+            UiAction::OpenOnboarding => self.page(Effect::ShowOnboarding),
+            UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit => {
                 log("quit");
                 self.shutdown();
                 self.quit = true;
                 self.effects.push(Effect::Quit);
             }
+        }
+    }
+
+    fn page(&mut self, e: Effect) {
+        if !self.opts.shell_pages {
+            self.effects.push(e);
         }
     }
 
