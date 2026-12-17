@@ -906,11 +906,21 @@ impl Gfx {
         self.text(
             &c.summary,
             Font::Label,
-            l.summary.w + 1.0,
-            1,
+            super::theme::size::CONFIRM_SUMMARY_MAX_W,
+            l.lines,
             Vec2::new(l.summary.x, l.summary.y),
             pal.ink.alpha(a),
         );
+        if let Some(n) = l.note {
+            self.text(
+                layout::NOT_ALL,
+                Font::Label,
+                super::theme::size::CONFIRM_SUMMARY_MAX_W,
+                1,
+                Vec2::new(n.x, n.y),
+                pal.hold.alpha(a),
+            );
+        }
         unsafe {
             self.dc
                 .FillRectangle(&rf(l.divider), self.color(pal.hairline_strong.alpha(a)))
@@ -932,14 +942,14 @@ impl Gfx {
         );
         // Yes stays dim until a press on it would count (S14a): settled,
         // and the pointer came onto it after the pill was shown.
-        let armed = c.yes_armed(sc.time);
+        let armed = c.yes_armed(sc.time) || (!l.fits && sc.hover == Some(ConfirmButton::Panel));
         let yes_fill = if armed { 0.22 } else if sc.time >= c.settled_at() { 0.13 } else { 0.06 };
-        let a_yes = if sc.time >= c.settled_at() { a } else { a * 0.45 };
+        let a_yes = if sc.time >= c.settled_at() || !l.fits { a } else { a * 0.45 };
         self.fill_rrect(l.yes, l.yes.h / 2.0, pal.canopy.alpha(yes_fill * a));
         let yes_ink = if pal.dark { pal.canopy_hi } else { pal.canopy_deep };
         let yes_ink = yes_ink.alpha(a_yes);
         self.text(
-            layout::YES,
+            if l.fits { layout::YES } else { layout::PANEL },
             Font::Label,
             200.0,
             1,

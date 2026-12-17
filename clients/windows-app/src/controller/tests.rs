@@ -536,6 +536,27 @@ fn only_a_real_click_answers_a_confirmation() {
     assert_eq!(h.ctl.view().confirm, None, "the card goes with the pill");
 }
 
+/// S14b: the pill and the panel show the same filtered text; a huge one
+/// keeps its head and its tail.
+#[test]
+fn a_confirmation_summary_is_shown_without_control_or_format_characters() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send \u{202E}txt.exe\u{202C}\n\n\n\n(held: \u{2066}shift\u{2069})\u{200B}".into(),
+        seconds: 8.0,
+    }));
+    let want = "Send txt.exe (held: shift)";
+    assert_eq!(h.ctl.view().confirm.as_ref().unwrap().summary, want);
+    assert!(h.overlay().contains(&OverlayCmd::Confirm { id: "c1".into(), summary: want.into(), seconds: 8.0 }));
+    let long = format!("type HEAD{}TAIL", "x".repeat(100_000));
+    let shown = super::state::confirm_summary(&long);
+    assert!(shown.chars().count() <= super::state::MAX_CONFIRM_CHARS, "{}", shown.chars().count());
+    assert!(shown.starts_with("type HEAD") && shown.ends_with("TAIL"));
+    assert!(shown.contains("characters not shown"));
+}
+
 #[test]
 fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
     let mut h = Harness::connected(accepted());

@@ -40,6 +40,25 @@ const MAX_NOTICES: usize = 5;
 /// second): a click already on its way cannot answer, and the person has
 /// time to read the question.
 pub(crate) const CONFIRM_SETTLE: Duration = Duration::from_millis((crate::overlay::model::ANSWER_AFTER * 1000.0) as u64);
+/// The longest confirmation summary the panel shows (S14b).
+pub const MAX_CONFIRM_CHARS: usize = 4000;
+
+/// A confirmation summary as the person sees it, on the pill and in the
+/// panel (S14b): no control or format characters, whitespace runs as one
+/// space; past `MAX_CONFIRM_CHARS` its head and its tail, with how much is
+/// left out in between, so the end of a long `type` is never hidden.
+pub fn confirm_summary(raw: &str) -> String {
+    let clean = freefall_client_core::safety::shown_text(raw);
+    let n = clean.chars().count();
+    if n <= MAX_CONFIRM_CHARS {
+        return clean;
+    }
+    let keep = (MAX_CONFIRM_CHARS - 60) / 2;
+    let head: String = clean.chars().take(keep).collect();
+    let tail: String = clean.chars().skip(n - keep).collect();
+    format!("{head} \u{2026} [{} characters not shown] \u{2026} {tail}", n - 2 * keep)
+}
+
 /// `draw`: shapes, ink and the answer card; `draw.visible`: the drawings are
 /// in the frames the model sees (protocol `x-draw`).
 pub const CAP_DRAW: &str = "draw";
@@ -1564,15 +1583,16 @@ impl Controller {
                 self.buddy(BuddyState::Waiting, None);
                 let now = Instant::now();
                 let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 10.0 };
+                let summary = confirm_summary(&a.summary);
                 self.confirm = Some(Pending {
                     id: a.confirm_id.clone(),
-                    summary: a.summary.clone(),
+                    summary: summary.clone(),
                     shown: now,
                     deadline: now + Duration::from_secs_f64(secs),
                 });
                 self.overlay(OverlayCmd::Confirm {
                     id: a.confirm_id,
-                    summary: a.summary,
+                    summary,
                     seconds: a.seconds,
                 });
             }

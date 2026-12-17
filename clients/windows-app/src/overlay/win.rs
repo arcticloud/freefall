@@ -215,6 +215,8 @@ struct Overlay {
     hover: Option<ConfirmButton>,
     /// Global px rects of the pill and its buttons, from the last frame.
     pill_px: Option<(Rect, Rect, Rect)>,
+    /// The summary fits the pill: its third button is Yes, not "Open panel".
+    pill_fits: bool,
     pill_logged: bool,
     clock: Option<WaitClock>,
     dirty: bool,
@@ -389,7 +391,7 @@ impl Overlay {
         if no.inset(-2.0, -2.0).contains(p) {
             Some(ConfirmButton::No)
         } else if yes.inset(-2.0, -2.0).contains(p) {
-            Some(ConfirmButton::Yes)
+            Some(if self.pill_fits { ConfirmButton::Yes } else { ConfirmButton::Panel })
         } else {
             None
         }
@@ -481,6 +483,7 @@ impl Overlay {
         let pal = self.pal;
         let scene = build_scene(&self.model, &self.gfx.text, pal, mons, p, self.hover);
         self.pill_px = scene.confirm_px();
+        self.pill_fits = scene.confirm.as_ref().is_some_and(|c| c.fits);
         if self.opts.log && self.pill_px.is_some() != self.pill_logged {
             self.pill_logged = self.pill_px.is_some();
             if let Some((r, no, yes)) = self.pill_px {
@@ -594,6 +597,7 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
             press: None,
             hover: None,
             pill_px: None,
+            pill_fits: false,
             pill_logged: false,
             clock: compositor_clock(),
             dirty: true,

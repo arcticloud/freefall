@@ -1512,7 +1512,7 @@ impl<T: Transport> Client<T> {
 
 /// Unicode format characters (Cf) the brain strips from an inserted answer:
 /// bidi controls, zero-width marks, the BOM, invisible operators.
-fn is_format_char(c: char) -> bool {
+pub fn is_format_char(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'

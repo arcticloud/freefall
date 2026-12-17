@@ -177,8 +177,38 @@ pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: boo
     }
 }
 
+/// Text from the brain or the model as the person is shown it (S14b): runs
+/// of whitespace, line breaks included, are one space, and control and
+/// format characters are gone (the filter `Client::insert_answer` uses:
+/// bidi overrides and isolates that reorder what is visible, zero-width
+/// marks, the BOM). What the person reads is what the characters say.
+pub fn shown_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && !crate::session::is_format_char(*c))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// S14b: a confirmation summary cannot hide what it says behind
+    /// reordering or invisible characters, nor push the rest out of view
+    /// with line breaks.
+    #[test]
+    fn shown_text_drops_control_and_format_characters() {
+        let s = "Send \u{202E}lin.exe\u{202C} to \u{2066}Bob\u{2069}\u{200B}\u{FEFF}\n\n\n\t(held: shift)\u{0007}";
+        assert_eq!(shown_text(s), "Send lin.exe to Bob (held: shift)");
+        assert_eq!(shown_text("  \u{200F}\u{061C} "), "");
+        assert_eq!(shown_text("Pay \u{00A0}42 \u{20AC}"), "Pay 42 \u{20AC}");
+        for c in ['\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}', '\u{2067}', '\u{2068}', '\u{200E}', '\u{00AD}', '\u{1B}'] {
+            assert_eq!(shown_text(&format!("a{c}b")), "ab", "{:X}", c as u32);
+        }
+    }
     use super::*;
 
     fn key(escape: bool, t: f64) -> UserEvent {

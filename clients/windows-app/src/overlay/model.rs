@@ -146,6 +146,9 @@ struct Trace {
 pub enum ConfirmButton {
     Yes,
     No,
+    /// In Yes's place when the summary does not fit the pill: opens the
+    /// panel, where the full text and Yes are (S14b).
+    Panel,
 }
 
 pub struct Model {
@@ -281,7 +284,7 @@ impl Model {
                 let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
                 self.confirm = Some(Confirm {
                     id,
-                    summary: cap_text(summary.trim(), MAX_SUMMARY_CHARS, false),
+                    summary: cap_text(&freefall_client_core::safety::shown_text(&summary), MAX_SUMMARY_CHARS, false),
                     total: seconds,
                     start: now,
                     paused_for: 0.0,
@@ -418,6 +421,11 @@ impl Model {
     /// when the pill appeared.
     pub fn click_confirm(&mut self, button: ConfirmButton, injected: bool, now: f64) -> Option<UiAction> {
         let c = self.confirm.as_ref()?;
+        if button == ConfirmButton::Panel {
+            // Opens the panel; the question keeps waiting. A program's click
+            // does nothing.
+            return (!injected).then_some(UiAction::OpenPanel);
+        }
         let ok = button == ConfirmButton::Yes;
         if injected {
             self.log.push(format!("confirmation {}: injected click ignored", c.id));
@@ -700,6 +708,27 @@ mod tests {
                 injected: false
             })
         );
+    }
+
+    /// S14b: what the pill shows has no reordering or invisible characters,
+    /// and the panel button never answers.
+    #[test]
+    fn the_pill_summary_is_filtered_and_the_panel_button_does_not_answer() {
+        let mut m = Model::new();
+        m.apply(
+            OverlayCmd::Confirm {
+                id: "c1".into(),
+                summary: "Send \u{202E}fdp.exe\u{202C}\n\n\nto Bob\u{200B}".into(),
+                seconds: 8.0,
+            },
+            0.0,
+            Vec2::default(),
+            1.0,
+        );
+        assert_eq!(m.confirm.as_ref().unwrap().summary, "Send fdp.exe to Bob");
+        assert_eq!(m.click_confirm(ConfirmButton::Panel, true, 5.0), None);
+        assert_eq!(m.click_confirm(ConfirmButton::Panel, false, 5.0), Some(UiAction::OpenPanel));
+        assert!(m.confirm.is_some(), "still waiting for an answer in the panel");
     }
 
     #[test]

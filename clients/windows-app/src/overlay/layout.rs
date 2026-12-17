@@ -71,15 +71,30 @@ pub struct ConfirmPill {
     pub rect: Rect,
     pub ring: Rect,
     pub summary: Rect,
+    /// Lines of the summary drawn on the pill.
+    pub lines: usize,
+    /// The whole summary is on the pill. When it is not, the pill says so
+    /// (`note`), and the button where Yes would be opens the panel: the
+    /// person approves only text they could read in full (S14b).
+    pub fits: bool,
+    pub note: Option<Rect>,
     pub divider: Rect,
     pub no: Rect,
     pub no_text: Rect,
+    /// Yes, or "Open panel" when the summary does not fit.
     pub yes: Rect,
     pub yes_text: Rect,
 }
 
 pub const NO: &str = "No";
 pub const YES: &str = "Yes";
+pub const PANEL: &str = "Open panel";
+/// Under a summary that does not fit the pill.
+pub const NOT_ALL: &str = "Full text in the panel. Yes is there.";
+/// Summary lines on the pill (S14b).
+pub const CONFIRM_LINES: usize = 3;
+/// More than any summary needs: the height that tells whether it fits.
+const ALL_LINES: usize = 10_000;
 
 /// Points from the top of the primary monitor to the top of the
 /// confirmation pill.
@@ -135,24 +150,37 @@ pub fn confirm_home(monitors: &[(Rect, f64)]) -> ConfirmHome {
     }
 }
 
-/// Countdown ring, summary, divider, No and Yes, in points relative to the
-/// pill's home (`confirm_home`): centred under it, kept on that monitor.
+/// Countdown ring, summary (up to `CONFIRM_LINES` lines), divider, No and
+/// Yes, in points relative to the pill's home (`confirm_home`): centred
+/// under it, kept on that monitor. A summary longer than that keeps two
+/// lines and the note that the full text and Yes are in the panel.
 pub fn confirm_pill(m: &dyn Measure, summary: &str, bounds: &Rect) -> ConfirmPill {
-    let h = size::CONFIRM_H;
-    let (sw, sh) = m.measure(summary, Font::Label, size::CONFIRM_SUMMARY_MAX_W, 1);
-    let sw = sw.min(size::CONFIRM_SUMMARY_MAX_W);
+    let max_w = size::CONFIRM_SUMMARY_MAX_W;
+    let (_, line_h) = m.measure("Ag", Font::Label, max_w, 1);
+    let (_, full_h) = m.measure(summary, Font::Label, max_w, ALL_LINES);
+    let fits = full_h <= line_h * CONFIRM_LINES as f64 + 0.5;
+    let lines = if fits { CONFIRM_LINES } else { CONFIRM_LINES - 1 };
+    let (sw, sh) = m.measure(summary, Font::Label, max_w, lines);
+    let (sw, sh) = (sw.min(max_w), sh.min(line_h * lines as f64 + 0.5));
+    let (nt_w, nt_h) = if fits { (0.0, 0.0) } else { m.measure(NOT_ALL, Font::Label, max_w, 1) };
+    let text_w = sw.max(nt_w.min(max_w));
+    let text_h = sh + if fits { 0.0 } else { 2.0 + nt_h };
+    let h = size::CONFIRM_H.max(text_h + 16.0);
+    let yes_word = if fits { YES } else { PANEL };
     let (nw, nh) = m.measure(NO, Font::Label, 200.0, 1);
-    let (yw, yh) = m.measure(YES, Font::Label, 200.0, 1);
+    let (yw, yh) = m.measure(yes_word, Font::Label, 200.0, 1);
     let bw_no = (nw + 22.0).max(44.0);
     let bw_yes = (yw + 22.0).max(48.0);
-    let w = 6.0 + 22.0 + 9.0 + sw + 12.0 + 0.5 + 8.0 + bw_no + 6.0 + bw_yes + 6.0;
+    let w = 6.0 + 22.0 + 9.0 + text_w + 12.0 + 0.5 + 8.0 + bw_no + 6.0 + bw_yes + 6.0;
     let rect = clamp_x(Rect::new(-w / 2.0, 0.0, w, h), bounds);
     let cy = rect.y + h / 2.0;
     let mut x = rect.x + 6.0;
     let ring = Rect::new(x, cy - 11.0, 22.0, 22.0);
     x += 22.0 + 9.0;
-    let summary = Rect::new(x, cy - sh / 2.0, sw, sh);
-    x += sw + 12.0;
+    let top = cy - text_h / 2.0;
+    let summary_r = Rect::new(x, top, sw, sh);
+    let note = (!fits).then(|| Rect::new(x, top + sh + 2.0, nt_w.min(max_w), nt_h));
+    x += text_w + 12.0;
     let divider = Rect::new(x, cy - 9.0, 0.5, 18.0);
     x += 0.5 + 8.0;
     let no = Rect::new(x, cy - 12.0, bw_no, 24.0);
@@ -163,7 +191,10 @@ pub fn confirm_pill(m: &dyn Measure, summary: &str, bounds: &Rect) -> ConfirmPil
     ConfirmPill {
         rect,
         ring,
-        summary,
+        summary: summary_r,
+        lines,
+        fits,
+        note,
         divider,
         no,
         no_text,
@@ -281,6 +312,7 @@ pub mod tests {
     fn confirm_parts_in_order_and_hit_rects() {
         let c = confirm_pill(&Fake, "Press Return in Mail", &screen());
         assert_eq!(c.rect.h, 34.0);
+        assert!(c.fits && c.note.is_none());
         assert!(c.ring.right() < c.summary.x);
         assert!(c.summary.right() < c.divider.x);
         assert!(c.divider.right() < c.no.x && c.no.right() < c.yes.x);
@@ -288,6 +320,30 @@ pub mod tests {
         let long = "x".repeat(200);
         let l = confirm_pill(&Fake, &long, &screen());
         assert!(l.summary.w <= size::CONFIRM_SUMMARY_MAX_W);
+    }
+
+    /// S14b: up to three lines on the pill; past that the pill says the
+    /// full text is in the panel and offers no Yes.
+    #[test]
+    fn a_long_summary_wraps_and_a_longer_one_sends_yes_to_the_panel() {
+        // 340 pt at 7 pt a character: 48 characters a line.
+        let two = confirm_pill(&Fake, &"a".repeat(60), &screen());
+        assert!(two.fits && two.summary.h == 32.0 && two.lines == 3, "{two:?}");
+        assert!(two.rect.h >= two.summary.h + 16.0);
+        let three = confirm_pill(&Fake, &"a".repeat(140), &screen());
+        assert!(three.fits && three.summary.h == 48.0, "{three:?}");
+        let four = confirm_pill(&Fake, &"a".repeat(150), &screen());
+        assert!(!four.fits, "{four:?}");
+        assert_eq!(four.lines, 2);
+        assert_eq!(four.summary.h, 32.0);
+        let note = four.note.expect("the note");
+        assert!(note.y >= four.summary.bottom() && note.bottom() <= four.rect.bottom());
+        // Every part inside the pill, the buttons after the text.
+        for r in [four.ring, four.summary, note, four.no, four.yes] {
+            assert!(r.x >= four.rect.x && r.right() <= four.rect.right() + 1e-9, "{r:?}");
+            assert!(r.y >= four.rect.y && r.bottom() <= four.rect.bottom() + 1e-9, "{r:?}");
+        }
+        assert!(note.right() < four.divider.x && four.no.right() < four.yes.x);
     }
 
     #[test]
