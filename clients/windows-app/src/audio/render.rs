@@ -145,6 +145,10 @@ impl VoicePlayer {
 }
 
 impl VoiceSink for VoicePlayer {
+    fn is_playing(&self) -> bool {
+        !self.is_idle()
+    }
+
     fn play(&mut self, pcm: &[u8]) {
         let samples = split_pcm(&mut self.odd, pcm);
         self.play_samples(&samples);

@@ -99,8 +99,9 @@ impl Speech for WinSpeech {
         }
     }
     fn speaking(&self) -> bool {
-        // S21: a line queued or rendering counts, not only one playing.
-        self.speaker.as_ref().is_some_and(|s| s.is_busy())
+        // S21: a line queued or rendering counts, not only one playing; so
+        // does the end of a Live reply still playing (GLM W4).
+        self.speaker.as_ref().is_some_and(|s| s.is_busy()) || session::voice_playing(&self.voice)
     }
     fn chime(&mut self) {
         if self.speaker.is_none() && !self.tried {

@@ -523,6 +523,11 @@ pub trait VoiceSink: Send {
     fn play(&mut self, pcm: &[u8]);
     /// Drop everything queued (barge-in, Esc).
     fn flush(&mut self);
+    /// Something queued is still playing (GLM W4: the wake word stays muted
+    /// for the end of a Live reply too).
+    fn is_playing(&self) -> bool {
+        false
+    }
 }
 
 /// Wakes the UI thread from any thread; the controller then drains its

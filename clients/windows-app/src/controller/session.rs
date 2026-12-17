@@ -16,6 +16,12 @@ use crate::contracts::VoiceSink;
 /// Plays the Live model's voice; shared with `Speech::stop` for barge-in.
 pub type SharedVoice = Arc<Mutex<Option<Box<dyn VoiceSink>>>>;
 
+/// The Live model's voice is still playing out (GLM W4): Live has ended but
+/// the end of its reply has not, so the wake word must not hear it yet.
+pub fn voice_playing(voice: &SharedVoice) -> bool {
+    voice.lock().map(|v| v.as_ref().is_some_and(|v| v.is_playing())).unwrap_or(true)
+}
+
 struct RealSession {
     handle: Option<SessionHandle>,
     tx: Sender<Inbound>,
@@ -134,4 +140,28 @@ fn real_monitor() -> Result<UserMonitor, String> {
 #[cfg(not(windows))]
 fn real_monitor() -> Result<UserMonitor, String> {
     Ok(Box::new(Vec::new))
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+
+    struct Sink(bool);
+    impl VoiceSink for Sink {
+        fn play(&mut self, _: &[u8]) {}
+        fn flush(&mut self) {}
+        fn is_playing(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_live_reply_counts_as_heffy_speaking() {
+        let voice: SharedVoice = Arc::new(Mutex::new(None));
+        assert!(!voice_playing(&voice));
+        *voice.lock().unwrap() = Some(Box::new(Sink(true)));
+        assert!(voice_playing(&voice));
+        *voice.lock().unwrap() = Some(Box::new(Sink(false)));
+        assert!(!voice_playing(&voice));
+    }
 }
