@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{NAME}}: talk to your PC, and it clicks for you</title>
+<meta name="description" content="A free, open-source voice agent for Windows. Hold Ctrl+Space, say what you need, and it does the clicking and typing in your apps. Works with any model.">
+<meta name="theme-color" content="#fafafa">
+{{ROBOTS}}
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/img/icon-180.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{NAME}}: talk to your PC, and it clicks for you">
+<meta property="og:description" content="Hold Ctrl+Space, say what you need, and it works in your apps. Free and open source, any model, speech on your PC.">
+<meta property="og:url" content="{{URL}}/">
+<meta property="og:image" content="{{URL}}/assets/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="assets/fonts/ZalandoSans-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="hdr">
+    <span class="logo"><i></i>{{NAME}}</span>
+    <span class="right">
+      <a class="btn sm" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-gh"/></svg>GitHub</a>
+      <a class="btn pri" href="https://github.com/arcticloud/freefall/releases">Download</a>
+    </span>
+  </header>
+
+  <main>
+  <div class="top">
+    <section class="hero">
+      <div class="tags"><span class="tag o">Windows preview</span><span class="tag">Open source</span></div>
+      <h1 class="h1">Talk to your PC, and it <span class="hl">clicks</span> for you</h1>
+      <p class="lead">Hold Ctrl+Space and say what you need. It looks at your screen and does the clicking and typing in your apps.</p>
+      <div class="cta">
+        <a class="btn pri" href="https://github.com/arcticloud/freefall/releases"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Download for Windows</a>
+        <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-star"/></svg>Star on GitHub</a>
+        <button class="btn copy-link" type="button" data-copy="https://github.com/arcticloud/freefall/releases"><svg class="i" aria-hidden="true"><use href="#i-window"/></svg><span>Copy the link for your PC</span></button>
+      </div>
+      <p class="note cta-note">Unsigned preview, so Windows may warn you the first time</p>
+    </section>
+
+    <div class="mat stage" id="stage">
+      <div class="torn wh" data-depth="8"></div><div class="torn pk" data-depth="12"></div>
+      <!-- impeccable: an app window frame; the recording fills it edge to edge like a real window -->
+      <div class="win" data-impeccable-ignore="cramped-padding nested-cards">
+        <div class="bar"><b></b>Documents<span class="ctl" aria-hidden="true"><svg viewBox="0 0 42 30"><path d="M16 15h10"/></svg><svg viewBox="0 0 42 30"><rect x="16" y="10" width="10" height="10"/></svg><svg viewBox="0 0 42 30"><path d="M16 10l10 10M26 10 16 20"/></svg></span></div>
+        <video id="film" autoplay muted loop playsinline preload="metadata" poster="assets/img/tight-found-816.webp" aria-label="Recorded demo of the app: it hears the request, outlines the quarterly report, and asks before sending the email">
+          <source src="assets/video/hero-phone.webm" type="video/webm" media="(max-width: 899px)">
+          <source src="assets/video/hero-phone.mp4" type="video/mp4" media="(max-width: 899px)">
+          <source src="assets/video/hero-tight.webm" type="video/webm">
+          <source src="assets/video/hero-tight.mp4" type="video/mp4">
+        </video>
+      </div>
+      <div class="panel"><img src="assets/img/panel-working-374.webp" width="374" height="645" alt="The app's panel in Background mode with a task running and a Stop button"></div>
+      <div class="keys" id="keys" aria-hidden="true"><span class="cap-k">Ctrl</span><i>+</i><span class="cap-k sp">Space</span></div>
+      <div class="cap" id="cap" aria-hidden="true"><span class="stk round">Hold Ctrl + Space</span></div>
+      <div class="rec" aria-hidden="true"><span>Recorded demo</span><span class="ticks" id="ticks"><b></b><b></b><b></b><b></b><b></b></span></div>
+    </div>
+  </div>
+
+  <section class="sec how" id="how">
+    <div class="head"><h2 class="h2">What happens when you ask</h2></div>
+    <div class="mat"><div class="torn wh"></div><div class="torn pk"></div>
+      <div class="steps">
+        <div class="step"><img src="assets/img/thumb-listen-240.webp" srcset="assets/img/thumb-listen-240.webp 240w,assets/img/thumb-listen-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="The companion listening, with the words it heard"><div><b>You hold Ctrl+Space and say it</b><span>Say it the way you'd ask a friend.</span></div></div>
+        <div class="step"><img src="assets/img/thumb-work-240.webp" srcset="assets/img/thumb-work-240.webp 240w,assets/img/thumb-work-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="It outlines the file it found and draws an arrow to it"><div><b>It shows where it's about to click</b><span>Boxes and arrows show up right on your screen.</span></div></div>
+        <div class="step"><img src="assets/img/thumb-ask-240.webp" srcset="assets/img/thumb-ask-240.webp 240w,assets/img/thumb-ask-480.webp 480w" sizes="160px" width="240" height="150" loading="lazy" alt="A pill asks: Send the email to Anna? No or Yes, with a countdown"><div><b>It asks before anything risky</b><span>Sending, deleting and paying wait for your yes.</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec modes" id="modes">
+    <div>
+      <h2 class="h2">You pick how much it does on its own</h2>
+      <div class="seg" role="tablist" aria-label="Modes" style="margin-top:22px">
+        <button role="tab" aria-selected="true" data-m="dry">Dry-run</button>
+        <button role="tab" aria-selected="false" data-m="bg">Background</button>
+        <button role="tab" aria-selected="false" data-m="guide">Guide</button>
+        <button role="tab" aria-selected="false" data-m="drive">Drive</button>
+      </div>
+      <p class="mode-line" id="mline" aria-live="polite">It shows what it would do, and doesn't touch a thing.</p>
+      <p class="note mode-note">Dry-run is the default, so you can watch it plan first</p>
+    </div>
+    <div class="mat scene" id="scene" role="img" aria-label="How each mode behaves in a small Mail window">
+      <div class="torn" style="left:-10px;top:8px;width:46%;height:44%;transform:rotate(-3deg)"></div>
+      <div class="mini">
+        <div class="bar"><b></b>Mail</div>
+        <div class="body"><div class="line" style="width:40%"></div><div class="line" style="width:86%"></div><div class="line" style="width:72%"></div><div class="line" style="width:80%"></div></div>
+        <div class="acts"><span>Archive</span><span class="send" id="send">Send</span></div>
+      </div>
+      <div class="ghost" id="ghost"><span>Would click</span></div>
+      <svg class="arrowsvg" id="arr" viewBox="0 0 100 62.5" preserveAspectRatio="none" aria-hidden="true"><path d="M30 50 Q 52 58 66 50" vector-effect="non-scaling-stroke"/></svg>
+      <div class="me" id="me" aria-hidden="true"><svg viewBox="0 0 22 26"><path d="M2 2v19l5-5 4 8 4-2-4-8h7z" fill="#fff" stroke="#191919" stroke-width="1.6" stroke-linejoin="round"/></svg><em>You</em></div>
+      <div class="bd" id="bd" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="privacy">
+    <div class="mat dark priv">
+      <div>
+        <h2 class="h2">You decide what leaves your PC</h2>
+        <p class="say">When you ask, your request, a screenshot and the text of the app you're in go to the model you picked. If you pick a local model and local speech, nothing leaves your PC.</p>
+      </div>
+      <div class="board">
+        <div><span class="stk" style="--turn:-3deg"><svg class="i"><use href="#i-mic"/></svg>Your voice turns into text on your PC</span></div>
+        <div><span class="stk rose round" style="--turn:3deg"><svg class="i"><use href="#i-window"/></svg>Private mode sees one app only</span><span class="stk" style="--turn:-2deg"><svg class="i"><use href="#i-key"/></svg>Keys stay in Credential Manager</span></div>
+        <div><span class="stk round" style="--turn:2deg"><svg class="i"><use href="#i-lock"/></svg>Password fields are never read</span></div>
+        <div><span class="stk" style="--turn:-3deg"><svg class="i"><use href="#i-hand"/></svg>Asks before it sends, deletes or pays</span><span class="stk rose" style="--turn:4deg"><svg class="i"><use href="#i-stop"/></svg>Esc twice stops everything</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec models" id="models">
+    <div>
+      <h2 class="h2">Use any model, even one that runs on your PC</h2>
+      <div class="chips"><span>OpenRouter</span><span>OpenAI</span><span>Anthropic</span><span>Gemini</span><span>DeepSeek</span><span class="pk">Ollama</span><span class="pk">LM Studio</span><span>Any OpenAI-compatible server</span></div>
+    </div>
+    <div class="mat"><div class="torn wh"></div>
+      <div class="shot"><img src="assets/img/settings-models-800.webp" width="800" height="630" loading="lazy" alt="The app's Models settings: pick a provider, type the model name, keys are saved in Credential Manager"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="compare">
+    <div class="head"><h2 class="h2">How it compares</h2></div>
+    <!-- impeccable: the table cells carry their own 14px/16px padding -->
+    <div class="cmp-wrap" data-impeccable-ignore="cramped-padding">
+      <table class="cmp">
+        <thead><tr><th></th><th class="us">{{NAME}}</th><th>Freefall for Mac</th><th>OpenAI Skydive</th></tr></thead>
+        <tbody>
+          <tr><th>Windows</th><td class="us" data-label="{{NAME}}">Native app, early preview</td><td data-label="Freefall for Mac">A preview that plans but doesn't click yet</td><td class="no" data-label="OpenAI Skydive">Not yet, "coming soon"</td></tr>
+          <tr><th>Mac</th><td class="us no" data-label="{{NAME}}">No</td><td data-label="Freefall for Mac">Yes</td><td data-label="OpenAI Skydive">Yes</td></tr>
+          <tr><th>Price</th><td class="us" data-label="{{NAME}}">Free, you pay your model provider</td><td data-label="Freefall for Mac">Free, you pay your model provider</td><td data-label="OpenAI Skydive">Needs ChatGPT Pro or Business Premium</td></tr>
+          <tr><th>Models</th><td class="us" data-label="{{NAME}}">Any, including local ones</td><td data-label="Freefall for Mac">Any, including local ones</td><td data-label="OpenAI Skydive">OpenAI only</td></tr>
+          <tr><th>Speech on your computer</th><td class="us" data-label="{{NAME}}">Yes</td><td data-label="Freefall for Mac">Yes</td><td class="no" data-label="OpenAI Skydive">No, audio goes to the model</td></tr>
+          <tr><th>Open source</th><td class="us" data-label="{{NAME}}">Yes, MIT</td><td data-label="Freefall for Mac">Yes, MIT</td><td class="no" data-label="OpenAI Skydive">No</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note cmp-note">Checked in December 2026 on each project's own pages</p>
+  </section>
+
+  <section class="sec">
+    <div class="oss">
+      <div>
+        <h2 class="h3">Built on Freefall</h2>
+        <p style="margin-top:8px;color:var(--sec)">{{NAME}} is built on Freefall, the open-source Mac agent by Walid Boulanouar. {{NAME}} adds a native Windows app with the tray, the panel, the on-screen companion and voice. Both are under the MIT license.</p>
+      </div>
+      <div class="links">
+        <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-gh"/></svg>This fork</a>
+        <a class="btn" href="https://github.com/walidboulanouar/freefall"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Original Freefall</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec faq" id="faq">
+    <div class="head"><h2 class="h2">Questions</h2></div>
+    <div>
+      <details><summary>Is it safe to install?</summary><p>It's an early preview, and the installer isn't signed yet, so Windows SmartScreen will show a warning. All the code is on GitHub, so you can read it or build the app yourself.</p></details>
+      <details><summary>How much does it cost?</summary><p>The app is free. You pay your model provider for what you use, or nothing at all if you run a model on your PC with Ollama or LM Studio.</p></details>
+      <details><summary>What does it send, and where?</summary><p>When you ask, it sends your request, a screenshot and the text of the app you're in to the model you picked. The panel always says where it's sending. Your voice can stay on your PC.</p></details>
+      <details><summary>Can it mess something up?</summary><p>Start in Dry-run, where it plans and touches nothing. In the other modes it asks before it sends, deletes or pays, and if you don't answer, it doesn't do it. Esc twice stops everything.</p></details>
+      <details><summary>Which languages does it understand?</summary><p>The speech model on your PC knows English and 24 European languages. If you download a Whisper model, you get 99 languages.</p></details>
+    </div>
+  </section>
+
+  <section class="last">
+    <h2 class="h2">Try it on your PC</h2>
+    <div class="cta">
+      <a class="btn pri" href="https://github.com/arcticloud/freefall/releases"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Download for Windows</a>
+      <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i" aria-hidden="true"><use href="#i-star"/></svg>Star on GitHub</a>
+    </div>
+  </section>
+  </main>
+
+  <footer class="ft"><span>{{NAME}}</span><span>MIT license · built on Freefall</span><a href="https://github.com/arcticloud/freefall">GitHub</a></footer>
+</div>
+<script src="assets/base.js"></script>
+<script src="assets/film.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

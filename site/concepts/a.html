@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>A · Living mat · Freefall for Windows</title>
+<link rel="preload" href="../assets/fonts/ZalandoSans-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/base.css">
+<style>
+.top{display:grid;gap:28px;padding:12px 0 8px}
+.hero .h1{margin-top:18px}
+.hero .lead{margin-top:16px}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+.cta .btn.pri{flex:1 1 100%}
+.cta .btn:not(.pri){flex:1 1 100%}
+.cta-note{margin-top:12px}
+
+/* the mat: video window + the real panel + live stickers */
+.stage{padding:26px 14px 30px;min-height:300px}
+.stage .torn.wh{left:-12px;top:12px;width:56%;height:46%;transform:rotate(-3deg)}
+.stage .torn.pk{right:-14px;bottom:10px;width:46%;height:40%;transform:rotate(3deg)}
+.stage .torn,.stage .win,.stage .panel,.stage .keys,.stage .cap{transition:transform .9s var(--ease)}
+.stage .win{width:100%;transform:rotate(-.6deg)}
+.stage .win video{aspect-ratio:816/460}
+.stage .panel{position:absolute;width:26%;right:5%;top:96px;transform:rotate(2.5deg);display:none}
+.keys{position:absolute;left:18px;bottom:16px;display:flex;align-items:center;gap:6px;font-size:13px;transform:rotate(-4deg);z-index:3}
+.keys .cap-k{display:inline-flex;align-items:center;justify-content:center;height:38px;min-width:44px;padding:0 12px;border-radius:9px;background:#fff;
+  font:600 13px/1 var(--mono);box-shadow:0 5px 0 #c9c9c9,0 8px 14px #0005;transition:transform .12s,box-shadow .12s}
+.keys .cap-k.sp{min-width:104px}
+.keys i{color:#fff;font:600 16px var(--mono)}
+.keys.down .cap-k{transform:translateY(4px);box-shadow:0 1px 0 #c9c9c9,0 3px 6px #0005;background:var(--pink)}
+.cap{position:absolute;right:16px;top:12px;z-index:3;font-size:14px;transform:rotate(3deg)}
+.cap .stk{animation:pop .5s var(--ease)}
+@keyframes pop{from{transform:scale(.82) rotate(-6deg);opacity:0}to{transform:none;opacity:1}}
+.dot-live{width:8px;height:8px;border-radius:50%;background:#ef4b4b}
+
+/* how it works: the l4-bio2 list on the mat, with real crops as thumbnails */
+.how{display:grid;gap:22px}
+.how .mat{padding:22px 14px}
+.how .torn.wh{left:-10px;top:10px;width:58%;height:40%;transform:rotate(-3deg)}
+.how .torn.pk{right:-12px;bottom:14px;width:44%;height:36%;transform:rotate(3deg)}
+.steps{position:relative;background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 30px rgba(0,0,0,.18)}
+.step{display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center;padding:14px 16px;border-top:1px solid var(--line)}
+.step:first-child{border-top:0}
+.step img{width:110px;height:69px;object-fit:cover;border-radius:8px;border:1px solid #0000000f}
+.step b{display:block;font-weight:600;font-size:18px;line-height:23px;letter-spacing:-.01em}
+.step span{display:block;font-size:15px;line-height:21px;color:var(--sec);margin-top:2px}
+.step em{font:500 11px/1 var(--mono);font-style:normal;text-transform:uppercase;letter-spacing:.04em;color:var(--sec)}
+@media(min-width:620px){.cta .btn.pri,.cta .btn:not(.pri){flex:0 0 auto}}
+@media(min-width:900px){
+  .top{grid-template-columns:5fr 7fr;column-gap:36px;align-items:center;padding:28px 0 0}
+  .hero .h1{font-size:62px;line-height:64px}
+  .hero{padding-bottom:40px}
+  .stage{padding:56px 0 120px 34px;margin-right:calc(-1 * (max(0px,(100vw - 1200px) / 2) + var(--pad)));border-radius:20px 0 0 20px;min-height:560px}
+  .stage .win{width:76%}
+  .stage .panel{display:block}
+  .keys{left:40px;bottom:30px;font-size:15px}
+  .keys .cap-k{height:46px;min-width:54px;font-size:15px}
+  .keys .cap-k.sp{min-width:140px}
+  .cap{right:auto;left:46%;top:16px;font-size:17px}
+  .how{grid-template-columns:5fr 7fr;column-gap:56px;align-items:center}
+  .how .mat{padding:34px 30px}
+  .step{grid-template-columns:150px 1fr;padding:16px 22px;gap:22px}
+  .step img{width:150px;height:94px}
+  .step b{font-size:20px;line-height:26px}
+  .step span{font-size:16px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hdr">
+    <span class="logo"><i></i>Freefall for Windows</span>
+    <span class="right"><a class="btn sm" href="https://github.com/arcticloud/freefall"><svg class="i"><use href="#i-gh"/></svg>GitHub</a></span>
+  </header>
+
+  <div class="top">
+    <section class="hero">
+      <div class="tags"><span class="tag o">Windows preview</span><span class="tag">Open source</span></div>
+      <h1 class="h1">Talk to your PC, and it <span class="hl">clicks</span> for you</h1>
+      <p class="lead">Hold Ctrl+Space, say it, and watch it work in your apps.</p>
+      <div class="cta">
+        <a class="btn pri" href="https://github.com/arcticloud/freefall/releases"><svg class="i"><use href="#i-down"/></svg>Download for Windows</a>
+        <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i"><use href="#i-star"/></svg>Star on GitHub</a>
+      </div>
+      <p class="note cta-note">Early preview · the installer isn't signed yet</p>
+    </section>
+
+    <!-- impeccable: the cutting mat is a desk surface that bleeds to the window edge on purpose (owner-approved Визитка 2) -->
+    <div class="mat stage" id="stage" data-impeccable-ignore="cramped-padding">
+      <div class="torn wh" data-depth="10"></div><div class="torn pk" data-depth="16"></div>
+      <div class="win" data-depth="4" data-impeccable-ignore="cramped-padding nested-cards">
+        <div class="bar"><b></b>Documents<span class="ctl"><svg viewBox="0 0 42 30"><path d="M16 15h10"/></svg><svg viewBox="0 0 42 30"><rect x="16" y="10" width="10" height="10"/></svg><svg viewBox="0 0 42 30"><path d="M16 10l10 10M26 10 16 20"/></svg></span></div>
+        <video id="film" autoplay muted loop playsinline preload="auto" poster="../assets/img/tight-found-816.webp" aria-label="The real app at work: it hears the request, highlights the quarterly report, and asks before sending the email">
+          <source src="../assets/video/hero-tight.webm" type="video/webm"><source src="../assets/video/hero-tight.mp4" type="video/mp4">
+        </video>
+      </div>
+      <div class="panel" data-depth="-8"><img src="../assets/img/panel-working-374.webp" width="374" height="645" alt="The app's panel: Background mode, a task running, Stop button"></div>
+      <div class="keys" id="keys" aria-hidden="true" data-impeccable-ignore="hard-offset-shadow"><span class="cap-k">Ctrl</span><i>+</i><span class="cap-k sp">Space</span></div>
+      <div class="cap" id="cap" aria-live="polite"><span class="stk round">Hold Ctrl + Space</span></div>
+    </div>
+  </div>
+
+  <section class="sec how">
+    <div>
+      <h2 class="h2">You talk, and it does the rest in your apps</h2>
+    </div>
+    <!-- impeccable: the list lies on the cutting mat, which is a desk surface, not a card (approved l4-bio2 composition) -->
+    <div class="mat" data-impeccable-ignore="nested-cards"><div class="torn wh"></div><div class="torn pk"></div>
+      <div class="steps" data-impeccable-ignore="nested-cards">
+        <div class="step"><img src="../assets/img/thumb-listen-240.webp" srcset="../assets/img/thumb-listen-240.webp 240w,../assets/img/thumb-listen-480.webp 480w" sizes="150px" alt="Listening, with the words it heard"><div><b>Hold Ctrl+Space and say it</b><span>Say it the way you'd ask a friend.</span></div></div>
+        <div class="step"><img src="../assets/img/thumb-work-240.webp" srcset="../assets/img/thumb-work-240.webp 240w,../assets/img/thumb-work-480.webp 480w" sizes="150px" alt="It highlights the file it found and draws an arrow to it"><div><b>It looks at your screen</b><span>It shows you where it's about to click.</span></div></div>
+        <div class="step"><img src="../assets/img/thumb-ask-240.webp" srcset="../assets/img/thumb-ask-240.webp 240w,../assets/img/thumb-ask-480.webp 480w" sizes="150px" alt="A pill asks: Send the email to Anna? No, Yes"><div><b>It clicks, and asks first when it matters</b><span>Esc twice stops everything.</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="ft"><span>Freefall for Windows</span><span>Concept A · Living mat</span></footer>
+</div>
+<div class="concept-tag">Concept A<a href="./">All concepts</a></div>
+<script src="../assets/base.js"></script>
+<script src="../assets/film.js"></script>
+<script>
+(function(){
+ const v=document.getElementById('film'),keys=document.getElementById('keys'),cap=document.getElementById('cap');
+ const live={listen:1,think:0,work:0};
+ bindFilm(v,(p,t)=>{
+  keys.classList.toggle('down',p.k==='listen'||(p.k==='hold'&&t>1.6&&t<12));
+  cap.innerHTML=`<span class="stk round ${p.k==='ask'?'rose':''}">${p.k==='listen'?'<i class="dot-live"></i>':''}${p.cap}</span>`;
+ });
+ // papers and windows drift a little against the pointer, like objects on a desk
+ const st=document.getElementById('stage');
+ if(matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)').matches){
+  st.addEventListener('pointermove',e=>{const r=st.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;
+   st.querySelectorAll('[data-depth]').forEach(el=>{const d=+el.dataset.depth;const base=el.classList.contains('pk')?3:el.classList.contains('wh')?-3:el.classList.contains('panel')?2.5:-.6;
+    el.style.transform=`translate(${(x*d).toFixed(1)}px,${(y*d).toFixed(1)}px) rotate(${base+x*d*.08}deg)`})});
+  st.addEventListener('pointerleave',()=>st.querySelectorAll('[data-depth]').forEach(el=>el.style.transform=''));
+ }
+})();
+</script>
+</body>
+</html>

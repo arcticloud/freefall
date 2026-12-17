@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>C · Try it here · Freefall for Windows</title>
+<link rel="preload" href="../assets/fonts/ZalandoSans-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/base.css">
+<style>
+:root{--buddy:#f0643c}
+/* the hero is a desk: a note with the headline, the real panel, and a copy of the companion you can talk to */
+.desk{margin-top:6px;padding:20px 14px 22px;min-height:560px;touch-action:manipulation}
+.desk .torn.pk{right:-20px;top:30px;width:52%;height:46%;transform:rotate(4deg)}
+.note-sheet{position:relative;z-index:2;background-color:#fbfbf8;background-image:linear-gradient(rgba(70,110,190,.13) 1px,transparent 1px),linear-gradient(90deg,rgba(70,110,190,.13) 1px,transparent 1px);background-size:16px 16px;
+  padding:26px 22px 24px;transform:rotate(-1deg);filter:drop-shadow(0 3px 4px rgba(0,0,0,.3))}
+.note-sheet .h1{margin-top:16px}
+.note-sheet .lead{margin-top:12px;color:#4d4d4d}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.cta .btn{flex:1 1 100%}
+.cta-note{margin-top:12px;color:#555}
+.desk .panel{display:none}
+.talk{position:relative;z-index:3;margin-top:22px;display:grid;justify-items:center;gap:10px}
+.talk button{display:inline-flex;align-items:center;gap:12px;background:var(--ink);color:#fff;border-radius:99px;min-height:56px;padding:0 22px 0 10px;
+  font:500 14px/1 var(--mono);text-transform:uppercase;letter-spacing:.03em;box-shadow:0 8px 20px #0005;user-select:none;-webkit-user-select:none;transition:transform .15s var(--ease)}
+.talk button i{width:38px;height:38px;border-radius:50%;background:var(--buddy);display:grid;place-items:center}
+.talk button i svg{width:18px;height:18px;color:#fff}
+.talk button[aria-pressed=true]{transform:scale(.96)}
+.talk button[aria-pressed=true] i{animation:ring 1s infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 #f0643c99}100%{box-shadow:0 0 0 14px #f0643c00}}
+.talk small{font:400 12px/16px var(--mono);color:#fff;text-transform:uppercase;letter-spacing:.03em;text-align:center;opacity:.9}
+.talk small kbd.key{font-size:11px}
+
+/* companion copy: drawn after the real overlay (teardrop + dark pill) */
+.buddy{position:fixed;left:0;top:0;z-index:40;pointer-events:none;will-change:transform}
+.buddy .drop{width:22px;height:22px;background:var(--buddy);border:2px solid #fff;border-radius:50% 50% 50% 0;transform:rotate(0deg);box-shadow:0 3px 8px #0004}
+.buddy .pill{position:absolute;left:4px;top:26px;display:inline-flex;align-items:center;gap:7px;background:#1f2023;color:#fff;border-radius:99px;padding:6px 11px 6px 9px;font:600 12px/1 var(--sans);white-space:nowrap;box-shadow:0 4px 12px #0004;opacity:0;transform:translateY(-4px);transition:opacity .2s,transform .3s var(--ease)}
+.buddy .pill.on{opacity:1;transform:none}
+.buddy .pill:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--dot,#ef4b4b)}
+.buddy .bubble{position:absolute;left:28px;top:-34px;max-width:240px;background:#1f2023;color:#fff;border-radius:12px;padding:9px 12px;font:500 13px/18px var(--sans);opacity:0;transform:scale(.9);transform-origin:0 100%;transition:opacity .2s,transform .3s var(--ease);white-space:nowrap}
+.buddy .bubble.on{opacity:1;transform:none}
+.mark{position:fixed;z-index:39;pointer-events:none;border:3px solid var(--buddy);border-radius:12px;background:#f0643c14;opacity:0;transition:opacity .25s;box-shadow:0 0 0 1px #fff8}
+.mark.on{opacity:1}
+.mark span{position:absolute;right:-6px;top:-30px;background:var(--buddy);color:#fff;border-radius:99px;padding:5px 10px;font:600 12px/1 var(--sans);white-space:nowrap}
+
+/* modes playground */
+.modes{display:grid;gap:22px}
+.seg{display:flex;background:#1f2023;border-radius:12px;padding:4px;gap:2px;max-width:520px}
+.seg button{flex:1;color:#cfcfd2;font:500 14px/1 var(--sans);padding:11px 6px;border-radius:9px}
+.seg button[aria-selected=true]{background:#3a3b40;color:#fff}
+.mode-line{margin-top:14px;font-size:18px;line-height:26px;min-height:52px;max-width:28em}
+.scene{position:relative;aspect-ratio:16/10;padding:0;overflow:hidden}
+.mini{position:absolute;left:8%;top:12%;width:84%;height:76%;background:#fff;border-radius:10px;box-shadow:0 14px 34px #0004;overflow:hidden}
+.mini .bar{height:28px;background:#f3f4f7;border-bottom:1px solid #e6e7eb;display:flex;align-items:center;padding:0 12px;font:400 12px/1 var(--sans);color:#333;gap:8px}
+.mini .bar b{width:12px;height:9px;border-radius:2px;background:#6ea1e8}
+.mini .body{padding:6% 7%}
+.mini .line{height:10px;border-radius:5px;background:#eceef2;margin-bottom:10px}
+.mini .acts{position:absolute;right:7%;bottom:12%;display:flex;gap:10px}
+.mini .acts span{font:600 14px/1 var(--sans);padding:11px 18px;border-radius:8px;background:#eef0f3;color:#333}
+.mini .acts .send{background:#2563d0;color:#fff;transition:transform .1s}
+.ghost{position:absolute;border:2px dashed var(--buddy);border-radius:10px;opacity:0}
+.ghost span{position:absolute;left:50%;top:-28px;transform:translateX(-50%);background:var(--buddy);color:#fff;border-radius:99px;padding:4px 9px;font:600 11px/1 var(--sans);white-space:nowrap}
+.me,.bd{position:absolute;left:0;top:0;width:22px;height:22px;transition:transform .9s var(--ease)}
+.me svg{width:22px;height:26px;filter:drop-shadow(0 2px 2px #0005)}
+.me em{position:absolute;left:20px;top:20px;font:600 11px/1 var(--mono);font-style:normal;background:#fff;border-radius:99px;padding:3px 6px;text-transform:uppercase;box-shadow:0 1px 3px #0003}
+.bd{width:18px;height:18px;background:var(--buddy);border:2px solid #fff;border-radius:50% 50% 50% 0;box-shadow:0 2px 6px #0004}
+.arrowsvg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.arrowsvg path{fill:none;stroke:#3f7be0;stroke-width:3;stroke-linecap:round;stroke-dasharray:400;stroke-dashoffset:400;transition:stroke-dashoffset .8s var(--ease)}
+.arrowsvg.on path{stroke-dashoffset:0}
+.press{transform:scale(.92)}
+@media(min-width:620px){.cta .btn{flex:0 0 auto}}
+@media(min-width:900px){
+  .desk{padding:56px 56px 48px;min-height:640px;display:grid;grid-template-columns:minmax(0,640px) 1fr;align-items:center;column-gap:40px}
+  .note-sheet{padding:40px 40px 34px}
+  .note-sheet .h1{font-size:64px;line-height:66px}
+  .desk .panel{display:block;width:300px;justify-self:center;transform:rotate(3deg);position:relative;z-index:2}
+  .talk{grid-column:1/-1;margin-top:34px}
+  .modes{grid-template-columns:5fr 7fr;column-gap:56px;align-items:center}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hdr">
+    <span class="logo"><i></i>Freefall for Windows</span>
+    <span class="right"><a class="btn sm" href="https://github.com/arcticloud/freefall"><svg class="i"><use href="#i-gh"/></svg>GitHub</a></span>
+  </header>
+
+  <div class="mat desk" id="desk">
+    <div class="torn pk"></div>
+    <section class="note-sheet" data-impeccable-ignore="nested-cards">
+      <div class="tags"><span class="tag o">Windows preview</span><span class="tag">Open source</span></div>
+      <h1 class="h1">Talk to your PC, and it <span class="hl">clicks</span> for you</h1>
+      <p class="lead">Try it right here. Hold the button, or the Space key, and ask where to get it.</p>
+      <div class="cta">
+        <a class="btn pri" id="dl" href="https://github.com/arcticloud/freefall/releases"><svg class="i"><use href="#i-down"/></svg>Download for Windows</a>
+        <a class="btn" href="https://github.com/arcticloud/freefall"><svg class="i"><use href="#i-star"/></svg>Star on GitHub</a>
+      </div>
+      <p class="note cta-note">Early preview · the installer isn't signed yet</p>
+    </section>
+    <div class="panel"><img src="../assets/img/panel-listening-374.webp" width="374" height="535" alt="The real panel while it listens"></div>
+    <div class="talk">
+      <button type="button" id="talk" aria-pressed="false"><i><svg class="i"><use href="#i-mic"/></svg></i>Hold to talk</button>
+      <small>A copy of the companion for this page. The real one works across your apps.</small>
+    </div>
+  </div>
+
+  <section class="sec modes">
+    <div>
+      <h2 class="h2">Pick how much it does on its own</h2>
+      <div class="seg" role="tablist" aria-label="Modes" style="margin-top:22px">
+        <button role="tab" aria-selected="true" data-m="dry">Dry-run</button>
+        <button role="tab" aria-selected="false" data-m="bg">Background</button>
+        <button role="tab" aria-selected="false" data-m="guide">Guide</button>
+        <button role="tab" aria-selected="false" data-m="drive">Drive</button>
+      </div>
+      <p class="mode-line" id="mline">It shows what it would do, and doesn't touch a thing.</p>
+    </div>
+    <!-- impeccable: the mini window lies on the cutting mat (a desk surface), not inside a card -->
+    <div class="mat scene" id="scene" data-impeccable-ignore="nested-cards">
+      <div class="torn" style="left:-10px;top:8px;width:46%;height:44%;transform:rotate(-3deg)"></div>
+      <div class="mini" id="mini" data-impeccable-ignore="nested-cards">
+        <div class="bar"><b></b>Mail</div>
+        <div class="body"><div class="line" style="width:40%"></div><div class="line" style="width:86%"></div><div class="line" style="width:72%"></div><div class="line" style="width:80%"></div></div>
+        <div class="acts"><span>Archive</span><span class="send" id="send">Send</span></div>
+      </div>
+      <div class="ghost" id="ghost"><span>Would click</span></div>
+      <svg class="arrowsvg" id="arr" viewBox="0 0 100 62.5" preserveAspectRatio="none"><path d="M30 50 Q 52 58 66 50" vector-effect="non-scaling-stroke"/></svg>
+      <div class="me" id="me"><svg viewBox="0 0 22 26"><path d="M2 2v19l5-5 4 8 4-2-4-8h7z" fill="#fff" stroke="#191919" stroke-width="1.6" stroke-linejoin="round"/></svg><em>You</em></div>
+      <div class="bd" id="bd"></div>
+    </div>
+  </section>
+
+  <footer class="ft"><span>Freefall for Windows</span><span>Concept C · Try it here</span></footer>
+</div>
+
+<div class="buddy" id="buddy" aria-hidden="true"><div class="drop"></div><div class="pill" id="pill">Listening</div><div class="bubble" id="bubble"></div></div>
+<div class="mark" id="mark"><span>Download</span></div>
+<div class="concept-tag">Concept C<a href="./">All concepts</a></div>
+<script src="../assets/base.js"></script>
+<script>
+(function(){
+const B=document.getElementById('buddy'),pill=document.getElementById('pill'),bub=document.getElementById('bubble'),mark=document.getElementById('mark'),dl=document.getElementById('dl'),talk=document.getElementById('talk');
+const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+let target={x:innerWidth*.62,y:innerHeight*.55},pos={...target},mode='follow',timers=[];
+function park(){const r=talk.getBoundingClientRect();target={x:r.right+14,y:r.top-6}}
+if(!matchMedia('(hover:hover)').matches)park();
+addEventListener('pointermove',e=>{if(mode==='follow'&&e.pointerType==='mouse'){target={x:e.clientX+18,y:e.clientY+14}}});
+addEventListener('scroll',()=>{if(mode==='follow'&&!matchMedia('(hover:hover)').matches)park()},{passive:true});
+(function loop(){const k=mode==='fly'?.09:.16;pos.x+=(target.x-pos.x)*(reduce?1:k);pos.y+=(target.y-pos.y)*(reduce?1:k);
+ B.style.transform=`translate(${pos.x.toFixed(1)}px,${pos.y.toFixed(1)}px)`;
+ if(mode==='mark'){const r=dl.getBoundingClientRect();Object.assign(mark.style,{left:r.left-8+'px',top:r.top-8+'px',width:r.width+16+'px',height:r.height+16+'px'})}
+ requestAnimationFrame(loop)})();
+function state(t,dot){pill.textContent=t;pill.style.setProperty('--dot',dot||'#ef4b4b');pill.classList.toggle('on',!!t)}
+function say(t){bub.textContent=t;bub.classList.toggle('on',!!t)}
+function clear(){timers.forEach(clearTimeout);timers=[]}
+function at(ms,f){timers.push(setTimeout(f,ms))}
+let typing;
+function down(){clear();mode='follow';mark.classList.remove('on');talk.setAttribute('aria-pressed','true');state('Listening');
+ const words='Where do I download it?'.split(' ');let i=0;say('');clearInterval(typing);
+ typing=setInterval(()=>{if(i<words.length){say(words.slice(0,++i).join(' '))}},230)}
+function up(){if(talk.getAttribute('aria-pressed')!=='true')return;talk.setAttribute('aria-pressed','false');clearInterval(typing);say('Where do I download it?');
+ at(500,()=>{state('Thinking','#f2b84b');say('')});
+ at(1500,()=>{state('Working','#f0643c');mode='fly';const r=dl.getBoundingClientRect();
+  if(r.top<70||r.bottom>innerHeight-20)dl.scrollIntoView({behavior:reduce?'auto':'smooth',block:'center'});
+  at(250,()=>{const r=dl.getBoundingClientRect();target={x:r.right-6,y:r.top+r.height*.6}})});
+ at(2700,()=>{mode='mark';mark.classList.add('on');state('Done','#3ecf8e');say("Right here. It's free.")});
+ at(6500,()=>{mark.classList.remove('on');say('');state('');mode='follow';if(!matchMedia('(hover:hover)').matches)park()});
+}
+talk.addEventListener('pointerdown',e=>{e.preventDefault();down()});
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+talk.addEventListener('keydown',e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();down()}});
+talk.addEventListener('keyup',e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();up()}});
+addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&document.activeElement===document.body){e.preventDefault();down()}});
+addEventListener('keyup',e=>{if(e.code==='Space'&&document.activeElement===document.body){e.preventDefault();up()}});
+
+/* modes playground */
+const sc=document.getElementById('scene'),me=document.getElementById('me'),bd=document.getElementById('bd'),send=document.getElementById('send'),ghost=document.getElementById('ghost'),arr=document.getElementById('arr'),ml=document.getElementById('mline');
+const lines={dry:"It shows what it would do, and doesn't touch a thing.",bg:"It works in one app while you keep working, and your pointer stays put.",guide:"It points and draws on the screen, and you do the clicking.",drive:"It takes the mouse and keyboard and does it like you would."};
+let mt=[],cur='dry';
+function P(el){const s=sc.getBoundingClientRect(),r=el.getBoundingClientRect();return{x:r.left-s.left+r.width/2,y:r.top-s.top+r.height/2,w:r.width,h:r.height,l:r.left-s.left,t:r.top-s.top}}
+function mv(el,x,y){el.style.transform=`translate(${x}px,${y}px)`}
+function sa(ms,f){mt.push(setTimeout(f,ms))}
+function run(m){mt.forEach(clearTimeout);mt=[];cur=m;ml.textContent=lines[m];ghost.style.opacity=0;arr.classList.remove('on');send.classList.remove('press');
+ const s=sc.getBoundingClientRect(),t=P(send);const home={x:s.width*.16,y:s.height*.78};
+ mv(me,home.x,home.y);mv(bd,s.width*.4,s.height*.42);me.style.opacity=1;bd.style.opacity=1;
+ if(m==='dry'){sa(500,()=>mv(bd,t.x+8,t.y+4));sa(1400,()=>{Object.assign(ghost.style,{left:t.l-6+'px',top:t.t-6+'px',width:t.w+12+'px',height:t.h+12+'px',opacity:1})})}
+ if(m==='bg'){sa(400,()=>mv(me,home.x+30,home.y-10));sa(500,()=>mv(bd,t.x+8,t.y+4));sa(1400,()=>send.classList.add('press'));sa(1550,()=>send.classList.remove('press'));sa(1800,()=>mv(me,home.x,home.y+4))}
+ if(m==='guide'){sa(400,()=>mv(bd,s.width*.28,s.height*.8));sa(900,()=>arr.classList.add('on'));sa(1900,()=>mv(me,t.x+6,t.y+6));sa(2800,()=>send.classList.add('press'));sa(2950,()=>send.classList.remove('press'))}
+ if(m==='drive'){bd.style.opacity=0;sa(500,()=>{mv(me,t.x+6,t.y+6)});sa(1500,()=>send.classList.add('press'));sa(1650,()=>send.classList.remove('press'))}
+ sa(4200,()=>run(cur));
+}
+document.querySelectorAll('.seg button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-selected',x===b));run(b.dataset.m)}));
+const io=new IntersectionObserver(es=>{if(es[0].isIntersecting){run(cur);io.disconnect()}});io.observe(sc);
+addEventListener('resize',()=>run(cur));
+})();
+</script>
+</body>
+</html>
