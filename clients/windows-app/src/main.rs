@@ -16,26 +16,19 @@ mod owner;
 mod settings;
 mod ui;
 
-/// Before anything else runs: DLLs load only from System32 and the app's
-/// own folder (never the current folder or PATH), and WebView2 takes
+/// Before anything else runs: DLLs load only from System32 (never the
+/// current folder, PATH or the app's own folder), the current folder is
+/// System32, and WebView2 takes
 /// nothing from the environment (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
 /// could open a debugging port that drives the panel,
 /// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` could load another browser).
 fn harden() {
     // The current folder is System32 (S2): ShellExecuteEx and a bare program
     // name look there first, never in the folder Heffy was started from.
+    // DLLs load from System32 only (S4b): WebView2Loader is linked in, so
+    // the app's own folder is not needed either.
     #[cfg(windows)]
     freefall_windows::win::harden_process();
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::LibraryLoader::{
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
-        };
-        // SAFETY: a process-wide loader setting, made before other threads start.
-        unsafe {
-            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
-        }
-    }
     let names: Vec<std::ffi::OsString> =
         std::env::vars_os().map(|(k, _)| k).filter(|k| is_webview2_env(&k.to_string_lossy())).collect();
     for k in names {

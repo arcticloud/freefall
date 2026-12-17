@@ -15,7 +15,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::HiDpi::*;
@@ -192,7 +192,7 @@ type WaitClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
 fn compositor_clock() -> Option<WaitClock> {
     unsafe {
         let m = GetModuleHandleW(w!("dcomp.dll"))
-            .or_else(|_| LoadLibraryW(w!("dcomp.dll")))
+            .or_else(|_| LoadLibraryExW(w!("dcomp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32))
             .ok()?;
         let f = GetProcAddress(m, windows::core::s!("DCompositionWaitForCompositorClock"))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitClock>(

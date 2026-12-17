@@ -39,10 +39,15 @@ pub fn system_dirs() -> SystemDirs {
 }
 
 /// First thing in `main` of both executables, before any other thread:
-/// the current folder becomes System32 (S2), so nothing started or loaded
-/// by a bare name can come from the folder the user ran Heffy in (a cloned
+/// DLLs load from System32 only (S4b: not the current folder, not PATH, not
+/// the program's own folder; nothing Heffy needs ships next to it), and the
+/// current folder becomes System32 (S2), so nothing started or loaded by a
+/// bare name can come from the folder the user ran Heffy in (a cloned
 /// repository, an unpacked archive, Downloads).
 pub fn harden_process() {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a process-wide loader setting, made before other threads start.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     let dirs = system_dirs();
     if !dirs.system32.is_empty() {
         let _ = std::env::set_current_dir(&dirs.system32);
