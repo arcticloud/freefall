@@ -1302,10 +1302,10 @@ EDITOR_PROGRAMS = frozenset(
         "sublime_text",
     }
 )
-# A terminal by its own name or window title, read only when the client
-# names no program or the program is an editor (S1 review, F8, F12): a page
-# field "SSH key" in a browser or a note "Shell scripts" in Notepad is not
-# one, and dialog text never counts. English and localized console titles.
+# A terminal by its own name or window title. For text inputs, limit this
+# heuristic to editors and unnamed programs: "SSH key" in a browser or a
+# note "Shell scripts" in Notepad is not a terminal. A generic UIA Text,
+# Group or Window may be the console itself, whatever the program says.
 TERMINAL_TITLE = re.compile(
     r"(?i)\b(?:terminal|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty|command prompt|repl|"
     r"immediate window|mingw(?:32|64)?|msys2?|cygwin(?:64)?|wsl|ubuntu|debian|kali|anaconda prompt|"
@@ -1419,9 +1419,8 @@ def place_key(el: object) -> str:
 def terminal_of(el: object) -> str:
     """How the focused element shows it is a terminal, or "": its program
     (TERMINAL_PROGRAMS, any version or edition; an 8.3 short name, which
-    hides it, counts), its role (TERMINAL_ROLES), or, when the client names
-    no program or an editor (EDITOR_PROGRAMS), a terminal name or console
-    title in its own names, its ancestor or its window (TERMINAL_TITLE),
+    hides it, counts), its role (TERMINAL_ROLES), or a terminal name or
+    console title in its own names, its ancestor or its window (TERMINAL_TITLE),
     unless it is a control such as a button, or a search or address field.
     Dialog text never counts."""
     if not isinstance(el, dict):
@@ -1435,7 +1434,7 @@ def terminal_of(el: object) -> str:
         return element_describe(el)
     if role in NOT_TERMINAL_ROLES or search_or_address_field(el):
         return ""
-    if program and not stems & EDITOR_PROGRAMS:
+    if role in TEXT_INPUT_ROLES and program and not stems & EDITOR_PROGRAMS:
         return ""
     names = element_names(el) + [
         v.strip() for k in ("ancestor", "context") if isinstance(v := el.get(k), str) and v.strip()
