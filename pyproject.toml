@@ -98,11 +98,12 @@ local-stt = [
   # humanfriendly's Windows-only dependency; pinned so the MSI's hash lock
   # (scripts/brain-lock-windows.txt) holds every wheel it installs.
   "pyreadline3==3.5.6; sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
-  # Wake word listening on Windows (audio/wake.py): sherpa-onnx keyword
-  # spotting, Apache-2.0, its own ONNX Runtime inside (about 31 MB). No other
-  # dependencies; hashed in scripts/brain-lock-windows.txt.
-  "sherpa-onnx==2.0.4; sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
-  "sherpa-onnx-core==2.0.4; sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
+  # Wake word listening in Heffy for Windows and macOS (audio/wake.py):
+  # sherpa-onnx keyword spotting, Apache-2.0, its own ONNX Runtime inside
+  # (about 31 MB). No other dependencies; hashed in scripts/brain-lock.txt and
+  # scripts/brain-lock-windows.txt.
+  "sherpa-onnx==2.0.4; sys_platform != 'linux' and python_version >= '3.12' and python_version < '3.14'",
+  "sherpa-onnx-core==2.0.4; sys_platform != 'linux' and python_version >= '3.12' and python_version < '3.14'",
 ]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
