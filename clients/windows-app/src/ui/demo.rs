@@ -122,6 +122,7 @@ pub fn base_view() -> AppView {
         },
         speech_problem: None,
         stt_check: None,
+        speech_by_model: false,
         microphones: vec![
             ("{0.0.1.00000000}.{a1}".into(), "Microphone (Realtek(R) Audio)".into()),
             ("{0.0.1.00000000}.{b2}".into(), "Shure MV7".into()),

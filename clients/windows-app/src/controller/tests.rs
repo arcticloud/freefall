@@ -2788,3 +2788,33 @@ fn another_speech_server_is_a_safety_change() {
     let new = Settings { stt_base_url: "https://b.example.com/v1".into(), ..old.clone() };
     assert_eq!(weakens_safety(&old, &new), Some("speech recognition"));
 }
+
+// ------------------------------------------------------ merge 3: the seams
+
+/// Connect x voice: a DeepSeek brain connected in the model step turns
+/// speech into text with its own key (the brain's serve_notes), so the voice
+/// step must not stay locked on an OpenAI key the brain would not use. A key
+/// for the chosen speech service, another model or a model on this PC ends it.
+#[test]
+fn a_deepseek_brain_is_speech_to_text_without_a_second_key() {
+    let mut h = harness_with(Settings { provider: "deepseek:deepseek-flash".into(), ..accepted() });
+    h.ctl.start();
+    assert!(h.ctl.settings().stt.starts_with("openai:"), "the default speech service is OpenAI");
+    assert!(!h.ctl.view().speech_by_model, "no DeepSeek key yet");
+    h.act(UiAction::SaveKey { env: "DEEPSEEK_API_KEY".into(), value: "sk-ds".into() });
+    assert!(h.ctl.view().speech_by_model);
+    h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "sk-oa".into() });
+    assert!(!h.ctl.view().speech_by_model, "the chosen service has its key, so it is the one used");
+    h.act(UiAction::DeleteKey { env: "OPENAI_API_KEY".into() });
+    assert!(h.ctl.view().speech_by_model);
+    let local = Settings { voice_local: true, ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: local });
+    assert!(!h.ctl.view().speech_by_model, "a model on this PC is not DeepSeek");
+    let other = Settings { voice_local: false, provider: "anthropic:claude-haiku-5-5".into(), ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: other });
+    assert!(!h.ctl.view().speech_by_model, "only a DeepSeek brain does this");
+    // The page reads the flag where it locks the voice step.
+    let js = include_str!("../../ui/app.js");
+    let problem = &js[js.find("function sttProblem").unwrap()..];
+    assert!(problem[..problem.find("\n  }").unwrap()].contains("V.speech_by_model"));
+}

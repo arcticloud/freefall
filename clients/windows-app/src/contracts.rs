@@ -674,6 +674,10 @@ pub struct AppView {
     /// The last speech-to-text key check.
     #[serde(default)]
     pub stt_check: Option<SttCheckView>,
+    /// The brain will turn speech into text with the DeepSeek model's own key
+    /// (`brainhost::speech_by_model`): the voice step needs no other key.
+    #[serde(default)]
+    pub speech_by_model: bool,
     pub microphones: Vec<(String, String)>,
     /// The model step (onboarding, Settings > Models, the panel's button).
     #[serde(default)]

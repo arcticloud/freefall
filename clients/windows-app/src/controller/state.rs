@@ -884,6 +884,9 @@ impl Controller {
 
     fn refresh_view(&mut self) {
         self.view.settings = self.settings.clone();
+        let keys = &self.view.keys;
+        self.view.speech_by_model =
+            crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set));
         self.view.settings_ask = self.ask_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;

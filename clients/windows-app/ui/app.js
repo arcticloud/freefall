@@ -1249,6 +1249,8 @@
     }
     const v = sttVendor(s.stt);
     if (v === CUSTOM_STT) return String(s.stt_base_url || '').trim() ? null : 'Type your server’s address first';
+    // A DeepSeek brain turns speech into text with its own key (speech_by_model).
+    if (V && V.speech_by_model) return null;
     const svc = STT_SERVICES.find((x) => x.v === v);
     if (svc && !keySaved(svc.key)) return 'Save the ' + svc.t + ' key first';
     if (!svc && !String(s.stt || '').trim()) return 'Pick how Heffy turns speech into text';
@@ -1429,6 +1431,7 @@
         const m = (v.speech_models || []).find((x) => x.spec === s.speech_model);
         what = (m ? m.name : (s.speech_model || 'a speech model')) + ' on this PC';
       } else if (sttVendor(s.stt) === CUSTOM_STT) what = 'your own server';
+      else if (v.speech_by_model) what = 'DeepSeek, with the key of the brain you connected';
       else {
         const svc = STT_SERVICES.find((x) => x.v === sttVendor(s.stt));
         what = svc ? svc.t : (s.stt || 'nothing yet');

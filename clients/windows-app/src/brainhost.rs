@@ -1010,6 +1010,24 @@ pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
     out
 }
 
+/// The brain turns speech into text with DeepSeek by itself when DeepSeek is
+/// the model, its key is saved and the chosen cloud speech service has no key
+/// (`cli.serve_notes`). A person who connected a DeepSeek brain then has
+/// working speech to text without a second key, and the voice step says so
+/// instead of asking for one.
+pub fn speech_by_model(s: &Settings, has_key: impl Fn(&str) -> bool) -> bool {
+    if s.voice_local {
+        return false;
+    }
+    let Some(stt) = stt_spec(s) else {
+        return false;
+    };
+    if is_custom_stt(&stt) || key_vendor(&s.provider).as_deref() != Some("deepseek") || !has_key("DEEPSEEK_API_KEY") {
+        return false;
+    }
+    !stt_key_env(&stt).is_some_and(&has_key)
+}
+
 /// The key env var a speech-to-text spec uses, if the app holds one for it.
 pub fn stt_key_env(spec: &str) -> Option<&'static str> {
     if is_custom_stt(spec) {
