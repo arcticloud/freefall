@@ -164,3 +164,69 @@ def test_traced_curves_become_lighter_polylines_that_stay_on_the_outline(tmp_pat
         (ax, ay), (bx, by) = poly[i], poly[i + 1]
         mx, my = (ax + bx) / 2, (ay + by) / 2
         assert 60 - math.hypot(mx - 176, my - 128) < sag + 0.1 + 0.01
+
+
+def mood(fill, x0=102):
+    # A traced drawing whose second shape is the state's mood colour.
+    return traced("#FBF8F2", x0).replace('fill="#3457FF"', f'fill="{fill}"')
+
+
+def paint(root: Path, key, state, fill, x0=102):
+    for sub, suffix in (("states", ""), ("states-dark", ""), ("states-small", ""), ("states-small", "-dark")):
+        (root / f"svg/{key}/{sub}/{state}{suffix}.svg").write_text(mood(fill, x0), encoding="utf-8")
+
+
+def colours(state):
+    return {sh["fill"] for v in ("full", "small") for lay in state[v] for sh in lay["shapes"]}
+
+
+def test_violet_and_lavender_are_told_from_the_cobalt_blues_inks_and_paper():
+    tool = load_tool()
+    for c in ("#8B82F3", "#7A51FE", "#673FD9", "#8282F9", "#8F8BFD", "#B07CFF"):
+        assert tool.violet(c), c
+    for c in ("#3D5BFF", "#1F3AF9", "#2F4CFE", "#4C8DFF", "#2B79FD", "#7B93FF", "#14152B", "#090910", "#FEFEFF", "#FF615F", "#FBF8F2", "none", None):
+        assert not tool.violet(c), c
+
+
+def test_a_violet_state_comes_from_the_other_set_when_it_has_the_same_drawing(tmp_path):
+    tool = load_tool()
+    manifest = make_set(tmp_path / "cobalt")
+    make_set(tmp_path / "teal")
+    paint(tmp_path / "cobalt", "paper-plane", "thinking", "#8B82F3")
+    paint(tmp_path / "teal", "paper-plane", "thinking", "#4C8DFF")
+    paint(tmp_path / "cobalt", "paper-plane", "error", "#8282F9")
+    paint(tmp_path / "teal", "paper-plane", "error", "#5AA0FF")
+    # Without the rule the violet stays: nothing is recoloured by the tool.
+    plain = tool.build_from_set(str(manifest), "paper-plane", None)
+    assert "#8B82F3" in colours(plain["states"]["thinking"])
+    out = tool.build_from_set(str(manifest), "paper-plane", None, no_violet=str(tmp_path / "teal"))
+    assert "#4C8DFF" in colours(out["states"]["thinking"]) and "#5AA0FF" in colours(out["states"]["error"])
+    for st in out["states"].values():
+        assert not any(tool.violet(c) for c in colours(st))
+    # The states without violet stay the set's own.
+    assert out["states"]["idle"] == plain["states"]["idle"]
+
+
+def test_violet_thinking_without_the_same_drawing_elsewhere_keeps_the_idle_one(tmp_path):
+    tool = load_tool()
+    manifest = make_set(tmp_path / "cobalt")
+    make_set(tmp_path / "teal")
+    paint(tmp_path / "cobalt", "paper-plane", "thinking", "#8B82F3")
+    # Drawn smaller and further left in the other set: the tip would move.
+    paint(tmp_path / "teal", "paper-plane", "thinking", "#4C8DFF", x0=30)
+    out = tool.build_from_set(str(manifest), "paper-plane", None, no_violet=str(tmp_path / "teal"))
+    for v in ("full", "small"):
+        assert out["states"]["thinking"][v] == out["states"]["idle"][v]
+    # No file at all in the other set: the same.
+    manifest2 = make_set(tmp_path / "cobalt2")
+    paint(tmp_path / "cobalt2", "paper-plane", "thinking", "#8B82F3")
+    out = tool.build_from_set(str(manifest2), "paper-plane", None, no_violet=str(tmp_path / "empty"))
+    assert out["states"]["thinking"]["full"] == out["states"]["idle"]["full"]
+
+
+def test_another_violet_state_with_nothing_to_take_its_place_is_refused(tmp_path):
+    tool = load_tool()
+    manifest = make_set(tmp_path / "cobalt")
+    paint(tmp_path / "cobalt", "paper-plane", "done", "#8B82F3")
+    with pytest.raises(tool.ArtError, match="done has violet"):
+        tool.build_from_set(str(manifest), "paper-plane", None, no_violet=str(tmp_path / "empty"))

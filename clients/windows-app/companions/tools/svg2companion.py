@@ -25,6 +25,13 @@ manifest.json layout instead (characters with tip, centre, body_width and
 per-state `svg`, `svg_dark`, `svg_small`, `svg_small_dark`). Those drawings
 may be traced: any viewBox, no layers (the whole drawing becomes `body`).
 `--set-mark MANIFEST KEY OUT` makes the app mark from that character.
+
+`--no-violet OTHER_SET` (with `--set`): Heffy has no violet anywhere. A
+state whose drawing has violet or lavender in it is taken from another art
+set with the same folder layout, when that set has the same drawing in the
+same place (the cobalt set draws thinking with violet, the teal set the same
+drawing in sky blue). Thinking without such a drawing keeps the idle
+drawing; any other state without one is refused.
 """
 import json
 import math
@@ -205,8 +212,8 @@ def transform_segs(segs, m):
 
 
 # Decimals in path data. A traced set is written with one: 0.1 canvas unit is
-# under a pixel at every size the app draws, and the pages carry the data
-# inline (a WebView2 page string has a 2 MB limit).
+# under a pixel at every size the app draws, and lighter files are lighter
+# messages to the pages and a smaller heffy.exe.
 DIGITS = 2
 
 
@@ -752,7 +759,38 @@ def set_file(base, entry, fields, where):
     raise ArtError(f"{where}: no {' or '.join(fields)}")
 
 
-def build_from_set(manifest_path, key, art_dir=None, light=False):
+# How far, in canvas units, a borrowed drawing may sit from the set's own
+# before it counts as another drawing (the tip would move).
+BORROW_SLACK = 2.0
+
+
+def violet(c):
+    """Violet or lavender: hue 236 to 300 degrees, coloured, neither ink nor
+    paper. The cobalt blues stop at about 233; the inks (near black with a
+    blue cast) and the paper whites are not colours anyone sees as violet."""
+    if not (isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c)):
+        return False
+    r, g, b = (int(c[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    hi, lo = max(r, g, b), min(r, g, b)
+    light = (hi + lo) / 2
+    if hi == lo or not 0.2 < light < 0.95:
+        return False
+    d = hi - lo
+    sat = d / (1 - abs(2 * light - 1))
+    if hi == r:
+        hue = 60 * (((g - b) / d) % 6)
+    elif hi == g:
+        hue = 60 * ((b - r) / d + 2)
+    else:
+        hue = 60 * ((r - g) / d + 4)
+    return sat > 0.35 and 236 <= hue <= 300
+
+
+def violet_in(layers):
+    return sorted({c for lay in layers for sh in lay["shapes"] for c in (sh.get("fill"), sh.get("stroke")) if violet(c)})
+
+
+def build_from_set(manifest_path, key, art_dir=None, light=False, no_violet=None):
     """One character of a set in the manifest.json layout (the site's mascot
     folder) as the app's asset. The drawings, tip and centre come from the
     set; the name, blurb, size and motion from `art_dir`/companion.json when
@@ -761,12 +799,12 @@ def build_from_set(manifest_path, key, art_dir=None, light=False):
     global DIGITS
     keep, DIGITS = DIGITS, 1
     try:
-        return _build_from_set(manifest_path, key, art_dir, light)
+        return _build_from_set(manifest_path, key, art_dir, light, no_violet)
     finally:
         DIGITS = keep
 
 
-def _build_from_set(manifest_path, key, art_dir, light):
+def _build_from_set(manifest_path, key, art_dir, light, no_violet):
     c, base = set_character(manifest_path, key)
     desc = {}
     if art_dir and os.path.exists(os.path.join(art_dir, "companion.json")):
@@ -777,7 +815,7 @@ def _build_from_set(manifest_path, key, art_dir, light):
     # third of a pixel at the largest size each is drawn. The full drawing
     # is at most about 1.7 px a unit (the big preview in Settings, 296 px
     # for the 352-unit canvas, on a 200 % display); the cursor-size one
-    # only below `small_below` (72 px), about 0.3 px a unit. Both pages carry every companion inline, so the data that
+    # only below `small_below` (72 px), about 0.3 px a unit. The data that
     # changes nothing on screen is left out.
     eps = {"full": 0.2, "small": 0.4}
     states = {}
@@ -785,6 +823,12 @@ def _build_from_set(manifest_path, key, art_dir, light):
     dropped = []
     for skey, akey in SET_STATES.items():
         entry = c.get("states", {}).get(skey)
+        src = base
+        if no_violet and entry and any(
+            violet_in(make_layers(set_file(base, entry, (lit, dark) if light else (dark, lit), key), {}, akey, loose=True, eps=eps[v])[0])
+            for v, (lit, dark) in pick.items()
+        ):
+            entry, src = without_violet(c, base, no_violet, key, skey, pick, light, eps)
         if not entry:
             if akey in OPTIONAL_STATES:
                 continue
@@ -792,7 +836,7 @@ def _build_from_set(manifest_path, key, art_dir, light):
         spec = desc.get("states", {}).get(akey, {})
         st = {}
         for variant, (lit, dark) in pick.items():
-            p = set_file(base, entry, (lit, dark) if light else (dark, lit), f"{key}.{skey}.{variant}")
+            p = set_file(src, entry, (lit, dark) if light else (dark, lit), f"{key}.{skey}.{variant}")
             st[variant], body = make_layers(p, spec, akey, loose=True, eps=eps[variant])
             if akey == "idle" and variant == "full":
                 idle = body
@@ -814,6 +858,38 @@ def _build_from_set(manifest_path, key, art_dir, light):
         center=[float(v) for v in c["centre"]] if c.get("centre") else None,
         length=float(c["body_width"]) if c.get("body_width") else None,
     )
+
+
+def without_violet(c, base, other, key, skey, pick, light, eps):
+    """(manifest entry, folder) for a state whose drawing has violet: the
+    same files in the `other` set when they are all there, have no violet
+    and sit where the set's own do; else, for thinking, the idle drawings."""
+    own = c.get("states", {}).get(skey) or {}
+    why = None
+    fields = [f for pair in pick.values() for f in pair if own.get(f)]
+    if not all(os.path.exists(os.path.join(other, own[f])) for f in fields):
+        why = f"{other} has no {skey} drawing"
+    else:
+        for variant, (lit, dark) in pick.items():
+            order = (lit, dark) if light else (dark, lit)
+            where = f"{key}.{skey}.{variant}"
+            mine = make_layers(set_file(base, own, order, where), {}, skey, loose=True, eps=eps[variant])[0]
+            theirs = make_layers(set_file(other, own, order, where), {}, skey, loose=True, eps=eps[variant])[0]
+            off = max(abs(a - b) for a, b in zip(bounds([s for lay in mine for s in lay["shapes"]]),
+                                                 bounds([s for lay in theirs for s in lay["shapes"]])))
+            if off > BORROW_SLACK:
+                why = f"the {skey} drawing in {other} sits {off:.0f} units off the set's own ({variant})"
+                break
+            if violet_in(theirs):
+                why = f"the {skey} drawing in {other} has violet too ({variant})"
+                break
+    if why is None:
+        print(f"{key}: {skey} has violet; it comes from {other}, the same drawing without it", file=sys.stderr)
+        return own, other
+    if skey == "thinking":
+        print(f"{key}: thinking has violet and {why}; it keeps its idle drawing while thinking", file=sys.stderr)
+        return c.get("states", {}).get("idle") or {}, base
+    raise ArtError(f"{key}: {skey} has violet and {why}")
 
 
 def rdp(pts, eps):
@@ -918,7 +994,7 @@ def build_mark(folder):
 USAGE = """usage:
   svg2companion.py ART_DIR OUT.json                 an art folder (full/, small/, companion.json)
   svg2companion.py --mark ART_DIR OUT.json          the app mark from art/mark
-  svg2companion.py --set MANIFEST KEY OUT.json [--art ART_DIR] [--light]
+  svg2companion.py --set MANIFEST KEY OUT.json [--art ART_DIR] [--light] [--no-violet OTHER_SET]
                                                     one character of a manifest.json set
   svg2companion.py --set-mark MANIFEST KEY OUT.json the app mark from a set character"""
 
@@ -926,21 +1002,23 @@ USAGE = """usage:
 def main(argv):
     flags = {a for a in argv if a in ("--mark", "--set", "--set-mark", "--light")}
     rest = [a for a in argv if a not in flags]
-    art = None
-    if "--art" in rest:
-        i = rest.index("--art")
-        if i + 1 >= len(rest):
-            print(USAGE)
-            return 2
-        art = rest[i + 1]
-        del rest[i:i + 2]
+    opts = {}
+    for name in ("--art", "--no-violet"):
+        if name in rest:
+            i = rest.index(name)
+            if i + 1 >= len(rest):
+                print(USAGE)
+                return 2
+            opts[name] = rest[i + 1]
+            del rest[i:i + 2]
+    art = opts.get("--art")
     want = 3 if flags & {"--set", "--set-mark"} else 2
     if len(rest) != want:
         print(USAGE)
         return 2
     try:
         if "--set" in flags:
-            data = build_from_set(rest[0], rest[1], art, light="--light" in flags)
+            data = build_from_set(rest[0], rest[1], art, light="--light" in flags, no_violet=opts.get("--no-violet"))
         elif "--set-mark" in flags:
             data = mark_from_set(rest[0], rest[1])
         elif "--mark" in flags:
@@ -956,10 +1034,6 @@ def main(argv):
         f.write("\n")
     kb = os.path.getsize(out) // 1024
     print(f"wrote {out} ({kb} KB)")
-    if kb > 500 and "states" in data:
-        # Every companion rides inline in the Settings page, and WebView2 loads
-        # about 1.4 MB of page (ui/page.rs, every_page_fits_what_webview2_can_load).
-        print(f"{out}: {kb} KB is heavy: the pages carry every companion and fit about 1.2 MB of them in all", file=sys.stderr)
     return 0
 
 
