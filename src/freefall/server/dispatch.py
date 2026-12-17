@@ -399,6 +399,17 @@ class WireGate(SafetyGate):
             return v
         el = reported_element(await s.ax_at(point[0], point[1], frame_seq))
         if el is not None:
+            runs = self.runs_rule(cmd, [el])
+            if runs is not None:
+                # It runs a program or pastes into a terminal (S1 review): asks
+                # whatever the switch, like the same press on a table entry.
+                return replace(v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1])
+            if v.seen is None:
+                # Where the click lands, for the gate's place (gate.Lines): a
+                # right click on a terminal pastes into it.
+                v = self.ordered_verdict(cmd, replace(v, seen=self.spot_of(el), sure=True))
+                if v.action != "allow":
+                    return v
             floor = self.floor(cmd, "", [el])
             return replace(v, action="confirm", reason=floor) if floor else v
         if seen == "pointed" or self.sees_screen(v):

@@ -1172,6 +1172,12 @@ def program_name(el: object) -> str:
     return re.split(r"[\\/]", v.strip())[-1].strip()[:64]
 
 
+def program_stem(program: str) -> str:
+    """A program's file name as the gate compares it: casefolded, without
+    ".exe"."""
+    return normalize(program).strip().removesuffix(".exe")
+
+
 def place_key(el: object) -> str:
     """Whose typed line an element's text joins: its program, lowercase
     (Lines). "" when the client names none."""
@@ -1196,6 +1202,153 @@ def terminal_of(el: object) -> str:
     if any(TERMINAL_LIKE.search(n.replace("_", " ")) for n in element_surroundings(el)):
         return element_describe(el)
     return ""
+
+
+# Launchers (S1 review, F2): Windows fields where a typed line runs a program
+# like a terminal's. The Run box, the Explorer address bar and Task Manager's
+# "Run new task" by their program (any text field there but a search box),
+# Start search and the launcher apps by program (any field), and the Run
+# box's label or title in any program (an old client names none).
+LAUNCHER_PROGRAMS = frozenset(
+    {
+        "searchhost",
+        "searchapp",
+        "searchui",
+        "startmenuexperiencehost",
+        "powertoys.powerlauncher",
+        "powertoys.cmdpal",
+        "microsoft.cmdpal.ui",
+        "flow.launcher",
+        "wox",
+        "keypirinha",
+        "keypirinha-x64",
+    }
+)
+LAUNCHER_FIELD_PROGRAMS = frozenset({"explorer", "taskmgr"})
+LAUNCHER_ROLES = frozenset({"field", "combobox", "document", "text"})
+RUN_BOX_LABELS = frozenset({"open:", "открыть:", "öffnen:", "ouvrir :", "ouvrir:", "abrir:", "apri:", "otwórz:"})
+RUN_BOX_TITLES = frozenset(
+    {"run", "выполнить", "ausführen", "exécuter", "ejecutar", "esegui", "executar", "uruchamianie"}
+)
+SEARCH_FIELD = re.compile(r"(?i)\b(search|find|filter)\b|поиск|найти|suche|recherche|buscar|cerca|pesquisar|szukaj")
+
+
+def launcher_of(el: object) -> bool:
+    """A Windows field where Return or OK runs the typed line (LAUNCHER_PROGRAMS)."""
+    if not isinstance(el, dict):
+        return False
+    role = str(el.get("role") or "")
+    if role in NOT_TERMINAL_ROLES:
+        return False
+    program = program_stem(program_name(el))
+    if program in LAUNCHER_PROGRAMS:
+        return True
+    if role not in LAUNCHER_ROLES:
+        return False
+    names = [normalize(n).strip() for n in element_names(el)]
+    if any(n in RUN_BOX_LABELS for n in names) or normalize(element_dialog(el)).strip() in RUN_BOX_TITLES:
+        return True
+    return program in LAUNCHER_FIELD_PROGRAMS and not any(SEARCH_FIELD.search(n) for n in names)
+
+
+# Program and script files (S1 review, F2): opening one runs it. Matched at
+# the end of a word in an element's name ("setup.bat", "a.exe Open file").
+RUNNABLE_EXT = (
+    "exe|scr|pif|cpl|msc|msi|msix|msixbundle|msp|appx|appxbundle|appinstaller|application|appref-ms|"
+    "bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|scf|inf|reg|jar|py|pyw|"
+    "chm|settingcontent-ms|library-ms|search-ms|diagcab|iso|img|vhd|vhdx|sh|command|pkg|dmg"
+)
+RUNNABLE_FILE = re.compile(rf"(?i)\.(?:{RUNNABLE_EXT})(?![\w-])")
+# In a browser a link or file row named "index.js" or "run.py" is a page:
+# there only these, which a browser's download list opens, count.
+BROWSER_RUNNABLE_FILE = re.compile(
+    r"(?i)\.(?:exe|scr|pif|cpl|msi|msix|msixbundle|msp|appx|appxbundle|appinstaller|application|appref-ms|"
+    r"bat|cmd|ps1|vbs|vbe|wsf|hta|lnk|reg|jar|iso|vhd|vhdx)(?![\w-])"
+)
+BROWSERS = frozenset(
+    {
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "opera",
+        "opera_gx",
+        "vivaldi",
+        "arc",
+        "browser",
+        "chromium",
+        "iexplore",
+        "waterfox",
+        "librewolf",
+        "thorium",
+        "zen",
+        "floorp",
+    }
+)
+# `open` by name asks for these (a script or installer). The client's open of
+# an .exe, .lnk, .msc or .cpl name is an app or tool from the Start menu,
+# gated by opens_shell; ".com" is a web address.
+RUNNABLE_OPEN = re.compile(rf"(?i)\.(?!(?:exe|lnk|com|msc|cpl)$)(?:{RUNNABLE_EXT})$")
+# Rows and cells select on one click; anything else (a link, a button, a
+# download entry) may open on it.
+SELECT_ROLES = frozenset({"row", "cell", "listitem", "treeitem", "AXRow", "AXCell", "AXOutlineRow"})
+
+
+def runnable_file(el: dict) -> str:
+    """The first name of the element that names a program or script file, or
+    "" (in a browser only what its download list opens: BROWSER_RUNNABLE_FILE)."""
+    rx = BROWSER_RUNNABLE_FILE if program_stem(program_name(el)) in BROWSERS else RUNNABLE_FILE
+    return next((n for n in element_names(el) if rx.search(n)), "")
+
+
+# Buttons that run a program or let content run (S1 review, F2), Windows.
+# Compared casefolded with the accelerator & and a trailing ellipsis dropped.
+RUN_BUTTONS = frozenset(
+    {
+        "run",
+        "run anyway",
+        "run as administrator",
+        "install",
+        "install anyway",
+        "open file",
+        "open anyway",
+        "keep",
+        "keep anyway",
+        "enable content",
+        "enable macros",
+        "execute",
+        "run task",
+        "выполнить",
+        "запустить",
+        "всё равно запустить",
+        "все равно запустить",
+        "выполнить в любом случае",
+        "установить",
+        "открыть файл",
+        "сохранить в любом случае",
+        "включить содержимое",
+        "ausführen",
+        "trotzdem ausführen",
+        "installieren",
+        "datei öffnen",
+        "inhalt aktivieren",
+        "exécuter",
+        "installer",
+        "ejecutar",
+        "instalar",
+    }
+)
+# Yes, OK or Open in a dialog that asks to run or open a downloaded file.
+CONSENT_BUTTONS = frozenset({"yes", "ok", "open", "allow", "да", "ок", "открыть", "разрешить", "ja", "öffnen"})
+SECURITY_DIALOG = re.compile(
+    r"(?i)security warning|do you want to (run|open|allow)|unknown publisher|user account control|smartscreen|"
+    r"предупреждение системы безопасности|запустить этот файл|контроль учетных записей|неизвестный издатель|"
+    r"sicherheitswarnung|unbekannter herausgeber"
+)
+
+
+def button_key(name: str) -> str:
+    return normalize(name).replace("&", "").strip().rstrip(".…!").strip()
 
 
 def unreadable_on_windows(el: object) -> bool:
@@ -1379,7 +1532,8 @@ class TypedLine:
 @dataclass(frozen=True)
 class Spot:
     """Where keys go, as far as the gate knows (S1 review, F4). `kind`:
-    "terminal" (a typed line runs as a command), or "other". `where`: what
+    "terminal" or "launcher" (a typed line runs as a command; launcher_of),
+    or "other". `where`: what
     shows it, for the question. `key`: whose line typed text joins (the
     program, place_key); "" when unknown, and a key starting with "?" for a
     place the gate expects but no report has named yet."""
@@ -1387,10 +1541,14 @@ class Spot:
     kind: str
     where: str = ""
     key: str = ""
+    # The element's own name, to tell a Cancel button (BACKS_OUT).
+    name: str = ""
 
     @property
     def runs(self) -> bool:
-        return self.kind == "terminal"
+        """A typed line runs here as a command: a terminal, or a launcher
+        (the Run box, the Explorer address bar, Start search)."""
+        return self.kind in ("terminal", "launcher")
 
 
 class Lines:
@@ -1793,10 +1951,15 @@ class SafetyGate:
         for no element."""
         if not isinstance(el, dict) or not el:
             return None
+        name = element_name(el)
         where = terminal_of(el)
         if where:
-            return Spot("terminal", where, place_key(el))
-        return Spot("other", element_describe(el), place_key(el))
+            return Spot("terminal", where, place_key(el), name)
+        if self.platform == "windows" and launcher_of(el):
+            program = program_name(el)
+            where = element_describe(el) + (f" ({program})" if program else "")
+            return Spot("launcher", where, place_key(el), name)
+        return Spot("other", element_describe(el), place_key(el), name)
 
     def runs_here(self, cmd: Command, spot: Spot | None, v: Verdict) -> str:
         """Why this line runs a command at `spot`, or "": a Return-like key
@@ -1804,11 +1967,21 @@ class SafetyGate:
         Control+V, Control+Shift+V, Shift+Insert, a typed v under a held
         Control, a right or middle click, a drop, the console menu that
         pastes), whose text Freefall cannot read."""
+        sub = self.launcher_submit(cmd, v)
+        if sub is not None:
+            line = self.lines.records[sub.key]
+            shown = f'"{clip_middle(line.text)}"' if line.text else "the pasted text Freefall cannot read"
+            what = element_describe(command_element(cmd) or {}) if command_element(cmd) else "there"
+            if v.seen is not None and v.seen is not sub:
+                what = v.seen.where
+            return f"presses {what} after a line was typed into {visible(sub.where)}, which runs the line {shown}"
         if spot is None or not spot.runs:
             return ""
         remembered = spot is not v.seen
         if self.enters_line(cmd):
-            return self.terminal_reason(spot.where, cmd, remembered)
+            return self.terminal_reason(spot.where, cmd, remembered, kind=spot.kind)
+        if spot.kind != "terminal":
+            return ""
         how = self.accepts_line(cmd)
         if how:
             return self.terminal_reason(spot.where, cmd, remembered, how)
@@ -1824,17 +1997,86 @@ class SafetyGate:
         return ""
 
     def runs_rule(self, cmd: Command, targets: Sequence[dict]) -> tuple[str, str] | None:
-        """(where, why) when the element this line presses runs a command
-        whatever the switch says: a terminal's "Paste anyway" (or a Paste
-        button in a terminal program)."""
+        """(where, why) when this line runs a command or a program whatever
+        the switch says (S1 review, F1, F2): it presses a terminal's "Paste
+        anyway" (or Paste in a terminal program); on Windows it opens a
+        program or script file (a double click, Return, Space or `press #N`
+        on it, or one click on anything but a row or cell, which selects),
+        presses a button that runs or installs a program or lets content run
+        (RUN_BUTTONS, or Yes in a security warning), opens the Win+X menu
+        (its items open a terminal, also as administrator, and the Run box),
+        or `open`s a script or installer by name."""
+        windows = self.platform == "windows"
+        if windows and cmd.verb == "press" and {_unside(k) for k in cmd.args["keys"]} == {"cmd", "x"}:
+            return "the Win+X menu", (
+                "opens the Win+X menu, whose items open a terminal (also as administrator) and the Run box"
+            )
+        if cmd.verb == "open":
+            name = normalize(cmd.args["text"]).strip().strip("\"'").strip()
+            if RUNNABLE_OPEN.search(name) and not re.match(r"(?i)(?:[a-z][a-z0-9+.-]*:|www\.)", name):
+                return name[:80], f"opens a program or script file: {quote(visible(cmd.args['text'].strip())[:80])}"
+            return None
         if not presses_element(cmd):
             return None
         for el in self._elements(cmd, targets):
-            name = normalize(element_name(el)).strip().casefold().rstrip(".!")
+            name = button_key(element_name(el))
             program = program_name(el)
+            what = element_describe(el)
             if name in PASTE_ANYWAY or (name in PASTE_NAMES and terminal_of(el)):
-                where = program or element_describe(el)
-                return where, f"presses {element_describe(el)}, which pastes into a terminal: {PASTE_NOTE}"
+                return program or what, f"presses {what}, which pastes into a terminal: {PASTE_NOTE}"
+            if not windows:
+                continue
+            file = runnable_file(el)
+            role = str(el.get("role") or "")
+            if file and (cmd.verb != "click" or role not in SELECT_ROLES):
+                return file[:80], f"opens {what}, a program or script file: it runs"
+            dialog = element_dialog(el)
+            if name in RUN_BUTTONS or (name in CONSENT_BUTTONS and SECURITY_DIALOG.search(normalize(dialog))):
+                where = f"{what} in dialog {quote(dialog[:80])}" if dialog else what
+                return program or what, f"presses {where}, which runs or installs a program"
+        return None
+
+    def launcher_submit(self, cmd: Command, v: Verdict) -> Spot | None:
+        """The launcher whose typed line this line runs by a click (S1
+        review, F2): a press of OK or the arrow after a line was typed into
+        the Run box or the Explorer address bar. Any left click, Space or
+        Return on an element while keys last went to a launcher with a typed
+        or pasted line, unless the line shows it lands in another program or
+        on a button that backs out (Cancel)."""
+        mem = self.lines.spot
+        if mem is None or mem.kind != "launcher" or not presses_element(cmd):
+            return None
+        rec = self.lines.records.get(mem.key)
+        if rec is None or not (rec.text or rec.pasted):
+            return None
+        s = v.seen
+        if s is not None and (s.key not in ("", mem.key) or BACKS_OUT.match(s.name.strip())):
+            return None
+        return mem
+
+    def chord_spot(self, cmd: Command) -> Spot | None:
+        """Where a Windows shortcut sends keys (S1 review, F2): Win+R opens
+        the Run box, Win (alone), Win+S and Win+Q Start search, Win+X its menu,
+        Win+E File Explorer; Control+L, Alt+D or F4 in File Explorer its
+        address bar. None for any other line."""
+        if self.platform != "windows" or cmd.verb != "press":
+            return None
+        keys = {_unside(k) for k in cmd.args["keys"]}
+        chords = {
+            frozenset({"cmd", "r"}): Spot("launcher", "the Run box (Win+R)", "?run"),
+            frozenset({"cmd"}): Spot("launcher", "Start search (Win)", "?start"),
+            frozenset({"cmd", "s"}): Spot("launcher", "Start search (Win+S)", "?start"),
+            frozenset({"cmd", "q"}): Spot("launcher", "Start search (Win+Q)", "?start"),
+            frozenset({"cmd", "x"}): Spot("launcher", "the Win+X menu", "?winx"),
+            frozenset({"cmd", "e"}): Spot("other", "File Explorer (Win+E)", "?explorer"),
+        }
+        spot = chords.get(frozenset(keys))
+        if spot is not None:
+            return spot
+        mem = self.lines.spot
+        address = keys in ({"control", "l"}, {"option", "d"}, {"f4"})
+        if address and mem is not None and mem.key in ("?explorer", "explorer.exe"):
+            return Spot("launcher", "the File Explorer address bar", mem.key)
         return None
 
     def evidence(
@@ -1913,7 +2155,9 @@ class SafetyGate:
                 return f"the typed control character {visible(ch)}"
         return ""
 
-    def terminal_reason(self, where: str, cmd: Command, remembered: bool = False, how: str = "Return") -> str:
+    def terminal_reason(
+        self, where: str, cmd: Command, remembered: bool = False, how: str = "Return", kind: str = "terminal"
+    ) -> str:
         """The confirmation of a Return into a terminal: where, and the line
         it runs (clip_middle), or that Freefall typed nothing; and when a paste
         since the last Return put text there that Freefall cannot read.
@@ -1921,7 +2165,8 @@ class SafetyGate:
         earlier (Lines.spot)."""
         line = self.running_line(cmd)
         shown = f'"{clip_middle(line)}"' if line else "whatever is on it (Freefall typed nothing since the last Return)"
-        place = "keys last went to a terminal" if remembered else "the focused element is a terminal"
+        what = "a terminal" if kind == "terminal" else "a field that runs commands"
+        place = f"keys last went to {what}" if remembered else f"the focused element is {what}"
         reason = f"{place} ({visible(where)}), and {how} runs the line {shown}"
         if self.typed_overflow:
             reason += f" (only the last {TYPED_LINE_CAP} characters typed were kept)"
@@ -2212,6 +2457,11 @@ class SafetyGate:
         runs = self.runs_rule(cmd, targets)
         if runs is not None:
             return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
+        if v is None and (chord := self.chord_spot(cmd)) is not None and chord.key == "?start":
+            # Win alone, Win+S and Win+Q open Start search, where a typed line
+            # and Return run a program like the Run box (Win+R asks by
+            # rule_check). The line typed there asks whatever the switch.
+            v = Verdict("confirm", f"opens {chord.where}, where Return runs a typed line")
         enters = self.enters_line(cmd, held)
         if enters and seen is not None and seen.runs:
             # A Return into a terminal runs a command: it asks whatever the
@@ -2435,8 +2685,12 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
             spot = self.spot_at(v)
-            self.track_line(cmd, terminal=spot is not None and spot.runs)
-            self.lines.spot = spot
+            sub = self.launcher_submit(cmd, v)
+            chord = self.chord_spot(cmd)
+            self.track_line(cmd, terminal=spot is not None and spot.kind == "terminal")
+            if sub is not None:
+                self.lines.records[sub.key] = TypedLine()  # OK ran it
+            self.lines.spot = chord or spot
         return v
 
 

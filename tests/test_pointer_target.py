@@ -287,3 +287,34 @@ def test_pointer_point_and_reported_element():
         "title": "Pay",
         "dialog": "Checkout",
     }
+
+
+# ------------------------------------------------------------ S1 review, F2: what runs a program
+@pytest.mark.parametrize("confirmations", [True, False])
+@pytest.mark.parametrize(
+    "at",
+    [
+        {"role": "button", "title": "Run anyway", "program": "msedge.exe"},
+        {"role": "link", "title": "setup.exe", "program": "msedge.exe"},
+        {"role": "button", "title": "Paste anyway", "program": "WindowsTerminal.exe"},
+    ],
+)
+def test_a_click_on_what_runs_a_program_asks_whatever_the_switch(at, confirmations):
+    async def go():
+        async with client() as (ws, s):
+            s.confirmations = confirmations
+            sent, asked, queries = await act(ws, s, "click 4 6", at, approve=False)
+            assert len(asked) == 1 and sent == [], (asked, sent)
+
+    run(go())
+
+
+def test_a_right_click_on_a_terminal_under_the_pointer_asks():
+    async def go():
+        async with client() as (ws, s):
+            s.confirmations = False
+            wt = {"role": "text", "title": "PowerShell", "program": "WindowsTerminal.exe"}
+            sent, asked, queries = await act(ws, s, "click 4 6 right", wt, approve=False)
+            assert len(asked) == 1 and "cannot read" in asked[0] and sent == [], (asked, sent)
+
+    run(go())
