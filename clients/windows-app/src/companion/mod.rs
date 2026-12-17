@@ -767,6 +767,17 @@ pub fn activity(art: &Art, t: f64) -> (bool, Option<f64>) {
 mod tests {
     use super::*;
 
+    /// Hue in degrees (0..360) of an RGB colour; 0 for a grey.
+    fn hue_of(r: f64, g: f64, b: f64) -> f64 {
+        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+        if hi <= lo {
+            return 0.0;
+        }
+        let d = hi - lo;
+        let h = if hi == r { 60.0 * ((g - b) / d) } else if hi == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+        (h + 360.0) % 360.0
+    }
+
     #[test]
     fn every_built_in_companion_loads_with_every_state() {
         assert!(!BUILTIN.is_empty());
@@ -919,16 +930,21 @@ mod tests {
             let ratio = covered / (size * size) as f64;
             assert!((0.25..0.75).contains(&ratio), "coverage {ratio} at {size}");
             // No orange: the old drop's red-orange (#FF7246, hue 13 degrees)
-            // is gone; the yellow tip and its amber shade (hue 35 and up) and
-            // the pink blush (pale) are not it. And no black: the darkest
-            // colour is the ink, so black means a stray fill.
+            // is gone; a yellow or amber shade (hue 35 and up) and the pink
+            // blush (pale) are not it. No violet either: the mark is the idle
+            // plane, cobalt (hue about 230) and paper. And no plain black: the
+            // darkest colour is the ink, a blue-black (#090910 and its
+            // neighbours), so a pixel that is dark and not bluish is a stray
+            // fill.
             for p in px.chunks(4).filter(|p| p[3] > 200) {
                 let (b, g, r) = (p[0] as f64, p[1] as f64, p[2] as f64);
                 let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
                 let sat = if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
                 let hue = if hi == r && hi > lo { 60.0 * (g - b) / (hi - lo) } else { -1.0 };
                 assert!(!(hi > 180.0 && sat > 0.6 && (4.0..30.0).contains(&hue)), "orange pixel at {size}: {p:?}");
-                assert!(r + g + b > 40.0, "black pixel at {size}: {p:?}");
+                let h = hue_of(r, g, b);
+                assert!(!(hi > 120.0 && sat > 0.35 && (245.0..300.0).contains(&h)), "violet pixel at {size}: {p:?}");
+                assert!(r + g + b > 40.0 || (b > 0.0 && b >= r && b >= g), "black pixel at {size}: {p:?}");
             }
         }
     }

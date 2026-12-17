@@ -1,7 +1,7 @@
 {
   "id": "paper-arrow",
   "name": "Paper arrow",
-  "blurb": "A folded paper arrow. Its yellow point is where it clicks.",
+  "blurb": "A folded paper arrow. Its sharp point is where it clicks.",
   "size": 30,
   "small_below": 72,
   "max_tilt": 70,

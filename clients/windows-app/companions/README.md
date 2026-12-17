@@ -39,7 +39,7 @@ Every SVG:
 
 - Canvas exactly **352 x 256** (`viewBox="0 0 352 256"`).
 - The **hotspot at (34, 34)** in every state: the point the companion
-  points with (the plane's yellow nose). The overlay puts this point on the
+  points with (the plane's nose). The overlay puts this point on the
   spot Heffy clicks, so it must not move between states. Keep the character
   below and right of it; an arrow's barb may stick out a little to the left.
 - Top-level groups `<g id="...">` are the layers, drawn in this order:
@@ -59,8 +59,8 @@ Every SVG:
   `stroke-linecap`, `stroke-linejoin`, `opacity`; a clip path made of one
   circle, ellipse or rect. **No** text, images, gradients, filters, masks or
   CSS. Flat colours only, from the palette in the art direction (cobalt
-  outside, paper inside, pollen hotspot, ink `#171A33` outline, mint done,
-  berry error, slate stopped, lilac thinking; never orange).
+  outside, paper inside, a blue-black ink outline, pollen waiting, mint done,
+  berry error, slate stopped; never orange).
 - At most 400 shapes per state.
 
 The `small/` drawing is not the full one shrunk: it is redrawn for 24 to 60
@@ -74,7 +74,7 @@ Check it at real pixels before handing it over.
 {
   "id": "paper-plane",
   "name": "Paper plane",
-  "blurb": "A folded paper plane. Its yellow nose is where it clicks.",
+  "blurb": "A folded paper plane. Its sharp nose is where it clicks.",
   "size": 30,
   "small_below": 72,
   "max_tilt": 70,
@@ -174,11 +174,17 @@ PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.js
   own. The tool lists the motion it leaves out. To get them back, give the
   SVG top-level `<g id="eyes">`, `<g id="prop-1">` ... groups; the tool then
   uses them.
-- Traced curves are written as polylines within 0.1 canvas unit (under a
-  pixel at every size the app draws), a third of the data.
+- Traced curves are written as polylines, within 0.2 canvas unit for the
+  full drawing and 0.4 for the cursor-size one. That is about a third of a
+  pixel at the largest size each is drawn: the full drawing at most about
+  1.7 px per unit (the big preview in Settings on a 200 % display), the
+  cursor-size one below 72 px, about 0.3 px per unit.
 - Every companion rides inline in the Settings and onboarding pages, and
-  WebView2 loads about 1.4 MB of page. A traced character is about 400 to
-  550 KB, so three fit; `cargo test` (`every_page_fits_what_webview2_can_load`)
+  WebView2 loads about 1.4 MB of page. The app's own code and style take
+  about 220 KB and the mark 85 KB; a traced character takes 390 to 700 KB.
+  The cobalt plane (390 KB) and arrow (440 KB) fit; a third character from
+  the same set (the crane, 426 KB, is the lightest) takes Settings to
+  1.59 MB and does not. `cargo test` (`every_page_fits_what_webview2_can_load`)
   fails before a heavier set reaches anyone.
 
 Then look before you ship, through the app's own renderer, without replacing

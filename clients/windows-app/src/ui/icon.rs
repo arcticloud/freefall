@@ -83,7 +83,7 @@ mod tests {
         // Cobalt wings (blue well above red) and the paper-white spine.
         assert!(solid.iter().any(|p| p[0] > 200 && p[2] < 140), "cobalt");
         assert!(solid.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "paper");
-        // The yellow nose.
-        assert!(solid.iter().any(|p| p[2] > 230 && p[1] > 170 && p[0] < 110), "pollen nose");
+        // The dark ink outline (#171A33), so the mark reads on a light taskbar.
+        assert!(solid.iter().any(|p| p[0] < 90 && p[1] < 60 && p[2] < 60), "ink outline");
     }
 }

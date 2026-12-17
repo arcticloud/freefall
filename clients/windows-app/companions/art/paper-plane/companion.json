@@ -1,7 +1,7 @@
 {
   "id": "paper-plane",
   "name": "Paper plane",
-  "blurb": "A folded paper plane. Its yellow nose is where it clicks.",
+  "blurb": "A folded paper plane. Its sharp nose is where it clicks.",
   "size": 30,
   "small_below": 72,
   "max_tilt": 70,
