@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use super::{monitor, probe};
@@ -91,8 +91,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
+                // Through Freefall's own overlay; checked before use.
+                let h = probe::window_at(screen.x, screen.y, true);
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -108,8 +108,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
+                let h = probe::window_at(screen.x, screen.y, true);
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -223,18 +222,8 @@ impl WinInput {
                 let _ = GetCursorPos(&mut cursor);
                 (cursor, GetForegroundWindow())
             };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
+            // The window under each point, through Freefall's own overlay.
+            let on_target = |x: f64, y: f64| owned_by(probe::window_at(x.floor() as i32, y.floor() as i32, false), target);
             keys::require_on_target(
                 events,
                 (cursor.x as f64, cursor.y as f64),

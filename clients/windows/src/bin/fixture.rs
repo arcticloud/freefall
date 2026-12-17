@@ -2,7 +2,8 @@
 //! (no title bar, so its accessibility tree holds only these controls) with
 //! a Name field, a Password field holding a known secret, and a button.
 //! It prints `ready pid=N` once shown, `pressed name=TEXT` on every press of
-//! the button, and exits by itself after two minutes.
+//! the button, and exits by itself after two minutes. `--at X Y` places it
+//! (virtual-screen pixels, any monitor); 120,120 by default.
 
 #[cfg(not(windows))]
 fn main() {
@@ -29,7 +30,7 @@ mod app {
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
         GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
         RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_EX_TOPMOST, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -106,9 +107,32 @@ mod app {
         }
     }
 
+    /// `--at X Y`: the window's top-left in virtual-screen pixels (any
+    /// monitor, negative origins included); 120,120 by default. `--topmost`:
+    /// above other windows, so a real click on it cannot land elsewhere.
+    fn position(mut args: impl Iterator<Item = String>) -> (i32, i32, bool) {
+        let (mut at, mut topmost) = ((120, 120), false);
+        while let Some(a) = args.next() {
+            topmost |= a == "--topmost";
+            if a == "--at"
+                && let (Some(x), Some(y)) = (args.next(), args.next())
+                && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
+            {
+                at = (x, y);
+            }
+        }
+        (at.0, at.1, topmost)
+    }
+
     pub fn run() -> windows::core::Result<()> {
+        let (x, y, topmost) = position(std::env::args().skip(1));
         // SAFETY: a plain Win32 window on this thread with its message loop.
         unsafe {
+            // Physical pixels, as the client's: `--at` lands exactly where
+            // asked on every monitor, whatever its scale.
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
             let instance = GetModuleHandleW(None)?;
             let class = w!("FreefallFixture");
             let wc = WNDCLASSW {
@@ -121,12 +145,12 @@ mod app {
             };
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) },
                 class,
                 w!("Freefall Fixture"),
                 WS_POPUP | WS_BORDER | WS_VISIBLE,
-                120,
-                120,
+                x,
+                y,
                 440,
                 200,
                 None,
