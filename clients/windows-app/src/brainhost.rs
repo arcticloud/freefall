@@ -94,12 +94,16 @@ impl Launcher {
     }
 
     /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
-    /// `FREEFALL_DEV=1`, then the bundled Python next to `exe`
+    /// `FREEFALL_DEV=1` in a debug build, then the bundled Python next to `exe`
     /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`,
     /// or `brain\` beside the exe), then `freefall.exe` on PATH (absolute
     /// entries only).
     pub fn find(exe: &Path) -> Option<Launcher> {
-        if let Some(cmd) = dev_brain_cmd(std::env::var_os("FREEFALL_DEV"), std::env::var_os("FREEFALL_BRAIN_CMD")) {
+        if let Some(cmd) = dev_brain_cmd(
+            cfg!(debug_assertions),
+            std::env::var_os("FREEFALL_DEV"),
+            std::env::var_os("FREEFALL_BRAIN_CMD"),
+        ) {
             return Some(Self::from_path(cmd));
         }
         if let Some(python) = freefall_windows::brain::bundled_python(exe) {
@@ -131,14 +135,20 @@ fn strings(a: &[&str]) -> Vec<String> {
 }
 
 /// `FREEFALL_BRAIN_CMD` gets the brain's keys, so it counts only in a dev
-/// setup (`FREEFALL_DEV=1`): any program the user's environment names
-/// would otherwise run with them. Ignored otherwise, with a log line.
-fn dev_brain_cmd(dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
+/// setup: a debug build (`debug`, `cfg!(debug_assertions)`) with
+/// `FREEFALL_DEV=1`. Any program the user's environment names would
+/// otherwise run with them, and both variables come from the same
+/// environment (S4a). Ignored otherwise, with a log line.
+fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
     let cmd = cmd.filter(|v| !v.is_empty())?;
-    if dev.as_deref() == Some(OsStr::new("1")) {
+    if debug && dev.as_deref() == Some(OsStr::new("1")) {
         return Some(PathBuf::from(cmd));
     }
-    crate::controller::applog::log("FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own");
+    crate::controller::applog::log(if debug {
+        "FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own"
+    } else {
+        "FREEFALL_BRAIN_CMD is ignored: a release build runs only its own brain"
+    });
     None
 }
 
@@ -1446,12 +1456,14 @@ sys.stdin.buffer.read()
         }
         assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
         assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe"), None);
-        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1.
+        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1, and only in a debug
+        // build: a release build never takes the brain from the environment (S4a).
         let cmd = Some(OsString::from("C:\\evil\\python.exe"));
-        assert_eq!(dev_brain_cmd(None, cmd.clone()), None);
-        assert_eq!(dev_brain_cmd(Some("0".into()), cmd.clone()), None);
-        assert_eq!(dev_brain_cmd(Some("1".into()), cmd), Some(PathBuf::from("C:\\evil\\python.exe")));
-        assert_eq!(dev_brain_cmd(Some("1".into()), Some(OsString::new())), None);
+        assert_eq!(dev_brain_cmd(true, None, cmd.clone()), None);
+        assert_eq!(dev_brain_cmd(true, Some("0".into()), cmd.clone()), None);
+        assert_eq!(dev_brain_cmd(true, Some("1".into()), cmd.clone()), Some(PathBuf::from("C:\\evil\\python.exe")));
+        assert_eq!(dev_brain_cmd(false, Some("1".into()), cmd), None, "release: ignored");
+        assert_eq!(dev_brain_cmd(true, Some("1".into()), Some(OsString::new())), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
