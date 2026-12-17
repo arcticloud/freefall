@@ -1315,6 +1315,8 @@ fn speech_and_memory_settings_wait_until_the_task_ends() {
         Box::new(|s| s.voice_local = false),
         Box::new(|s| s.speech_model = Some("whisper:small".into())),
         Box::new(|s| s.memory_enabled = true),
+        Box::new(|s| s.launch_at_login = true),
+        Box::new(|s| s.countdown = 3.0),
         // U3-13: spoken replies to a cloud voice, the companion hidden,
         // drawings on, another microphone or talk key.
         Box::new(|s| {

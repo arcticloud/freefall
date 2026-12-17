@@ -69,6 +69,9 @@ pub struct Safety {
     pub open_shortcut: Shortcut,
     pub microphone_id: Option<String>,
     pub drawing_on: bool,
+    /// Older protected records predate this choice. Require a new opt-in.
+    #[serde(default)]
+    pub launch_at_login: bool,
 }
 
 impl Safety {
@@ -98,6 +101,7 @@ impl Safety {
             open_shortcut: s.open_shortcut,
             microphone_id: s.microphone_id.clone(),
             drawing_on: s.drawing_on,
+            launch_at_login: s.launch_at_login,
         }
     }
 
@@ -129,6 +133,7 @@ impl Safety {
             open_shortcut: c.open_shortcut,
             microphone_id: c.microphone_id,
             drawing_on: c.drawing_on,
+            launch_at_login: c.launch_at_login,
             ..s.clone()
         }
     }
@@ -182,6 +187,7 @@ pub fn restrictive(s: &Settings) -> Settings {
         open_shortcut: d.open_shortcut,
         microphone_id: None,
         drawing_on: false,
+        launch_at_login: false,
         ..s.clone()
     }
 }
@@ -258,8 +264,11 @@ pub fn start(file: &Settings, exists: bool, stored: Stored) -> Start {
         Err(why) => {
             let running = restrictive(file);
             let at_default = Safety::of(file) == Safety::of(&Settings::default());
-            if why == Why::Missing && (!exists || at_default) {
-                // A first start: what a new install gets anyway.
+            if why == Why::Missing && !exists {
+                // File presence and reading are separate operations. Only
+                // compiled defaults can initialize a brand new profile.
+                Start::Use { settings: Settings::default(), write: true, notice: None }
+            } else if why == Why::Missing && at_default {
                 Start::Use { settings: file.clone(), write: true, notice: None }
             } else if Safety::of(file) == Safety::of(&running) {
                 // Nothing to give up: run as the file says, write nothing
@@ -334,6 +343,7 @@ fn shown(s: &Settings) -> Vec<(&'static str, String)> {
         ("Open-panel shortcut", shortcut(&s.open_shortcut)),
         ("Microphone", s.microphone_id.clone().unwrap_or_else(|| "default".into())),
         ("Drawings", on_off(s.drawing_on)),
+        ("Open Heffy when I sign in", on_off(s.launch_at_login)),
     ]
 }
 
@@ -513,6 +523,38 @@ mod tests {
 
     fn found(s: &Settings) -> Stored {
         Stored::Found(Safety::of(s).to_json())
+    }
+
+    #[test]
+    fn a_first_start_always_uses_built_in_defaults() {
+        assert_eq!(start(&mine(), false, Stored::Missing),
+            Start::Use { settings: Settings::default(), write: true, notice: None });
+    }
+
+    #[test]
+    fn sign_in_requires_a_protected_choice_even_after_an_upgrade() {
+        let s = Settings { launch_at_login: true, ..mine() };
+        let mut old = serde_json::to_value(Safety::of(&s)).unwrap();
+        old.as_object_mut().unwrap().remove("launch_at_login");
+        let Start::Use { settings, notice, .. } = start(&s, true, Stored::Found(old.to_string())) else {
+            panic!("the older protected copy must still load")
+        };
+        assert!(!settings.launch_at_login);
+        assert_eq!(settings.provider, s.provider);
+        assert!(notice.unwrap().contains("sign in"));
+        assert!(!restrictive(&s).launch_at_login);
+        assert_eq!(Safety::of(&s).apply(&Settings::default()).launch_at_login, s.launch_at_login);
+    }
+
+    #[test]
+    fn every_setting_is_protected_or_explicitly_classified() {
+        let settings = Settings::default();
+        let file = serde_json::to_value(&settings).unwrap();
+        let protected = serde_json::to_value(Safety::of(&settings)).unwrap();
+        let mut remaining: Vec<_> = file.as_object().unwrap().keys()
+            .filter(|k| protected.get(*k).is_none()).map(String::as_str).collect();
+        remaining.sort_unstable();
+        assert_eq!(remaining, ["follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// S14c, U3-12: the stored copy wins over the file, whatever the file

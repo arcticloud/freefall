@@ -313,6 +313,10 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("speech recognition")
     } else if !old.memory_enabled && new.memory_enabled {
         Some("memory")
+    } else if old.launch_at_login != new.launch_at_login {
+        Some("opening Heffy at sign-in")
+    } else if old.countdown != new.countdown {
+        Some("the confirmation countdown")
     } else if (new.voice_on && new.voice_engine != "system") && (old.voice_engine != new.voice_engine || !old.voice_on) {
         Some("where spoken replies go")
     } else if old.show_buddy && !new.show_buddy {
