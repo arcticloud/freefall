@@ -1,0 +1,1390 @@
+//! The state machine: the port of macOS `AppState` (+ what `ClientSession`
+//! tells the companion). Runs on the UI thread; `tick` drains the panel's
+//! actions, the workers' messages and the session's events, and leaves what
+//! the windows must do in [`Effect`]s.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use freefall_client_core::driver::Inbound;
+use freefall_client_core::plan::Mapping;
+use freefall_client_core::privacy::CaptureScope;
+use freefall_client_core::protocol::{CAP_LIVE, CAP_VOICE_OUT, InkDraw, Mode, NackScope, Speaker as Who, TaskUpdated};
+use freefall_client_core::safety::ConfirmPolicy;
+use freefall_client_core::session::{ClientConfig, SessionEvent};
+use serde_json::{Value, json};
+
+use super::applog::log;
+use super::book::{self, Memory, StepRec, TaskRec};
+use super::ports::*;
+use crate::contracts::*;
+use crate::history::History;
+
+/// `client` in session.create.
+pub const CLIENT_NAME: &str = concat!(
+    "freefall-app/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+/// The brain restarts by itself this many times before the app gives up.
+pub const BRAIN_RETRIES: u32 = 3;
+const CLIENT_STATE_EVERY: Duration = Duration::from_millis(500);
+const BRAIN_CHECK_EVERY: Duration = Duration::from_secs(5);
+const INSERT_DELAY: Duration = Duration::from_millis(350);
+const MAX_NOTICES: usize = 5;
+const RECENT: usize = 10;
+const SHORT: usize = 40;
+
+/// What the windows must do. The real loop applies these to the shell and
+/// the overlay; `--headless-test` prints them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Render(Box<AppView>),
+    Overlay(OverlayCmd),
+    ShowPanel,
+    HidePanel,
+    ShowSettings,
+    ShowHistory,
+    ShowOnboarding,
+    SetShortcuts { talk: Shortcut, open: Shortcut },
+    Notify { title: String, body: String },
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Conn {
+    /// Nothing tried yet (or quit).
+    Off,
+    /// Waiting for the brain worker.
+    Starting,
+    /// The session thread runs and connects.
+    Connecting,
+    Connected,
+    /// The brain is missing, foreign or failed; or the session was refused.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Timer {
+    Reconnect,
+    Insert(String),
+    BrainCheck,
+}
+
+pub struct Controller {
+    ports: Ports,
+    opts: Options,
+    settings: Settings,
+    history: History,
+    memory: Memory,
+    actions: Receiver<UiAction>,
+    internal_rx: Receiver<Internal>,
+    internal_tx: Sender<Internal>,
+    wake: Wake,
+    effects: Vec<Effect>,
+    view: AppView,
+    rendered: Option<AppView>,
+
+    generation: u64,
+    conn: Conn,
+    session: Option<Box<dyn SessionPort>>,
+    /// Bumped whenever `session` is replaced.
+    session_serial: u64,
+    session_id: Option<String>,
+    session_mode: String,
+    brain_owned: bool,
+    brain_failures: u32,
+    pending: Vec<Inbound>,
+    route: SharedRoute,
+    mic_gen: u64,
+    listening: bool,
+    live_on: bool,
+    wants_live: bool,
+    stopped: bool,
+    voice_local_brain: bool,
+    timers: Vec<(Instant, Timer)>,
+    last_state: Instant,
+
+    tasks: HashMap<String, TaskRec>,
+    active_task: Option<String>,
+    cmd_lines: HashMap<String, String>,
+    remembered: HashSet<String>,
+    replays: Vec<String>,
+    insert_pending: bool,
+    trace: Vec<String>,
+    quit: bool,
+}
+
+fn now_unix() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn short(text: &str) -> String {
+    let t = text.trim();
+    if t.chars().count() <= SHORT {
+        return t.to_string();
+    }
+    let cut: String = t.chars().take(SHORT - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+/// The mode a session gets and, when it is not the one picked, why. Drive
+/// needs the user's consent; background acts on one app, so it needs
+/// Private mode with an app (the CLI's rules, `runner::parse_args`).
+pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
+    match Mode::parse(s.mode.trim()) {
+        Some(Mode::Drive) if !s.drive_consent => (
+            Mode::DryRun,
+            Some("Drive needs your consent in Settings, so Freefall runs in Dry run.".into()),
+        ),
+        Some(Mode::Background) if private_app(s).is_none() => (
+            Mode::DryRun,
+            Some("Background acts on one app: pick it in Settings (Private mode). Freefall runs in Dry run.".into()),
+        ),
+        Some(m) => (m, None),
+        None => (
+            Mode::DryRun,
+            Some(format!("Unknown mode {:?}: Freefall runs in Dry run.", s.mode)),
+        ),
+    }
+}
+
+/// The app Private mode shares, when Private mode is on.
+pub fn private_app(s: &Settings) -> Option<String> {
+    if s.capture_mode.trim() != "private" {
+        return None;
+    }
+    s.private_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+}
+
+/// Settings whose change needs a fresh session (and maybe a new brain).
+fn session_relevant(a: &Settings, b: &Settings) -> bool {
+    a.provider != b.provider
+        || a.decider != b.decider
+        || a.brain_url != b.brain_url
+        || a.auto_start_brain != b.auto_start_brain
+        || a.mode != b.mode
+        || a.capture_mode != b.capture_mode
+        || a.private_app != b.private_app
+        || a.drive_consent != b.drive_consent
+        || a.confirm_risky != b.confirm_risky
+        || a.countdown != b.countdown
+        || a.live_provider != b.live_provider
+        || a.voice_local != b.voice_local
+        || a.voice_language != b.voice_language
+        || a.speech_model != b.speech_model
+        || a.stt != b.stt
+}
+
+impl Controller {
+    pub fn new(
+        opts: Options,
+        ports: Ports,
+        actions: Receiver<UiAction>,
+        wake: Wake,
+        (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
+    ) -> Controller {
+        let settings = crate::settings::load_from(&ports.data_dir);
+        let history = History::load_from(&ports.data_dir);
+        let memory = Memory::load(&ports.data_dir);
+        let mut view = AppView {
+            settings: settings.clone(),
+            mode: settings.mode.clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            keys: ports.keys.status(),
+            microphones: (ports.microphones)(),
+            ..AppView::default()
+        };
+        view.brain = BrainView {
+            state: BrainState::Stopped,
+            detail: None,
+        };
+        Controller {
+            ports,
+            opts,
+            settings,
+            history,
+            memory,
+            actions,
+            internal_rx,
+            internal_tx,
+            wake,
+            effects: Vec::new(),
+            view,
+            rendered: None,
+            generation: 0,
+            conn: Conn::Off,
+            session: None,
+            session_serial: 0,
+            session_id: None,
+            session_mode: "dry-run".into(),
+            brain_owned: false,
+            brain_failures: 0,
+            pending: Vec::new(),
+            route: Arc::new(Mutex::new(Route::default())),
+            mic_gen: 0,
+            listening: false,
+            live_on: false,
+            wants_live: false,
+            stopped: false,
+            voice_local_brain: false,
+            timers: Vec::new(),
+            last_state: Instant::now(),
+            tasks: HashMap::new(),
+            active_task: None,
+            cmd_lines: HashMap::new(),
+            remembered: HashSet::new(),
+            replays: Vec::new(),
+            insert_pending: false,
+            trace: Vec::new(),
+            quit: false,
+        }
+    }
+
+    /// For worker threads that report to this controller.
+    pub fn internal_sender(&self) -> Sender<Internal> {
+        self.internal_tx.clone()
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    pub fn view(&self) -> &AppView {
+        &self.view
+    }
+    pub fn conn(&self) -> &Conn {
+        &self.conn
+    }
+    pub fn quitting(&self) -> bool {
+        self.quit
+    }
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+    pub fn take_trace(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.trace)
+    }
+    /// A line for the panel from outside (a shortcut another program holds).
+    pub fn add_notice(&mut self, text: String) {
+        self.notice(text);
+    }
+
+    /// At launch: shortcuts, the companion, and the brain when the user has
+    /// already agreed to share the screen.
+    pub fn start(&mut self) {
+        log(&format!("start: {CLIENT_NAME}, mode {}", self.settings.mode));
+        self.effects.push(Effect::SetShortcuts {
+            talk: self.settings.talk_shortcut,
+            open: self.settings.open_shortcut,
+        });
+        self.ports.speech.configure(&self.settings.clone());
+        self.overlay(OverlayCmd::VisibleToCapture {
+            visible: self.settings.see_freefall,
+        });
+        self.overlay(OverlayCmd::Show {
+            visible: self.settings.show_buddy,
+        });
+        if self.settings.follow_cursor {
+            self.overlay(OverlayCmd::Follow);
+        }
+        if !self.settings.onboarded || !self.settings.disclosure_accepted {
+            self.effects.push(Effect::ShowOnboarding);
+        }
+        if self.settings.disclosure_accepted {
+            self.connect();
+        }
+        self.refresh_view();
+    }
+
+    /// One pass on the UI thread.
+    pub fn tick(&mut self) {
+        while let Ok(a) = self.actions.try_recv() {
+            self.on_action(a);
+        }
+        while let Ok(m) = self.internal_rx.try_recv() {
+            self.on_internal(m);
+        }
+        let serial = self.session_serial;
+        let events = self.session.as_mut().map(|s| s.drain()).unwrap_or_default();
+        for e in events {
+            if self.session_serial != serial {
+                break; // replaced mid-batch: the rest belongs to the old session
+            }
+            self.on_session(e);
+        }
+        self.run_timers();
+        if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
+            self.last_state = Instant::now();
+            if let Some(pointer) = (self.ports.cursor)() {
+                self.send(Inbound::ClientState {
+                    pointer,
+                    frontmost: None,
+                });
+            }
+        }
+        self.refresh_view();
+    }
+
+    /// Ends everything (Quit, or the shell closing).
+    pub fn shutdown(&mut self) {
+        if self.listening || self.live_on {
+            let _ = self.ports.mic.stop();
+        }
+        self.listening = false;
+        self.live_on = false;
+        self.ports.speech.stop();
+        self.close_session();
+        self.ports.brain.send(BrainReq::Stop);
+        self.conn = Conn::Off;
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn overlay(&mut self, cmd: OverlayCmd) {
+        self.effects.push(Effect::Overlay(cmd));
+    }
+
+    fn buddy(&mut self, state: BuddyState, text: Option<String>) {
+        self.view.buddy = state;
+        self.overlay(OverlayCmd::State { state, text });
+    }
+
+    fn notice(&mut self, text: impl Into<String>) {
+        let t = text.into();
+        log(&format!("notice: {t}"));
+        self.view.notices.retain(|n| *n != t);
+        self.view.notices.push(t);
+        let extra = self.view.notices.len().saturating_sub(MAX_NOTICES);
+        self.view.notices.drain(..extra);
+    }
+
+    fn show_error(&mut self, text: &str) {
+        self.buddy(BuddyState::Error, Some(short(text)));
+    }
+
+    fn trace(&mut self, line: String) {
+        if self.opts.trace && self.trace.len() < 10_000 {
+            self.trace.push(line);
+        }
+    }
+
+    /// Effective settings: command-line overrides on top of the saved ones.
+    fn effective(&self) -> Settings {
+        let mut s = self.settings.clone();
+        if let Some(url) = &self.opts.brain_url {
+            s.brain_url = url.clone();
+        }
+        if self.opts.no_brain {
+            s.auto_start_brain = false;
+        }
+        s
+    }
+
+    fn refresh_view(&mut self) {
+        self.view.settings = self.settings.clone();
+        self.view.listening = self.listening;
+        self.view.live_on = self.live_on;
+        self.view.mode = self.settings.mode.clone();
+        self.view.recent = self.history.recent(RECENT);
+        self.view.task = self
+            .active_task
+            .as_ref()
+            .and_then(|id| self.tasks.get(id))
+            .map(|t| TaskView {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                status: t.status.clone(),
+                step: t.last_step(),
+                started_at: t.started_at,
+            });
+        if self.rendered.as_ref() != Some(&self.view) {
+            self.rendered = Some(self.view.clone());
+            self.effects.push(Effect::Render(Box::new(self.view.clone())));
+        }
+    }
+
+    fn send(&mut self, msg: Inbound) {
+        if let Some(s) = &self.session {
+            let _ = s.sender().send(msg);
+        }
+    }
+
+    /// Sent now when connected, else when the session connects.
+    fn send_or_queue(&mut self, msg: Inbound) {
+        if self.conn == Conn::Connected && self.session.is_some() {
+            self.send(msg);
+        } else {
+            self.pending.push(msg);
+            if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
+                self.connect();
+            }
+        }
+    }
+
+    fn fail_pending(&mut self, why: &str) {
+        if !self.pending.is_empty() {
+            log(&format!("dropped {} waiting requests: {why}", self.pending.len()));
+        }
+        self.pending.clear();
+        lock(&self.route).buffer.clear();
+    }
+
+    fn after(&mut self, d: Duration, t: Timer) {
+        self.timers.retain(|(_, x)| *x != t);
+        self.timers.push((Instant::now() + d, t));
+    }
+
+    fn run_timers(&mut self) {
+        let now = Instant::now();
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.timers = keep;
+        for (_, t) in due {
+            match t {
+                Timer::Reconnect => self.connect(),
+                Timer::Insert(text) => {
+                    if self.conn == Conn::Connected {
+                        self.insert_pending = true;
+                        self.send(Inbound::InsertAnswer(text));
+                    } else {
+                        self.notice("Not connected to the brain.");
+                    }
+                }
+                Timer::BrainCheck => {
+                    if self.brain_owned {
+                        self.ports.brain.send(BrainReq::Check);
+                        self.after(BRAIN_CHECK_EVERY, Timer::BrainCheck);
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ connection
+
+    fn close_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            s.close();
+        }
+        self.session_serial += 1;
+        lock(&self.route).tx = None;
+        if self.conn == Conn::Connected || self.conn == Conn::Connecting {
+            self.conn = Conn::Off;
+        }
+    }
+
+    /// Start the brain if needed (and allowed), then open the session.
+    pub fn connect(&mut self) {
+        self.timers.retain(|(_, t)| *t != Timer::Reconnect);
+        self.generation += 1;
+        self.close_session();
+        if !self.settings.disclosure_accepted {
+            self.conn = Conn::Off;
+            self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        let s = self.effective();
+        if let Err(e) = freefall_client_core::transport::loopback_addr(s.brain_url.trim()) {
+            let why = format!("The brain URL in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session.");
+            self.brain_failed(why);
+            return;
+        }
+        if s.capture_mode.trim() == "private" && private_app(&s).is_none() {
+            self.brain_failed("Private mode shares one app: pick it in Settings.".into());
+            return;
+        }
+        self.conn = Conn::Starting;
+        self.view.brain = BrainView {
+            state: BrainState::Starting,
+            detail: Some(if s.auto_start_brain {
+                "Starting the brain".into()
+            } else {
+                "Looking for the brain".into()
+            }),
+        };
+        let keys = if s.auto_start_brain {
+            self.ports.keys.brain_keys(&s)
+        } else {
+            Vec::new()
+        };
+        log(&format!("connect #{}: {}", self.generation, s.brain_url));
+        let private = private_app(&s);
+        self.ports.brain.send(BrainReq::Ensure {
+            generation: self.generation,
+            settings: Box::new(s),
+            keys,
+            private,
+        });
+    }
+
+    fn brain_failed(&mut self, why: String) {
+        log(&format!("brain: {why}"));
+        self.close_session();
+        self.conn = Conn::Failed(why.clone());
+        self.view.brain = BrainView {
+            state: BrainState::Failed,
+            detail: Some(why.clone()),
+        };
+        self.fail_pending(&why);
+        if self.live_on {
+            self.end_live(false);
+            self.show_error("No brain to talk to: Live is off");
+        }
+    }
+
+    fn on_internal(&mut self, m: Internal) {
+        match m {
+            Internal::Brain { generation, view, done } => {
+                if generation != self.generation {
+                    return; // a newer connect owns the session now
+                }
+                match done {
+                    None => self.view.brain = view,
+                    Some(d) => self.brain_done(view, d),
+                }
+            }
+            Internal::BrainExited(why) => {
+                if !self.brain_owned {
+                    return;
+                }
+                self.brain_owned = false;
+                self.brain_failures += 1;
+                self.brain_failed(why.clone());
+                if self.brain_failures <= BRAIN_RETRIES {
+                    let wait = Duration::from_secs(2 * u64::from(self.brain_failures));
+                    self.notice(format!(
+                        "The brain stopped; starting it again ({} of {BRAIN_RETRIES}).",
+                        self.brain_failures
+                    ));
+                    self.after(wait, Timer::Reconnect);
+                } else {
+                    self.notice("The brain keeps stopping. Fix the problem above, then press Retry.");
+                }
+            }
+            Internal::Mic { generation, msg } => self.on_mic(generation, msg),
+        }
+    }
+
+    fn brain_done(&mut self, view: BrainView, d: BrainDone) {
+        log(&format!("brain: {:?} (ours: {})", view.state, d.owned));
+        match view.state {
+            BrainState::Ready => {}
+            _ => {
+                let why = view
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "The brain is not available.".into());
+                self.brain_failed(why);
+                self.view.brain = view;
+                return;
+            }
+        }
+        let target = match d.target {
+            Ok(t) => t,
+            Err(why) => {
+                self.view.brain = view;
+                self.brain_failed(why);
+                return;
+            }
+        };
+        self.brain_owned = d.owned;
+        if d.owned {
+            self.after(BRAIN_CHECK_EVERY, Timer::BrainCheck);
+        }
+        self.view.brain = BrainView {
+            state: BrainState::Ready,
+            detail: Some("Connecting".into()),
+        };
+        self.open_session(target);
+    }
+
+    fn open_session(&mut self, target: Option<Target>) {
+        let s = self.effective();
+        let (mode, why) = effective_mode(&s);
+        if let Some(why) = why {
+            self.notice(why);
+        }
+        let mut cfg = ClientConfig::new(CLIENT_NAME);
+        cfg.platform = Some("windows".into());
+        cfg.mode = mode;
+        cfg.drive_consent = s.drive_consent;
+        cfg.confirm = ConfirmPolicy::Ask;
+        cfg.confirmations = Some(s.confirm_risky);
+        cfg.confirm_countdown = if s.countdown.is_finite() && s.countdown > 0.0 {
+            s.countdown
+        } else {
+            10.0
+        };
+        cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
+        if let Some(t) = &target {
+            cfg.scope = CaptureScope::Private {
+                display: t.display,
+                binding: t.binding,
+                name: t.name.clone(),
+            };
+        }
+        let owner = if self.brain_owned {
+            self.ports.brain.owner()
+        } else {
+            None
+        };
+        let plan = SessionPlan {
+            cfg,
+            url: s.brain_url.trim().to_string(),
+            background: mode == Mode::Background,
+            target: target.as_ref().map(|t| t.binding),
+        };
+        match (self.ports.sessions)(plan, owner) {
+            Ok(link) => {
+                self.session = Some(link);
+                self.session_serial += 1;
+                self.session_mode = mode.as_str().into();
+                self.conn = Conn::Connecting;
+                self.overlay(OverlayCmd::VisibleToCapture {
+                    visible: s.see_freefall,
+                });
+                log(&format!("session: mode {}", mode.as_str()));
+            }
+            Err(e) => self.brain_failed(format!("Could not start the session: {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    pub fn on_action(&mut self, a: UiAction) {
+        match a {
+            UiAction::Ask { text } => self.ask(&text, false),
+            UiAction::TalkDown => self.talk_down(),
+            UiAction::TalkUp => self.talk_up(),
+            UiAction::Live { on } => self.set_live(on),
+            UiAction::Stop => {
+                self.pending.clear();
+                self.ports.speech.stop();
+                self.send(Inbound::Stop);
+            }
+            UiAction::ConfirmReply { id, ok, injected } => {
+                if injected {
+                    log("confirm: a synthetic click was ignored");
+                    self.trace("confirm_ignored".into());
+                } else {
+                    self.send(Inbound::Confirm { id, ok });
+                }
+            }
+            UiAction::SetMode { mode } => self.set_mode(&mode),
+            UiAction::SaveSettings { settings } => self.save_settings(settings),
+            UiAction::SaveKey { env, value } => {
+                let r = self.ports.keys.set(&env, &value);
+                self.key_changed(&env, r);
+            }
+            UiAction::DeleteKey { env } => {
+                let r = self.ports.keys.delete(&env);
+                self.key_changed(&env, r);
+            }
+            UiAction::CopyAnswer => {
+                if let Some(a) = self.view.answer.clone() {
+                    match (self.ports.clipboard)(&a) {
+                        Ok(()) => self.notice("Copied"),
+                        Err(e) => self.notice(format!("Could not copy: {e}")),
+                    }
+                }
+            }
+            UiAction::InsertAnswer => {
+                if let Some(a) = self.view.answer.clone() {
+                    // The panel goes first, so focus returns to the user's app.
+                    self.effects.push(Effect::HidePanel);
+                    self.after(INSERT_DELAY, Timer::Insert(a));
+                }
+            }
+            UiAction::DismissAnswer => self.view.answer = None,
+            UiAction::Replay { task_id } => {
+                let title = self.history.get(&task_id).map(|i| i.title.clone());
+                match title {
+                    Some(t) => {
+                        // History's "Replay in Dry-run".
+                        if self.settings.mode != "dry-run" {
+                            self.set_mode("dry-run");
+                        }
+                        self.ask(&t, true);
+                    }
+                    None => self.notice("That task is no longer in History."),
+                }
+            }
+            UiAction::RetryBrain => {
+                self.brain_failures = 0;
+                self.connect();
+            }
+            UiAction::InstallSpeechModel { .. } | UiAction::RemoveSpeechModel { .. } => {
+                self.notice("Installing speech models from the app is not available yet.");
+            }
+            UiAction::AcceptDisclosure => {
+                self.settings.disclosure_accepted = true;
+                self.persist();
+                let live = std::mem::take(&mut self.wants_live);
+                self.connect();
+                if live {
+                    self.set_live(true);
+                }
+            }
+            UiAction::FinishOnboarding => {
+                self.settings.onboarded = true;
+                self.persist();
+                self.effects.push(Effect::ShowPanel);
+            }
+            UiAction::OpenPanel => self.effects.push(Effect::ShowPanel),
+            UiAction::OpenSettings => {
+                self.view.microphones = (self.ports.microphones)();
+                self.effects.push(Effect::ShowSettings);
+            }
+            UiAction::OpenHistory => self.effects.push(Effect::ShowHistory),
+            UiAction::OpenOnboarding => self.effects.push(Effect::ShowOnboarding),
+            UiAction::HidePanel => self.effects.push(Effect::HidePanel),
+            UiAction::Quit => {
+                log("quit");
+                self.shutdown();
+                self.quit = true;
+                self.effects.push(Effect::Quit);
+            }
+        }
+    }
+
+    fn persist(&mut self) {
+        if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &self.settings) {
+            self.notice(format!("Settings were not saved: {e}"));
+        }
+    }
+
+    /// Reconnect only what already runs (or tried to).
+    fn reconnect_if_running(&mut self) {
+        if self.settings.disclosure_accepted && self.conn != Conn::Off {
+            self.connect();
+        }
+    }
+
+    fn key_changed(&mut self, env: &str, r: Result<(), String>) {
+        self.view.keys = self.ports.keys.status();
+        match r {
+            Ok(()) => {
+                log(&format!("key {env} changed"));
+                let s = self.effective();
+                if s.auto_start_brain && crate::brainhost::key_envs_for(&s).contains(&env) {
+                    // The brain we start reads keys at launch: restart it.
+                    self.brain_failures = 0;
+                    self.reconnect_if_running();
+                }
+            }
+            Err(e) => self.notice(e),
+        }
+    }
+
+    fn set_mode(&mut self, mode: &str) {
+        let Some(m) = Mode::parse(mode) else {
+            self.notice(format!("Unknown mode {mode:?}"));
+            return;
+        };
+        if m == Mode::Drive && !self.settings.drive_consent {
+            self.notice("Turn on Drive in Settings first: it moves your mouse and types.");
+            return;
+        }
+        if self.settings.mode == mode {
+            return;
+        }
+        self.settings.mode = mode.into();
+        self.persist();
+        if self.session.is_some() || self.conn != Conn::Off {
+            self.connect();
+        }
+    }
+
+    fn save_settings(&mut self, new: Settings) {
+        let old = std::mem::replace(&mut self.settings, new);
+        self.persist();
+        let s = self.settings.clone();
+        if old.talk_shortcut != s.talk_shortcut || old.open_shortcut != s.open_shortcut {
+            self.effects.push(Effect::SetShortcuts {
+                talk: s.talk_shortcut,
+                open: s.open_shortcut,
+            });
+        }
+        self.ports.speech.configure(&s);
+        if !s.voice_on {
+            self.ports.speech.stop();
+        }
+        if old.show_buddy != s.show_buddy {
+            self.overlay(OverlayCmd::Show { visible: s.show_buddy });
+        }
+        if old.see_freefall != s.see_freefall {
+            self.overlay(OverlayCmd::VisibleToCapture {
+                visible: s.see_freefall,
+            });
+        }
+        if old.follow_cursor != s.follow_cursor && s.follow_cursor {
+            self.overlay(OverlayCmd::Follow);
+        }
+        if old.memory_enabled != s.memory_enabled && self.conn == Conn::Connected {
+            let m = self.memory_context();
+            self.send(Inbound::Memory(m));
+        }
+        if session_relevant(&old, &s) || old.disclosure_accepted != s.disclosure_accepted {
+            self.brain_failures = 0;
+            self.reconnect_if_running();
+        }
+    }
+
+    fn memory_context(&self) -> String {
+        if self.settings.memory_enabled {
+            self.memory.context()
+        } else {
+            String::new()
+        }
+    }
+
+    /// `replay`: History's Replay; started as a model task, never remembered.
+    pub fn ask(&mut self, text: &str, replay: bool) {
+        let t = text.trim();
+        if t.is_empty() {
+            return;
+        }
+        if !self.settings.disclosure_accepted {
+            self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        log(&format!(
+            "ask ({} chars{})",
+            t.chars().count(),
+            if replay { ", replay" } else { "" }
+        ));
+        if replay {
+            self.replays.push(t.to_string());
+        }
+        self.send_or_queue(Inbound::Ask {
+            text: t.to_string(),
+            replay,
+        });
+    }
+
+    // ------------------------------------------------------------ microphone
+
+    fn start_mic(&mut self) -> Result<(), String> {
+        self.mic_gen += 1;
+        let generation = self.mic_gen;
+        {
+            let mut r = lock(&self.route);
+            r.generation = generation;
+            r.buffer.clear();
+        }
+        let route = self.route.clone();
+        let on_chunk = Box::new(move |chunk: Vec<u8>| {
+            let mut r = lock(&route);
+            if r.generation != generation {
+                return;
+            }
+            match &r.tx {
+                Some(tx) => {
+                    let _ = tx.send(Inbound::Audio(chunk));
+                }
+                None => {
+                    if r.buffer.len() < MAX_BUFFERED_CHUNKS {
+                        r.buffer.push(chunk);
+                    }
+                }
+            }
+        });
+        let (tx, wake) = (self.internal_tx.clone(), self.wake.clone());
+        let on_level = Box::new(move |l: f32| {
+            if tx
+                .send(Internal::Mic {
+                    generation,
+                    msg: MicMsg::Level(l),
+                })
+                .is_ok()
+            {
+                wake();
+            }
+        });
+        let device = self.settings.microphone_id.clone();
+        self.ports.mic.start(device.as_deref(), on_chunk, on_level)
+    }
+
+    /// Stops capture; the tail chunk is delivered (to the route) before
+    /// this returns, so it goes ahead of anything sent after.
+    fn stop_mic(&mut self) {
+        if let Err(e) = self.ports.mic.stop() {
+            log(&format!("mic stop: {e}"));
+        }
+        self.mic_gen += 1;
+        lock(&self.route).generation = self.mic_gen;
+        self.view.mic_level = 0.0;
+        self.overlay(OverlayCmd::MicLevel { level: 0.0 });
+    }
+
+    fn on_mic(&mut self, generation: u64, msg: MicMsg) {
+        if !(self.listening || self.live_on) {
+            return;
+        }
+        match msg {
+            MicMsg::Level(l) => {
+                if generation == self.mic_gen {
+                    self.view.mic_level = l;
+                    self.overlay(OverlayCmd::MicLevel { level: l });
+                }
+            }
+            MicMsg::Opened { muted } => {
+                if muted {
+                    self.notice("Your microphone is muted in Windows. Unmute it to talk to Freefall.");
+                }
+            }
+            MicMsg::Stalled => self.show_error("No sound from the microphone"),
+            MicMsg::Recovered => self.buddy(BuddyState::Listening, None),
+            MicMsg::Failed(why) => {
+                if self.live_on {
+                    self.end_live(true);
+                    self.show_error("Microphone stopped: Live is off");
+                } else {
+                    self.talk_up();
+                    self.show_error("Microphone stopped: no sound");
+                }
+                self.notice(why);
+            }
+        }
+    }
+
+    /// Push to talk pressed: silence Freefall, resume after a stop, open the mic.
+    pub fn talk_down(&mut self) {
+        self.ports.speech.stop();
+        if self.listening || self.live_on {
+            return;
+        }
+        if !self.settings.disclosure_accepted {
+            self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
+            self.connect();
+        }
+        self.send(Inbound::Resume);
+        match self.start_mic() {
+            Ok(()) => {
+                self.listening = true;
+                self.buddy(BuddyState::Listening, None);
+                log("talk: listening");
+            }
+            Err(e) => {
+                self.show_error("Microphone unavailable");
+                self.notice(e);
+            }
+        }
+    }
+
+    /// Push to talk released: the tail of the audio, then the end with the
+    /// pointer (a spoken "click here" lands there). Like macOS, a short
+    /// press still ends the utterance; the brain ignores an empty one.
+    pub fn talk_up(&mut self) {
+        if !self.listening || self.live_on {
+            return;
+        }
+        self.stop_mic();
+        self.listening = false;
+        let pointer = (self.ports.cursor)();
+        self.send_or_queue(Inbound::AudioEnd { pointer });
+        self.buddy(BuddyState::Thinking, None);
+        log("talk: sent");
+    }
+
+    pub fn set_live(&mut self, on: bool) {
+        if on == self.live_on {
+            return;
+        }
+        if !on {
+            self.wants_live = false;
+            self.end_live(true);
+            return;
+        }
+        if !self.settings.disclosure_accepted {
+            self.wants_live = true;
+            self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        if self.settings.voice_local || self.voice_local_brain {
+            self.show_error("Voice stays on this computer: Live is off");
+            self.notice("Live sends your voice to its model. Turn off local voice in Settings to use it.");
+            return;
+        }
+        if self.listening {
+            self.talk_up();
+        }
+        if let Err(e) = self.start_mic() {
+            self.show_error("Microphone unavailable");
+            self.notice(e);
+            return;
+        }
+        self.live_on = true;
+        let speak = self.settings.voice_on;
+        let provider = Some(self.settings.live_provider.clone()).filter(|p| !p.trim().is_empty());
+        self.send_or_queue(Inbound::LiveStart { provider, speak });
+        self.buddy(BuddyState::Listening, None);
+        log("live: on");
+    }
+
+    fn end_live(&mut self, notify: bool) {
+        if !self.live_on {
+            return;
+        }
+        self.live_on = false;
+        self.stop_mic();
+        self.pending.retain(|m| !matches!(m, Inbound::LiveStart { .. }));
+        if notify {
+            self.send(Inbound::LiveStop);
+        }
+        self.buddy(BuddyState::Idle, None);
+        log("live: off");
+    }
+
+    // ------------------------------------------------------------ session events
+
+    pub fn on_session(&mut self, e: SessionEvent) {
+        match e {
+            SessionEvent::Connecting { attempt } => {
+                if attempt > 1 {
+                    self.view.brain.detail = Some(format!("Reconnecting (try {attempt})"));
+                }
+            }
+            SessionEvent::Connected(created) => {
+                log(&format!("connected: brain {}", created.brain));
+                self.trace("connected".into());
+                self.conn = Conn::Connected;
+                self.brain_failures = 0;
+                self.session_id = Some(created.session.clone());
+                self.voice_local_brain = created.voice_local == Some(true);
+                self.remembered.clear();
+                self.view.brain = BrainView {
+                    state: BrainState::Ready,
+                    detail: None,
+                };
+                let tx = self.session.as_ref().map(|s| s.sender());
+                let m = self.memory_context();
+                self.send(Inbound::Memory(m));
+                // Audio captured while connecting first, then what waited.
+                {
+                    let mut r = lock(&self.route);
+                    if let Some(tx) = &tx {
+                        for c in r.buffer.drain(..) {
+                            let _ = tx.send(Inbound::Audio(c));
+                        }
+                    }
+                    r.tx = tx;
+                }
+                let mut queued = std::mem::take(&mut self.pending);
+                if self.live_on && self.voice_local_brain {
+                    queued.retain(|m| !matches!(m, Inbound::LiveStart { .. }));
+                    self.end_live(false);
+                    self.notice("The brain keeps voice on this computer: Live is off.");
+                } else if self.live_on && !queued.iter().any(|m| matches!(m, Inbound::LiveStart { .. })) {
+                    queued.push(Inbound::LiveStart {
+                        provider: Some(self.settings.live_provider.clone()),
+                        speak: self.settings.voice_on,
+                    });
+                }
+                for m in queued {
+                    self.send(m);
+                }
+            }
+            SessionEvent::Disconnected { reason, retry_in } => {
+                log(&format!("disconnected: {reason}"));
+                self.trace("disconnected".into());
+                lock(&self.route).tx = None;
+                if self.conn == Conn::Connected {
+                    self.conn = Conn::Connecting;
+                }
+                self.view.brain = BrainView {
+                    state: BrainState::Starting,
+                    detail: Some(match retry_in {
+                        Some(d) => format!(
+                            "Lost the brain ({reason}). Trying again in {:.0} s.",
+                            d.as_secs_f64().ceil()
+                        ),
+                        None => format!("Lost the brain: {reason}"),
+                    }),
+                };
+                if self.live_on {
+                    self.end_live(false);
+                }
+                if self.brain_owned {
+                    self.ports.brain.send(BrainReq::Check);
+                }
+            }
+            SessionEvent::Closed => {
+                self.trace("closed".into());
+                if self.session.is_some() {
+                    self.close_session();
+                }
+            }
+            SessionEvent::Label(l) => {
+                let mut state = BuddyState::from_label(&l.label);
+                // The brain rests in Listening; the companion says so only
+                // while the mic is open.
+                if state == BuddyState::Listening && !(self.listening || self.live_on) {
+                    state = BuddyState::Idle;
+                }
+                self.view.label = l.label;
+                self.buddy(state, None);
+            }
+            SessionEvent::Say(text) => {
+                self.trace("say".into());
+                let t = text.trim().to_string();
+                if t.is_empty() {
+                    return;
+                }
+                self.view.answer = Some(t.clone());
+                self.overlay(OverlayCmd::Say { text: t.clone() });
+                if let Some(id) = self.active_task.clone()
+                    && let Some(task) = self.tasks.get_mut(&id)
+                {
+                    task.answer = Some(t.clone());
+                }
+                if self.settings.voice_on && !self.live_on && !self.stopped {
+                    self.ports.speech.speak(&t);
+                }
+            }
+            SessionEvent::Task(t) => self.task_updated(t),
+            SessionEvent::Command { cmd, at, .. } => {
+                self.trace(format!("command:{}", cmd.cmd_id));
+                if let Some([x, y]) = at {
+                    self.overlay(OverlayCmd::Point { x, y });
+                }
+                let verb = cmd.line.split_whitespace().next().unwrap_or_default();
+                if verb == "clear" || cmd.line.trim() == "ink clear" {
+                    self.overlay(OverlayCmd::Clear);
+                }
+                self.cmd_lines.insert(cmd.cmd_id, cmd.line);
+            }
+            SessionEvent::CommandDone { cmd_id, ok, error } => {
+                self.trace(format!("command_done:{cmd_id}:{ok}"));
+                let line = self.cmd_lines.remove(&cmd_id).unwrap_or_default();
+                if book::is_type_line(&line) && self.insert_pending {
+                    self.insert_pending = false;
+                    self.notice(if !ok {
+                        "Insert did not run"
+                    } else if self.session_mode == "dry-run" {
+                        "Dry run: planned, nothing typed"
+                    } else {
+                        "Inserted"
+                    });
+                }
+                if let Some(e) = &error {
+                    log(&format!("command {cmd_id} failed: {}", short(e)));
+                }
+                self.record_step(StepRec {
+                    cmd_id,
+                    words: book::words(&line),
+                    ok: Some(ok),
+                    timing: None,
+                });
+            }
+            SessionEvent::Ink { ink, mapping } => {
+                if let Some(event) = ink_event(&ink, mapping.as_ref()) {
+                    self.overlay(OverlayCmd::Ink { event });
+                }
+            }
+            SessionEvent::ConfirmAsk(a) => {
+                self.trace(format!("confirm_ask:{}", a.confirm_id));
+                self.buddy(BuddyState::Waiting, None);
+                self.overlay(OverlayCmd::Confirm {
+                    id: a.confirm_id,
+                    summary: a.summary,
+                    seconds: a.seconds,
+                });
+            }
+            SessionEvent::ConfirmDone { confirm_id, approved } => {
+                self.trace(format!("confirm_done:{confirm_id}:{approved}"));
+                self.overlay(OverlayCmd::ConfirmDone { id: confirm_id });
+            }
+            SessionEvent::LiveState(l) => {
+                if let Some(e) = &l.error {
+                    self.show_error(e);
+                    self.notice(e.clone());
+                }
+                if !l.on && self.live_on {
+                    self.end_live(false);
+                }
+            }
+            SessionEvent::LiveTranscript(t) => match t.role {
+                Who::User => {
+                    self.view.transcript = Some(t.text.clone());
+                    self.overlay(OverlayCmd::Transcript { text: t.text });
+                }
+                Who::Agent => self.overlay(OverlayCmd::Say { text: t.text }),
+            },
+            SessionEvent::LiveActivity(a) => {
+                if a.interrupted == Some(true) {
+                    self.ports.speech.stop();
+                }
+                if a.who == Who::User && a.active && self.live_on {
+                    self.buddy(BuddyState::Listening, None);
+                }
+            }
+            SessionEvent::SafetyStarted { at, .. } => {
+                if let Some([x, y]) = at {
+                    self.overlay(OverlayCmd::Point { x, y });
+                }
+            }
+            SessionEvent::SafetyFinished(s) => {
+                if s.outcome == Some(freefall_client_core::protocol::SafetyOutcome::Block) {
+                    let why = s.reason.unwrap_or_else(|| "Blocked for safety".into());
+                    self.show_error(&why);
+                }
+            }
+            SessionEvent::Clock(c) => {
+                if let Some(t) = book::timing(&c) {
+                    self.set_timing(&c.cmd_id, t);
+                }
+            }
+            SessionEvent::Error { code, message } => {
+                self.trace(format!("error:{code}"));
+                log(&format!("error {code}: {}", short(&message)));
+                if code == "insert" || code == "bad_event" {
+                    self.insert_pending = false;
+                }
+                self.show_error(&message);
+                self.notice(message);
+            }
+            SessionEvent::Nack { scope, .. } => {
+                self.trace(format!("nack:{scope:?}"));
+                if scope == NackScope::Escape && self.live_on {
+                    self.end_live(true);
+                }
+            }
+            SessionEvent::Stopped => {
+                self.trace("stopped".into());
+                self.stopped = true;
+                self.ports.speech.stop();
+                self.buddy(BuddyState::Paused, Some("Stopped".into()));
+            }
+            SessionEvent::Resumed => self.stopped = false,
+            SessionEvent::Log(line) => log(&format!("session: {line}")),
+        }
+    }
+
+    fn task_updated(&mut self, t: TaskUpdated) {
+        let task_id = match &t.task_id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let key = format!("{}/{}", self.session_id.as_deref().unwrap_or_default(), task_id);
+        self.trace(format!("task:{}:{}", t.state, t.title));
+        log(&format!("task {task_id}: {}", t.state));
+        let mode = self.session_mode.clone();
+        let rec = self.tasks.entry(key.clone()).or_insert_with(|| TaskRec {
+            id: key.clone(),
+            title: t.title.clone(),
+            status: t.state.clone(),
+            mode,
+            started_at: now_unix(),
+            started: Instant::now(),
+            seconds: None,
+            steps: Vec::new(),
+            answer: None,
+        });
+        rec.title = t.title.clone();
+        rec.status = t.state.clone();
+        if rec.finished() && rec.seconds.is_none() {
+            rec.seconds = Some(rec.started.elapsed().as_secs_f64());
+        }
+        let finished = rec.finished();
+        let item = rec.item();
+        if t.state == "active" {
+            self.active_task = Some(key.clone());
+        } else if finished && self.active_task.as_deref() == Some(key.as_str()) {
+            self.active_task = None;
+        }
+        // Memory keeps what the user asked, never model or replayed titles.
+        let by_user = t.origin.as_deref().is_none_or(|o| o == "user");
+        let replayed = self.replays.contains(&t.title);
+        if self.settings.memory_enabled
+            && by_user
+            && !replayed
+            && t.state == "active"
+            && self.remembered.insert(task_id)
+        {
+            self.memory.record(&t.title);
+            let m = self.memory_context();
+            self.send(Inbound::Memory(m));
+        }
+        self.history.upsert(item);
+        if let Err(e) = self.history.save() {
+            log(&format!("history: {e}"));
+        }
+        if t.state == "done" && self.view.buddy != BuddyState::Error {
+            self.buddy(BuddyState::Done, None);
+        }
+        if finished && self.settings.follow_cursor {
+            self.overlay(OverlayCmd::Follow);
+        }
+    }
+
+    fn record_step(&mut self, step: StepRec) {
+        let Some(id) = self.active_task.clone() else { return };
+        let Some(task) = self.tasks.get_mut(&id) else { return };
+        match task.steps.iter_mut().find(|s| s.cmd_id == step.cmd_id) {
+            Some(s) => {
+                let timing = s.timing.take();
+                *s = step;
+                s.timing = timing;
+            }
+            None => task.steps.push(step),
+        }
+        let item = task.item();
+        self.history.upsert(item);
+        let _ = self.history.save();
+    }
+
+    fn set_timing(&mut self, cmd_id: &str, timing: String) {
+        let prefix = format!("{}/", self.session_id.as_deref().unwrap_or_default());
+        let found = self
+            .tasks
+            .values_mut()
+            .filter(|t| t.id.starts_with(&prefix))
+            .find_map(|t| {
+                let s = t.steps.iter_mut().find(|s| s.cmd_id == cmd_id)?;
+                s.timing = Some(timing.clone());
+                Some(t.item())
+            });
+        if let Some(item) = found {
+            self.history.upsert(item);
+            let _ = self.history.save();
+        }
+    }
+}
+
+/// `ink.draw` with its frame pixels mapped to virtual-screen pixels, for the
+/// overlay (which draws it as received).
+pub fn ink_event(ink: &InkDraw, mapping: Option<&Mapping>) -> Option<Value> {
+    let m = mapping?;
+    let mut v = serde_json::to_value(ink).ok()?;
+    let sx = m.region[2] / f64::from(m.frame[0].max(1));
+    let sy = m.region[3] / f64::from(m.frame[1].max(1));
+    let params = v.get_mut("params")?.as_object_mut()?;
+    let num = |p: &serde_json::Map<String, Value>, k: &str| p.get(k).and_then(Value::as_f64);
+    for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
+        if let (Some(x), Some(y)) = (num(params, kx), num(params, ky)) {
+            params.insert(kx.into(), json!((m.region[0] + x * sx).round() as i64));
+            params.insert(ky.into(), json!((m.region[1] + y * sy).round() as i64));
+        }
+    }
+    for (k, s) in [("w", sx), ("h", sy), ("r", sx)] {
+        if let Some(val) = num(params, k) {
+            params.insert(k.into(), json!((val * s).round() as i64));
+        }
+    }
+    Some(v)
+}

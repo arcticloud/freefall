@@ -1,0 +1,729 @@
+//! The state machine against fake ports: a session channel pair the test
+//! plays the driver on, a brain worker the test answers, a recording mic.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use freefall_client_core::driver::{Inbound, OwnerSource};
+use freefall_client_core::protocol::{
+    ClockReport, LabelUpdated, NackScope, Point, SessionCreated, TaskUpdated, WireCommand,
+};
+use freefall_client_core::session::{ConfirmAsk, SessionEvent};
+use serde_json::json;
+
+use super::ports::*;
+use super::state::*;
+use crate::contracts::*;
+
+struct FakeSession {
+    tx: Sender<Inbound>,
+    rx: Receiver<SessionEvent>,
+}
+
+impl SessionPort for FakeSession {
+    fn sender(&self) -> Sender<Inbound> {
+        self.tx.clone()
+    }
+    fn drain(&mut self) -> Vec<SessionEvent> {
+        self.rx.try_iter().collect()
+    }
+    fn close(self: Box<Self>) {}
+}
+
+/// The test's end of one session: what the controller sent, and a way to
+/// play the driver's events.
+struct Driver {
+    inbound: Receiver<Inbound>,
+    events: Sender<SessionEvent>,
+    plan_mode: String,
+    owner: bool,
+}
+
+impl Driver {
+    fn sent(&self) -> Vec<Inbound> {
+        self.inbound.try_iter().collect()
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    brain: Vec<BrainReq>,
+    drivers: Vec<Driver>,
+    mic_starts: usize,
+    mic_stops: usize,
+    spoken: Vec<String>,
+    speech_stops: usize,
+    keys: HashMap<String, String>,
+    copied: Vec<String>,
+}
+
+type Shared = Rc<RefCell<Recorder>>;
+
+struct FakeBrain(Shared, bool);
+impl BrainPort for FakeBrain {
+    fn send(&mut self, req: BrainReq) {
+        self.0.borrow_mut().brain.push(req);
+    }
+    fn owner(&self) -> Option<OwnerSource> {
+        if self.1 {
+            Some(Box::new(|| freefall_client_core::session::OwnerAuth {
+                nonce: "n".repeat(64),
+                app_proof: "a".into(),
+                expected_brain_proof: "b".into(),
+            }))
+        } else {
+            None
+        }
+    }
+}
+
+type ChunkFn = Box<dyn FnMut(Vec<u8>) + Send>;
+
+#[derive(Clone)]
+struct FakeMic(Shared, Arc<Mutex<Option<ChunkFn>>>);
+// The test runs on one thread; the Rc never crosses one.
+unsafe impl Send for FakeMic {}
+impl MicSource for FakeMic {
+    fn start(&mut self, _: Option<&str>, on_chunk: ChunkFn, _: Box<dyn FnMut(f32) + Send>) -> Result<(), String> {
+        self.0.borrow_mut().mic_starts += 1;
+        *lock(&self.1) = Some(on_chunk);
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        self.0.borrow_mut().mic_stops += 1;
+        // The tail chunk arrives before stop returns.
+        if let Some(f) = lock(&self.1).as_mut() {
+            f(vec![9; 10]);
+        }
+        *lock(&self.1) = None;
+        Ok(())
+    }
+}
+
+struct FakeSpeech(Shared);
+impl Speech for FakeSpeech {
+    fn speak(&mut self, t: &str) {
+        self.0.borrow_mut().spoken.push(t.into());
+    }
+    fn stop(&mut self) {
+        self.0.borrow_mut().speech_stops += 1;
+    }
+    fn configure(&mut self, _: &Settings) {}
+}
+
+struct FakeKeys(Shared);
+impl KeyPort for FakeKeys {
+    fn set(&mut self, env: &str, value: &str) -> Result<(), String> {
+        self.0.borrow_mut().keys.insert(env.into(), value.into());
+        Ok(())
+    }
+    fn delete(&mut self, env: &str) -> Result<(), String> {
+        self.0.borrow_mut().keys.remove(env);
+        Ok(())
+    }
+    fn status(&self) -> Vec<KeyStatus> {
+        KEY_ENVS
+            .iter()
+            .map(|e| KeyStatus {
+                env: (*e).into(),
+                set: self.0.borrow().keys.contains_key(*e),
+            })
+            .collect()
+    }
+    fn brain_keys(&self, _: &Settings) -> Vec<(String, String)> {
+        self.0
+            .borrow()
+            .keys
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+}
+
+struct Harness {
+    ctl: Controller,
+    rec: Shared,
+    mic: FakeMic,
+    actions: Sender<UiAction>,
+    internal: Sender<Internal>,
+    dir: std::path::PathBuf,
+}
+
+fn harness_with(settings: Settings) -> Harness {
+    let dir = crate::settings::temp_dir("controller");
+    crate::settings::save_to(&dir, &settings).unwrap();
+    let rec: Shared = Rc::default();
+    let mic = FakeMic(rec.clone(), Arc::default());
+    let r2 = rec.clone();
+    let sessions: SessionFactory = Box::new(move |plan: SessionPlan, owner: Option<OwnerSource>| {
+        let (tx, inbound) = channel();
+        let (events, rx) = channel();
+        r2.borrow_mut().drivers.push(Driver {
+            inbound,
+            events,
+            plan_mode: plan.cfg.mode.as_str().into(),
+            owner: owner.is_some(),
+        });
+        Ok(Box::new(FakeSession { tx, rx }) as Box<dyn SessionPort>)
+    });
+    let ports = Ports {
+        brain: Box::new(FakeBrain(rec.clone(), true)),
+        sessions,
+        mic: Box::new(mic.clone()),
+        speech: Box::new(FakeSpeech(rec.clone())),
+        keys: Box::new(FakeKeys(rec.clone())),
+        cursor: Box::new(|| Some(Point { x: 10.0, y: 20.0 })),
+        clipboard: {
+            let r = rec.clone();
+            Box::new(move |t: &str| {
+                r.borrow_mut().copied.push(t.into());
+                Ok(())
+            })
+        },
+        microphones: Box::new(Vec::new),
+        data_dir: dir.clone(),
+    };
+    let (atx, arx) = channel();
+    let (itx, irx) = channel();
+    let ctl = Controller::new(
+        Options {
+            trace: true,
+            ..Options::default()
+        },
+        ports,
+        arx,
+        Arc::new(|| {}),
+        (itx.clone(), irx),
+    );
+    Harness {
+        ctl,
+        rec,
+        mic,
+        actions: atx,
+        internal: itx,
+        dir,
+    }
+}
+
+fn accepted() -> Settings {
+    Settings {
+        disclosure_accepted: true,
+        onboarded: true,
+        ..Settings::default()
+    }
+}
+
+fn created() -> SessionCreated {
+    SessionCreated {
+        session: "s1".into(),
+        brain: "test".into(),
+        provider: None,
+        decider: None,
+        routines: None,
+        voice_local: None,
+        owner_proof: None,
+    }
+}
+
+impl Harness {
+    fn act(&mut self, a: UiAction) {
+        self.actions.send(a).unwrap();
+        self.ctl.tick();
+    }
+
+    fn last_ensure_gen(&self) -> u64 {
+        self.rec
+            .borrow()
+            .brain
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                BrainReq::Ensure { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("an ensure")
+    }
+
+    fn brain_ready(&mut self) {
+        let generation = self.last_ensure_gen();
+        self.internal
+            .send(Internal::Brain {
+                generation,
+                view: BrainView {
+                    state: BrainState::Ready,
+                    detail: None,
+                },
+                done: Some(BrainDone {
+                    owned: true,
+                    target: Ok(None),
+                }),
+            })
+            .unwrap();
+        self.ctl.tick();
+    }
+
+    fn event(&mut self, e: SessionEvent) {
+        let d = self.rec.borrow().drivers.len();
+        self.rec.borrow().drivers[d - 1].events.send(e).unwrap();
+        self.ctl.tick();
+    }
+
+    fn sent(&self) -> Vec<Inbound> {
+        let r = self.rec.borrow();
+        r.drivers.last().map(Driver::sent).unwrap_or_default()
+    }
+
+    /// Started, brain ready, session connected; what was sent so far drained.
+    fn connected(settings: Settings) -> Harness {
+        let mut h = harness_with(settings);
+        h.ctl.start();
+        h.brain_ready();
+        h.event(SessionEvent::Connected(created()));
+        h.sent();
+        h.ctl.take_effects();
+        h
+    }
+
+    fn overlay(&mut self) -> Vec<OverlayCmd> {
+        self.ctl
+            .take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Overlay(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn nothing_starts_before_the_disclosure_is_accepted() {
+    let mut h = harness_with(Settings::default());
+    h.ctl.start();
+    assert!(h.ctl.take_effects().contains(&Effect::ShowOnboarding));
+    assert!(h.rec.borrow().brain.is_empty(), "no brain before consent");
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().mic_starts, 0, "no microphone before consent");
+    assert!(h.ctl.take_effects().contains(&Effect::ShowOnboarding));
+    h.act(UiAction::Ask { text: "hi".into() });
+    assert!(h.rec.borrow().brain.is_empty());
+    h.act(UiAction::AcceptDisclosure);
+    assert_eq!(h.rec.borrow().brain.len(), 1);
+    assert!(crate::settings::load_from(&h.dir).disclosure_accepted, "saved");
+}
+
+#[test]
+fn a_request_waits_for_the_connection_and_memory_goes_first() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::Ask {
+        text: "scroll down".into(),
+    });
+    assert!(
+        h.rec.borrow().drivers.is_empty(),
+        "no session before the brain is ready"
+    );
+    h.brain_ready();
+    {
+        let r = h.rec.borrow();
+        assert_eq!(r.drivers.len(), 1);
+        assert!(r.drivers[0].owner, "our brain gets owner proofs");
+        assert_eq!(r.drivers[0].plan_mode, "dry-run");
+    }
+    assert!(h.sent().is_empty(), "held until session.created");
+    h.event(SessionEvent::Connected(created()));
+    let sent = h.sent();
+    assert!(matches!(sent[0], Inbound::Memory(_)), "{sent:?}");
+    assert_eq!(
+        sent[1],
+        Inbound::Ask {
+            text: "scroll down".into(),
+            replay: false
+        }
+    );
+    assert_eq!(h.ctl.view().brain.state, BrainState::Ready);
+}
+
+#[test]
+fn a_stale_brain_answer_is_ignored() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    let old = h.last_ensure_gen();
+    h.act(UiAction::RetryBrain);
+    h.internal
+        .send(Internal::Brain {
+            generation: old,
+            view: BrainView {
+                state: BrainState::Ready,
+                detail: None,
+            },
+            done: Some(BrainDone {
+                owned: true,
+                target: Ok(None),
+            }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    assert!(h.rec.borrow().drivers.is_empty());
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.len(), 1);
+}
+
+#[test]
+fn a_failed_brain_says_why_and_drops_waiting_requests() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::Ask { text: "x".into() });
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView {
+                state: BrainState::Failed,
+                detail: Some("Add your OpenRouter key in Settings".into()),
+            },
+            done: Some(BrainDone {
+                owned: false,
+                target: Ok(None),
+            }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().brain.state, BrainState::Failed);
+    assert_eq!(
+        h.ctl.view().brain.detail.as_deref(),
+        Some("Add your OpenRouter key in Settings")
+    );
+    assert!(h.rec.borrow().drivers.is_empty());
+    // Saving the key restarts the brain.
+    h.act(UiAction::SaveKey {
+        env: "OPENROUTER_API_KEY".into(),
+        value: "k".into(),
+    });
+    assert!(h.last_ensure_gen() > generation, "a new ensure after the key");
+    assert!(h.ctl.view().keys.iter().any(|k| k.env == "OPENROUTER_API_KEY" && k.set));
+    let json = serde_json::to_string(h.ctl.view()).unwrap();
+    assert!(!json.contains("\"k\""), "never a key value in the view");
+}
+
+#[test]
+fn hold_to_talk_streams_audio_then_ends_with_the_pointer() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().speech_stops, 1, "the talk key silences Freefall");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert!(h.ctl.view().listening);
+    assert_eq!(h.sent(), vec![Inbound::Resume]);
+    assert!(h.overlay().contains(&OverlayCmd::State {
+        state: BuddyState::Listening,
+        text: None
+    }));
+    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 1920]);
+    h.act(UiAction::TalkUp);
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+    assert_eq!(
+        h.sent(),
+        vec![
+            Inbound::Audio(vec![1; 1920]),
+            Inbound::Audio(vec![9; 10]),
+            Inbound::AudioEnd {
+                pointer: Some(Point { x: 10.0, y: 20.0 })
+            }
+        ],
+        "the tail chunk goes before the end"
+    );
+    assert!(!h.ctl.view().listening);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    // A late chunk of that capture goes nowhere.
+    h.act(UiAction::TalkUp);
+    assert!(h.sent().is_empty());
+}
+
+#[test]
+fn audio_before_the_connection_is_buffered_and_flushed_in_order() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::TalkDown);
+    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 4]);
+    h.act(UiAction::TalkUp);
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    let sent = h.sent();
+    let audio: Vec<_> = sent.iter().filter(|m| matches!(m, Inbound::Audio(_))).collect();
+    assert_eq!(audio.len(), 2);
+    assert!(matches!(sent.last(), Some(Inbound::AudioEnd { .. })), "{sent:?}");
+}
+
+#[test]
+fn only_a_real_click_answers_a_confirmation() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 8.0,
+    }));
+    assert!(h.overlay().contains(&OverlayCmd::Confirm {
+        id: "c1".into(),
+        summary: "Send the email".into(),
+        seconds: 8.0
+    }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Waiting);
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: true,
+    });
+    assert!(h.sent().is_empty(), "a synthetic click never approves");
+    h.act(UiAction::ConfirmReply {
+        id: "c1".into(),
+        ok: true,
+        injected: false,
+    });
+    assert_eq!(
+        h.sent(),
+        vec![Inbound::Confirm {
+            id: "c1".into(),
+            ok: true
+        }]
+    );
+    h.event(SessionEvent::ConfirmDone {
+        confirm_id: "c1".into(),
+        approved: true,
+    });
+    assert!(h.overlay().contains(&OverlayCmd::ConfirmDone { id: "c1".into() }));
+}
+
+fn task(id: i64, state: &str, title: &str) -> SessionEvent {
+    SessionEvent::Task(TaskUpdated {
+        task_id: json!(id),
+        state: state.into(),
+        title: title.into(),
+        notes: None,
+        routine: None,
+        origin: Some("user".into()),
+    })
+}
+
+#[test]
+fn a_task_lands_in_history_with_its_steps_and_timings() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "scroll down"));
+    assert_eq!(h.ctl.view().task.as_ref().unwrap().title, "scroll down");
+    h.event(SessionEvent::Command {
+        cmd: WireCommand {
+            cmd_id: "k1".into(),
+            line: "scroll down 3".into(),
+            seq: None,
+            frame_seq: None,
+            mode: None,
+            target: None,
+            element: None,
+        },
+        at: Some([100.0, 200.0]),
+        mapping: None,
+    });
+    assert!(h.overlay().contains(&OverlayCmd::Point { x: 100.0, y: 200.0 }));
+    h.event(SessionEvent::CommandDone {
+        cmd_id: "k1".into(),
+        ok: true,
+        error: None,
+    });
+    h.event(SessionEvent::Clock(ClockReport {
+        cmd_id: "k1".into(),
+        obs: Some(10.0),
+        net: None,
+        inf: Some(300.0),
+        line: None,
+        disp: None,
+        app: None,
+        fb: None,
+    }));
+    h.event(SessionEvent::Say("Scrolled.".into()));
+    h.event(task(1, "done", "scroll down"));
+    assert!(h.ctl.view().task.is_none());
+    assert_eq!(h.ctl.view().buddy, BuddyState::Done);
+    assert_eq!(h.ctl.view().answer.as_deref(), Some("Scrolled."));
+    let hist = crate::history::History::load_from(&h.dir);
+    let item = &hist.items()[0];
+    assert_eq!(item.id, "s1/1");
+    assert_eq!(item.status, "done");
+    assert_eq!(item.mode, "dry-run");
+    assert_eq!(item.steps, ["Scrolled - see 10 ms, think 300 ms"]);
+    assert_eq!(item.answer.as_deref(), Some("Scrolled."));
+    // The user's task went to memory and to the brain.
+    let mem = super::book::Memory::load(&h.dir);
+    assert_eq!(mem.tasks, ["scroll down"]);
+}
+
+#[test]
+fn replay_runs_in_dry_run_and_is_not_remembered() {
+    let mut s = accepted();
+    s.mode = "guide".into();
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "open mail"));
+    h.event(task(1, "done", "open mail"));
+    h.act(UiAction::Replay { task_id: "s1/1".into() });
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
+    h.event(SessionEvent::Connected(SessionCreated {
+        session: "s2".into(),
+        ..created()
+    }));
+    assert!(h.sent().contains(&Inbound::Ask {
+        text: "open mail".into(),
+        replay: true
+    }));
+}
+
+#[test]
+fn live_streams_and_escape_ends_it() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Live { on: true });
+    assert!(h.ctl.view().live_on);
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert!(
+        matches!(&h.sent()[..], [Inbound::LiveStart { provider: Some(p), speak: false }] if p == "gemini-live:gemini-4-live")
+    );
+    h.event(SessionEvent::Nack {
+        scope: NackScope::Escape,
+        cmd_ids: vec![],
+        released: vec![],
+    });
+    assert!(!h.ctl.view().live_on);
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+    assert!(h.sent().contains(&Inbound::LiveStop));
+}
+
+#[test]
+fn live_is_refused_while_voice_stays_local() {
+    let mut s = accepted();
+    s.voice_local = true;
+    let mut h = Harness::connected(s);
+    h.act(UiAction::Live { on: true });
+    assert!(!h.ctl.view().live_on);
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+}
+
+#[test]
+fn replies_are_spoken_when_voice_is_on_and_not_after_a_stop() {
+    let mut s = accepted();
+    s.voice_on = true;
+    let mut h = Harness::connected(s);
+    h.event(SessionEvent::Say("Hello".into()));
+    assert_eq!(h.rec.borrow().spoken, ["Hello"]);
+    h.event(SessionEvent::Stopped);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Paused);
+    h.event(SessionEvent::Say("More".into()));
+    assert_eq!(h.rec.borrow().spoken, ["Hello"]);
+}
+
+#[test]
+fn the_resting_listening_label_shows_only_with_an_open_mic() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::Label(LabelUpdated {
+        label: "Listening".into(),
+        detail: None,
+    }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
+    h.event(SessionEvent::Label(LabelUpdated {
+        label: "Working".into(),
+        detail: None,
+    }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Working);
+}
+
+#[test]
+fn saving_settings_reconnects_and_registers_shortcuts() {
+    let mut h = Harness::connected(accepted());
+    let before = h.last_ensure_gen();
+    let mut s = h.ctl.settings().clone();
+    s.provider = "openai:gpt-5.5".into();
+    s.talk_shortcut = Shortcut::CTRL_SHIFT_SPACE;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(
+        h.last_ensure_gen() > before,
+        "the brain is ensured again (restart on a new model)"
+    );
+    let effects = h.ctl.take_effects();
+    assert!(effects.contains(&Effect::SetShortcuts {
+        talk: Shortcut::CTRL_SHIFT_SPACE,
+        open: Shortcut::ALT_SHIFT_SPACE
+    }));
+    assert_eq!(crate::settings::load_from(&h.dir).provider, "openai:gpt-5.5");
+    // A cosmetic change keeps the session.
+    let n = h.rec.borrow().brain.len();
+    let mut s = h.ctl.settings().clone();
+    s.show_buddy = false;
+    h.act(UiAction::SaveSettings { settings: s });
+    assert_eq!(h.rec.borrow().brain.len(), n);
+    assert!(h.overlay().contains(&OverlayCmd::Show { visible: false }));
+}
+
+#[test]
+fn a_brain_that_dies_is_restarted_a_few_times() {
+    let mut h = Harness::connected(accepted());
+    let before = h.last_ensure_gen();
+    h.internal.send(Internal::BrainExited("boom".into())).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().brain.state, BrainState::Failed);
+    assert_eq!(h.ctl.view().brain.detail.as_deref(), Some("boom"));
+    assert_eq!(h.last_ensure_gen(), before, "the retry waits");
+}
+
+#[test]
+fn modes_follow_the_cli_rules() {
+    let mut s = Settings::default();
+    assert_eq!(effective_mode(&s).0.as_str(), "dry-run");
+    s.mode = "drive".into();
+    assert_eq!(effective_mode(&s).0.as_str(), "dry-run", "drive needs consent");
+    s.drive_consent = true;
+    assert_eq!(effective_mode(&s).0.as_str(), "drive");
+    s.mode = "background".into();
+    assert_eq!(
+        effective_mode(&s).0.as_str(),
+        "dry-run",
+        "background needs Private mode"
+    );
+    s.capture_mode = "private".into();
+    s.private_app = Some("notepad".into());
+    assert_eq!(effective_mode(&s).0.as_str(), "background");
+    s.mode = "guide".into();
+    assert_eq!(effective_mode(&s).0.as_str(), "guide");
+}
+
+#[test]
+fn private_mode_without_an_app_shares_nothing() {
+    let mut s = accepted();
+    s.capture_mode = "private".into();
+    let mut h = harness_with(s);
+    h.ctl.start();
+    assert!(h.rec.borrow().brain.is_empty(), "no full-screen fallback");
+    assert_eq!(h.ctl.view().brain.state, BrainState::Failed);
+}
+
+#[test]
+fn ink_is_mapped_to_screen_pixels() {
+    let ink: freefall_client_core::protocol::InkDraw =
+        serde_json::from_value(json!({"shape": "circle", "params": {"x": 100, "y": 50, "r": 10}})).unwrap();
+    let m = freefall_client_core::plan::Mapping {
+        region: [1920.0, 0.0, 2560.0, 1440.0],
+        frame: [1280, 720],
+    };
+    let v = ink_event(&ink, Some(&m)).unwrap();
+    assert_eq!(v["params"], json!({"x": 2120, "y": 100, "r": 20}));
+}
+
+#[test]
+fn copy_and_dismiss_the_answer() {
+    let mut h = Harness::connected(accepted());
+    h.event(SessionEvent::Say("42".into()));
+    h.act(UiAction::CopyAnswer);
+    assert_eq!(h.rec.borrow().copied, ["42"]);
+    h.act(UiAction::DismissAnswer);
+    assert!(h.ctl.view().answer.is_none());
+}
