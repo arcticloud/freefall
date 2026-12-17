@@ -1,0 +1,92 @@
+# Freefall desktop app for Windows
+
+`freefall-app.exe` is Freefall for Windows as a desktop app: a tray icon, a
+panel to type a request and see the task, hold-to-talk voice, the companion
+overlay on every monitor, and Settings, History and Onboarding windows. It
+starts its own brain (the bundled Python in an install, `freefall` from PATH
+in a dev checkout) and talks to it over the loopback WebSocket, the same way
+the macOS app does. The command-line client `freefall-windows`
+(`clients/windows`) stays for scripts and tests; the app uses its backends
+(capture, UI Automation, input, the brain process helpers) as a library.
+
+This is a preview. The MSI built by `clients/windows/packaging/build-msi.ps1`
+installs it in `Program Files\Freefall\bin\` with a Start menu entry.
+
+## What each module does
+
+| Module | What it does |
+|---|---|
+| `contracts.rs` | The types the modules share: `Settings`, `AppView`, `UiAction`, `OverlayCmd`, `MicSource`, `Shortcut`. Each module only meets the others through these, so each builds and tests on its own. |
+| `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers. |
+| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD`, or `freefall.exe` on PATH. No console window, a kill-on-close job object, inherited model keys removed from its environment, the app's keys and a fresh owner token added. Output goes to `%LOCALAPPDATA%\Freefall\logs\brain.log` with key values redacted. |
+| `owner.rs` | The owner token handshake: the app proves to the brain that it started it, and the brain proves the same back, so a program that took the port gets no session and no keys. |
+| `keys.rs` | Provider API keys in Windows Credential Manager (`ai.freefall.app/<ENV_NAME>`, this user on this computer). Values only ever reach the brain's environment. |
+| `settings.rs`, `history.rs` | `%APPDATA%\Freefall\settings.json` and `history.json`, written atomically. A file that does not parse is kept aside as `.bad`. |
+| `autostart.rs` | "Open Freefall when I sign in": a value named `Freefall` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The installer never sets it and removes it on uninstall. |
+| `hotkeys.rs` | The talk key (a low-level keyboard hook that sees press and release, default Ctrl+Space, or Ctrl+Shift+Space on first run when a Chinese, Japanese or Korean input method owns Ctrl+Space) and the open-panel key (`RegisterHotKey`, default Alt+Shift+Space). |
+| `audio/` | WASAPI microphone capture as 24 kHz mono PCM16 in 40 ms chunks with a level meter, device changes and stall detection; playback of the brain's voice; Windows voices for spoken replies; `--mic-test`. |
+| `overlay/` | The companion: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The buddy cursor, the status pill, mic rings, bubbles, drawings and the confirmation pill. |
+| `ui/` | The tray icon, the panel and the Settings, History and Onboarding windows, each a WebView2 page from `ui/` (`index.html`, `style.css`, `app.js`, inlined at build time under a strict CSP). `icon.rs` draws the Drop at the exact pixel size Windows asks for. |
+| `build.rs` | Writes `freefall.ico` from the same drawing code (`ui/dropmark.rs`) and a version resource, compiles them with the Windows SDK's `rc.exe` and links them into the exe. Without `rc.exe` the exe builds without an icon and Cargo prints a warning; `FREEFALL_REQUIRE_ICON=1` (the MSI build) makes that an error. |
+
+## Threads
+
+- The UI thread runs the shell's message loop and owns the controller. Every
+  tick it drains user actions (panel, tray, hotkeys, the overlay's
+  confirmation pill, a second launch), worker messages and session events,
+  then applies the controller's effects to the windows and the overlay.
+- The brain worker owns `BrainHost`, because starting a brain can block for
+  up to 60 s.
+- The session thread runs the core driver; the capture, UI Automation and
+  input backends are created on it, and it reconnects by itself.
+- Audio threads capture the microphone and play voice. Chunks go straight to
+  the session's sender, levels and events to the UI thread.
+- The overlay thread owns the overlay windows and draws them.
+- The talk-key hook runs on a thread of its own and only steps a small state
+  machine and sends to a channel.
+- The instance thread listens for a second launch and opens the panel.
+
+## Build, run, test
+
+From the repo root, with Cargo's output in a short folder (deep checkouts
+hit the 260-character path limit when linking):
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\ft"
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app
+C:\ft\debug\freefall-app.exe
+```
+
+In a dev checkout the app starts `freefall serve` from PATH, so install the
+brain into the active environment first (`pip install -e ".[local-stt]"`), or
+point `FREEFALL_BRAIN_CMD` at a Python or a `freefall` program. Options:
+`--brain ws://127.0.0.1:PORT/v1/session` uses another port, `--no-brain`
+never starts one, and `--fake` runs sessions on fake backends (nothing
+captured or touched).
+
+For one part at a time, without the brain:
+
+- `--ui-demo`: the panel with a canned view that changes every 2 s, logging
+  every action to the console it was started from. `FREEFALL_UI_DEMO_OPEN`
+  (`panel`, `settings`, `settings:keys`, `history`, `onboarding:voice`, ...),
+  `FREEFALL_UI_DEMO_PHASE` (0 to 5) and `FREEFALL_UI_DEMO_SECONDS` choose
+  what it shows and for how long.
+- `--overlay-demo [--visible-to-capture] [--fast]`: about 30 s through every
+  overlay state on every monitor. Esc twice ends it early.
+- `--mic-test`: 3 s from the default microphone, then the chunk count and
+  level.
+- `--headless-test --script FILE [--out FILE] [--brain URL] [--no-brain]
+  [--fake] [--timeout SECS]`: the controller with the real brain host and
+  sessions but no windows, driven by a JSON script of steps (settings,
+  actions, keys from the environment, audio to feed, waits). Every view,
+  overlay command and session event is one JSON line on stdout and in
+  `--out`. It exits 0 when every step passed. The step format is at the top
+  of `src/controller/headless.rs`. The MSI's install check runs the installed
+  app this way against the bundled brain.
+
+The unit tests cover the state machine with fakes, the brain host with a
+stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state
+machine, the overlay layout and the page bridge. `FREEFALL_BRAIN_E2E=1` with
+`OPENROUTER_API_KEY` set also runs the real brain from the dev venv and checks
+the owner handshake.

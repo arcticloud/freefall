@@ -1,9 +1,11 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Freefall MSI for Windows x64: the desktop app, the command-line
+  client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-app (the desktop app, with
+     its icon compiled in by the Windows SDK's rc.exe) and freefall-windows.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -14,12 +16,18 @@
   3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
-     minor version (the embeddable one has no pip).
+     minor version (the embeddable one has no pip). The Microsoft C++ runtime
+     DLLs that on-device speech (ONNX Runtime) needs are copied next to
+     python.exe from this machine's Visual Studio redistributable folder,
+     each checked for Microsoft's signature.
   4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
 
+  Needs the Visual Studio C++ build tools (dumpbin and the redistributable
+  folder) and the Windows SDK (rc.exe), as on the windows-latest runner.
+
   It builds a file. It does not sign, upload or publish anything. It prints
-  the shipped executables, DLLs and .pyd files that are not signed (the
-  client and some dependency wheels); Smart App Control judges those by
+  the shipped executables, DLLs and .pyd files that are not signed (the app,
+  the client and some dependency wheels); Smart App Control judges those by
   reputation.
 
 .EXAMPLE
@@ -34,7 +42,11 @@ param(
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.2.0",
-  [string] $WixVersion = "5.0.2"
+  [string] $WixVersion = "5.0.2",
+  # Where the stage, tools and MSI go (default: out\ next to this script). A
+  # checkout in a deep folder can push the deepest brain files (onnxruntime's
+  # byte-code) past Windows' 260-character path limit; pass a short folder then.
+  [string] $OutDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,25 +54,53 @@ Set-StrictMode -Version Latest
 
 $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
-$Out = Join-Path $Here "out"
+$Out = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $Here "out" }
 $Stage = Join-Path $Out "stage"
 
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
-Write-Host "1/4 client (release)"
-# No build-machine paths in the binary: panic locations name the checkout
+Write-Host "1/4 desktop app and command-line client (release)"
+# No build-machine paths in the binaries: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
+# FREEFALL_REQUIRE_ICON: freefall-app's build.rs fails instead of building an
+# exe without its icon when the Windows SDK's rc.exe is missing.
+# Cargo's JSON messages name the built exes (wherever CARGO_TARGET_DIR puts
+# them) and freefall-app's build-script output folder, which holds the .ico.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
+$PreviousRequireIcon = $env:FREEFALL_REQUIRE_ICON
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  $env:FREEFALL_REQUIRE_ICON = "1"
+  $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
+    --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin freefall-app)
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
+  $env:FREEFALL_REQUIRE_ICON = $PreviousRequireIcon
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+$Built = @{}
+$AppPackage = $null
+foreach ($Line in $CargoMessages) {
+  if (-not $Line.StartsWith("{")) { continue }
+  $Msg = $Line | ConvertFrom-Json
+  if ($Msg.reason -eq "compiler-artifact" -and $Msg.target.kind -contains "bin" -and $Msg.executable) {
+    $Built[$Msg.target.name] = $Msg.executable
+    if ($Msg.target.name -eq "freefall-app") { $AppPackage = $Msg.package_id }
+  }
+}
+foreach ($Name in @("freefall-windows", "freefall-app")) {
+  if (-not $Built.ContainsKey($Name)) { throw "cargo did not report $Name.exe" }
+  Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin")
+}
+$AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
+  Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
+if ($AppOut.Count -ne 1) { throw "cargo did not report freefall-app's build-script folder" }
+# The installer's icon (Apps and features), the same file build.rs put in the exe.
+$IconFile = Join-Path $Out "freefall.ico"
+Copy-Item -LiteralPath (Join-Path $AppOut[0] "freefall.ico") -Destination $IconFile -Force
+if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "freefall-app.res"))) { throw "freefall-app.exe was built without its icon resource" }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -97,10 +137,13 @@ $PsfThumbprints = @(
 # The file's own signature is "Microsoft Windows Software Compatibility
 # Publisher". Windows ships the same runtime DLLs, and on a Windows runner
 # Get-AuthenticodeSignature reported the system catalog's "Microsoft Windows"
-# signature for vcruntime140_1.dll instead. Either one is accepted.
+# signature for vcruntime140_1.dll instead. Any of these is accepted. Newer
+# Windows 11 builds (26300) sign their catalog under "Microsoft Windows
+# Production PCA 2026", with another "Microsoft Windows" certificate.
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Windows system catalog, PCA 2026
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -215,6 +258,82 @@ if (-not ($Pruned -contains "setuptools" -and $Pruned -contains "pythonwin")) {
   throw "setuptools or pywin32's pythonwin was not found to leave out: check the prune list ($($Pruned -join ', '))"
 }
 Write-Host "left out ($($Pruned.Count)): $($Pruned -join ', ')"
+
+# On-device speech (the local-stt extra): ONNX Runtime links the Microsoft
+# C++ runtime (msvcp140.dll, msvcp140_1.dll), which the embeddable Python does
+# not ship (it has vcruntime140.dll and vcruntime140_1.dll only), and many
+# PCs do not have it. The runtime DLLs every shipped .pyd and .dll imports and
+# finds neither next to itself nor next to python.exe are copied next to
+# python.exe from this machine's Visual Studio redistributable folder (the
+# folder Windows searches first for them). Each must be validly signed by
+# Microsoft, under a Microsoft root, as Smart App Control needs. dumpbin
+# lists the imports.
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path -LiteralPath $VsWhere)) { throw "vswhere.exe not found: install the Visual Studio C++ build tools" }
+$Vs = (& $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+if (-not $Vs) { throw "no Visual Studio with the C++ x64 tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64)" }
+$VcTools = (Get-Content -LiteralPath (Join-Path $Vs "VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt") -TotalCount 1).Trim()
+$VcRedistVersion = (Get-Content -LiteralPath (Join-Path $Vs "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt") -TotalCount 1).Trim()
+$Dumpbin = Join-Path $Vs "VC\Tools\MSVC\$VcTools\bin\Hostx64\x64\dumpbin.exe"
+$CrtDir = @(Get-ChildItem -LiteralPath (Join-Path $Vs "VC\Redist\MSVC\$VcRedistVersion\x64") -Directory -Filter "Microsoft.VC*.CRT")
+if (-not (Test-Path -LiteralPath $Dumpbin)) { throw "dumpbin.exe not found at $Dumpbin" }
+if ($CrtDir.Count -ne 1) { throw "expected one Microsoft.VC*.CRT folder in the redistributable $VcRedistVersion, found $($CrtDir.Count)" }
+$CrtDir = $CrtDir[0].FullName
+$CrtPattern = '^(msvcp140(_\w+)?|vcruntime140(_\w+)?|concrt140|vccorlib140)\.dll$'
+$CrtWanted = [Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($Pe in @(Get-ChildItem -LiteralPath $SitePackages -Recurse -File | Where-Object { $_.Extension -in @(".dll", ".pyd") })) {
+  $Imports = @(& $Dumpbin /nologo /dependents $Pe.FullName | ForEach-Object { $_.Trim() } | Where-Object { [regex]::IsMatch($_, $CrtPattern, "IgnoreCase") })
+  if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $($Pe.FullName)" }
+  foreach ($Dll in $Imports) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Pe.DirectoryName $Dll)) -and -not (Test-Path -LiteralPath (Join-Path $PyDir $Dll))) {
+      [void] $CrtWanted.Add($Dll.ToLowerInvariant())
+    }
+  }
+}
+foreach ($Must in @("msvcp140.dll", "msvcp140_1.dll")) {
+  if (-not $CrtWanted.Contains($Must)) { throw "no shipped module imports $Must any more: check the C++ runtime step (found: $($CrtWanted -join ', '))" }
+}
+# The signers Windows reports for these files: the file's own signature
+# ("Microsoft Windows Software Compatibility Publisher" or "Microsoft
+# Corporation"), or the Windows system catalog's ("Microsoft Windows") for a
+# file Windows ships too. Certificates rotate with Visual Studio updates, so
+# the chain is pinned instead: it must end at Microsoft Root Certificate
+# Authority 2010 or 2011.
+$CrtSigners = @("Microsoft Windows Software Compatibility Publisher", "Microsoft Windows", "Microsoft Corporation")
+$MsRoots = @("3B1EFD3A66EA28B16697394703A72CA340A05BD5", "8F43288AD272F3103B6FB1428485EA3014C0BCFE")
+function Test-MicrosoftSigned([string] $Path) {
+  $sig = Get-AuthenticodeSignature -LiteralPath $Path
+  if ($sig.Status -ne "Valid" -or -not $sig.SignerCertificate) { return "status $($sig.Status)" }
+  $cn = $sig.SignerCertificate.GetNameInfo($SimpleName, $false)
+  if ($CrtSigners -cnotcontains $cn) { return "signer '$cn'" }
+  $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+  $chain.ChainPolicy.RevocationMode = "NoCheck"
+  [void] $chain.Build($sig.SignerCertificate)
+  $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint.ToUpperInvariant()
+  if ($MsRoots -cnotcontains $root) { return "root $root" }
+  return $null
+}
+foreach ($Dll in $CrtWanted) {
+  $Src = Join-Path $CrtDir $Dll
+  if (-not (Test-Path -LiteralPath $Src)) { throw "$Dll is imported by a shipped module but is not in $CrtDir" }
+  $Why = Test-MicrosoftSigned $Src
+  if ($Why) { throw "$Src is not signed by Microsoft as expected: $Why" }
+  Copy-Item -LiteralPath $Src -Destination $PyDir
+}
+# The runtime DLLs next to python.exe must be one version set, at least as new
+# as the ones python.org shipped: a newer msvcp140.dll next to an older
+# vcruntime140.dll is not a combination Microsoft supports.
+$CrtVersion = [version] (Get-Item -LiteralPath (Join-Path $CrtDir "msvcp140.dll")).VersionInfo.FileVersion
+foreach ($Own in @("vcruntime140.dll", "vcruntime140_1.dll")) {
+  $Shipped = [version] (Get-Item -LiteralPath (Join-Path $PyDir $Own)).VersionInfo.FileVersion
+  if ($Shipped -lt $CrtVersion) {
+    $Why = Test-MicrosoftSigned (Join-Path $CrtDir $Own)
+    if ($Why) { throw "$Own in $CrtDir is not signed by Microsoft as expected: $Why" }
+    Copy-Item -LiteralPath (Join-Path $CrtDir $Own) -Destination $PyDir -Force
+    Write-Host "  $Own $Shipped -> $CrtVersion"
+  }
+}
+Write-Host "C++ runtime $CrtVersion next to python.exe: $($CrtWanted -join ', ')"
 # pip --target puts console-script launchers in site-packages\bin.
 foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scripts"))) {
   if (Test-Path -LiteralPath $Scripts) { Remove-Item -LiteralPath $Scripts -Recurse -Force }
@@ -227,13 +346,18 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
-# freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
-# from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
-# new program ships. Written with CRLF line ends: cmd can miss a `goto` label
-# in a file with LF only, whatever the checkout's line ends are.
+# On-device speech: the engine imports and makes a session, and the C++
+# runtime it loaded is the one next to python.exe, not a copy this build
+# machine happens to have in System32 (a user's PC may have none).
+& $Python -I -B (Join-Path $Here "speech-check.py")
+if ($LASTEXITCODE -ne 0) { throw "on-device speech (onnxruntime, onnx_asr, numpy) does not load from the bundled brain" }
+# The launchers: freefall-brain.cmd starts the brain on loopback for the
+# command-line client; bin\freefall-brain.cmd runs it from PATH, which holds
+# only bin\ (public #1105). cmd.exe runs them, so no new program ships for
+# them. Written with CRLF line ends: cmd can miss a `goto` label in a file
+# with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
-foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {
+foreach ($Launcher in @("freefall-brain.cmd", "bin\freefall-brain.cmd")) {
   $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
@@ -269,8 +393,8 @@ if ($Hits) {
   throw "build-machine paths left in the package (see above)"
 }
 
-# What still ships unsigned: the client (until it has a code-signing
-# certificate) and the compiled parts of some dependency wheels. Smart App
+# What still ships unsigned: the app and the client (until there is a
+# code-signing certificate) and the compiled parts of some dependency wheels. Smart App
 # Control judges these by reputation, not signature.
 $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
   Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid" })
@@ -287,16 +411,20 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
 }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
-# The UI extension (license, progress and last pages), pinned to the WiX
-# version, in a cache under out\ (wix reads .wix\extensions in the current
-# folder) so no extension from this machine's global cache is used.
+# The UI extension (license, progress and last pages) and the Util extension
+# (ending a running app, removing the sign-in entry on uninstall), pinned to
+# the WiX version, in a cache under out\ (wix reads .wix\extensions in the
+# current folder) so no extension from this machine's global cache is used.
 $UiExt = "WixToolset.UI.wixext/$WixVersion"
+$UtilExt = "WixToolset.Util.wixext/$WixVersion"
 Push-Location -LiteralPath $Out
 try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
-    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
+  & $Wix extension add $UtilExt
+  if ($LASTEXITCODE -ne 0) { throw "cannot add $UtilExt" }
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
+    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -d "IconFile=$IconFile" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
   Pop-Location

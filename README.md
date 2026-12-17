@@ -22,7 +22,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) with the desktop app ([see below](#the-windows-app-preview)) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -300,6 +300,19 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+## The Windows app (preview)
+
+The Windows MSI installs Freefall for all users in `Program Files\Freefall` and adds a Start menu entry, **Freefall**, that opens the desktop app. The app lives in the tray (the Drop icon) and starts its own brain, the Python that comes in the installer, so nothing else needs installing. The first start shows onboarding: pick a model, paste its key, and read what Freefall sends and to whom before it shares the screen.
+
+- **Hold to talk.** Hold Ctrl+Space, say what to do, and let go. If a Chinese, Japanese or Korean input method already uses Ctrl+Space, the first start picks Ctrl+Shift+Space instead. Both shortcuts can be changed in Settings. Alt+Shift+Space opens the panel, where you can also type a request.
+- **The companion.** The overlay shows what Freefall is doing on every monitor (listening, thinking, working, done) and asks in a small pill before a risky step. It is left out of screen capture, so the model does not see it unless you turn that on in Settings.
+- **Modes.** Dry-run is the default: Freefall plans on your real screen and shows where it would act. Background works inside one app you pick (Private mode), and Drive moves your mouse and types after you turn it on in Settings. Esc twice stops everything.
+- **Settings and keys.** Settings and History are kept in `%APPDATA%\Freefall`, and logs in `%LOCALAPPDATA%\Freefall\logs`. Provider keys go to Windows Credential Manager and only reach the brain the app starts. **Open Freefall when I sign in** is off until you turn it on; uninstalling Freefall removes it.
+- **Speech on this computer.** The speech engine and the Microsoft C++ runtime it needs come with the MSI, so a model from Settings > Voice transcribes offline once downloaded (see [Use any model](#use-any-model)).
+- **Command line.** The installer also puts `freefall-windows` (the command-line client) and `freefall-brain.cmd` (starts a brain on loopback) on PATH, as before. The app's brain only takes sessions from the app, so start your own for the command line, for example `freefall-brain.cmd --port 8799` and `freefall-windows --brain ws://127.0.0.1:8799/v1/session --text "..."`.
+
+The MSI is not signed yet, so Windows SmartScreen may warn before it runs; choose **More info**, then **Run anyway**. Installing over an older version, or uninstalling, closes a running Freefall first. This is a preview that still needs more testing on real machines, so expect rough edges and please report what you find. Build and test notes are in [`clients/windows-app/README.md`](clients/windows-app/README.md) and [`clients/windows/README.md`](clients/windows/README.md).
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
@@ -369,7 +382,7 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
 
-In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg and with the Windows MSI, which also carries the Microsoft C++ runtime it needs; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this computer and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
@@ -488,7 +501,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer with a tray app, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 

@@ -58,6 +58,8 @@ pub enum Effect {
     ShowHistory,
     ShowOnboarding,
     SetShortcuts { talk: Shortcut, open: Shortcut },
+    /// "Open Freefall when I sign in": set or remove the Run value.
+    LaunchAtLogin(bool),
     Notify { title: String, body: String },
     Quit,
 }
@@ -356,6 +358,7 @@ impl Controller {
             talk: self.settings.talk_shortcut,
             open: self.settings.open_shortcut,
         });
+        self.effects.push(Effect::LaunchAtLogin(self.settings.launch_at_login));
         self.ports.speech.configure(&self.settings.clone());
         self.overlay(OverlayCmd::VisibleToCapture {
             visible: self.settings.see_freefall,
@@ -1091,6 +1094,9 @@ impl Controller {
                 talk: s.talk_shortcut,
                 open: s.open_shortcut,
             });
+        }
+        if old.launch_at_login != s.launch_at_login {
+            self.effects.push(Effect::LaunchAtLogin(s.launch_at_login));
         }
         self.ports.speech.configure(&s);
         if !s.voice_on {

@@ -3,11 +3,14 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
-features lists Freefall. The CI and release msi jobs install the built MSI,
-check all of that and remove it (check-msi.ps1). These tests read the files;
-the MSI is built and installed on Windows in CI.
+last page that names the install folder; the Start menu entry opens the
+desktop app (freefall-app.exe), which starts its own brain; and Apps and
+features lists Freefall with its icon. An install, upgrade or uninstall ends a
+running app, and an uninstall removes the app's "Open Freefall when I sign in"
+value. The CI and release msi jobs install the built MSI, check all of that,
+start the installed app against the bundled brain and remove it with the app
+still running (check-msi.ps1). These tests read the files; the MSI is built
+and installed on Windows in CI.
 """
 
 import re
@@ -18,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "clients/windows/packaging"
 WXS_TEXT = (PKG / "Freefall.wxs").read_text(encoding="utf-8")
 SCRIPT = (PKG / "build-msi.ps1").read_text(encoding="utf-8")
-START = (PKG / "freefall.cmd").read_text(encoding="utf-8")
 CHECK = (PKG / "check-msi.ps1").read_text(encoding="utf-8")
 WORKFLOWS = {
     name: (ROOT / ".github/workflows" / name).read_text(encoding="utf-8") for name in ("ci.yml", "release.yml")
@@ -39,14 +41,18 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_the_start_menu_entry_opens_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
-    assert link.get("WorkingDirectory") == "INSTALLFOLDER"
+    assert link.get("Name") == "Freefall" and link.get("Target") == "[BINFOLDER]freefall-app.exe"
+    assert link.get("WorkingDirectory") == "BINFOLDER"
+    (files,) = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramFiles64Folder"]
+    (install,) = files.findall(f"{W}Directory")
+    assert install.get("Id") == "INSTALLFOLDER"
+    assert [(d.get("Id"), d.get("Name")) for d in install.findall(f"{W}Directory")] == [("BINFOLDER", "bin")]
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
@@ -139,22 +145,35 @@ def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK", "ARPPRODUCTICON"}, "the check sees our properties"
 
 
-def test_the_build_pins_the_ui_extension_and_passes_the_license():
+def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_icon():
     assert '$UiExt = "WixToolset.UI.wixext/$WixVersion"' in SCRIPT
-    assert "& $Wix extension add $UiExt" in SCRIPT and "-ext $UiExt" in SCRIPT
-    assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT
+    assert '$UtilExt = "WixToolset.Util.wixext/$WixVersion"' in SCRIPT
+    assert "& $Wix extension add $UiExt" in SCRIPT and "& $Wix extension add $UtilExt" in SCRIPT
+    assert "-ext $UiExt -ext $UtilExt" in SCRIPT
+    assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT and '-d "IconFile=$IconFile"' in SCRIPT
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
-    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
+def test_the_programs_shipped_are_the_app_and_the_client():
+    # Our programs are the two release binaries cargo reports (wherever
+    # CARGO_TARGET_DIR puts them); cmd.exe runs the brain launchers.
+    assert re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin\"\)", SCRIPT) == [
+        "$Built[$Name]"
+    ]
+    assert 'foreach ($Name in @("freefall-windows", "freefall-app"))' in SCRIPT
+    assert "-p freefall-windows --bin freefall-windows -p freefall-app --bin freefall-app" in SCRIPT
+    assert "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo" in SCRIPT
+    # The app's icon is compiled in; the build fails rather than ship it without.
+    assert '$env:FREEFALL_REQUIRE_ICON = "1"' in SCRIPT
+    assert "freefall-app.exe was built without its icon resource" in SCRIPT
+    assert 'foreach ($Launcher in @("freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
+    # The old prompt-loop launcher is gone: the app is the Start menu entry.
+    assert not (PKG / "freefall.cmd").exists()
+    assert "freefall.cmd is still installed" in CHECK
 
 
 def test_freefall_brain_cmd_works_by_name_from_path():
@@ -193,25 +212,63 @@ def test_freefall_brain_cmd_works_by_name_from_path():
         assert needle in CHECK, needle
 
 
-def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
-    assert START.isascii()
-    lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
-    body = "\n".join(lines)
-    # Start the brain only when no brain answers the connection check. The
-    # check runs on fake backends: no input hooks, no screen frame, and no
-    # sharing notice the user would never see (output goes to nul).
-    assert '"%CLIENT%" --fake >nul 2>&1\nif not errorlevel 1 goto ready' in body
-    assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
-    probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
-    assert len(probes) == 2 and all("--fake" in p for p in probes), probes
-    # Says plainly, before anything, that the Windows preview does not act yet.
-    notice = START.index("It does not click or type yet.")
-    assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
-    assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd"' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
-    assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+def test_a_running_app_is_ended_and_the_sign_in_value_removed():
+    pkg = wxs().find(f"{W}Package")
+    # The app hides on WM_CLOSE (tray), so it is ended, with its brain (/T),
+    # before Windows Installer looks for files in use: an immediate action
+    # before InstallValidate (util:CloseApplication schedules a deferred one,
+    # which fails there with error 2762, and after it is too late).
+    (kill,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixQuietExecCmdLine"]
+    assert kill.get("Value") == "&quot;[System64Folder]taskkill.exe&quot; /F /T /IM freefall-app.exe".replace(
+        "&quot;", '"'
+    )
+    assert kill.get("Before") == "EndFreefallApp" and kill.get("Sequence") == "execute"
+    (end,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "EndFreefallApp"]
+    assert end.get("DllEntry") == "WixQuietExec" and end.get("BinaryRef") == "Wix4UtilCA_X64"
+    assert end.get("Execute") == "immediate" and end.get("Return") == "ignore"
+    customs = [c for seq in pkg.findall(f"{W}InstallExecuteSequence") for c in seq.findall(f"{W}Custom")]
+    (early,) = [c for c in customs if c.get("Action") == "EndFreefallApp"]
+    assert early.get("Before") == "InstallValidate" and early.get("Condition") is None, (
+        "every install, upgrade, uninstall"
+    )
+    # The Run value the app writes (autostart.rs), removed on a full uninstall
+    # for the user who uninstalls, kept on an upgrade.
+    autostart = (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
+    assert 'pub const VALUE_NAME: &str = "Freefall";' in autostart
+    assert 'pub const RUN_KEY: &str = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run";' in autostart
+    (cmd,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "RemoveRunValue"]
+    assert "delete &quot;HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot; /v Freefall /f" in WXS_TEXT
+    assert cmd.get("Sequence") == "execute"
+    (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "RemoveRunValue"]
+    assert ca.get("Execute") == "deferred" and ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
+    (run,) = [c for c in customs if c.get("Action") == "RemoveRunValue"]
+    assert run.get("Condition") == cmd.get("Condition") == 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+    # The installer itself never writes the Run key.
+    assert not [r for r in wxs().iter(f"{W}RegistryValue") if "CurrentVersion\\Run" in (r.get("Key") or "")]
+    for needle in (
+        "uninstall, with the app and its brain running",
+        "the uninstall did not end freefall-app.exe",
+        "still runs after the uninstall",
+        "the Open Freefall when I sign in value is still there after uninstall",
+        '"--headless-test", "--fake"',
+    ):
+        assert needle in CHECK, needle
+
+
+def test_on_device_speech_ships_with_its_cpp_runtime():
+    # ONNX Runtime needs msvcp140.dll and msvcp140_1.dll, which the embeddable
+    # Python lacks; the build copies what the shipped modules import from the
+    # Visual Studio redistributable, signed by Microsoft, and both scripts run
+    # the speech check with the bundled Python.
+    assert 'foreach ($Must in @("msvcp140.dll", "msvcp140_1.dll"))' in SCRIPT
+    assert "/dependents" in SCRIPT and "Microsoft.VCRedistVersion.default.txt" in SCRIPT
+    assert "$Why = Test-MicrosoftSigned $Src" in SCRIPT
+    assert '& $Python -I -B (Join-Path $Here "speech-check.py")' in SCRIPT
+    assert '& $Python -I -B (Join-Path $PSScriptRoot "speech-check.py")' in CHECK
+    assert '"brain\\python\\msvcp140.dll", "brain\\python\\msvcp140_1.dll"' in CHECK
+    check = (PKG / "speech-check.py").read_text(encoding="utf-8")
+    assert "import onnxruntime" in check and "import onnx_asr" in check and "import numpy" in check
+    assert '"msvcp140.dll", "msvcp140_1.dll"' in check
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():
@@ -221,7 +278,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",
-        'Join-Path $InstallDir "freefall.cmd"',
+        '$Want = Join-Path $InstallDir "bin\\freefall-app.exe"',
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",

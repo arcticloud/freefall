@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod audio;
+mod autostart;
 mod brainhost;
 mod contracts;
 mod controller;

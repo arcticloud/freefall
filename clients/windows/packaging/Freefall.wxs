@@ -1,12 +1,19 @@
 <!--
-  Freefall for Windows: the client binary and the bundled brain (python.org's
-  signed embeddable CPython with the brain and its pinned dependencies). WiX
-  Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
-  files and passes the three variables below.
+  Freefall for Windows: the desktop app (freefall-app.exe), the command-line
+  client (freefall-windows.exe) and the bundled brain (python.org's signed
+  embeddable CPython with the brain and its pinned dependencies, on-device
+  speech included). WiX Toolset 5 with its UI and Util extensions, built by
+  build-msi.ps1, which stages the files and passes the four variables below.
   Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Freefall" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
-  where Freefall went and how to start it. Apps and features lists it.
+  entry "Freefall" opens the app, which starts its own brain. The installer
+  shows the license, progress, and a last page that says where Freefall went
+  and how to start it. Apps and features lists it with the Drop icon.
+
+  The installer never turns on "Open Freefall when I sign in": that is the
+  app's own setting (a value named Freefall under HKCU\...\Run). An uninstall
+  removes that value, and an install, upgrade or uninstall first ends a running
+  freefall-app.exe (its brain ends with it). Both use the Util extension's
+  WixQuietExec, so no console window opens.
 
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
@@ -23,17 +30,23 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Apps and features: links. No Modify button (there is one feature):
-         WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
-         fails the build (WIX0091, duplicate property). -->
+    <!-- Apps and features: links and the icon. No Modify button (there is
+         one feature): WixUI_Minimal below sets ARPNOMODIFY itself, and setting
+         it here too fails the build (WIX0091, duplicate property). -->
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/walidboulanouar/freefall" />
     <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
+    <Icon Id="Freefall.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="Freefall.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Freefall" />
+      <Directory Id="INSTALLFOLDER" Name="Freefall">
+        <Directory Id="BINFOLDER" Name="bin" />
+      </Directory>
     </StandardDirectory>
 
-    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall.cmd, freefall-brain.cmd, LICENSE.txt. -->
+    <!-- Everything build-msi.ps1 staged: bin\ (freefall-app.exe,
+         freefall-windows.exe, freefall-brain.cmd), brain\, freefall-brain.cmd,
+         LICENSE.txt. -->
     <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
@@ -43,16 +56,16 @@
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
-         Start menu in a per-machine install). cmd.exe runs the launcher, so
-         no new program ships for it. A shortcut's component needs a registry
-         key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+         Start menu in a per-machine install): the desktop app, with the icon
+         built into the exe. A shortcut's component needs a registry key path
+         under HKCU (ICE43), as in WiX's own Start menu example. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
         <Shortcut Id="FreefallStart"
                   Name="Freefall"
-                  Description="Start the Freefall brain and give it tasks"
-                  Target="[INSTALLFOLDER]freefall.cmd"
-                  WorkingDirectory="INSTALLFOLDER" />
+                  Description="Voice and screen agent: hold Ctrl+Space and say what to do"
+                  Target="[BINFOLDER]freefall-app.exe"
+                  WorkingDirectory="BINFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
@@ -63,12 +76,60 @@
       <ComponentRef Id="StartMenuEntry" />
     </Feature>
 
+    <!-- A running app holds its exe and the brain's files: end it before
+         Windows Installer looks for files in use (InstallValidate), so
+         neither a silent nor a full-UI install, upgrade or uninstall stops at
+         "close these apps" or needs a restart. On an upgrade this runs before
+         the old version is removed. The app hides its windows on WM_CLOSE (it
+         lives in the tray), so it is ended rather than asked; its brain runs
+         in a kill-on-close job object and ends with it (/T ends it at once).
+         Freefall keeps no unsaved work: settings and history are written when
+         they change. util:CloseApplication cannot do this: its action always
+         schedules a deferred one, which Windows Installer refuses before
+         InstallInitialize (error 2762), and after InstallValidate is too late.
+         An immediate action runs as the user, so it ends that user's app;
+         taskkill exits 128 when none runs, which is fine (Return="ignore").
+         WixQuietExec runs it with no console window. -->
+    <SetProperty Id="WixQuietExecCmdLine"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /T /IM freefall-app.exe"
+                 Before="EndFreefallApp"
+                 Sequence="execute" />
+    <CustomAction Id="EndFreefallApp"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="immediate"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="EndFreefallApp" Before="InstallValidate" />
+    </InstallExecuteSequence>
+
+    <!-- "Open Freefall when I sign in" is the app's own setting: a value
+         named Freefall under HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+         (clients/windows-app/src/autostart.rs). A full uninstall removes it for
+         the user who uninstalls (impersonated, so HKCU is theirs); an upgrade
+         keeps it, since the exe stays at the same path. reg.exe runs through
+         WixQuietExec, so no console window opens; a missing value is fine. -->
+    <SetProperty Id="RemoveRunValue"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Freefall /f"
+                 Before="RemoveRunValue"
+                 Sequence="execute"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveRunValue"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveRunValue" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
     <!-- License, progress and a last page. The last page names the folder,
          set at run time so [INSTALLFOLDER] is the real one. -->
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
+                 Value="Freefall is installed in [INSTALLFOLDER]. Open it from the Start menu: Freefall."
                  After="CostFinalize"
                  Sequence="ui" />
   </Package>
