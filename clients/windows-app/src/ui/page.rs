@@ -58,6 +58,9 @@ pub fn html(kind: PageKind, nonce: &str, backdrop: bool) -> String {
         .replace("{{BACKDROP}}", if backdrop { "1" } else { "0" })
         .replace("{{TITLE}}", kind.title())
         .replace("{{NONCE}}", nonce)
+        // The companions' drawings (Settings, onboarding) and the app mark,
+        // as data the script reads; built in, `<` escaped.
+        .replacen("{{DATA}}", &crate::companion::page_json(matches!(kind, PageKind::Settings | PageKind::Onboarding)), 1)
         // Last: the stylesheet and script are inserted whole, never scanned
         // for placeholders.
         .replacen("{{CSS}}", CSS, 1)
@@ -249,6 +252,22 @@ mod tests {
             assert!(h.contains("<script nonce=\"abc123\">") && h.contains("<style nonce=\"abc123\">"));
         }
         assert_ne!(nonce(), nonce());
+        // The companion data is JSON that cannot end its script element.
+        for k in PageKind::ALL {
+            let h = html(k, "n", false);
+            let open = "<script type=\"application/json\" id=\"companion-data\">";
+            let start = h.find(open).expect("the data element") + open.len();
+            let end = start + h[start..].find("</script>").unwrap();
+            let v: serde_json::Value = serde_json::from_str(&h[start..end]).expect("valid JSON");
+            assert!(v["mark"]["small"].is_array(), "the mark on {k:?}");
+            let n = v["companions"].as_array().unwrap().len();
+            if matches!(k, PageKind::Settings | PageKind::Onboarding) {
+                assert_eq!(n, crate::companion::all().len());
+                assert_eq!(v["companions"][0]["id"], crate::companion::DEFAULT_ID);
+            } else {
+                assert_eq!(n, 0, "{k:?} needs only the mark");
+            }
+        }
         assert_eq!(nonce().len(), 32);
     }
 

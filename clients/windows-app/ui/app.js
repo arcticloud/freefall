@@ -77,6 +77,7 @@
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.6"/></svg>',
     eye: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
     arrow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>',
+    plane: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M1.2 6.9L14.6 1.6 11.3 14.4 7.9 10.9 6.4 14.2 5.7 9.6z"/><path d="M5.7 9.6l8.9-8-6.7 9.3" fill="none" stroke="rgba(0,0,0,.35)" stroke-width=".9" stroke-linejoin="round"/></svg>',
     ext: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 10v2.5c0 .6-.4 1-1 1H3.5c-.6 0-1-.4-1-1V5c0-.6.4-1 1-1H6"/></svg>',
   };
   const icon = (name, cls) => {
@@ -84,13 +85,256 @@
     s.innerHTML = I[name] || '';
     return s;
   };
-  let dropSeq = 0;
-  function drop(size) {
-    const id = 'dg' + (++dropSeq);
-    const s = h('span', { class: 'drop', 'aria-hidden': 'true', style: { width: size + 'px', height: size + 'px' } });
-    s.innerHTML = '<svg viewBox="0 0 64 64" width="' + size + '" height="' + size + '"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a6a"/><stop offset=".55" stop-color="#ff6a35"/><stop offset="1" stop-color="#e8532b"/></linearGradient></defs><path d="M6 4 L44 15 C55 18 62 28 62 38 C62 52 51 62 38 62 C27 62 18 55 15 45 Z" fill="url(#' + id + ')"/><ellipse cx="33" cy="27" rx="9" ry="5.5" transform="rotate(-40 33 27)" fill="#fff" fill-opacity=".35"/></svg>';
+  // The companions and the app mark come from the app as data
+  // (companions/*.json, format in companions/README.md) and are drawn here as
+  // SVG with the overlay's own motion maths (src/companion/mod.rs).
+  const CD = (() => {
+    try { return JSON.parse(document.getElementById('companion-data').textContent) || {}; } catch (e) { return {}; }
+  })();
+  const COMPANIONS = Array.isArray(CD.companions) ? CD.companions : [];
+  const companionOf = (id) => COMPANIONS.find((c) => c.id === id) || COMPANIONS[0] || null;
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  function sv(tag, attrs, kids) {
+    const el = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, String(v));
+    if (kids) el.append(...kids);
+    return el;
+  }
+  const shapeEls = (list) => (list || []).map((s) => sv('path', {
+    d: s.d, fill: s.fill || 'none', stroke: s.stroke || null, 'stroke-width': s.stroke ? s.width : null,
+    'stroke-linecap': s.stroke ? s.cap || 'butt' : null, 'stroke-linejoin': s.stroke ? s.join || 'miter' : null,
+    'stroke-miterlimit': s.stroke ? 4 : null,
+  }));
+  // The app mark (the plane), drawn for its size like the icons: plainer when small.
+  function mark(size) {
+    const s = h('span', { class: 'mark', 'aria-hidden': 'true', style: { width: size + 'px', height: size + 'px' } });
+    const m = CD.mark;
+    if (!m) return s;
+    const px = size * (window.devicePixelRatio || 1);
+    const box = m.box || [256, 256];
+    s.append(sv('svg', { viewBox: '0 0 ' + box[0] + ' ' + box[1], width: size, height: size }, shapeEls(px <= 24 ? m.small : px <= 48 ? m.medium : m.large)));
     return s;
   }
+
+  // Motion: the same tracks, easing and maps as the overlay.
+  const FACTOR = new Set(['scale', 'sx', 'sy', 'opacity']);
+  function ease(e, u) {
+    u = Math.min(1, Math.max(0, u));
+    if (e === 'linear') return u;
+    if (e === 'out') return 1 - Math.pow(1 - u, 3);
+    if (e === 'in') return u * u * u;
+    return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+  }
+  function keysAt(k, t, e) {
+    if (t <= k[0][0]) return k[0][1];
+    for (let i = 1; i < k.length; i++) {
+      if (t <= k[i][0]) return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * ease(e, (t - k[i - 1][0]) / (k[i][0] - k[i - 1][0]));
+    }
+    return k[k.length - 1][1];
+  }
+  const jitter = (n) => { const x = Math.sin(n * 12.9898 + 4.1414) * 43758.5453; return x - Math.floor(x); };
+  const everyStart = (n, lo, hi) => n * (lo + hi) / 2 + jitter(n) * (hi - lo) / 2;
+  function trackValue(tr, t, mic) {
+    t -= tr.delay || 0;
+    if (tr.wave) {
+      const s = tr.wave[0] * Math.sin(2 * Math.PI * (t / tr.wave[1] + tr.wave[2]));
+      return FACTOR.has(tr.ch) ? 1 + s : s;
+    }
+    if (tr.mic) return tr.mic[0] + tr.mic[1] * Math.min(1, Math.max(0, mic));
+    const k = tr.keys;
+    if (!k || !k.length) return FACTOR.has(tr.ch) ? 1 : 0;
+    const d = k[k.length - 1][0];
+    if (tr.every) {
+      const [lo, hi] = tr.every;
+      for (let n = Math.floor(t / ((lo + hi) / 2)); n >= 1; n--) {
+        const local = t - everyStart(n, lo, hi);
+        if (local >= 0) return keysAt(k, local, tr.ease);
+      }
+      return k[0][1];
+    }
+    if (tr.loop) return keysAt(k, ((t % d) + d) % d, tr.ease);
+    return keysAt(k, t, tr.ease);
+  }
+  const affMul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+    a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+  function motion(tracks, pivot, heading, t, mic) {
+    let dx = 0, dy = 0, fwd = 0, rot = 0, sc = 1, sx = 1, sy = 1, op = 1;
+    for (const tr of tracks || []) {
+      const v = trackValue(tr, t, mic);
+      if (!isFinite(v)) continue;
+      if (tr.ch === 'x') dx += v; else if (tr.ch === 'y') dy += v; else if (tr.ch === 'fwd') fwd += v; else if (tr.ch === 'rot') rot += v;
+      else if (tr.ch === 'scale') sc *= v; else if (tr.ch === 'sx') sx *= v; else if (tr.ch === 'sy') sy *= v; else if (tr.ch === 'opacity') op *= v;
+    }
+    const hr = heading * Math.PI / 180;
+    dx += fwd * Math.cos(hr);
+    dy += fwd * Math.sin(hr);
+    const r = rot * Math.PI / 180;
+    const m = affMul(affMul(affMul([1, 0, 0, 1, -pivot[0], -pivot[1]], [sc * sx, 0, 0, sc * sy, 0, 0]),
+      [Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0]), [1, 0, 0, 1, pivot[0] + dx, pivot[1] + dy]);
+    return [m, Math.min(1, Math.max(0, op))];
+  }
+
+  // One live drawing of a companion: `small` picks the cursor-size art, as
+  // the overlay does at that size. The pages are dark, so the light rim is on.
+  const FIGS = new Set();
+  const STILL = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let frameAsked = false;
+  function companionFigure(opts) {
+    const o = Object.assign({ id: null, state: 'idle', small: false, width: 96 }, opts);
+    const svg = sv('svg', { class: 'cfig', 'aria-hidden': 'true' });
+    const el = h('span', { class: 'cfig-wrap' });
+    el.append(svg);
+    let c = null, layers = [], start = 0, art = null;
+    const f = {
+      el,
+      get id() { return c && c.id; },
+      set(id, state) {
+        const nc = companionOf(id == null ? (c && c.id) : id);
+        const ns = state || o.state;
+        if (nc === c && ns === o.state && layers.length) return f;
+        c = nc;
+        o.state = ns;
+        start = performance.now();
+        svg.replaceChildren();
+        layers = [];
+        if (!c) return f;
+        art = c.states[o.state] || c.states.idle;
+        svg.setAttribute('viewBox', viewOf().join(' '));
+        size();
+        for (const l of (o.small ? art.small : art.full)) {
+          const g = sv('g', null, shapeEls(l.shapes));
+          svg.append(g);
+          layers.push({ l, g });
+        }
+        paint(STILL ? 1.2 : 0);
+        if (!STILL) { FIGS.add(f); if (seen) ask(); }
+        return f;
+      },
+      // Width in CSS pixels; the height follows the drawing.
+      resize(w) { if (w !== o.width) { o.width = w; size(); } return f; },
+      tick(now) { if (seen) paint((now - start) / 1000); return seen; },
+    };
+    let seen = false;
+    // The canvas with room for the motion around it, or `o.crop` (x, y, w, h
+    // in canvas units) for a close-up.
+    function viewOf() {
+      const [bw, bh] = c.box;
+      const pad = 0.12 * bw;
+      return o.crop || [-pad, -pad, bw + 2 * pad, bh + 2 * pad];
+    }
+    function size() {
+      if (!c) return;
+      const v = viewOf();
+      svg.setAttribute('width', String(o.width));
+      svg.setAttribute('height', String(Math.round(o.width * v[3] / v[2])));
+    }
+    if (window.IntersectionObserver) {
+      new IntersectionObserver((es) => { seen = es[es.length - 1].isIntersecting; if (seen) ask(); }).observe(el);
+    } else seen = true;
+    function paint(t) {
+      const mic = 0.5 + 0.4 * Math.sin(t * 8.3) * Math.sin(t * 2.1);
+      const [fig, fop] = motion(art.motion, c.center, c.heading, t, mic);
+      for (const { l, g } of layers) {
+        const [m, op] = motion(l.motion, l.pivot, c.heading, t, mic);
+        const a = affMul(m, fig);
+        g.setAttribute('transform', 'matrix(' + a.map((x) => +x.toFixed(3)).join(' ') + ')');
+        const v = op * fop;
+        g.setAttribute('opacity', v >= 0.999 ? '1' : v.toFixed(3));
+      }
+    }
+    return f.set(o.id, o.state);
+  }
+  function ask() {
+    if (frameAsked || STILL) return;
+    frameAsked = true;
+    requestAnimationFrame(function frame(now) {
+      frameAsked = false;
+      // Only while one is on screen: a hidden tab or step costs nothing.
+      let any = false;
+      for (const f of FIGS) any = f.tick(now) || any;
+      if (any) ask();
+    });
+  }
+
+  // The states the picker can show, in the overlay's words.
+  const CSTATES = [
+    { v: 'idle', t: 'Idle' }, { v: 'listening', t: 'Listening' }, { v: 'thinking', t: 'Thinking' }, { v: 'acting', t: 'Working' },
+    { v: 'asking', t: 'Asking' }, { v: 'done', t: 'Done' }, { v: 'stopped', t: 'Stopped' }, { v: 'error', t: 'Error' },
+  ];
+
+  // Settings > Companion and the onboarding step: one card per companion
+  // plus "No companion", a large preview that plays every state, and the
+  // companion at its real size next to the pointer on a light and a dark
+  // window. A pick saves at once and the overlay changes with it.
+  function CompanionPicker(compact) {
+    const cards = h('div', { class: 'cpick', role: 'radiogroup', 'aria-label': 'Companion' });
+    const cardEls = COMPANIONS.map((c) => {
+      const fig = companionFigure({ id: c.id, state: 'idle', width: 130, crop: [0, 0, 320, 236] });
+      const card = h('button', { class: 'ccard', type: 'button', role: 'radio', onclick: () => save({ companion: c.id, show_buddy: true }) },
+        h('span', { class: 'art' }, fig.el), h('span', { class: 'nm' }, c.name), h('span', { class: 'ds' }, c.blurb));
+      card.addEventListener('mouseenter', () => fig.set(null, 'listening'));
+      card.addEventListener('mouseleave', () => fig.set(null, 'idle'));
+      cards.append(card);
+      return { c, card };
+    });
+    const none = h('button', { class: 'ccard none', type: 'button', role: 'radio', onclick: () => save({ show_buddy: false }) },
+      h('span', { class: 'art' }, h('span', { class: 'empty' })), h('span', { class: 'nm' }, 'No companion'),
+      h('span', { class: 'ds' }, 'Nothing next to your pointer. The panel and the tray icon still show what Heffy is doing.'));
+    cards.append(none);
+
+    // The preview: the chosen companion, every state in turn until a state is picked.
+    const big = companionFigure({ id: null, state: 'idle', width: compact ? 260 : 296 });
+    const nearLight = companionFigure({ id: null, state: 'idle', small: true, width: 56 });
+    const nearDark = companionFigure({ id: null, state: 'idle', small: true, width: 56 });
+    let shown = 'idle', auto = true, timer = null;
+    const chips = h('div', { class: 'cstates', role: 'radiogroup', 'aria-label': 'State' });
+    const chipEls = CSTATES.map((s) => {
+      const b = h('button', { class: 'chip', type: 'button', role: 'radio', onclick: () => { auto = false; showState(s.v); } }, s.t);
+      chips.append(b);
+      return b;
+    });
+    const play = link('Play all', () => { auto = true; showState('idle'); });
+    function showState(v) {
+      shown = v;
+      clearTimeout(timer);
+      const id = S().companion;
+      for (const f of [big, nearLight, nearDark]) f.set(id, v);
+      CSTATES.forEach((s, i) => chipEls[i].setAttribute('aria-checked', String(s.v === v)));
+      show(play, !auto);
+      if (auto && !STILL) timer = setTimeout(() => { if (auto) showState(CSTATES[(CSTATES.findIndex((s) => s.v === shown) + 1) % CSTATES.length].v); }, v === 'done' ? 2600 : 2200);
+    }
+    const near = (f, cls) => h('div', { class: 'cnear ' + cls }, f.el);
+    const stage = h('div', { class: 'cstage' + (compact ? ' compact' : '') },
+      h('div', { class: 'big' }, big.el),
+      h('div', { class: 'cside' }, h('div', { class: 'cap' }, 'Real size, on a light and a dark window'), near(nearLight, 'light'), near(nearDark, 'dark')));
+    const preview = h('div', { class: 'cpreview' }, stage, h('div', { class: 'row', style: { gap: '10px', 'flex-wrap': 'wrap' } }, chips, play));
+    on(() => {
+      const s = S();
+      const off = s.show_buddy === false;
+      const cur = off ? null : (companionOf(s.companion) || {}).id;
+      for (const { c, card } of cardEls) card.setAttribute('aria-checked', String(c.id === cur));
+      none.setAttribute('aria-checked', String(off));
+      preview.classList.toggle('off', off);
+      // The real size: the companion's length in points, as the overlay draws it.
+      const c = companionOf(s.companion);
+      if (c) {
+        for (const f of [big, nearLight, nearDark]) f.set(c.id, shown);
+        const w = Math.round(c.box[0] * (c.size / c.length) * 1.24);
+        nearLight.resize(w);
+        nearDark.resize(w);
+      }
+    });
+    showState('idle');
+    return h('div', { class: 'cpicker' }, cards, preview);
+  }
+
+  // The chosen companion in an onboarding picture, at its size on the desktop.
+  function heroCompanion(state) {
+    const f = companionFigure({ state, small: true, width: 56 });
+    on(() => f.set(S().companion));
+    return f;
+  }
+
 
   // ---------------------------------------------------------------- words
 
@@ -353,7 +597,7 @@
     const statusDot = h('span', { class: 'dot' });
     const statusText = h('span');
     const status = h('div', { class: 'p-status', role: 'status' }, statusDot, statusText);
-    const head = h('div', { class: 'p-head' }, drop(18), h('span', { class: 'name' }, 'Heffy'), status,
+    const head = h('div', { class: 'p-head' }, mark(18), h('span', { class: 'name' }, 'Heffy'), status,
       h('button', { class: 'iconbtn', type: 'button', title: 'Settings', 'aria-label': 'Settings', onclick: () => send({ type: 'open_settings' }) }, icon('gear')));
 
     const probIcon = h('span');
@@ -744,6 +988,7 @@
   function SettingsPage() {
     const TABS = [
       { id: 'general', t: 'General', icon: 'gear', color: '#6b7180' },
+      { id: 'companion', t: 'Companion', icon: 'plane', color: '#3457ff' },
       { id: 'models', t: 'Models', icon: 'cpu', color: '#3f7be0' },
       { id: 'keys', t: 'API keys', icon: 'key', color: '#c98a12' },
       { id: 'voice', t: 'Voice', icon: 'mic', color: '#e2501f' },
@@ -751,7 +996,7 @@
       { id: 'about', t: 'About', icon: 'info', color: '#6b7180' },
     ];
     let tab = 'general';
-    const side = h('nav', { class: 'side', 'aria-label': 'Settings' }, h('div', { class: 'brand' }, drop(20), 'Settings'));
+    const side = h('nav', { class: 'side', 'aria-label': 'Settings' }, h('div', { class: 'brand' }, mark(20), 'Settings'));
     const navs = {};
     for (const t of TABS) {
       navs[t.id] = h('button', { class: 'nav', type: 'button', role: 'tab', onclick: () => go(t.id) },
@@ -761,7 +1006,7 @@
     const title = h('div', { class: 'main-head', role: 'heading', 'aria-level': '1' });
     const body = h('div', { class: 'main-body' });
     const panes = {
-      general: General(), models: Models(), keys: Keys(), voice: Voice(), shortcuts: Shortcuts(), about: About(),
+      general: General(), companion: CompanionPane(), models: Models(), keys: Keys(), voice: Voice(), shortcuts: Shortcuts(), about: About(),
     };
     body.append(...Object.values(panes));
     root.append(h('div', { class: 'win' }, side, h('main', { class: 'main' }, title, body)));
@@ -806,7 +1051,7 @@
       row('Share', 'Whole screen sends every window on the display you use. Private mode sends one app.',
         segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m }))),
       appRow,
-      toggleRow('Let the model see Heffy', 'Off: the buddy, pills and panel are hidden from what the model sees.', 'see_freefall'),
+      toggleRow('Let the model see Heffy', 'Off: the companion, pills and panel are hidden from what the model sees.', 'see_freefall'),
       sendLine);
 
     const cd = h('span');
@@ -820,16 +1065,19 @@
       toggleRow('Allow Drive mode', 'Drive uses your real mouse and keyboard. Press Esc twice to stop.', 'drive_consent'),
       row('Stop everything', 'Always on, in every app.', keycaps(['Esc', 'Esc'])));
 
-    const buddy = group('Buddy',
-      toggleRow('Show the buddy', 'The orange drop that shows what Heffy is doing.', 'show_buddy'),
-      toggleRow('Follow my cursor when idle', null, 'follow_cursor', () => !S().show_buddy),
-      toggleRow('Let Heffy draw on my screen', 'Boxes, arrows, numbered steps and written answers. Esc clears them.', 'drawing_on'));
     const startup = group('Startup and memory',
       toggleRow('Open Heffy when I sign in', null, 'launch_at_login'),
       toggleRow('Remember my recent tasks and preferences', 'Kept on this PC. A short summary goes to your model with each request.', 'memory_enabled'));
     const setup = group('Setup',
       row('Onboarding', 'Runs the first-run setup again. Your settings and consent stay.', button('Run onboarding again', '', () => send({ type: 'open_onboarding' }))));
-    return h('div', null, behaviour, share, safety, buddy, startup, setup);
+    return h('div', null, behaviour, share, safety, startup, setup);
+  }
+
+  function CompanionPane() {
+    const pointer = group('On your screen',
+      toggleRow('Follow my cursor when idle', null, 'follow_cursor', () => !S().show_buddy),
+      toggleRow('Let Heffy draw on my screen', 'Boxes, arrows, numbered steps and written answers. Esc clears them.', 'drawing_on'));
+    return h('div', null, h('div', { class: 'group' }, h('h3', null, 'Choose your companion'), CompanionPicker(false)), pointer);
   }
 
   function Models() {
@@ -1148,7 +1396,7 @@
     const ver = h('div', { class: 'callout' });
     on((v) => setText(ver, 'Version ' + (v.version || '') + '. Open source, model-agnostic.'));
     return h('div', null,
-      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, drop(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver,
+      h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, mark(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver,
         link('Built on Freefall by Walid Boulanouar (MIT)', () => openUrl('https://github.com/walidboulanouar/freefall'), 'accent credit'))))),
       group('Updates',
         h('div', { class: 'r note' }, 'Heffy does not check for updates by itself yet. New versions, with their SHA256SUMS, are on the releases page.'),
@@ -1164,7 +1412,7 @@
     const search = h('input', { class: 'field', type: 'search', placeholder: 'Search tasks', 'aria-label': 'Search tasks', spellcheck: 'false' });
     search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); render(); });
     const list = h('div', { class: 'hist-list', role: 'listbox', 'aria-label': 'Tasks' });
-    const side = h('div', { class: 'hist-side' }, h('div', { class: 'brand row', style: { padding: '14px 18px 2px', 'font-weight': '600', 'font-size': '14px', gap: '9px' } }, drop(20), 'History'),
+    const side = h('div', { class: 'hist-side' }, h('div', { class: 'brand row', style: { padding: '14px 18px 2px', 'font-weight': '600', 'font-size': '14px', gap: '9px' } }, mark(20), 'History'),
       h('div', { class: 'hist-search' }, h('div', { class: 'search' }, icon('search'), search)), list);
     const detail = h('div', { class: 'main' });
     root.append(h('div', { class: 'win' }, side, detail));
@@ -1212,12 +1460,12 @@
   // ---------------------------------------------------------------- Onboarding
 
   function OnboardingPage() {
-    const STEPS = ['agent', 'share', 'permissions', 'voice', 'practice'];
-    const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, practice: -1 };
-    const TABS = ['Agent', 'Permissions', 'Voice'];
+    const STEPS = ['agent', 'share', 'permissions', 'voice', 'companion', 'practice'];
+    const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
+    const TABS = ['Agent', 'Permissions', 'Voice', 'Companion'];
     let step = 'agent';
     const pills = h('div', { class: 'pills', role: 'img' });
-    const top = h('div', { class: 'ob-top' }, drop(22), h('span', { class: 'name' }, 'Heffy'), pills);
+    const top = h('div', { class: 'ob-top' }, mark(22), h('span', { class: 'name' }, 'Heffy'), pills);
     const hero = h('div', { class: 'ob-hero', 'aria-hidden': 'true' });
     const h1 = h('h1');
     const sub = h('div', { class: 'sub' });
@@ -1235,14 +1483,15 @@
       share: ['What is sent, and to whom', 'Nothing leaves your PC until you agree.'],
       permissions: ['Let Heffy hear, see and act', 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.'],
       voice: ['Talk to it', 'Pick a speech model to keep your voice on this PC. Answers appear written on screen.'],
+      companion: ['Choose your companion', 'It sits next to your pointer and shows what Heffy is doing. You can change it later in Settings.'],
       practice: ['Try it safely', 'Optional. A practice app, right here; nothing on your PC is touched.'],
     };
-    const bodies = { agent: AgentStep(), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), practice: PracticeStep() };
-    const heroes = { agent: AgentHero(), share: ShareHero(), permissions: PermHero(), voice: null, practice: practice.hero };
+    const bodies = { agent: AgentStep(), share: ShareStep(), permissions: PermStep(), voice: VoiceStep(), companion: CompanionPicker(true), practice: PracticeStep() };
+    const heroes = { agent: AgentHero(), share: ShareHero(), permissions: PermHero(), voice: null, companion: null, practice: practice.hero };
     function draw() {
       const i = STEPS.indexOf(step);
       const tab = TAB_OF[step];
-      pills.setAttribute('aria-label', tab < 0 ? 'All three steps done. Practice, optional.' : 'Step ' + (tab + 1) + ' of 3: ' + TABS[tab]);
+      pills.setAttribute('aria-label', tab < 0 ? 'All ' + TABS.length + ' steps done. Practice, optional.' : 'Step ' + (tab + 1) + ' of ' + TABS.length + ': ' + TABS[tab]);
       pills.replaceChildren(...TABS.map((t, k) => {
         const done = tab < 0 || k < tab;
         return h('span', { class: 'pill' + (k === tab ? ' cur' : '') }, done && k !== tab ? icon('check') : h('b', null, String(k + 1)), t);
@@ -1301,7 +1550,7 @@
       el.append(x);
       return x;
     });
-    const d = h('span', { class: 'hero-drop', style: { left: '0px', top: '0px', transition: 'left .6s var(--ease), top .6s var(--ease)' } }, drop(30));
+    const d = h('span', { class: 'hero-drop', style: { left: '0px', top: '0px', transition: 'left .6s var(--ease), top .6s var(--ease)' } }, heroCompanion('idle').el);
     el.append(d);
     on(() => {
       const p = providerOf(S().provider).preset;
@@ -1364,7 +1613,7 @@
   function ShareHero() {
     const el = h('div', { style: { position: 'absolute', inset: '0' } });
     el.append(h('div', { class: 'hero-screen', style: { left: '120px', top: '30px', width: '120px', height: '76px' } }));
-    const d = h('span', { class: 'hero-drop', style: { left: '166px', top: '50px' } }, drop(28));
+    const d = h('span', { class: 'hero-drop', style: { left: '166px', top: '50px' } }, heroCompanion('idle').el);
     el.append(d, h('div', { class: 'flow', style: { left: '262px', top: '68px', width: '150px' } }));
     const box = h('div', { style: { position: 'absolute', left: '430px', top: '30px', display: 'flex', 'flex-direction': 'column', gap: '8px' } });
     el.append(box);
@@ -1508,13 +1757,15 @@
     const btn = h('div', { class: 'sbtn' }, 'Search');
     const res = h('div', { class: 'res' }, h('span', { class: 'av' }), h('div', null, h('div', { style: { 'font-weight': '600' } }, 'Jev Lindqvist'), h('div', { style: { color: '#50555f', 'font-size': '12px' } }, 'Product Design \u00B7 Stockholm')));
     const lbl = h('span', { class: 'lbl' }, h('span', { class: 'dot' }), h('span', { class: 'w' }, 'Idle'));
-    const buddy = h('div', { class: 'buddy', style: { left: '560px', top: '120px' } }, drop(26), lbl);
+    const fig = heroCompanion('idle');
+    const buddy = h('div', { class: 'buddy', style: { left: '560px', top: '120px' } }, fig.el, lbl);
     const stage = h('div', { class: 'stage' }, h('div', { class: 'bar' }, h('i'), h('i'), h('i'), h('span', { style: { 'margin-left': '8px' } }, 'Team Directory')),
       h('div', { class: 'body' }, field, btn), res);
     const el = h('div', { style: { position: 'absolute', inset: '0' } }, stage, buddy);
     const caption = h('span', { style: { 'font-size': '14px', 'font-weight': '500', color: '#b4b9c4' } }, 'Watch it search a practice app.');
     let timer = null;
-    const say = (t, w) => { setText(caption, t); setText(lbl.lastChild, w); };
+    const STATE_OF = { Idle: 'idle', Listening: 'listening', Working: 'acting', Done: 'done' };
+    const say = (t, w) => { setText(caption, t); setText(lbl.lastChild, w); fig.set(null, STATE_OF[w] || 'idle'); };
     function reset() {
       field.className = 'sfield';
       field.replaceChildren(h('span', { style: { color: '#8c919c' } }, 'Search people'));

@@ -470,6 +470,14 @@ impl Companion {
     }
 }
 
+/// The built-in companions (default first) and the app mark, as JSON for
+/// the pages: `{"mark": {...}, "companions": [{...}, ...]}`. Every `<` is
+/// written `\u003c`, so the text can sit inside a `<script>` element.
+pub fn page_json(with_companions: bool) -> String {
+    let list: Vec<&str> = if with_companions { all().iter().map(|c| c.json).collect() } else { Vec::new() };
+    format!("{{\"mark\":{},\"companions\":[{}]}}", MARK.trim(), list.join(",")).replace('<', "\\u003c")
+}
+
 /// The built-in companions, the default first. A broken asset is left out
 /// (a test makes sure none is).
 pub fn all() -> &'static [Companion] {

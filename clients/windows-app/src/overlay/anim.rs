@@ -107,7 +107,7 @@ pub fn sane(p: Vec2) -> bool {
     p.x.is_finite() && p.y.is_finite() && p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD
 }
 
-/// The Drop's flight from S to T: a quadratic Bezier that always arcs up the
+/// The companion's flight from S to T: a quadratic Bezier that always arcs up the
 /// screen, eased in and out, tilting toward travel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flight {
@@ -118,7 +118,7 @@ pub struct Flight {
     pub start_time: f64,
 }
 
-/// Where the Drop is during a flight.
+/// Where the companion is during a flight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlightPose {
     pub point: Vec2,
@@ -206,7 +206,7 @@ impl Flight {
             scale: 1.0 + 0.12 * w,
         }
     }
-    /// Trail behind the Drop, newest first: (point, diameter pt, opacity).
+    /// Trail behind the companion, newest first: (point, diameter pt, opacity).
     pub fn trail(&self, t: f64) -> Vec<(Vec2, f64, f64)> {
         let mut out = Vec::new();
         if self.finished(t) {

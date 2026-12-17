@@ -1574,7 +1574,12 @@ impl Controller {
         }
     }
 
-    fn save_settings(&mut self, new: Settings) {
+    fn save_settings(&mut self, mut new: Settings) {
+        // A page can only pick a built-in companion; anything else keeps the
+        // current one.
+        if !crate::companion::known(&new.companion) {
+            new.companion = self.settings.companion.clone();
+        }
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
