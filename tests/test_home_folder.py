@@ -32,6 +32,22 @@ def test_everything_the_brain_keeps_in_home_is_in_that_folder(tmp_path, monkeypa
         assert not (tmp_path / ".freefall").exists()
 
 
+@pytest.mark.skipif(not WINDOWS, reason="the old folder name only differs on Windows")
+def test_models_an_older_build_downloaded_are_found_until_they_are_moved(tmp_path, monkeypatch):
+    # A brain started by hand never moves ~/.freefall: its speech and wake
+    # models must not look missing (and be downloaded again) because of that.
+    from pathlib import Path
+
+    from freefall.audio import local_speech
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("FREEFALL_MODELS_DIR", raising=False)
+    (tmp_path / ".freefall" / "models").mkdir(parents=True)
+    assert local_speech.models_root() == tmp_path / ".freefall" / "models"
+    (tmp_path / ".heffy" / "models").mkdir(parents=True)
+    assert local_speech.models_root() == tmp_path / ".heffy" / "models"
+
+
 def test_the_data_folder_default_is_the_home_folder():
     from freefall.config import Config
 

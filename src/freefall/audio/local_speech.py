@@ -198,9 +198,14 @@ def models_root() -> Path:
         return Path(root).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Freefall/models"
-    from ..home import home_dir
+    from ..home import home_dir, legacy_dir
 
-    return home_dir() / "models"  # ~/.heffy/models on Windows
+    root = home_dir() / "models"  # ~/.heffy/models on Windows
+    old = legacy_dir()
+    if not root.exists() and old is not None and (old / "models").is_dir():
+        # An older build's models, until the app's brain moves them (home.migrate_legacy).
+        return old / "models"
+    return root
 
 
 def model_dir(spec: str) -> Path:
