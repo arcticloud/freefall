@@ -6,8 +6,11 @@
 //!   injected input (`LLKHF_INJECTED`) and posts `UiAction::TalkDown` /
 //!   `TalkUp` to a channel. The hook procedure does no work beyond the
 //!   [`TalkMachine`] step and a channel send.
-//! - The open-panel shortcut is a plain `RegisterHotKey` on the shell's
-//!   message window (`ui`), so Windows tells us when another program holds it.
+//! - The open-panel shortcut is watched by the same hook, so a key the
+//!   agent presses with `SendInput` (Drive mode) can never open Freefall's
+//!   own windows. `RegisterHotKey` fires for injected keys too. Whether
+//!   another program holds the combination is still checked with a
+//!   register-and-release probe ([`held_elsewhere`]).
 //!
 //! The pure part (names, parsing, the hook's state machine, the IME default,
 //! reserved Windows shortcuts) builds and is tested on every platform.
@@ -269,12 +272,19 @@ pub struct Verdict {
     pub emit: Option<TalkEdge>,
     /// Tap [`VK_MASK`] first: Alt or Win is coming up after a swallowed key.
     pub mask: bool,
+    /// The open-panel shortcut was pressed (by a person).
+    pub open: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct TalkMachine {
     pub combo: Option<Shortcut>,
+    /// The open-panel shortcut.
+    pub open: Option<Shortcut>,
     pub paused: bool,
+    /// The open shortcut's key press was swallowed; its repeats and
+    /// release are too.
+    open_held: bool,
     /// The talk is on (TalkDown sent, TalkUp not yet).
     active: bool,
     /// The main key's press was swallowed; its release must be too.
@@ -291,6 +301,7 @@ impl TalkMachine {
     /// Ends a talk in progress (combo changed, paused, hook stopping).
     pub fn reset(&mut self) -> Option<TalkEdge> {
         self.key_held = false;
+        self.open_held = false;
         self.mask_pending = false;
         if std::mem::take(&mut self.active) { Some(TalkEdge::Up) } else { None }
     }
@@ -299,20 +310,39 @@ impl TalkMachine {
     /// (what GetAsyncKeyState says inside the hook).
     pub fn on_key(&mut self, vk: u32, down: bool, injected: bool, mods: Mods) -> Verdict {
         let mut v = Verdict::default();
-        if injected {
+        if injected || self.paused {
             return v;
         }
-        let Some(c) = self.combo else { return v };
-        if self.paused {
-            return v;
+        let exact = |c: &Shortcut| mods.ctrl == c.ctrl && mods.shift == c.shift && mods.alt == c.alt && mods.win == c.win;
+        if let Some(o) = self.open
+            && vk == o.vk
+        {
+            if down && self.open_held {
+                v.swallow = true;
+                return v;
+            }
+            if down && !self.key_held && exact(&o) {
+                v.swallow = true;
+                v.open = true;
+                self.open_held = true;
+                self.mask_pending |= o.alt || o.win;
+                return v;
+            }
+            if !down && self.open_held {
+                self.open_held = false;
+                v.swallow = true;
+                return v;
+            }
         }
-        if vk == c.vk {
+        let c = self.combo;
+        if let Some(c) = c
+            && vk == c.vk
+        {
             if down {
-                let exact = mods.ctrl == c.ctrl && mods.shift == c.shift && mods.alt == c.alt && mods.win == c.win;
                 if self.key_held {
                     // Auto-repeat of a swallowed press: never starts a talk.
                     v.swallow = true;
-                } else if exact {
+                } else if exact(&c) {
                     v.swallow = true;
                     self.key_held = true;
                     self.mask_pending = c.alt || c.win;
@@ -332,13 +362,13 @@ impl TalkMachine {
         if is_modifier(vk) && !down {
             // Letting go of any key of the combination ends the talk; the
             // modifier's release itself always passes (its press did).
-            let part = match vk {
+            let part = c.is_some_and(|c| match vk {
                 VK_CONTROL | VK_LCONTROL | VK_RCONTROL => c.ctrl,
                 VK_SHIFT | VK_LSHIFT | VK_RSHIFT => c.shift,
                 VK_MENU | VK_LMENU | VK_RMENU => c.alt,
                 VK_LWIN | VK_RWIN => c.win,
                 _ => false,
-            };
+            });
             let alt_or_win = matches!(vk, VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN);
             if alt_or_win && self.mask_pending {
                 self.mask_pending = false;
@@ -407,6 +437,9 @@ mod imp {
     static WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
     static WAKE_MSG: AtomicU32 = AtomicU32::new(0);
     static COMBO: AtomicU32 = AtomicU32::new(0);
+    static OPEN: AtomicU32 = AtomicU32::new(0);
+    /// Posted to the shell's message window when the open shortcut is pressed.
+    static OPEN_MSG: AtomicU32 = AtomicU32::new(0);
     static PAUSED: AtomicBool = AtomicBool::new(false);
     static TX: Mutex<Option<Sender<UiAction>>> = Mutex::new(None);
 
@@ -460,13 +493,15 @@ mod imp {
             if down || up {
                 let injected = (k.flags.0 & LLKHF_INJECTED.0) != 0;
                 let combo = unpack(COMBO.load(Ordering::Relaxed));
+                let open = unpack(OPEN.load(Ordering::Relaxed));
                 let paused = PAUSED.load(Ordering::Relaxed);
                 let verdict = MACHINE.with(|m| {
                     let mut m = m.borrow_mut();
                     let mut ended = None;
-                    if m.combo != combo || m.paused != paused {
+                    if m.combo != combo || m.open != open || m.paused != paused {
                         ended = m.reset();
                         m.combo = combo;
+                        m.open = open;
                         m.paused = paused;
                     }
                     let mods = if injected { Mods::default() } else { mods_now() };
@@ -483,6 +518,14 @@ mod imp {
                 if let Some(e) = v.emit {
                     emit(e);
                 }
+                if v.open {
+                    let h = WAKE_HWND.load(Ordering::Relaxed);
+                    if h != 0 {
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), OPEN_MSG.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
                 if v.swallow {
                     return LRESULT(1);
                 }
@@ -491,7 +534,7 @@ mod imp {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    /// The talk key: a WH_KEYBOARD_LL hook on its own thread.
+    /// The talk and open keys: a WH_KEYBOARD_LL hook on its own thread.
     pub struct TalkHook {
         thread_id: u32,
         join: Option<std::thread::JoinHandle<()>>,
@@ -499,12 +542,22 @@ mod imp {
 
     impl TalkHook {
         /// Starts the hook thread. `wake_hwnd`/`wake_msg` wake the UI thread
-        /// after each event sent to `tx`.
-        pub fn start(tx: Sender<UiAction>, wake_hwnd: HWND, wake_msg: u32, combo: Option<Shortcut>) -> Result<TalkHook, String> {
+        /// after each event sent to `tx`; `open_msg` goes to `wake_hwnd`
+        /// when a person presses the `open` shortcut.
+        pub fn start(
+            tx: Sender<UiAction>,
+            wake_hwnd: HWND,
+            wake_msg: u32,
+            open_msg: u32,
+            combo: Option<Shortcut>,
+            open: Option<Shortcut>,
+        ) -> Result<TalkHook, String> {
             *TX.lock().map_err(|_| "talk hook lock")? = Some(tx);
             WAKE_HWND.store(wake_hwnd.0 as isize, Ordering::Relaxed);
             WAKE_MSG.store(wake_msg, Ordering::Relaxed);
+            OPEN_MSG.store(open_msg, Ordering::Relaxed);
             COMBO.store(pack(combo), Ordering::Relaxed);
+            OPEN.store(pack(open), Ordering::Relaxed);
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
             let join = std::thread::Builder::new()
                 .name("freefall-talk-hook".into())
@@ -544,6 +597,10 @@ mod imp {
 
         pub fn set_combo(&self, combo: Option<Shortcut>) {
             COMBO.store(pack(combo), Ordering::Relaxed);
+        }
+
+        pub fn set_open(&self, open: Option<Shortcut>) {
+            OPEN.store(pack(open), Ordering::Relaxed);
         }
 
         /// While a shortcut is being recorded every key passes through.
@@ -799,11 +856,94 @@ mod tests {
         assert_eq!(m.reset(), None);
     }
 
+    /// H1: the agent presses the open-panel shortcut with SendInput. The
+    /// hook lets it through untouched and never opens the panel.
+    #[test]
+    fn only_a_person_opens_the_panel() {
+        let open = Shortcut::ALT_SHIFT_SPACE;
+        let mut m = TalkMachine { combo: Some(CS), open: Some(open), ..Default::default() };
+        let mods = Mods { alt: true, shift: true, ..Default::default() };
+        assert_eq!(m.on_key(VK_SPACE, true, true, mods), Verdict::default(), "SendInput never opens Freefall");
+        assert_eq!(m.on_key(VK_SPACE, false, true, mods), Verdict::default());
+        // A person: opens once, repeats and the release are swallowed.
+        let v = m.on_key(VK_SPACE, true, false, mods);
+        assert!(v.open && v.swallow && v.emit.is_none());
+        let v = m.on_key(VK_SPACE, true, false, mods);
+        assert!(!v.open && v.swallow, "auto-repeat does not open twice");
+        let v = m.on_key(VK_SPACE, false, false, mods);
+        assert!(!v.open && v.swallow);
+        // Alt comes up after a swallowed Space: no menu bar.
+        m.on_key(VK_SPACE, true, false, mods);
+        m.on_key(VK_SPACE, false, false, mods);
+        assert!(m.on_key(VK_LMENU, false, false, mods).mask);
+        // The talk key on the same Space still talks, and does not open.
+        let v = m.on_key(VK_SPACE, true, false, ctrl());
+        assert_eq!((v.open, v.emit), (false, Some(TalkEdge::Down)));
+        assert_eq!(m.on_key(VK_SPACE, false, false, ctrl()).emit, Some(TalkEdge::Up));
+        // Without a talk key the open key still works; paused, nothing does.
+        let mut m = TalkMachine { open: Some(open), ..Default::default() };
+        assert!(m.on_key(VK_SPACE, true, false, mods).open);
+        m.on_key(VK_SPACE, false, false, mods);
+        m.paused = true;
+        assert!(!m.on_key(VK_SPACE, true, false, mods).open);
+    }
+
     #[test]
     fn packing_keeps_every_bit() {
         assert_eq!(unpack(pack(None)), None);
         for s in [CS, Shortcut::CTRL_SHIFT_SPACE, Shortcut::ALT_SHIFT_SPACE, Shortcut { ctrl: false, shift: false, alt: false, win: true, vk: 0x87 }] {
             assert_eq!(unpack(pack(Some(s))), Some(s));
         }
+    }
+}
+
+/// poc_hotkey_injected.py against the real hook: SendInput presses the
+/// open-panel shortcut (Ctrl+Shift+F13 here) and nothing opens. Installs a
+/// global keyboard hook and presses keys, so it runs only when asked:
+/// `cargo test -p freefall-app -- --ignored injected_keys_never_open`.
+#[cfg(all(test, windows))]
+mod live {
+    use super::*;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    #[test]
+    #[ignore]
+    fn injected_keys_never_open_the_panel() {
+        const OPEN_MSG: u32 = WM_APP + 77;
+        let open = Shortcut { ctrl: true, shift: true, alt: false, win: false, vk: 0x7C };
+        let hwnd = unsafe {
+            CreateWindowExW(Default::default(), w!("STATIC"), w!("probe"), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)
+        }
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut hook = TalkHook::start(tx, hwnd, WM_APP + 76, OPEN_MSG, None, Some(open)).unwrap();
+        let key = |vk: u32, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk as u16), wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, time: 0, dwExtraInfo: 0 },
+            },
+        };
+        let seq = [key(0x11, false), key(0x10, false), key(0x7C, false), key(0x7C, true), key(0x10, true), key(0x11, true)];
+        let sent = unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) };
+        let mut opened = false;
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        let mut msg = MSG::default();
+        while std::time::Instant::now() < end {
+            while unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+                opened |= msg.message == OPEN_MSG;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        hook.stop();
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyWindow(hwnd);
+        }
+        println!("SendInput sent: {sent}; open-panel message from injected keys: {opened}; talk events: {}", rx.try_iter().count());
+        assert_eq!(sent, 6);
+        assert!(!opened);
     }
 }
