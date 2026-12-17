@@ -113,15 +113,16 @@
          Only a heffy.exe of this install is ended, found by its full path
          (S15): taskkill /IM by name, run elevated, also ended other users'
          apps and any portable copy of the same name. Windows PowerShell
-         lists the processes with their paths and terminates the ones whose
-         path is [BinDir]heffy.exe; the brain ends with the app (its job
-         object). Each WMI call gives up after 20 seconds, so a stopped or
+         limits the search to its own session and reads the machine's
+         Program Files path as data. No MSI directory is interpolated into
+         the script. The brain ends with the app through its job object.
+         Each WMI call gives up after 20 seconds, so a stopped or
          stuck WMI cannot hang the install (U3 N7). The script has no braces and no brackets of its own, which
          Windows Installer would read as its own syntax. A process that
          cannot be ended is left (Return="ignore"): Windows Installer then
          asks to close it. WixQuietExec runs it with no console window. -->
     <SetProperty Id="WixQuietExecCmdLine"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | Where-Object ExecutablePath -eq '[BinDir]heffy.exe' | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20&quot;"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | Where-Object SessionId -eq (Get-Process -Id $PID -ErrorAction Stop).SessionId | Where-Object ExecutablePath -eq (Join-Path (Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion' -Name ProgramFilesDir -ErrorAction Stop) 'Heffy\bin\heffy.exe') | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20&quot;"
                  Before="EndHeffyApp"
                  Sequence="execute" />
     <CustomAction Id="EndHeffyApp"

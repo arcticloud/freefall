@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from msi_cargo_fixture import cargo_messages
 
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 
@@ -18,12 +19,8 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    client = tmp_path / "clients/target/release/freefall-windows.exe"
-    client.parent.mkdir(parents=True)
-    client.write_bytes(b"fixture")
-    for name in ["heffy.exe", "freefall.ico", "freefall-app.res"]:
-        (client.parent / name).write_bytes(b"fixture")
-    env = dict(os.environ, CARGO_OUTCOME=outcome)
+    env = dict(os.environ, CARGO_OUTCOME=outcome, CARGO_MESSAGES=str(cargo_messages(tmp_path)))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "fixture"
     if original is None:
         env.pop("RUSTFLAGS", None)
     else:
@@ -34,15 +31,10 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     $before = $env:RUSTFLAGS
     function cargo {
         $global:observed = $env:RUSTFLAGS
+        if ($env:CARGO_ENCODED_RUSTFLAGS) { throw 'encoded flags took precedence' }
         if ($env:CARGO_OUTCOME -eq 'throw') { throw 'cannot start cargo' }
         $global:LASTEXITCODE = if ($env:CARGO_OUTCOME -eq 'failure') { 1 } else { 0 }
-        $exe = Join-Path (Get-Location) 'clients\target\release\freefall-windows.exe'
-        $dir = Split-Path -Parent $exe
-        foreach ($name in 'freefall-windows', 'heffy') {
-            @{ reason = 'compiler-artifact'; target = @{ name = $name; kind = @('bin') };
-               package_id = $name; executable = Join-Path $dir "$name.exe" } | ConvertTo-Json -Compress
-        }
-        @{ reason = 'build-script-executed'; package_id = 'heffy'; out_dir = $dir } | ConvertTo-Json -Compress
+        Get-Content -LiteralPath $env:CARGO_MESSAGES
     }
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
@@ -54,6 +46,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
             throw 'missing remapping flags'
         }
         if ($before -cne $env:RUSTFLAGS) { throw 'RUSTFLAGS changed' }
+        if ($env:CARGO_ENCODED_RUSTFLAGS -cne 'fixture') { throw 'encoded flags changed' }
         if ($observed -notlike '*target-feature=+crt-static*') { throw 'missing static runtime flag' }
         exit 0
     }

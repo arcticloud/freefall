@@ -329,7 +329,7 @@ if ($hash -and $line.Count -eq 1 -and $line[0].Line.Split(" ")[0] -eq $hash) { "
 
 Both files come from the same page, so this catches a broken or swapped download, not a release page someone else controls. With the GitHub CLI, `gh attestation verify Freefall-windows-x64.msi --repo arcticloud/freefall --signer-workflow arcticloud/freefall/.github/workflows/release.yml` also checks that GitHub's own build of this repository made the file. Run the MSI only when the check says OK.
 
-Installing over an older version, or uninstalling, closes a running Heffy first. Heffy is its own product, so its MSI neither upgrades nor removes a Freefall MSI.
+An upgrade or uninstall tries to close the installed Heffy in the installer's Windows session. If Heffy is still running, Windows may ask you to close it. Heffy has its own installer, so its MSI neither upgrades nor removes a Freefall MSI.
 
 Uninstalling removes the program folder, the Start menu entry, the PATH entry and **Open Heffy when I sign in** for the user who uninstalls. It leaves what belongs to each Windows user, so delete it by hand if you want it gone: the provider keys and the safety settings' protected copy (`dev.heffy.app/SETTINGS_SAFETY`) in Credential Manager (Control Panel > Credential Manager > Windows Credentials, entries starting with `dev.heffy.app/`), settings in `%APPDATA%\Heffy`, History, memory, logs and the panel's WebView2 profile in `%LOCALAPPDATA%\Heffy`, the brain's data and downloaded speech models in `%USERPROFILE%\.freefall`, and `%APPDATA%\Freefall` and `%LOCALAPPDATA%\Freefall` if a build from before the rename to Heffy made them. Other users of the same PC keep a stale sign-in value that Windows skips.
 

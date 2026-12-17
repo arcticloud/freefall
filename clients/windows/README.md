@@ -184,14 +184,13 @@ byte-code) can otherwise pass Windows' 260-character path limit.
   the project's issues, and removes it. Heffy has its own upgrade code and
   component GUIDs, so its MSI never upgrades or removes a Freefall MSI. The old Start menu prompt loop
   (`freefall.cmd`) is gone.
-- **A running app.** An install, upgrade or uninstall first ends a running
-  `heffy.exe` of this install, found by its full path (Windows PowerShell
-  through `WixQuietExec`, before `InstallValidate`, so no "files in use"
-  prompt and no restart). A `heffy.exe` elsewhere (a portable copy) is left
-  alone; one the installer cannot end makes Windows Installer ask to close
-  it. The app only hides its windows on `WM_CLOSE`, so it is ended
-  rather than asked; its brain runs in a kill-on-close job object and ends
-  with it. The installer never turns on "Open Heffy when I sign in"; that
+- **A running app.** An install, upgrade or uninstall tries to close
+  `heffy.exe` in the installer's session, matching the installed path (Windows PowerShell
+  through `WixQuietExec`, before `InstallValidate`). It leaves portable
+  copies and other sessions alone. Windows Installer may still ask you
+  to close the app. Since `WM_CLOSE` only hides the app, the action ends
+  the process. Its brain runs in a kill-on-close job object and ends
+  with it. The installer never turns on "Open Heffy when I sign in". That
   is the app's own setting (a value named `Heffy` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). A full uninstall
   removes the value for the user who uninstalls (`reg.exe` through

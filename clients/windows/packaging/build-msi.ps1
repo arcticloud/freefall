@@ -489,17 +489,34 @@ foreach ($Id in @("wix", "wixtoolset.ui.wixext", "wixtoolset.util.wixext")) {
   }
   $Packages[$Id] = $File
 }
-$NuGetConfig = Join-Path $Feed "NuGet.Config"
+# Restore from a fresh folder containing only the verified tool. The
+# download cache may also contain packages from an earlier build.
+$Restore = Join-Path $Out ("wix-restore-" + [Guid]::NewGuid().ToString("N"))
+$Source = Join-Path $Restore "source"
+New-Item -ItemType Directory -Path $Source | Out-Null
+$ToolPackage = Join-Path $Source "wix.$WixVersion.nupkg"
+Copy-Item -LiteralPath ($Packages["wix"]) -Destination $ToolPackage
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ToolPackage).Hash -ne $WixPins[$WixVersion]["wix"]) {
+  throw "the WiX package changed during staging"
+}
+$NuGetConfig = Join-Path $Restore "NuGet.Config"
 [IO.File]::WriteAllText($NuGetConfig,
   "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<configuration><packageSources><clear /><add key=`"pinned`" value=`"" +
-  [Security.SecurityElement]::Escape($Feed) + "`" /></packageSources></configuration>`r`n", [Text.UTF8Encoding]::new($false))
+  [Security.SecurityElement]::Escape($Source) + "`" /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>`r`n", [Text.UTF8Encoding]::new($false))
 # wix.exe is installed afresh from the checked package on every build (U3
 # N4): a wix.exe already in the folder, from an older build or put there by
 # anything else, is never run.
 $Tools = Join-Path $Out ("tools\wix-pinned-" + [Uri]::EscapeDataString($WixVersion))
 if (Test-Path -LiteralPath $Tools) { Remove-Item -LiteralPath $Tools -Recurse -Force }
-dotnet tool install --tool-path $Tools wix --version $WixVersion --configfile $NuGetConfig
-if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
+$PreviousNuGetPackages = $env:NUGET_PACKAGES
+try {
+  $env:NUGET_PACKAGES = Join-Path $Restore "packages"
+  dotnet tool install --tool-path $Tools wix --version $WixVersion --configfile $NuGetConfig --no-cache
+  if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
+} finally {
+  $env:NUGET_PACKAGES = $PreviousNuGetPackages
+  Remove-Item -LiteralPath $Restore -Recurse -Force
+}
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Heffy-$Version-x64.msi"
 # The UI extension (license, progress and last pages) and the Util extension
