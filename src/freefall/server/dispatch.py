@@ -79,6 +79,36 @@ def crop_png(frame, a):
 # screen that changed since cannot make them act on the wrong thing.
 READS_ITS_FRAME = frozenset({"inspect"})
 
+# S8: a hard limit on how old the newest screenshot may be when a line that
+# acts on what is on screen goes out, whatever the client reports. While a
+# task runs the Windows client sends a frame every second (driver.rs
+# FRAME_EVERY) and the macOS app at least every second (Capture.swift
+# heartbeat, an unchanged frame too); 3 s is three of those, so a slow grab
+# or upload does not hold a line back. Older means the client stopped
+# sending the screen (a failed grab, a hung app, a hidden password field it
+# cannot place) and the line would act on an old picture. The line waits up
+# to FRAME_WAIT_S for a fresh frame, then the usual stale check compares it
+# with the frame the line was planned on; with none, the line is not sent
+# and the run stops and names the cause. A client that reports frames_held
+# gets the hold handling instead (frame_hold, frames_held_max_s). Dry-run
+# posts no input, so it is not held back.
+FRAME_MAX_AGE_S = 3.0
+FRAME_WAIT_S = 10.0
+# Lines whose effect depends on what is on screen: pointer actions (where
+# they land), keys and typing (where focus is). Element lines are re-read by
+# the client before it acts; `release` always goes out.
+SCREEN_DEPENDENT = frozenset({"click", "double", "drag", "scroll", "move", "press", "type", "hold"})
+FRAME_TOO_OLD = "frame_too_old"
+
+
+def frame_too_old_reason(age: float | None) -> str:
+    if age is None:
+        return "stopped: the app has sent no screenshot, so Freefall could not see where the next step would act"
+    return (
+        f"stopped: the app has sent no new screenshot for {age:.0f} s, so Freefall could not see "
+        "where the next step would act (the app in front may be busy, or the screen could not be captured)"
+    )
+
 
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
@@ -257,6 +287,20 @@ class WireSink(Executor):
         self.stopping = lambda: False
         self.releasing = lambda: False
 
+    async def _fresh_screen(self) -> bool:
+        """True when the newest frame is at most FRAME_MAX_AGE_S old, waiting
+        up to FRAME_WAIT_S for one (a stop ends the wait; the caller checks)."""
+        s = self.s
+
+        def fresh(f):
+            return s.clock.now() - f.t <= FRAME_MAX_AGE_S
+
+        newest = s.ring.newest()
+        if newest is not None and fresh(newest):
+            return True
+        found = await s.ring.wait_for(lambda f: self.stopping() or fresh(f), FRAME_WAIT_S, poll=0.1)
+        return found is not None and (self.stopping() or fresh(found))
+
     async def execute(self, cmd, frame):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
@@ -275,6 +319,17 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        if (
+            cmd.verb in SCREEN_DEPENDENT
+            and s.mode in ("background", "drive")  # real input; dry-run posts nothing
+            and s.frame_hold(frame) is None
+            and not await self._fresh_screen()
+        ):
+            newest = s.ring.newest()
+            age = s.clock.now() - newest.t if newest is not None else None
+            return ExecResult(cmd, error=f"{FRAME_TOO_OLD}: {frame_too_old_reason(age)}")
+        if self.stopping():
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -553,6 +608,10 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error.startswith(FRAME_TOO_OLD):
+                # Waited FRAME_WAIT_S already: the run stops and says why.
+                self.print(f"  NOT SENT {cmd.raw}: the newest screenshot is too old")
+                self.killswitch.trigger(error.split(": ", 1)[1])
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
