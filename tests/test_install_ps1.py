@@ -439,6 +439,44 @@ def test_release_urls():
     ], out.stderr
 
 
+def test_the_download_ignores_every_proxy_and_trusts_only_the_computers_roots():
+    """No system, user or environment proxy, no automatic redirects, and a
+    certificate callback (Sol review 2, 2)."""
+    out = run_ps(
+        "$h = New-HeffyHandler;"
+        "$h.UseProxy; $h.AllowAutoRedirect; ($null -eq $h.Proxy);"
+        "($null -ne $h.ServerCertificateCustomValidationCallback)"
+    )
+    assert out.stdout.split() == ["False", "False", "True", "True"], (out.stdout, out.stderr)
+
+
+def test_the_certificate_must_end_at_a_root_of_the_computer(tmp_path):
+    """A chain Windows accepts counts only when its root is in the computer's
+    store (LocalMachine), so a root only this user added does not (Sol review 2, 2)."""
+    code = r"""
+Initialize-HeffyNative
+$rsa = [Security.Cryptography.RSA]::Create(2048)
+$req = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=heffy-test', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$mine = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
+$store = New-Object Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+$store.Open('ReadOnly'); $known = $store.Certificates | Select-Object -First 1; $store.Close()
+$none = [Net.Security.SslPolicyErrors]::None
+$bad = [Net.Security.SslPolicyErrors]::RemoteCertificateChainErrors
+function Run($cert, $errors) {
+    $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+    $chain.ChainPolicy.RevocationMode = 'NoCheck'
+    [void] $chain.Build($cert)
+    [HeffyNative]::TrustedByComputer($null, $cert, $chain, $errors)
+}
+Run $known $none
+Run $known $bad
+Run $mine $none
+[HeffyNative]::TrustedByComputer($null, $mine, $null, $none)
+"""
+    out = run_ps_file(code, tmp_path)
+    assert out.stdout.split() == ["True", "False", "False", "False"], (out.stdout, out.stderr)
+
+
 def test_the_script_runs_no_other_code_and_changes_no_network_setting():
     text = SCRIPT.read_text(encoding="utf-8")
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
@@ -447,6 +485,8 @@ def test_the_script_runs_no_other_code_and_changes_no_network_setting():
         r"Invoke-Expression",
         r"-Proxy",
         r"SecurityProtocol",
+        r"ServicePointManager",
+        r"-UseDefaultCredentials",
         r"ServerCertificateValidationCallback",
         r"SkipCertificateCheck",
         r"DownloadString",
@@ -459,4 +499,5 @@ def test_the_script_runs_no_other_code_and_changes_no_network_setting():
     ):
         assert not re.search(banned, code, re.IGNORECASE), banned
     assert text.isascii()
+    assert "UseProxy = $false" in code
     assert text.rstrip().splitlines()[-1] == "Install-Heffy"

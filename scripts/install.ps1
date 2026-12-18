@@ -11,7 +11,10 @@
 #      to be a link, to sit at its real path and to be empty) until the
 #      install is over. Every redirect is checked before it is followed: only
 #      HTTPS to github.com, objects.githubusercontent.com or
-#      release-assets.githubusercontent.com;
+#      release-assets.githubusercontent.com. No proxy is used, whatever
+#      Windows, the user or the environment has set, and GitHub's certificate
+#      must chain to a root the whole computer trusts (LocalMachine), not one
+#      only this user added;
 #   3. keeps the installer open from the moment it is written, so nothing can
 #      change, delete or rename it, checks its SHA-256 through that open file
 #      and stops when it differs;
@@ -80,14 +83,17 @@ function Get-HeffyExpectedHash {
 }
 
 function Initialize-HeffyNative {
-    # A small helper PowerShell cannot do alone: open a folder without letting
-    # anyone rename or delete it, and see whether it is a link and where it
-    # really is.
+    # Two small helpers PowerShell cannot do alone: open a folder without
+    # letting anyone rename or delete it (and see whether it is a link and where
+    # it really is), and decide whether GitHub's certificate ends at a root the
+    # whole computer trusts.
     if ('HeffyNative' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
+using System.Net.Security;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -144,15 +150,52 @@ public static class HeffyNative
         if (path.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) return null;
         return path.StartsWith("\\\\?\\") ? path.Substring(4) : path;
     }
+
+    static bool In(X509Certificate2 root, StoreName name)
+    {
+        X509Store store = new X509Store(name, StoreLocation.LocalMachine);
+        try
+        {
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            return store.Certificates.Find(X509FindType.FindByThumbprint, root.Thumbprint, false).Count > 0;
+        }
+        catch (Exception) { return false; }
+        finally { store.Close(); }
+    }
+
+    // The certificate callback: Windows found no error with the chain and the
+    // name, and the chain ends at a root that is in the computer's own store
+    // (changing it takes administrator rights), not one this user added.
+    public static bool TrustedByComputer(object request, X509Certificate2 cert, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors != SslPolicyErrors.None || chain == null || chain.ChainElements.Count == 0) return false;
+        X509Certificate2 root = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+        return In(root, StoreName.Root) || In(root, StoreName.AuthRoot);
+    }
 }
 '@
 }
 
-function New-HeffyClient {
+function New-HeffyHandler {
+    # No proxy, whatever Windows, the user or the environment has set; no
+    # automatic redirects (Get-HeffyResponse follows them one checked hop at a
+    # time); GitHub's certificate must end at a root the computer itself trusts.
     Add-Type -AssemblyName System.Net.Http
+    Initialize-HeffyNative
     $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.UseProxy = $false
+    $handler.Proxy = $null
     $handler.AllowAutoRedirect = $false
-    $client = New-Object System.Net.Http.HttpClient($handler)
+    if (-not $handler.PSObject.Properties['ServerCertificateCustomValidationCallback']) {
+        throw 'This Windows PowerShell is too old to check the download safely. Update Windows, or run this in PowerShell 7. Nothing was installed.'
+    }
+    $callback = [Func[Net.Http.HttpRequestMessage, Security.Cryptography.X509Certificates.X509Certificate2, Security.Cryptography.X509Certificates.X509Chain, Net.Security.SslPolicyErrors, bool]]
+    $handler.ServerCertificateCustomValidationCallback = [HeffyNative].GetMethod('TrustedByComputer').CreateDelegate($callback)
+    return $handler
+}
+
+function New-HeffyClient {
+    $client = New-Object System.Net.Http.HttpClient((New-HeffyHandler))
     $client.Timeout = [TimeSpan]::FromMinutes(30)
     $client.DefaultRequestHeaders.UserAgent.ParseAdd('heffy-install/1')
     return $client
