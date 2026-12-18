@@ -696,7 +696,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
 I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, not exported
 
 
-@pytest.mark.skipif(not I18N.is_dir(), reason="translated quick starts live in the dev repo docs/")
+@pytest.mark.skipif(not (I18N / "es.md").is_file(), reason="translated quick starts live in the dev repo docs/")
 @pytest.mark.parametrize("code", ["es", "fr", "de", "pt-BR", "ar", "hi", "zh", "ja", "ko", "ru"])
 def test_translated_quick_starts_match_the_product(code):
     import re

@@ -1,5 +1,7 @@
 # Heffy
 
+**English** · [Русский](docs/i18n/README.ru.md) · [Español](docs/i18n/README.es.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md) · [简体中文](docs/i18n/README.zh-CN.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [हिन्दी](docs/i18n/README.hi.md) · [العربية](docs/i18n/README.ar.md)
+
 Heffy is a voice and screen assistant for Windows. You hold Ctrl+Space, say what you want done, and Heffy does it on your screen: it finds the button, clicks it, types the text, scrolls the page. Before anything you cannot take back, like sending a message, deleting a file or paying, it stops and asks you first.
 
 It is free and open source under the MIT licence. You can read more about it at [heffy.dev](https://heffy.dev).
@@ -42,7 +44,7 @@ Heffy does not check for updates by itself yet. New versions appear on the relea
 
 ## How it keeps you safe
 
-- **It asks before what you can't undo.** Sending a message or email, deleting, buying or paying, entering a password, and running a command in a terminal all wait for your Yes. Some steps always ask, even if you turn confirmations off: closing an app, window or tab, anything typed into a terminal, the Run box or Task Manager, and opening a program or script file.
+- **It asks before what you can't undo.** Sending a message or email, deleting, buying or paying, entering a password, and running a command in a terminal all wait for your Yes. Some steps always ask, even if you turn confirmations off: the shortcuts that close an app, window or tab (Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Q), anything typed into a terminal, the Run box or Task Manager, and opening a program or script file.
 - **You can always stop it.** Press Esc twice and everything stops. In Drive and Dry-run, touching the mouse or the keyboard stops it too.
 - **Passwords stay out.** Heffy never reads what is in a password field. Before each screenshot goes out, it checks the screen with Windows UI Automation and paints password fields black. If it can't tell where such a field is, it doesn't send that screenshot at all. It rechecks the window in front every second and the other windows every 5 seconds, so a field that appears between two checks can show until the next one, and fields an app doesn't report to UI Automation aren't covered. If the connection drops while you're speaking, Heffy asks you to say the request again.
 - **It keeps away from itself.** Heffy never clicks or types into its own windows, and its own windows are left out of the screenshots unless you allow it in Settings. While a task runs, nobody can change the settings that make Heffy less careful, and that includes the agent itself. Stop the task first, then change them.
