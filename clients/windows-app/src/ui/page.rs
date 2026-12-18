@@ -1207,4 +1207,74 @@ mod tests {
         // API keys opens the key a button sent the person for.
         assert!(JS.contains("const el = h('div', { class: 'r key-r', 'data-anchor': env }") && JS.contains("wantKey === env ||"));
     }
+
+    /// Merge 6 seam: every message a page sends has a handler with that
+    /// name (a `UiAction` variant, or a `ui_*` the shell reads in `parse`),
+    /// every action is sent by a page or by the shell itself, and the
+    /// panel reads the fields the controller fills for the first run: the
+    /// wake header's reason, how a task was done, and each cant-think fix.
+    #[test]
+    fn every_page_message_has_its_handler_and_every_new_field_is_shown() {
+        let contracts = lf(include_str!("../contracts.rs"));
+        let snake = |v: &str| {
+            let mut o = String::new();
+            for (i, c) in v.chars().enumerate() {
+                if c.is_ascii_uppercase() && i > 0 {
+                    o.push('_');
+                }
+                o.push(c.to_ascii_lowercase());
+            }
+            o
+        };
+        let actions_src = &contracts[contracts.find("pub enum UiAction {").unwrap()..];
+        let actions_src = &actions_src[..actions_src.find("\n}\n").unwrap()];
+        let actions: Vec<String> = actions_src
+            .lines()
+            .filter_map(|l| l.strip_prefix("    "))
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+            .map(|l| snake(l.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap()))
+            .collect();
+        assert!(actions.len() > 40, "{actions:?}");
+        // What the pages send: `type: 'x'` outside the h() attributes that
+        // set an input's type.
+        let inputs = ["button", "password", "range", "search", "text"];
+        let sent: std::collections::BTreeSet<&str> = JS
+            .split("{ type: '")
+            .skip(1)
+            .filter_map(|r| r.split('\'').next())
+            .filter(|t| !inputs.contains(t))
+            .collect();
+        let shell = include_str!("page.rs");
+        for t in &sent {
+            if t.starts_with("ui_") {
+                assert!(shell.contains(&format!("\"{t}\" => PageMsg::")), "{t}: the shell does not read it");
+            } else {
+                assert!(actions.iter().any(|a| a == t), "{t}: no UiAction has that name");
+            }
+        }
+        // And back: an action no page sends is one the shell or the tray
+        // sends itself.
+        for a in &actions {
+            assert!(
+                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit"].contains(&a.as_str()),
+                "{a}: nothing sends it"
+            );
+        }
+        // The wake header's reason, how a task was done.
+        let state = lf(include_str!("../controller/state.rs"));
+        assert!(contracts.contains("    pub off: Option<String>,") && state.contains("self.view.wake.off = self.wake_off_reason();"));
+        assert!(JS.contains("} else if (wk.off && (!ready || word === 'Ready')) {"));
+        assert!(contracts.contains("    pub how: Option<String>,") && JS.contains("setText(lastHow, r.how || '');"));
+        // Each fix the controller names has its button on the card.
+        let ct = &state[state.find("    fn cant_think(&self) -> Option<CantThink> {").unwrap()..];
+        let ct = &ct[..ct.find("\n    }\n").unwrap()];
+        let mut fixes = 0;
+        for fix in ["connect", "retry", "brain"] {
+            if ct.contains(&format!("\"{fix}\"),")) || ct.contains(&format!("\"{fix}\")")) || ct.contains(&format!("\"{fix}\",\n")) {
+                fixes += 1;
+                assert!(JS.contains(&format!("ct.fix === '{fix}'")), "{fix}");
+            }
+        }
+        assert_eq!(fixes, 3, "the controller's fixes are connect, retry and brain");
+    }
 }
