@@ -112,6 +112,9 @@ pub enum SessionEvent {
     Closed,
     Label(LabelUpdated),
     Say(String),
+    /// Heffy's own words (`say` with `local: true`): written on this
+    /// computer with no model. Only these may be shown as Heffy's answer.
+    HeffySaid(String),
     Task(TaskUpdated),
     /// A command is about to run. `at` is its target in global points.
     Command {
@@ -178,11 +181,27 @@ pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 /// What a [`LineHook`] gets with a command: the mapping of its frame and, for
 /// a `#N` line, the element's frame-pixel rectangle `[x, y, w, h]` from the
-/// table the command names.
+/// table the command names. A hook runs before the session's own mode check,
+/// so it gets what that check needs: a hook line that acts on this computer
+/// (the clipboard) calls [`LineContext::may_act`] first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineContext {
     pub mapping: Option<Mapping>,
     pub element: Option<[i64; 4]>,
+    /// The mode this session runs in (the person's choice, not the brain's).
+    pub session_mode: Mode,
+    pub drive_consent: bool,
+    /// Background has a target app bound.
+    pub bound: bool,
+}
+
+impl LineContext {
+    /// The session's mode check for a line in `cmd_mode`: Err in a dry run
+    /// asked to act, in Guide, in Background with no app, in Drive without
+    /// consent ([`safety::check_mode`]).
+    pub fn may_act(&self, cmd_mode: Option<Mode>) -> Result<(), String> {
+        safety::check_mode(self.session_mode, cmd_mode, self.drive_consent, self.bound)
+    }
 }
 
 /// Lines the client handles itself (the app's `x-draw` lines). Called on the
@@ -454,7 +473,13 @@ impl<T: Transport> Client<T> {
             let e = table.iter().find(|e| e.n == Some(r.n))?;
             Some([e.x, e.y, e.w, e.h])
         });
-        let ctx = LineContext { mapping, element };
+        let ctx = LineContext {
+            mapping,
+            element,
+            session_mode: self.cfg.mode,
+            drive_consent: self.cfg.drive_consent,
+            bound: self.binding().is_some(),
+        };
         self.line_hook.as_mut().and_then(|h| h(c, &ctx))
     }
 
@@ -1151,7 +1176,11 @@ impl<T: Transport> Client<T> {
                 if self.events.is_none() {
                     self.said.push(s.text.clone());
                 }
-                self.emit(SessionEvent::Say(s.text.clone()));
+                self.emit(if s.local == Some(true) {
+                    SessionEvent::HeffySaid(s.text.clone())
+                } else {
+                    SessionEvent::Say(s.text.clone())
+                });
             }
             BrainEvent::Error(e) => {
                 if self.events.is_none() {

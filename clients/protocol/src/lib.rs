@@ -498,6 +498,10 @@ pub struct ConfirmRequest {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Say {
     pub text: String,
+    /// Heffy's own words, written with no model ("what can I say", the
+    /// routine list, the clipboard notice). Never on a model's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

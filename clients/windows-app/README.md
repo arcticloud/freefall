@@ -27,17 +27,23 @@ Chinese, Japanese, Korean, Arabic and Hindi (the phrase tables are in
 marks these tasks "On this PC", and the answer card says "From Heffy" when
 Heffy wrote the answer itself. "Screenshot" puts the frame Heffy sees on the
 clipboard (password fields are already blacked out in it), as a bitmap and
-as PNG. "Label Look here" draws a note at the pointer when Settings > Let
-Heffy draw on my screen is on.
+as PNG. The picture stays on this PC: it is kept out of the clipboard history
+(Win+V) and the cloud clipboard. "Label Look here" draws a note at the pointer
+when Settings > Let Heffy draw on my screen is on.
 
 Routines. Type "save last 2 as search" in the panel (in Russian, "сохрани
 последние 2 как поиск") and Heffy saves the last two commands it ran without
 a model under that name; "delete routine search" removes it. With "with a
 blank" at the end, the one "type" command among them takes the words you
-say later: "run search with ferry tickets". Only what you type in the panel
-changes the list. The brain and web pages have no message that writes a
-routine, and a command that typed into a password field, or into a field
-Heffy could not read, is never saved. The list is a DPAPI blob of this
+say later: "run search with ferry tickets". The words count as the blank only
+after "with" or a colon, so "run search hotels in Paris and book one" goes to
+the model. Only what you type in the panel changes the list, and only commands
+you typed or said with the talk key in this panel become its steps; a request
+heard after the wake word, an MCP client or a Live model adds nothing. A
+command that typed into a password field, or into a field Heffy could not
+read, is never saved. Only your own request runs a routine: when an MCP
+client, a Live model or a History replay asks for one, the AI model gets the
+request instead. The list is a DPAPI blob of this
 Windows user (`routines.json`, next to memory). It goes to the brain with
 `local_routines.set` after every connect and every change, and the brain
 runs each step through the safety gate and the mode like a typed command.

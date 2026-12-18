@@ -217,6 +217,13 @@ pub struct Controller {
     recent_local: Recent,
     /// Tasks already counted in `recent_local`.
     recent_ids: HashSet<String>,
+    /// What this panel itself sent: typed requests not answered yet, and push
+    /// to talk releases not matched to a task yet. Only a task one of these
+    /// started may become a step of a routine (`claimed`).
+    asked: std::collections::VecDeque<String>,
+    voice_asks: u8,
+    /// Task -> started by this panel (decided when it is first seen).
+    claimed: HashMap<String, bool>,
     actions: Receiver<UiAction>,
     internal_rx: Receiver<Internal>,
     internal_tx: Sender<Internal>,
@@ -617,6 +624,9 @@ impl Controller {
             routines,
             recent_local: Recent::default(),
             recent_ids: HashSet::new(),
+            asked: Default::default(),
+            voice_asks: 0,
+            claimed: HashMap::new(),
             actions,
             internal_rx,
             internal_tx,
@@ -1829,11 +1839,30 @@ impl Controller {
             // Only typed here: the brain and a web page cannot save a routine.
             self.routine_command(&cmd);
             return;
+        } else {
+            self.asked.push_back(t.to_string());
+            while self.asked.len() > 8 {
+                self.asked.pop_front();
+            }
         }
         self.send_or_queue(Inbound::Ask {
             text: t.to_string(),
             replay,
         });
+    }
+
+    /// A task the brain says the person started: was it this panel's typed
+    /// request (the same text) or its last push to talk?
+    fn claim(&mut self, title: &str) -> bool {
+        if let Some(i) = self.asked.iter().position(|a| a == title.trim()) {
+            self.asked.remove(i);
+            return true;
+        }
+        if self.voice_asks > 0 {
+            self.voice_asks -= 1;
+            return true;
+        }
+        false
     }
 
     fn routine_command(&mut self, cmd: &routines::Typed) {
@@ -2007,6 +2036,7 @@ impl Controller {
         self.listening = false;
         let pointer = (self.ports.cursor)();
         self.send_or_queue(Inbound::AudioEnd { pointer });
+        self.voice_asks = (self.voice_asks + 1).min(4);
         self.buddy(BuddyState::Thinking, None);
         log("talk: sent");
     }
@@ -2510,19 +2540,22 @@ impl Controller {
                 self.view.label = cap(&l.label, MAX_LABEL_CHARS);
                 self.buddy(state, None);
             }
-            SessionEvent::Say(text) => {
+            ev @ (SessionEvent::Say(_) | SessionEvent::HeffySaid(_)) => {
+                // Heffy's own words only when the brain flagged them
+                // (`say.local`): never by the task that happens to be active,
+                // which a Live model may have started itself.
+                let (text, own) = match ev {
+                    SessionEvent::HeffySaid(text) => (text, true),
+                    SessionEvent::Say(text) => (text, false),
+                    _ => return,
+                };
                 self.trace("say".into());
                 let t = clamp_answer(text.trim());
                 if t.is_empty() {
                     return;
                 }
                 self.view.answer = Some(t.clone());
-                // A local task's answer is Heffy's own words, not the model's.
-                self.view.answer_local = self
-                    .active_task
-                    .as_ref()
-                    .and_then(|id| self.tasks.get(id))
-                    .is_some_and(|task| task.local.is_some());
+                self.view.answer_local = own;
                 self.overlay(OverlayCmd::Say { text: t.clone() });
                 if let Some(id) = self.active_task.clone()
                     && let Some(task) = self.tasks.get_mut(&id)
@@ -2815,13 +2848,25 @@ impl Controller {
         // Memory keeps what the user asked, never model or replayed titles.
         let by_user = t.origin.as_deref().is_none_or(|o| o == "user");
         let replayed = self.replays.contains(&t.title);
-        // "save last 2 as NAME" saves instant commands the person gave that
-        // ran: never a model's task, a replay, nor one that typed where a
-        // password may be.
+        // "save last 2 as NAME" saves instant commands the person gave in
+        // this panel that ran: never a model's task, a wake or MCP request,
+        // a replay, nor one that typed where a password may be. The brain
+        // says `origin`; the panel checks it sent the request itself.
+        let ours = match self.claimed.get(&key) {
+            Some(&ours) => ours,
+            None => {
+                let ours = t.origin.as_deref() == Some("user") && self.claim(&t.title);
+                if self.claimed.len() >= 512 {
+                    self.claimed.clear();
+                }
+                self.claimed.insert(key.clone(), ours);
+                ours
+            }
+        };
         if t.state == "done"
             && t.local.as_deref() == Some("command")
             && t.secret != Some(true)
-            && t.origin.as_deref().is_none_or(|o| o == "user" || o == "wake")
+            && ours
             && !replayed
             && self.recent_ids.insert(key.clone())
         {

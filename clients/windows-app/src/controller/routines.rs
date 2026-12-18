@@ -80,8 +80,34 @@ impl Routines {
     }
 }
 
-fn key(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+/// The name rule both sides use (the brain's `local_routines.key`:
+/// `" ".join(name.split()).casefold()`): spaces collapsed, case folded the
+/// way Python folds it, so "Stra\u{DF}e" and "STRASSE" are one routine here
+/// as they are in the brain. Checked against one fixture on both sides
+/// (tests/fixtures/routine_keys.json).
+pub fn key(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.split_whitespace().collect::<Vec<_>>().join(" ").chars() {
+        match c {
+            // Full case folding beyond lower case (Unicode CaseFolding.txt,
+            // the letters a routine name is likely to hold).
+            '\u{DF}' | '\u{1E9E}' => out.push_str("ss"),
+            '\u{3C2}' => out.push('\u{3C3}'),
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            _ => out.extend(c.to_lowercase().map(|l| if l == '\u{3C2}' { '\u{3C3}' } else { l })),
+        }
+    }
+    out
+}
+
+/// Spaces collapsed, as the brain keeps a step (`" ".join(step.split())`).
+fn tidy(step: &str) -> String {
+    step.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn plain(s: &str, max: usize) -> bool {
@@ -185,14 +211,18 @@ pub fn parse(text: &str) -> Option<Typed> {
                 return None;
             }
             i += 1;
-            let mut count = 1;
+            // A count or the word "commands": "save last as draft" is a
+            // request for the model, not a routine called "draft".
+            let mut count = None;
             if let Some(n) = words.get(i).and_then(|w| number(w)) {
-                count = n;
+                count = Some(n);
                 i += 1;
             }
-            if matches!(words.get(i), Some(&("command" | "commands" | "steps" | "step"))) {
+            let said_commands = matches!(words.get(i), Some(&("command" | "commands" | "steps" | "step")));
+            if said_commands {
                 i += 1;
             }
+            let count = count.or(said_commands.then_some(1))?;
             if words.get(i) != Some(&"as") {
                 return None;
             }
@@ -210,14 +240,16 @@ pub fn parse(text: &str) -> Option<Typed> {
                 return None;
             }
             i += 1;
-            let mut count = 1;
+            let mut count = None;
             if let Some(n) = words.get(i).and_then(|w| number(w)) {
-                count = n;
+                count = Some(n);
                 i += 1;
             }
-            if words.get(i).is_some_and(|w| w.starts_with("команд")) {
+            let said_commands = words.get(i).is_some_and(|w| w.starts_with("команд"));
+            if said_commands {
                 i += 1;
             }
+            let count = count.or(said_commands.then_some(1))?;
             let i = match words.get(i..) {
                 Some(["как", ..]) => i + 1,
                 Some(["под", "именем", ..]) => i + 2,
@@ -276,7 +308,7 @@ pub fn apply(routines: &mut Routines, recent: &Recent, cmd: &Typed) -> (String, 
                 };
                 return (msg, false);
             }
-            let Some(mut steps) = recent.last(*count) else {
+            let Some(steps) = recent.last(*count) else {
                 let msg = match (recent.len(), ru) {
                     (0, true) => "Пока нечего сохранять: сначала выполните пару команд, например «прокрути вниз» или «следующая вкладка».".to_string(),
                     (0, false) => "Nothing to save yet: run a few commands first, like \u{201C}scroll down\u{201D} or \u{201C}next tab\u{201D}.".to_string(),
@@ -285,13 +317,28 @@ pub fn apply(routines: &mut Routines, recent: &Recent, cmd: &Typed) -> (String, 
                 };
                 return (msg, false);
             };
-            if steps.iter().any(|s| s.chars().count() > MAX_STEP_CHARS || crate::controller::book::clean(s).as_deref() != Some(s.as_str())) {
+            let mut steps: Vec<String> = steps.iter().map(|s| tidy(s)).collect();
+            // A word that looks like a key is dropped by the same filter
+            // memory uses: such a command is never kept.
+            let secret = |s: &str| {
+                crate::controller::book::clean(s).is_none()
+                    || s.split_whitespace().any(|w| crate::controller::book::clean(w).is_none())
+            };
+            if steps.iter().any(|s| secret(s)) {
                 let msg = if ru {
                     "Одна из этих команд похожа на пароль или ключ, поэтому Heffy её не сохраняет."
                 } else {
                     "One of these commands looks like it holds a password or a key, so Heffy does not save it."
                 };
                 return (msg.into(), false);
+            }
+            if steps.iter().any(|s| !plain(s, MAX_STEP_CHARS) || crate::controller::book::clean(s).as_deref() != Some(s.as_str())) {
+                let msg = if ru {
+                    format!("Одна из этих команд длиннее {MAX_STEP_CHARS} знаков или содержит символы, которые сценарий не хранит, поэтому Heffy её не сохраняет.")
+                } else {
+                    format!("One of these commands is longer than {MAX_STEP_CHARS} characters or holds characters a routine does not keep, so Heffy does not save it.")
+                };
+                return (msg, false);
             }
             let mut blank_at = None;
             if *blank {
@@ -377,7 +424,17 @@ mod tests {
             parse("Save the last three commands as Two Down with a blank."),
             Some(Typed::Save { count: 3, name: "Two Down".into(), blank: true, ru: false })
         );
-        assert_eq!(parse("save last as x"), Some(Typed::Save { count: 1, name: "x".into(), blank: false, ru: false }));
+        // A count or "commands" is needed: "save last as draft" asks the model.
+        assert_eq!(parse("save last as x"), None);
+        assert_eq!(parse("save last commands as x"), Some(Typed::Save { count: 1, name: "x".into(), blank: false, ru: false }));
+        for t in [
+            "save last as draft",
+            "Save the last as PDF",
+            "\u{0441}\u{043e}\u{0445}\u{0440}\u{0430}\u{043d}\u{0438} \u{043f}\u{043e}\u{0441}\u{043b}\u{0435}\u{0434}\u{043d}\u{0435}\u{0435} \u{043a}\u{0430}\u{043a} \u{0447}\u{0435}\u{0440}\u{043d}\u{043e}\u{0432}\u{0438}\u{043a}",
+            "\u{0441}\u{043e}\u{0445}\u{0440}\u{0430}\u{043d}\u{0438} \u{043f}\u{043e}\u{0441}\u{043b}\u{0435}\u{0434}\u{043d}\u{0438}\u{0439} \u{043a}\u{0430}\u{043a} PDF",
+        ] {
+            assert_eq!(parse(t), None, "{t}");
+        }
         assert_eq!(
             parse("сохрани последние 2 как поиск с пропуском"),
             Some(Typed::Save { count: 2, name: "поиск".into(), blank: true, ru: true })
@@ -427,6 +484,35 @@ mod tests {
         assert!(changed && r.list.len() == 1 && r.list[0].steps == vec!["type \"ferry tickets\"".to_string()]);
         let (_, changed) = apply(&mut r, &rec, &Typed::Delete { name: "search".into(), ru: false });
         assert!(changed && r.list.is_empty());
+    }
+
+    #[test]
+    fn the_name_rule_is_the_brains() {
+        let pairs: Vec<(String, String)> =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/routine_keys.json")).unwrap();
+        assert!(pairs.len() >= 8);
+        for (name, want) in pairs {
+            assert_eq!(key(&name), want, "{name:?}");
+        }
+        // So "Stra\u{DF}e" replaces "STRASSE" instead of sitting next to it.
+        let mut r = Routines::default();
+        let rec = recent(&["scroll down"]);
+        apply(&mut r, &rec, &Typed::Save { count: 1, name: "STRASSE".into(), blank: false, ru: false });
+        apply(&mut r, &rec, &Typed::Save { count: 1, name: "Stra\u{DF}e".into(), blank: false, ru: false });
+        assert_eq!(r.list.len(), 1);
+    }
+
+    #[test]
+    fn steps_are_kept_tidy_and_a_bad_one_gets_its_own_reason() {
+        let mut r = Routines::default();
+        let (msg, changed) =
+            apply(&mut r, &recent(&["scroll  down"]), &Typed::Save { count: 1, name: "x".into(), blank: false, ru: false });
+        assert!(changed, "{msg}");
+        assert_eq!(r.list[0].steps, vec!["scroll down".to_string()]);
+        let long = format!("type \"{}\"", "a ".repeat(200));
+        let (msg, changed) =
+            apply(&mut r, &recent(&[long.as_str()]), &Typed::Save { count: 1, name: "y".into(), blank: false, ru: false });
+        assert!(!changed && msg.contains("longer than") && !msg.contains("password"), "{msg}");
     }
 
     #[test]
