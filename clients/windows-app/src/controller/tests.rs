@@ -1295,6 +1295,31 @@ fn removing_it_with_another_speech_model_here_moves_the_voice_to_that_one() {
     assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Remove("gigaam:v4".into())));
 }
 
+/// [G1] A speech model that is a name of a server, not a model Heffy runs
+/// itself, does not survive "Keep it on this PC": the settings file could
+/// point it at a forwarder on 127.0.0.1.
+#[test]
+fn keep_it_on_this_pc_drops_a_speech_name_that_is_a_server() {
+    let mut h = on_this_pc_with_speech(&["gigaam:v4"]);
+    let mut page = h.ctl.settings().clone();
+    page.voice_local = true;
+    page.speech_model = Some("custom-stt:whisper-1".into());
+    page.stt_base_url = "http://127.0.0.1:9999/v1".into();
+    h.act(UiAction::SaveSettings { settings: page });
+    let s = h.ctl.settings().clone();
+    assert!(s.voice_local && s.speech_model.as_deref() == Some("gigaam:v4"), "{:?}", s.speech_model);
+    assert_eq!(crate::brainhost::stt_spec(&s).as_deref(), Some("gigaam:v4"));
+    // With no model here the voice is off, not the server.
+    let mut h = on_this_pc_with_speech(&[]);
+    let mut page = h.ctl.settings().clone();
+    page.voice_local = true;
+    page.speech_model = Some("whisper-local:base".into());
+    h.act(UiAction::SaveSettings { settings: page });
+    let s = h.ctl.settings().clone();
+    assert!(!s.voice_local && s.speech_model.is_none(), "{s:?}");
+    assert_eq!(crate::brainhost::stt_spec(&s).as_deref(), Some("off"));
+}
+
 fn task(id: i64, state: &str, title: &str) -> SessionEvent {
     SessionEvent::Task(TaskUpdated {
         task_id: json!(id),

@@ -82,6 +82,14 @@ def stt_is_local(spec: str, cfg: Config) -> bool:
     return vendor == "openai-compatible" and _loopback_server(cfg, vendor)
 
 
+def _heffys_own_stt(spec: str) -> bool:
+    """Speech-to-text that is Heffy's own code on this computer: a catalog
+    model it runs itself, the scripted fake, or off. Not a server."""
+    from ..audio import local_speech
+
+    return split_spec(spec)[0] in OFFLINE_STT or local_speech.is_local(spec)
+
+
 def keep_local(cfg: Config) -> list[str]:
     """A planner on this computer keeps every job on it (public #1220).
 
@@ -100,13 +108,16 @@ def keep_local(cfg: Config) -> list[str]:
     # leaves the computer, so a hosted checker or speech service named
     # somewhere does not count there.
     strict = strict_offline(cfg)
-    if (strict or "decider" not in cfg.named) and not is_local("decider", cfg.decider, cfg):
+    # A loopback server is not Heffy's own code: it may forward what it gets.
+    decider_here = _heffys_own("decider", cfg.decider) if strict else is_local("decider", cfg.decider, cfg)
+    if (strict or "decider" not in cfg.named) and not decider_here:
         notes.append(
             f"your model {cfg.provider} runs on this computer, so the safety check uses the offline 'local' "
             f"checker instead of {cfg.decider} (set decider to choose a hosted one)"
         )
         cfg.decider = "local"
-    if (strict or "stt" not in cfg.named) and not stt_is_local(cfg.stt, cfg):
+    stt_here = _heffys_own_stt(cfg.stt) if strict else stt_is_local(cfg.stt, cfg)
+    if (strict or "stt" not in cfg.named) and not stt_here:
         notes.append(
             f"your model {cfg.provider} runs on this computer, so push to talk does not send your voice to "
             f"{cfg.stt}: pick a speech model on this computer (Settings > Voice, or --stt parakeet:v3), "
@@ -157,7 +168,7 @@ def check(kind: str, spec: object, cfg: Config) -> str:
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
-    if kind in ("provider", "decider") and strict_offline(cfg) and not _heffys_own(kind, spec):
+    if kind in ("provider", "decider", "live provider") and strict_offline(cfg) and not _heffys_own(kind, spec):
         # Not even what the user's lists allow: the promise is that nothing
         # leaves this PC, and a server can send a screenshot on.
         raise ValueError(

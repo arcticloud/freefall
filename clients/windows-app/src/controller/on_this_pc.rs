@@ -33,7 +33,12 @@ pub(super) fn keep_local(s: &mut Settings, ready: &[String], fallback: &str) {
     s.auto_start_brain = true;
     s.decider = "local".into();
     s.voice_engine = "system".into();
-    if !s.voice_local {
+    // Speech on this PC means a model Heffy runs itself. Any other name is a
+    // server (`custom-stt:`, `whisper-local:`), and one on 127.0.0.1 may send
+    // the voice on, so it does not stay. [G1]
+    let own = s.voice_local && s.speech_model.as_deref().is_some_and(|m| crate::controller::speech::info(m).is_some());
+    if !own {
+        s.voice_local = false;
         let here = s
             .speech_model
             .clone()
@@ -43,6 +48,8 @@ pub(super) fn keep_local(s: &mut Settings, ready: &[String], fallback: &str) {
         if let Some(m) = here {
             s.voice_local = true;
             s.speech_model = Some(m);
+        } else {
+            s.speech_model = None;
         }
     }
 }

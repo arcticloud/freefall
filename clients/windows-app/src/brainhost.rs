@@ -990,6 +990,13 @@ pub fn stt_base_url_arg(url: &str) -> Result<String, String> {
 pub fn stt_spec(s: &Settings) -> Option<String> {
     if s.voice_local {
         let m = s.speech_model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        // Beside the model on this PC only a speech model Heffy runs itself
+        // hears the voice: a name of another kind (`custom-stt:...`,
+        // `whisper-local:...`) is a server, even one on 127.0.0.1, and it
+        // may send the voice on. [G1]
+        if on_this_pc(&s.provider) && m.is_some_and(|m| crate::controller::speech::info(m).is_none()) {
+            return Some("off".into());
+        }
         return Some(m.unwrap_or(DEFAULT_SPEECH_MODEL).to_string());
     }
     if on_this_pc(&s.provider) {
@@ -1634,6 +1641,28 @@ mod tests {
         // Any other planner keeps its keys as before.
         s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
         assert!(key_envs_for(&s).contains(&"OPENROUTER_API_KEY"));
+    }
+
+    /// [G1] With the model on this PC the voice goes only to a speech model
+    /// Heffy runs itself, whatever the settings file says.
+    #[test]
+    fn on_this_pc_a_speech_server_on_loopback_never_hears_the_voice() {
+        let mut s = Settings::default();
+        s.provider = "local:qwen3-vl-2b".into();
+        s.voice_local = true;
+        for m in ["custom-stt:whisper-1", "whisper-local:base", "openai-compatible:x", "groq:whisper-large-v3"] {
+            s.speech_model = Some(m.into());
+            s.stt_base_url = "http://127.0.0.1:9999/v1".into();
+            assert_eq!(stt_spec(&s).as_deref(), Some("off"), "{m}");
+            let a = serve_args(&s, addr()).unwrap();
+            assert!(!a.iter().any(|x| x == "--stt-base-url" || x.contains(m)), "{m}: {a:?}");
+        }
+        s.speech_model = Some("gigaam:v4".into());
+        assert_eq!(stt_spec(&s).as_deref(), Some("gigaam:v4"));
+        // Another planner keeps its own choice.
+        s.provider = "openai:gpt-5".into();
+        s.speech_model = Some("custom-stt:whisper-1".into());
+        assert_eq!(stt_spec(&s).as_deref(), Some("custom-stt:whisper-1"));
     }
 
     /// [R1-3] The model on this PC is promised never to send the screen

@@ -634,6 +634,46 @@ def test_on_this_pc_even_named_cloud_jobs_stay_here_and_live_is_refused():
 
 
 @pytest.mark.parametrize(
+    "stt, base",
+    [
+        ("custom-stt:whisper-1", "http://127.0.0.1:9999/v1"),
+        ("whisper-local:base", ""),
+        ("openai-compatible:whisper-1", "http://127.0.0.1:9999/v1"),
+    ],
+)
+def test_g1_on_this_pc_no_server_on_loopback_hears_the_voice_or_decides(stt, base):
+    """[G1] A forwarder on 127.0.0.1 is still a server: with the model on this
+    PC the voice goes only to a speech model Heffy runs itself, and the
+    safety check is an offline one, even when the person named another."""
+    cfg = Config(provider="local:qwen3-vl-2b", decider="ollama:llama3", stt=stt, stt_base_url=base)
+    cfg.named = {"decider", "stt"}
+    egress.keep_local(cfg)
+    assert cfg.stt == "off" and cfg.decider == "local"
+    cfg = Config(provider="local:qwen3-vl-2b", decider="structured:ollama:llama3", stt="gigaam:v4")
+    egress.keep_local(cfg)
+    assert cfg.decider == "local" and cfg.stt == "gigaam:v4"
+    # Another planner keeps the old rule: a loopback server is fine there.
+    other = Config(provider="ollama:qwen3-vl:2b", decider="ollama:llama3", stt="custom-stt:whisper-1", stt_base_url=base or "http://127.0.0.1:9999/v1")
+    other.named = {"decider", "stt"}
+    egress.keep_local(other)
+    assert other.decider == "ollama:llama3" and other.stt == "custom-stt:whisper-1"
+
+
+def test_g1_on_this_pc_a_caller_cannot_name_another_live_provider():
+    cfg = Config(provider="local:qwen3-vl-2b", decider="local")
+    cfg.allowed_providers = ["*"]
+    cfg.live_provider = "openai-realtime:x"
+    with pytest.raises(ValueError, match="on this PC"):
+        egress.check("live provider", "openai-realtime:x", cfg)
+    with pytest.raises(ValueError, match="on this PC"):
+        egress.check("live provider", "openai-compatible:x", cfg)
+    assert egress.check("live provider", "fake", cfg) == "fake"
+    other = Config(provider="ollama:x")
+    other.allowed_providers = ["*"]
+    assert egress.check("live provider", "openai-realtime:x", other)
+
+
+@pytest.mark.parametrize(
     "kind, spec",
     [
         ("provider", "openai-compatible:other"),
