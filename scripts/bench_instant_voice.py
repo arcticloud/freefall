@@ -227,6 +227,29 @@ def summary(out: dict) -> str:
     return "\n".join(rows)
 
 
+def machine() -> str:
+    """CPU, OS, Python and the speech runtime, for the run file."""
+    import platform
+    from importlib import metadata
+
+    cpu = platform.processor() or platform.machine()
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                cpu = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
+        except OSError:
+            pass
+    parts = [cpu, f"{platform.system()} {platform.release()} {platform.version()}", f"Python {platform.python_version()}"]
+    for dist in ("onnxruntime", "onnx-asr"):
+        try:
+            parts.append(f"{dist} {metadata.version(dist)}")
+        except metadata.PackageNotFoundError:
+            pass
+    return ", ".join(parts)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--wav", nargs="+", default=[str(ROOT / "tests" / "fixtures" / "voice-bench" / "scroll.wav")])
@@ -239,11 +262,22 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8797)
     ap.add_argument("--timeout", type=float, default=30)
     ap.add_argument("--scratch", default=str(ROOT / ".scratch" / "instant-voice"))
-    ap.add_argument("--json", help="also write every run here")
+    ap.add_argument("--json", help="also write every run here (the format of benchmarks/, see scripts/bench_report.py)")
     args = ap.parse_args()
     out = asyncio.run(run_all(args))
     if args.json:
-        Path(args.json).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        saved = {
+            "kind": "instant-voice",
+            "wav": [Path(w).as_posix() for w in args.wav],
+            "runs": args.runs,
+            "warmup": args.warmup,
+            "stt": args.stt,
+            "early": args.early,
+            "release_ms": args.release_ms,
+            "seed": args.seed,
+        }
+        run = {"args": saved, "machine": machine(), "date": time.strftime("%Y-%m-%d"), "results": out}
+        Path(args.json).write_text(json.dumps(run, ensure_ascii=False, indent=1), encoding="utf-8")
     print(summary(out))
     return 0 if all(r["ok"] for runs in out.values() for r in runs) else 1
 

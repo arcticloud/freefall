@@ -6,6 +6,7 @@ How long the assistant takes from the moment you stop talking to what you see: f
 make bench-speed                                   # the speed tables
 .venv/bin/python scripts/bench_speed.py --planner codex-stub   # with the Codex planner
 .venv/bin/python scripts/bench_speed.py --replay   # end of speech only
+PYTHONUTF8=1 python scripts/bench_instant_voice.py --json run.json   # instant commands, on-device speech
 ```
 
 Each table below was recorded on the code of its step; rerunning a command measures the code you have. The raw runs (every run, every clock) are in [`benchmarks/`](benchmarks/), and this page is rendered from them by `scripts/bench_report.py`: every number here comes from those files.
@@ -88,13 +89,15 @@ Find, back, forward, reload and new tab run locally only in a known browser. The
 - `find` success: 30/30 before, 30/30 now.
 - `find` action p50: 838 ms before, 2075 ms now.
 
-### Instant voice commands with on-device speech
+## Instant voice commands with on-device speech
 
-"Scroll down" said with push to talk, transcribed on this computer by Parakeet v3 (int8, ONNX Runtime on the CPU), with no model call. Unlike the tables above, the speech-to-text here is the real model, not a stand-in. The clock runs from the last voiced 20 ms of the recording to the moment the brain sends the scroll command to the client (dry run, so nothing is posted). Three generated recordings: `scroll.wav` (macOS `say`), `scroll-en-windows.wav` and `scroll-ru-windows.wav` (Windows speech synthesis, Zira and Irina; Parakeet hears the Russian one as "Прокрутим вниз"). Each series is 20 runs after 2 warm-up runs, with early transcription (`stt_early`) on and off.
+"Scroll down" said with push to talk and transcribed on this computer by an on-device speech model, with no model call. Unlike the tables above, the speech to text here is the real model, not a stand-in. The clock runs from the last voiced audio of the recording to the moment the brain sends the scroll command to the client (dry run, so nothing is posted). The recordings are generated: `scroll.wav` with macOS `say`, `scroll-en-windows.wav` and `scroll-ru-windows.wav` with Windows speech synthesis (Zira and Irina; the Russian one is heard as "Прокрутим вниз"). Every recording runs with early transcription (`stt_early`) on and off. Early transcription starts once the speech has been quiet for a moment, before the keys go up.
 
-`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --runs 20 --warmup 2 --release-ms 300 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav` (and `--release-ms 600`). Intel Core i5-12400F, Windows 11 Pro 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release300.json`](benchmarks/instant-voice-release300.json), [`instant-voice-release600.json`](benchmarks/instant-voice-release600.json).
+### Talk keys released soon after the end of speech
 
-Talk keys released 300 ms after the end of speech:
+The keys go up before early transcription has started, so both ways wait for the same transcription.
+
+`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 300 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 300 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release300.json`](benchmarks/instant-voice-release300.json).
 
 | recording | early transcription | release | first action: median (min-max) | success |
 |---|---|---:|---:|---:|
@@ -105,7 +108,15 @@ Talk keys released 300 ms after the end of speech:
 | scroll-ru-windows.wav | on | 287 ms | 419 ms (386-733) | 20/20 |
 | scroll-ru-windows.wav | off | 287 ms | 412 ms (386-542) | 20/20 |
 
-Talk keys released 600 ms after the end of speech:
+- `scroll.wav`: the scroll goes out 90 ms after the keys go up with early transcription, 89 ms without it (medians).
+- `scroll-en-windows.wav`: the scroll goes out 100 ms after the keys go up with early transcription, 99 ms without it (medians).
+- `scroll-ru-windows.wav`: the scroll goes out 128 ms after the keys go up with early transcription, 128 ms without it (medians).
+
+### Talk keys released a little later
+
+Early transcription has finished by the time the keys go up, so the scroll goes out right after the release instead of one transcription later.
+
+`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 600 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 600 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release600.json`](benchmarks/instant-voice-release600.json).
 
 | recording | early transcription | release | first action: median (min-max) | success |
 |---|---|---:|---:|---:|
@@ -116,9 +127,9 @@ Talk keys released 600 ms after the end of speech:
 | scroll-ru-windows.wav | on | 569 ms | 571 ms (565-577) | 20/20 |
 | scroll-ru-windows.wav | off | 568 ms | 686 ms (668-747) | 20/20 |
 
-- Parakeet needs about 100 ms for this request. Early transcription starts after 250 ms of quiet, so it finishes about 350 ms after the end of speech.
-- When the keys go up later than that, the scroll goes out 2 to 5 ms after the release instead of about 110 ms after it.
-- When they go up sooner, as in the 300 ms table, both ways wait for the same transcription.
+- `scroll.wav`: the scroll goes out 2 ms after the keys go up with early transcription, 99 ms without it (medians).
+- `scroll-en-windows.wav`: the scroll goes out 2 ms after the keys go up with early transcription, 126 ms without it (medians).
+- `scroll-ru-windows.wav`: the scroll goes out 2 ms after the keys go up with early transcription, 116 ms without it (medians).
 
 ## Speed with the Codex planner: first request after launch
 

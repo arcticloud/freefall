@@ -1,1334 +1,1352 @@
 {
- "scroll.wav early=on": [
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 596,
-   "done_ms": 597,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 590,
-   "action_ms": 592,
-   "done_ms": 593,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 589,
-   "action_ms": 592,
-   "done_ms": 593,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 590,
-   "action_ms": 592,
-   "done_ms": 593,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 597,
-   "action_ms": 600,
-   "done_ms": 601,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 581,
-   "action_ms": 583,
-   "done_ms": 584,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 588,
-   "action_ms": 589,
-   "done_ms": 590,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 588,
-   "action_ms": 590,
-   "done_ms": 591,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 595,
-   "done_ms": 595,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 590,
-   "action_ms": 591,
-   "done_ms": 592,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 592,
-   "action_ms": 593,
-   "done_ms": 594,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 595,
-   "done_ms": 595,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 595,
-   "done_ms": 596,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 595,
-   "done_ms": 595,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 587,
-   "action_ms": 592,
-   "done_ms": 593,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 596,
-   "done_ms": 597,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 597,
-   "action_ms": 599,
-   "done_ms": 600,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 589,
-   "action_ms": 592,
-   "done_ms": 592,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 595,
-   "done_ms": 596,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 595,
-   "done_ms": 596,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ],
- "scroll.wav early=off": [
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 680,
-   "done_ms": 680,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 581,
-   "action_ms": 685,
-   "done_ms": 685,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 588,
-   "action_ms": 673,
-   "done_ms": 674,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 588,
-   "action_ms": 685,
-   "done_ms": 686,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 590,
-   "action_ms": 714,
-   "done_ms": 715,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 597,
-   "action_ms": 720,
-   "done_ms": 721,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 685,
-   "done_ms": 685,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 581,
-   "action_ms": 677,
-   "done_ms": 677,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 588,
-   "action_ms": 712,
-   "done_ms": 712,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 590,
-   "action_ms": 681,
-   "done_ms": 681,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 692,
-   "done_ms": 693,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down.",
-   "local": "command",
-   "release_ms": 595,
-   "action_ms": 694,
-   "done_ms": 695,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 583,
-   "action_ms": 673,
-   "done_ms": 673,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 582,
-   "action_ms": 684,
-   "done_ms": 684,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 583,
-   "action_ms": 674,
-   "done_ms": 674,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 695,
-   "done_ms": 696,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 592,
-   "action_ms": 694,
-   "done_ms": 694,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 594,
-   "action_ms": 686,
-   "done_ms": 687,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 593,
-   "action_ms": 695,
-   "done_ms": 696,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 583,
-   "action_ms": 701,
-   "done_ms": 701,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ],
- "scroll-en-windows.wav early=on": [
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 568,
-   "done_ms": 569,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 576,
-   "action_ms": 579,
-   "done_ms": 580,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 571,
-   "action_ms": 573,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 574,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 575,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 571,
-   "done_ms": 571,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 575,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 571,
-   "done_ms": 572,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 583,
-   "action_ms": 593,
-   "done_ms": 602,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 572,
-   "action_ms": 574,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 569,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 571,
-   "done_ms": 572,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 571,
-   "action_ms": 574,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 575,
-   "done_ms": 576,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 576,
-   "action_ms": 578,
-   "done_ms": 579,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 572,
-   "done_ms": 572,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 570,
-   "done_ms": 571,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 572,
-   "action_ms": 575,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 572,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 575,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ],
- "scroll-en-windows.wav early=off": [
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 695,
-   "done_ms": 695,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 689,
-   "done_ms": 689,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 682,
-   "done_ms": 683,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 700,
-   "done_ms": 701,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 562,
-   "action_ms": 669,
-   "done_ms": 670,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 572,
-   "action_ms": 680,
-   "done_ms": 681,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 723,
-   "done_ms": 724,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 683,
-   "done_ms": 683,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 676,
-   "done_ms": 677,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 684,
-   "done_ms": 684,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 694,
-   "done_ms": 695,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 719,
-   "done_ms": 720,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 578,
-   "action_ms": 751,
-   "done_ms": 752,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 761,
-   "done_ms": 762,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 715,
-   "done_ms": 716,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 572,
-   "action_ms": 731,
-   "done_ms": 732,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 774,
-   "done_ms": 775,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 572,
-   "action_ms": 692,
-   "done_ms": 693,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 767,
-   "done_ms": 768,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Scroll down",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 695,
-   "done_ms": 696,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ],
- "scroll-ru-windows.wav early=on": [
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 570,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 572,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 572,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 572,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 574,
-   "action_ms": 576,
-   "done_ms": 577,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 563,
-   "action_ms": 565,
-   "done_ms": 566,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 569,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 574,
-   "done_ms": 575,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 570,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 571,
-   "done_ms": 571,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 570,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 577,
-   "done_ms": 577,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 568,
-   "action_ms": 569,
-   "done_ms": 570,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 569,
-   "done_ms": 569,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 571,
-   "action_ms": 573,
-   "done_ms": 573,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 571,
-   "done_ms": 572,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 575,
-   "done_ms": 576,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 565,
-   "action_ms": 567,
-   "done_ms": 568,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 577,
-   "done_ms": 577,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 571,
-   "done_ms": 571,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ],
- "scroll-ru-windows.wav early=off": [
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 571,
-   "action_ms": 686,
-   "done_ms": 686,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 679,
-   "done_ms": 680,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 685,
-   "done_ms": 686,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 712,
-   "done_ms": 713,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 563,
-   "action_ms": 694,
-   "done_ms": 694,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 675,
-   "done_ms": 676,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 571,
-   "action_ms": 693,
-   "done_ms": 694,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 690,
-   "done_ms": 691,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 679,
-   "done_ms": 680,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 566,
-   "action_ms": 679,
-   "done_ms": 680,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 668,
-   "done_ms": 669,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 575,
-   "action_ms": 747,
-   "done_ms": 747,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 569,
-   "action_ms": 682,
-   "done_ms": 683,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 570,
-   "action_ms": 683,
-   "done_ms": 683,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 709,
-   "done_ms": 710,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 566,
-   "action_ms": 687,
-   "done_ms": 688,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 567,
-   "action_ms": 678,
-   "done_ms": 679,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 576,
-   "action_ms": 698,
-   "done_ms": 698,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 566,
-   "action_ms": 684,
-   "done_ms": 685,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  },
-  {
-   "ok": true,
-   "heard": "Прокрутим вниз.",
-   "local": "command",
-   "release_ms": 573,
-   "action_ms": 694,
-   "done_ms": 694,
-   "lines": [
-    "scroll 320 200 0 360"
-   ]
-  }
- ]
+ "args": {
+  "kind": "instant-voice",
+  "wav": [
+   "tests/fixtures/voice-bench/scroll.wav",
+   "tests/fixtures/voice-bench/scroll-en-windows.wav",
+   "tests/fixtures/voice-bench/scroll-ru-windows.wav"
+  ],
+  "runs": 20,
+  "warmup": 2,
+  "stt": "parakeet:v3",
+  "early": "both",
+  "release_ms": 600.0,
+  "seed": 1
+ },
+ "machine": "12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0",
+ "date": "2026-12-18",
+ "results": {
+  "scroll.wav early=on": [
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 596,
+    "done_ms": 597,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 590,
+    "action_ms": 592,
+    "done_ms": 593,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 589,
+    "action_ms": 592,
+    "done_ms": 593,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 590,
+    "action_ms": 592,
+    "done_ms": 593,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 597,
+    "action_ms": 600,
+    "done_ms": 601,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 581,
+    "action_ms": 583,
+    "done_ms": 584,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 588,
+    "action_ms": 589,
+    "done_ms": 590,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 588,
+    "action_ms": 590,
+    "done_ms": 591,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 595,
+    "done_ms": 595,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 590,
+    "action_ms": 591,
+    "done_ms": 592,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 592,
+    "action_ms": 593,
+    "done_ms": 594,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 595,
+    "done_ms": 595,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 595,
+    "done_ms": 596,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 595,
+    "done_ms": 595,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 587,
+    "action_ms": 592,
+    "done_ms": 593,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 596,
+    "done_ms": 597,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 597,
+    "action_ms": 599,
+    "done_ms": 600,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 589,
+    "action_ms": 592,
+    "done_ms": 592,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 595,
+    "done_ms": 596,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 595,
+    "done_ms": 596,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ],
+  "scroll.wav early=off": [
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 680,
+    "done_ms": 680,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 581,
+    "action_ms": 685,
+    "done_ms": 685,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 588,
+    "action_ms": 673,
+    "done_ms": 674,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 588,
+    "action_ms": 685,
+    "done_ms": 686,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 590,
+    "action_ms": 714,
+    "done_ms": 715,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 597,
+    "action_ms": 720,
+    "done_ms": 721,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 685,
+    "done_ms": 685,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 581,
+    "action_ms": 677,
+    "done_ms": 677,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 588,
+    "action_ms": 712,
+    "done_ms": 712,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 590,
+    "action_ms": 681,
+    "done_ms": 681,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 692,
+    "done_ms": 693,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down.",
+    "local": "command",
+    "release_ms": 595,
+    "action_ms": 694,
+    "done_ms": 695,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 583,
+    "action_ms": 673,
+    "done_ms": 673,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 582,
+    "action_ms": 684,
+    "done_ms": 684,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 583,
+    "action_ms": 674,
+    "done_ms": 674,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 695,
+    "done_ms": 696,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 592,
+    "action_ms": 694,
+    "done_ms": 694,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 594,
+    "action_ms": 686,
+    "done_ms": 687,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 593,
+    "action_ms": 695,
+    "done_ms": 696,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 583,
+    "action_ms": 701,
+    "done_ms": 701,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ],
+  "scroll-en-windows.wav early=on": [
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 568,
+    "done_ms": 569,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 576,
+    "action_ms": 579,
+    "done_ms": 580,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 571,
+    "action_ms": 573,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 574,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 575,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 571,
+    "done_ms": 571,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 575,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 571,
+    "done_ms": 572,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 583,
+    "action_ms": 593,
+    "done_ms": 602,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 572,
+    "action_ms": 574,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 569,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 571,
+    "done_ms": 572,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 571,
+    "action_ms": 574,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 575,
+    "done_ms": 576,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 576,
+    "action_ms": 578,
+    "done_ms": 579,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 572,
+    "done_ms": 572,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 570,
+    "done_ms": 571,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 572,
+    "action_ms": 575,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 572,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 575,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ],
+  "scroll-en-windows.wav early=off": [
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 695,
+    "done_ms": 695,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 689,
+    "done_ms": 689,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 682,
+    "done_ms": 683,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 700,
+    "done_ms": 701,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 562,
+    "action_ms": 669,
+    "done_ms": 670,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 572,
+    "action_ms": 680,
+    "done_ms": 681,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 723,
+    "done_ms": 724,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 683,
+    "done_ms": 683,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 676,
+    "done_ms": 677,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 684,
+    "done_ms": 684,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 694,
+    "done_ms": 695,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 719,
+    "done_ms": 720,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 578,
+    "action_ms": 751,
+    "done_ms": 752,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 761,
+    "done_ms": 762,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 715,
+    "done_ms": 716,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 572,
+    "action_ms": 731,
+    "done_ms": 732,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 774,
+    "done_ms": 775,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 572,
+    "action_ms": 692,
+    "done_ms": 693,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 767,
+    "done_ms": 768,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Scroll down",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 695,
+    "done_ms": 696,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ],
+  "scroll-ru-windows.wav early=on": [
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 570,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 572,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 572,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 572,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 574,
+    "action_ms": 576,
+    "done_ms": 577,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 563,
+    "action_ms": 565,
+    "done_ms": 566,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 569,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 574,
+    "done_ms": 575,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 570,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 571,
+    "done_ms": 571,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 570,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 577,
+    "done_ms": 577,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 568,
+    "action_ms": 569,
+    "done_ms": 570,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 569,
+    "done_ms": 569,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 571,
+    "action_ms": 573,
+    "done_ms": 573,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 571,
+    "done_ms": 572,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 575,
+    "done_ms": 576,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 565,
+    "action_ms": 567,
+    "done_ms": 568,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 577,
+    "done_ms": 577,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 571,
+    "done_ms": 571,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ],
+  "scroll-ru-windows.wav early=off": [
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 571,
+    "action_ms": 686,
+    "done_ms": 686,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 679,
+    "done_ms": 680,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 685,
+    "done_ms": 686,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 712,
+    "done_ms": 713,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 563,
+    "action_ms": 694,
+    "done_ms": 694,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 675,
+    "done_ms": 676,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 571,
+    "action_ms": 693,
+    "done_ms": 694,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 690,
+    "done_ms": 691,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 679,
+    "done_ms": 680,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 566,
+    "action_ms": 679,
+    "done_ms": 680,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 668,
+    "done_ms": 669,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 575,
+    "action_ms": 747,
+    "done_ms": 747,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 569,
+    "action_ms": 682,
+    "done_ms": 683,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 570,
+    "action_ms": 683,
+    "done_ms": 683,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 709,
+    "done_ms": 710,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 566,
+    "action_ms": 687,
+    "done_ms": 688,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 567,
+    "action_ms": 678,
+    "done_ms": 679,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 576,
+    "action_ms": 698,
+    "done_ms": 698,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 566,
+    "action_ms": 684,
+    "done_ms": 685,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   },
+   {
+    "ok": true,
+    "heard": "Прокрутим вниз.",
+    "local": "command",
+    "release_ms": 573,
+    "action_ms": 694,
+    "done_ms": 694,
+    "lines": [
+     "scroll 320 200 0 360"
+    ]
+   }
+  ]
+ }
 }

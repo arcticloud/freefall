@@ -4,7 +4,7 @@
     .venv/bin/python scripts/bench_report.py --check   # exit 1 if BENCHMARKS.md is stale
 
 Every number in BENCHMARKS.md comes from a raw run file written by
-scripts/bench_speed.py: the tables, the settings, the machine, the date and
+scripts/bench_speed.py or scripts/bench_instant_voice.py: the tables, the settings, the machine, the date and
 the changes listed under each table. Nothing is typed in by hand, and a test
 (tests/test_bench_report.py) fails when the committed file differs from what
 this script renders.
@@ -79,6 +79,29 @@ SECTIONS = (
                 "not a browser, so this request goes to the model again.",
                 vs="speed-step5-local-shortcuts",
                 watch=(("find", "ok"), ("find", "action_ms")),
+            ),
+        ),
+    ),
+    Section(
+        "Instant voice commands with on-device speech",
+        "\"Scroll down\" said with push to talk and transcribed on this computer by an on-device speech model, with "
+        "no model call. Unlike the tables above, the speech to text here is the real model, not a stand-in. The clock "
+        "runs from the last voiced audio of the recording to the moment the brain sends the scroll command to the "
+        "client (dry run, so nothing is posted). The recordings are generated: `scroll.wav` with macOS `say`, "
+        "`scroll-en-windows.wav` and `scroll-ru-windows.wav` with Windows speech synthesis (Zira and Irina; the "
+        "Russian one is heard as \"Прокрутим вниз\"). Every recording runs with early transcription (`stt_early`) on "
+        "and off. Early transcription starts once the speech has been quiet for a moment, before the keys go up.",
+        (
+            Step(
+                "instant-voice-release300",
+                "Talk keys released soon after the end of speech",
+                "The keys go up before early transcription has started, so both ways wait for the same transcription.",
+            ),
+            Step(
+                "instant-voice-release600",
+                "Talk keys released a little later",
+                "Early transcription has finished by the time the keys go up, so the scroll goes out right after the "
+                "release instead of one transcription later.",
             ),
         ),
     ),
@@ -229,6 +252,74 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
     return out
 
 
+VOICE = "instant-voice"  # runs written by scripts/bench_instant_voice.py
+
+
+def voice_command(args: dict) -> str:
+    """The bench_instant_voice.py command line that produced a run (defaults left out)."""
+    parts = ["PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py"]
+    if args.get("runs", 20) != 20:
+        parts.append(f"--runs {args['runs']}")
+    if args.get("warmup", 1) != 1:
+        parts.append(f"--warmup {args['warmup']}")
+    if args.get("stt", "parakeet:v3") != "parakeet:v3":
+        parts.append(f"--stt {args['stt']}")
+    if args.get("early", "both") != "both":
+        parts.append(f"--early {args['early']}")
+    if args.get("seed", 1) != 1:
+        parts.append(f"--seed {args['seed']}")
+    parts.append(f"--release-ms {args['release_ms']:.0f}")
+    parts.append("--wav " + " ".join(args["wav"]))
+    return " ".join(parts)
+
+
+def voice_settings(data: dict) -> str:
+    a = data["args"]
+    return (
+        f"{a['runs']} runs per recording after {a['warmup']} warm-up runs, seed {a['seed']}; speech to text "
+        f"{a['stt']} on the CPU; the talk keys go up {a['release_ms']:.0f} ms after the end of speech. "
+        f"{data['machine']}, {data['date']}."
+    )
+
+
+def _voice_ok(runs: list[dict], key: str) -> list[float]:
+    return [r[key] for r in runs if r.get("ok") and r.get(key) is not None]
+
+
+def voice_table(results: dict) -> str:
+    rows = [
+        "| recording | early transcription | release | first action: median (min-max) | success |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for name, runs in results.items():
+        wav, _, early = name.partition(" early=")
+        act = _voice_ok(runs, "action_ms")
+        rel = [r["release_ms"] for r in runs if r.get("release_ms") is not None]
+        span = f"{pct(act, 0.5):.0f} ms ({min(act):.0f}-{max(act):.0f})" if act else "-"
+        release = f"{pct(rel, 0.5):.0f} ms" if rel else "-"
+        rows.append(f"| {wav} | {early} | {release} | {span} | {sum(1 for r in runs if r.get('ok'))}/{len(runs)} |")
+    return "\n".join(rows)
+
+
+def voice_notes(results: dict) -> list[str]:
+    """Per recording: how long after the keys go up the scroll goes out, with and without early transcription."""
+    gaps: dict[str, dict[str, float | None]] = {}
+    for name, runs in results.items():
+        wav, _, early = name.partition(" early=")
+        gaps.setdefault(wav, {})[early] = pct(
+            [r["action_ms"] - r["release_ms"] for r in runs if r.get("ok") and r.get("action_ms") is not None
+             and r.get("release_ms") is not None], 0.5)
+    out = []
+    for wav, g in gaps.items():
+        if g.get("on") is None or g.get("off") is None:
+            continue
+        out.append(
+            f"- `{wav}`: the scroll goes out {g['on']:.0f} ms after the keys go up with early transcription, "
+            f"{g['off']:.0f} ms without it (medians)."
+        )
+    return out
+
+
 def render(runs_dir: Path = RUNS) -> str:
     lines = [
         "# Benchmarks",
@@ -241,6 +332,7 @@ def render(runs_dir: Path = RUNS) -> str:
         "make bench-speed                                   # the speed tables",
         ".venv/bin/python scripts/bench_speed.py --planner codex-stub   # with the Codex planner",
         ".venv/bin/python scripts/bench_speed.py --replay   # end of speech only",
+        "PYTHONUTF8=1 python scripts/bench_instant_voice.py --json run.json   # instant commands, on-device speech",
         "```",
         "",
         "Each table below was recorded on the code of its step; rerunning a command measures the code you have. "
@@ -268,14 +360,21 @@ def render(runs_dir: Path = RUNS) -> str:
         lines += ["", f"## {section.title}", "", section.intro]
         for step in section.steps:
             data = load(step.run, runs_dir)
+            raw = f"Raw: [`{step.run}.json`](benchmarks/{step.run}.json)."
+            lines += ["", f"### {step.title}", "", step.what, ""]
+            if data["args"].get("kind") == VOICE:
+                lines += [
+                    f"`{voice_command(data['args'])}`: {voice_settings(data)} {raw}",
+                    "",
+                    voice_table(data["results"]),
+                ]
+                notes = voice_notes(data["results"])
+                if notes:
+                    lines += ["", *notes]
+                continue
             render_table = replay_table if data["args"].get("replay") else table
             lines += [
-                "",
-                f"### {step.title}",
-                "",
-                step.what,
-                "",
-                f"`{command(data['args'])}`: {settings(data)} Raw: [`{step.run}.json`](benchmarks/{step.run}.json).",
+                f"`{command(data['args'])}`: {settings(data)} {raw}",
                 "",
                 render_table(data["results"]),
             ]
