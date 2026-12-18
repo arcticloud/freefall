@@ -131,25 +131,22 @@ def test_hey_heffy_is_polite_padding_and_addresses_the_agent():
 def test_the_brains_notes_name_heffy_and_credential_manager_on_windows(monkeypatch):
     """The brain's start notes and doctor lines reach the person through
     Heffy's log and Settings: on Windows they name Heffy, Windows Credential
-    Manager and this computer, never Freefall.app, the Keychain or a Mac."""
+    Manager and this PC, never Freefall.app, the Keychain or a Mac."""
     import sys
 
     from freefall import cli
+    from freefall.brand import words
     from freefall.config import Config
 
     monkeypatch.setattr(sys, "platform", "win32")
     for k in list(cli.KEY_ENV_FOR.values()):
         monkeypatch.delenv(k, raising=False)
-    assert (cli.app_name(), cli.key_store(), cli.this_machine()) == (
-        "Heffy",
-        "Windows Credential Manager",
-        "this computer",
-    )
-    assert (cli.app_name("darwin"), cli.key_store("darwin"), cli.this_machine("darwin")) == (
-        "Freefall.app",
-        "Keychain",
-        "this Mac",
-    )
+    # One source for these words (brand.py); cli keeps no copy of its own.
+    assert not any(hasattr(cli, n) for n in ("app_name", "key_store", "this_machine"))
+    w = words()
+    assert (w.app, w.key_store, w.computer) == ("Heffy", "Windows Credential Manager", "this PC")
+    mac = words("darwin")
+    assert (mac.app, mac.key_store, mac.computer) == ("Freefall.app", "the Keychain", "this Mac")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-" + "0" * 64)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
     seen = cli.serve_notes(Config(provider="openrouter:x/y", decider="local"))
@@ -161,7 +158,7 @@ def test_the_brains_notes_name_heffy_and_credential_manager_on_windows(monkeypat
     seen += cli.serve_notes(Config(provider="openrouter:x/y", decider="local"))
     assert "Keys saved in Heffy reach only the brain the app starts" in seen[-1]
     seen += cli.serve_notes(Config(provider="fake:demo", decider="local", stt="whisper-local"))
-    assert any("audio stays on this computer" in n for n in seen)
+    assert any("audio stays on this PC" in n for n in seen)
     root = ROOT / "nowhere" / "brain" / "python"
     seen.append(cli.interpreter_line("python.exe", str(root), "C:/Python"))
     assert "bundled in Heffy" not in seen[-1]  # no manifest here: the plain venv line

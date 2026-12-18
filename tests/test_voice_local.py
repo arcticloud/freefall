@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from freefall.audio import write_wav
+from freefall.brand import words
 from freefall.audio.local_speech import LocalSpeechError
 from freefall.audio.stt import (
     LocalURLError,
@@ -35,7 +36,7 @@ from freefall.audio.stt import (
     voice_stays_local,
 )
 from freefall.brain.prompt import system_prompt
-from freefall.cli import build_parser, main, serve_notes, this_machine, voice_check
+from freefall.cli import build_parser, main, serve_notes, voice_check
 from freefall.config import Config
 from freefall.decide.local import LocalDecider, risk_level
 from freefall.decide import base as dq
@@ -238,7 +239,7 @@ def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     with pytest.raises(LocalURLError, match="must listen on 127.0.0.1"):
         make_stt(cfg.stt, cfg)
     line, fix = voice_check(cfg)
-    assert line.endswith("language auto") and "REFUSED" in line and f"not on {this_machine()}" in fix
+    assert line.endswith("language auto") and "REFUSED" in line and f"not on {words().computer}" in fix
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
@@ -318,8 +319,26 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
     with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
     assert str(exc.value) == "No local Whisper server. See Settings."
-    assert "the README section Voice that stays on your Mac" in exc.value.detail
+    assert f"pick a speech model on {words().computer}" in exc.value.detail
     assert "Cannot transcribe" not in exc.value.detail
+
+
+@pytest.mark.parametrize(
+    "platform, says, never",
+    [
+        ("darwin", "the README section Voice that stays on your Mac", "this PC"),
+        ("win32", "pick a speech model on this PC in Settings > Voice", "Mac"),
+    ],
+)
+def test_no_whisper_server_is_explained_in_the_platforms_words(monkeypatch, platform, says, never):
+    import sys
+
+    from freefall.audio.stt import no_whisper_detail
+
+    monkeypatch.setattr(sys, "platform", platform)
+    detail = no_whisper_detail("127.0.0.1:8178", ConnectionRefusedError())
+    assert detail.startswith("No local Whisper server answers at 127.0.0.1:8178 (ConnectionRefusedError).")
+    assert says in detail and never not in detail
 
 
 def test_local_whisper_http_error_is_user_facing_and_scrubbed(offline, monkeypatch):
@@ -420,7 +439,7 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
 def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     cfg = Config(stt="whisper-local", stt_language="es")
     line, fix = voice_check(cfg)
-    assert f"audio stays on {this_machine()}" in line and f"answers at {whisper.url}" in line and "Spanish" in line
+    assert f"audio stays on {words().computer}" in line and f"answers at {whisper.url}" in line and "Spanish" in line
     assert fix is None
     assert [r["path"] for r in whisper.requests] == ["/v1/models"]  # a GET, no audio sent
 
@@ -445,7 +464,7 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
-    assert f"Voice (speech-to-text): whisper-local, audio stays on {this_machine()}: answers at" in out
+    assert f"Voice (speech-to-text): whisper-local, audio stays on {words().computer}: answers at" in out
 
 
 def test_doctor_checks_on_device_stt_models(monkeypatch):
@@ -636,7 +655,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     async def run():
         s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match=f"voice stays on {words().computer}"):
             await s.live_start()
         assert s.live is None
         return WS.sent
@@ -664,7 +683,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match=f"voice stays on {words().computer}"):
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
         return WS.sent

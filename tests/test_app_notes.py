@@ -405,6 +405,7 @@ def test_cli_json_says_plainly_when_the_config_is_broken(tmp_path, capsys):
 def test_cli_hints_when_macos_shows_the_app_under_another_name(cli, monkeypatch):
     import freefall.cli as cli_module
 
+    monkeypatch.setattr(sys, "platform", "darwin")  # macOS names running apps; the command is `freefall`
     monkeypatch.setattr(cli_module, "_running_apps", lambda: [("Mail.app", "Courrier"), ("Safari.app", "Safari")])
     code, out, err = cli("add", "Mail", MAIL_NOTE)
     assert code == 0 and out == "Mail: 1 of 5 notes\n"
