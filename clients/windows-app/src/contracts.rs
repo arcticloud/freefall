@@ -593,8 +593,15 @@ pub enum UiAction {
     /// Delete the vision model and its runner (not while Heffy uses them).
     RemoveOnThisPc,
     /// "Check for updates" (Settings > About, the tray menu): ask GitHub now,
-    /// and download a verified newer release.
-    CheckUpdates,
+    /// and download a verified newer release. It reaches the network and can
+    /// stage an update that a later Quit installs, so only the person's own
+    /// click counts: the shell sets `injected` unless the mouse hook (or a
+    /// real key on the tray menu) saw it, and a missing flag counts as
+    /// synthetic (G2-2).
+    CheckUpdates {
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     /// "Restart" on a downloaded update: install it now and open Heffy again.
     /// It starts an installer, so only the person's own click counts: the
     /// shell sets `injected` unless the mouse hook saw a real click on the

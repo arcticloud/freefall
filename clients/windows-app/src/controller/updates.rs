@@ -309,7 +309,13 @@ impl Controller {
 
     pub(super) fn on_update_action(&mut self, a: UiAction) {
         match a {
-            UiAction::CheckUpdates => self.check_updates(true),
+            UiAction::CheckUpdates { injected: true } => {
+                log("update: a check asked by a program, so nothing was checked");
+            }
+            UiAction::CheckUpdates { .. } if self.busy() => {
+                log("update: a check asked during a task, so nothing was checked");
+            }
+            UiAction::CheckUpdates { .. } => self.check_updates(true),
             UiAction::RestartToUpdate { injected } => self.restart_to_update(injected),
             UiAction::UpdateNoticeShown => {
                 // Seeing the notice decides nothing: automatic checks start

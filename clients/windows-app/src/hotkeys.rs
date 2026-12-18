@@ -505,6 +505,8 @@ mod imp {
     static LAST_REAL_KEY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     /// The last key press of all was posted by a program.
     static LAST_KEY_INJECTED: AtomicBool = AtomicBool::new(true);
+    /// The virtual-key code of the last key press a person made.
+    static LAST_REAL_KEY_VK: AtomicU32 = AtomicU32::new(0);
 
     fn clock_ms() -> u64 {
         CLOCK.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
@@ -518,6 +520,22 @@ mod imp {
         !LAST_KEY_INJECTED.load(Ordering::SeqCst)
             && at != 0
             && (clock_ms().saturating_sub(at) as f64) <= max_age * 1000.0
+    }
+
+    /// A key that picks a menu item: Enter, or Q (G2-1).
+    pub fn is_confirm_key(vk: u32) -> bool {
+        vk == 0x0D || vk == 0x51
+    }
+
+    /// The last key a person pressed, at most `max_age` seconds ago, was
+    /// Enter or Q, and it counts once. Any other key a person pressed since
+    /// (the menu stays open on it) replaces it, so it cannot be a confirm.
+    pub fn take_real_confirm_key(max_age: f64) -> bool {
+        let ok = recent_real_key(max_age) && is_confirm_key(LAST_REAL_KEY_VK.load(Ordering::SeqCst));
+        if ok {
+            LAST_REAL_KEY_MS.store(0, Ordering::SeqCst);
+        }
+        ok
     }
 
     fn emit(edge: TalkEdge) {
@@ -568,6 +586,7 @@ mod imp {
                 if down {
                     LAST_KEY_INJECTED.store(injected, Ordering::SeqCst);
                     if !injected {
+                        LAST_REAL_KEY_VK.store(k.vkCode, Ordering::SeqCst);
                         LAST_REAL_KEY_MS.store(clock_ms(), Ordering::SeqCst);
                     }
                 }
@@ -1013,6 +1032,20 @@ mod tests {
 /// open-panel shortcut (Ctrl+Shift+F13 here) and nothing opens. Installs a
 /// global keyboard hook and presses keys, so it runs only when asked:
 /// `cargo test -p freefall-app -- --ignored injected_keys_never_open`.
+#[cfg(all(test, windows))]
+mod confirm_tests {
+    /// G2-1: only Enter and Q pick a menu item.
+    #[test]
+    fn only_enter_and_q_confirm_a_menu_item() {
+        assert!(super::is_confirm_key(0x0D) && super::is_confirm_key(0x51));
+        for vk in [0x45u32 /* E */, 0x41 /* A */, 0x08 /* Backspace */, 0x10 /* Shift */, 0x26 /* Up */, 0x1B /* Esc */] {
+            assert!(!super::is_confirm_key(vk), "{vk:#x}");
+        }
+        // No hook runs in tests: nothing is a person's key.
+        assert!(!super::take_real_confirm_key(5.0));
+    }
+}
+
 #[cfg(all(test, windows))]
 mod live {
     use super::*;

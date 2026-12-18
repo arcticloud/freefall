@@ -115,6 +115,9 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TICK_DUE: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    /// Where the tray menu's Quit and Check-for-updates items were, as read
+    /// while the menu was on screen (the menu window is gone when it ends).
+    static MENU_ITEMS: RefCell<Vec<(usize, [i32; 4])>> = const { RefCell::new(Vec::new()) };
     /// hwnd -> controller, for resizing during the modal size loop.
     static CONTROLLERS: RefCell<Vec<(isize, ICoreWebView2Controller)>> = const { RefCell::new(Vec::new()) };
     /// hwnd -> minimum client size in DIP.
@@ -225,6 +228,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             TICK_DUE.set(true);
             return LRESULT(0);
         }
+        // G2-1: the menu is on screen now, so this is when an item can be asked
+        // where it is; the tray menu reads the two items that start something.
+        WM_MENUSELECT if role == ROLE_TRAY => note_menu_item(wp, lp),
         WM_DPICHANGED if role == ROLE_TRAY => {
             push(Ev::TrayRecreate);
             return LRESULT(0);
@@ -244,6 +250,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// A highlighted item of the live tray menu: Quit and Check for updates are
+/// kept with their place on screen.
+fn note_menu_item(wp: WPARAM, lp: LPARAM) {
+    let id = wp.0 & 0xFFFF;
+    let flags = (wp.0 >> 16) & 0xFFFF;
+    if flags & (MF_POPUP.0 as usize) != 0 || (id != MENU_QUIT && id != MENU_UPDATE) || lp.0 == 0 {
+        return;
+    }
+    let menu = HMENU(lp.0 as *mut _);
+    // SAFETY: the menu handle comes with WM_MENUSELECT and is alive during it.
+    unsafe {
+        for pos in 0..GetMenuItemCount(Some(menu)).max(0) as u32 {
+            if GetMenuItemID(menu, pos as i32) as usize != id {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetMenuItemRect(None, menu, pos, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                MENU_ITEMS.with_borrow_mut(|v| {
+                    v.retain(|(i, _)| *i != id);
+                    v.push((id, [r.left, r.top, r.right, r.bottom]));
+                });
+            }
+        }
+    }
+}
+
+/// A tray menu item picked by a person (G2-1): a click of either button
+/// inside the item's own rectangle (read while the menu was up; with no
+/// rectangle no click counts), or a real Enter or Q after the menu opened.
+fn tray_pick_is_real(
+    rect: Option<[i32; 4]>,
+    key: bool,
+    mut click: impl FnMut(super::clicks::Button, &[i32; 4]) -> bool,
+) -> bool {
+    let by_click = rect.is_some_and(|r| click(super::clicks::Button::Left, &r) || click(super::clicks::Button::Right, &r));
+    key || by_click
 }
 
 struct WakeHandle {
@@ -1394,6 +1438,19 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::CheckUpdates { injected } = &mut a {
+                    // "Check now" reaches the network and can stage an update:
+                    // the same rule as a question's Yes, in the Settings window
+                    // (or the panel, if a page offers it there).
+                    let here = match kind {
+                        PageKind::Panel => self.panel_visible,
+                        PageKind::Settings => true,
+                        _ => false,
+                    };
+                    if !here || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::RestartToUpdate { injected } = &mut a {
                     // "Restart" starts the installer: the same rule as a
                     // question's Yes, in the visible panel or the Settings
@@ -1736,6 +1793,7 @@ impl Shell {
             // the menu opened counts for it: forget every click so far (the
             // panel being closed does not do that) and note the time.
             super::clicks::reset();
+            MENU_ITEMS.with_borrow_mut(Vec::clear);
             let opened = Instant::now();
             let guard = super::shield::tray_menu();
             let cmd = TrackPopupMenuEx(
@@ -1747,16 +1805,19 @@ impl Shell {
                 None,
             );
             let _ = PostMessageW(Some(self.tray_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            // Where the Quit item was (the last one), for the click's check.
-            let quit_rect = {
-                let mut r = RECT::default();
-                let last = GetMenuItemCount(Some(menu)) - 1;
-                let ok = last >= 0 && GetMenuItemRect(None, menu, last as u32, &mut r).is_ok();
-                (ok && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
-            };
             let _ = DestroyMenu(menu);
             drop(guard);
-            match cmd.0 as usize {
+            // Did a person pick the item they got: a click on its rectangle or a
+            // real Enter or Q since the menu opened (the menu was the only
+            // thing that could take a key meanwhile).
+            let since = opened.elapsed().as_secs_f64().min(super::clicks::MAX_AGE);
+            let chosen = cmd.0 as usize;
+            let rect = MENU_ITEMS.with_borrow(|v| v.iter().find(|(i, _)| *i == chosen).map(|(_, r)| *r));
+            let real = (chosen == MENU_QUIT || chosen == MENU_UPDATE)
+                && tray_pick_is_real(rect, crate::hotkeys::take_real_confirm_key(since), |b, area| {
+                    super::clicks::take_real_click(b, Some(area))
+                });
+            match chosen {
                 MENU_OPEN => {
                     let _ = self.actions.send(UiAction::OpenPanel);
                     self.show_panel();
@@ -1775,19 +1836,13 @@ impl Shell {
                     self.show_panel();
                 }
                 MENU_UPDATE => {
-                    let _ = self.actions.send(UiAction::CheckUpdates);
+                    let _ = self.actions.send(UiAction::CheckUpdates { injected: !real });
                     let _ = self.actions.send(UiAction::OpenSettings);
                     self.show_page(PageKind::Settings, Some("about:updates"));
                 }
                 MENU_QUIT => {
                     // Quit installs a downloaded update, so it must be the
-                    // person's own pick: a real click (either button, as the
-                    // menu takes both) on the item, or a real key, both from
-                    // after the menu opened.
-                    let since = opened.elapsed().as_secs_f64().min(super::clicks::MAX_AGE);
-                    let real = super::clicks::take_real_click(super::clicks::Button::Left, quit_rect.as_ref())
-                        || super::clicks::take_real_click(super::clicks::Button::Right, quit_rect.as_ref())
-                        || crate::hotkeys::recent_real_key(since);
+                    // person's own pick (see `real` above).
                     let _ = self.actions.send(UiAction::Quit { injected: !real });
                 }
                 _ => {}
@@ -1874,6 +1929,30 @@ pub(super) fn tray_update_item(u: &crate::contracts::UpdateView) -> (String, boo
 #[cfg(test)]
 mod tray_tests {
     use crate::contracts::UpdateView;
+    use crate::ui::clicks::Button;
+
+    /// G2-1: no place for the item means no click counts (it fails closed);
+    /// with one, a click of either button counts; a real Enter or Q counts on
+    /// its own.
+    #[test]
+    fn a_tray_pick_needs_the_items_place_for_a_click_or_a_confirm_key() {
+        let item = Some([100, 200, 300, 230]);
+        let always = |_: Button, _: &[i32; 4]| true;
+        let never = |_: Button, _: &[i32; 4]| false;
+        assert!(!super::tray_pick_is_real(None, false, always), "a click with no place to check it against");
+        assert!(super::tray_pick_is_real(item, false, always));
+        assert!(!super::tray_pick_is_real(item, false, never));
+        assert!(super::tray_pick_is_real(None, true, never), "a real confirm key");
+        let right_only = |b: Button, _: &[i32; 4]| b == Button::Right;
+        assert!(super::tray_pick_is_real(item, false, right_only));
+        // The click is asked about the item's own rectangle.
+        let mut asked = Vec::new();
+        super::tray_pick_is_real(item, false, |_, a| {
+            asked.push(*a);
+            false
+        });
+        assert_eq!(asked, vec![[100, 200, 300, 230]; 2]);
+    }
 
     #[test]
     fn the_tray_item_follows_the_update() {
