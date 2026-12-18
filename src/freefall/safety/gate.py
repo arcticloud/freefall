@@ -2451,6 +2451,9 @@ class Verdict:
     # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
     # in command order also with confirmations off, like a terminal Return.
     runs: str = ""
+    # A question the person's own request asks for (a numbered pick, `click
+    # 3`): asks in command order also with confirmations off.
+    asks: str = ""
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -3335,6 +3338,8 @@ class SafetyGate:
         spot = self.spot_at(v)
         if v.action != "deny" and v.runs:
             return replace(v, action="confirm", reason=v.runs)
+        if v.action != "deny" and v.asks:
+            return replace(v, action="confirm", reason=v.asks)
         runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
         if runs and spot is not None:
             # Shown in command order: the line typed before it is known now.

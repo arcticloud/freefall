@@ -17,6 +17,16 @@
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
     another page | one more page -> the same scroll again within 15 s, else one page down
+    show numbers | hide numbers   -> the client numbers the controls of the window in
+                                     front (overlay badges), or takes them away
+    click N | click number N      -> the control numbered N, always asked first
+    click <name> | press the <name> button | tap <name>
+                                  -> `click X Y` on the one control of the window in front
+                                     with that name (UI Automation, no screenshot)
+    point to <name> | show me <name> | where is <name>
+                                  -> `point X Y "<name>"` on that control
+    The last three need a client with the `ax.find` capability. Several or no
+    controls by that name: the request goes to the model as before.
 
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
@@ -154,6 +164,76 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     return ("cmd" if mac else "control", key)
 
 
+# `show numbers` and `click N` (Opensky's numbered controls). Numbers 1-48,
+# as digits or words (dictation writes either).
+MAX_NUMBER = 48
+_NUMBERS = re.compile(r"^(show|hide|clear|remove)\s+(?:the\s+)?numbers(?:\s+on\s+(?:the\s+)?(?:screen|window))?$|^numbers\s+(on|off)$", re.I)
+_NUMBER_WORDS = {
+    w: i
+    for i, w in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen twenty".split()
+    )
+}
+# Not "press": `press 2` presses the 2 key.
+_PICK = re.compile(r"^(?:click|tap|choose|pick)\s+(?:on\s+)?(?:(?:number|no\.?)\s+|#\s*)?([a-z]+(?:[\s-][a-z]+)?|\d{1,2})$", re.I)
+# Clicking or pointing at a control by its name: one or a few words, quoted
+# or plain. A name that reads like a task ("click Send to Anna", "show me
+# the weather in Paris") goes to the model.
+MAX_NAME_CHARS = 120
+MAX_NAME_WORDS = 8
+_CLICK_NAMED = re.compile(r"^(?:click|tap)\s+(?:on\s+)?(.+)$", re.I)
+_PRESS_NAMED = re.compile(
+    r"^press\s+(?:on\s+)?(.+?\s(?:button|link|tab|checkbox|check\s+box|radio\s+button|menu\s+item|option))$", re.I
+)
+_POINT_NAMED = re.compile(r"^(?:point\s+(?:to|at)|show\s+me|where\s+is|where's)\s+(.+)$", re.I)
+# A click on these is a click at the pointer (_CLICK) or not a control's name.
+_NOT_NAMES = frozenset({"here", "there", "it", "that", "this", "me", "them", "him", "her", "us", "you"})
+
+
+def number_word(word: str) -> int | None:
+    """1-48 from digits or English words ("two", "twenty-one"), else None."""
+    w = re.sub(r"[\s-]+", " ", word.strip().lower())
+    if w.isdigit():
+        n = int(w)
+    elif w in _NUMBER_WORDS:
+        n = _NUMBER_WORDS[w]
+    else:
+        tens = {"twenty": 20, "thirty": 30, "forty": 40}
+        parts = w.split()
+        if len(parts) == 2 and parts[0] in tens and parts[1] in _NUMBER_WORDS and 1 <= _NUMBER_WORDS[parts[1]] <= 9:
+            n = tens[parts[0]] + _NUMBER_WORDS[parts[1]]
+        elif len(parts) == 1 and parts[0] in tens:
+            n = tens[parts[0]]
+        else:
+            return None
+    return n if 1 <= n <= MAX_NUMBER else None
+
+
+def control_name(said: str) -> str | None:
+    """The control name in "click <name>", or None when it is not one: a
+    pronoun, too long, a task, or a key chord."""
+    q = _quoted(said)
+    if q is not None:
+        name = q.strip()
+        if not name or len(name) > MAX_NAME_CHARS or not name.isprintable():
+            return None
+        return name
+    name = re.sub(r"^the\s+", "", said.strip(), flags=re.I).strip()
+    if (
+        not name
+        or len(name) > MAX_NAME_CHARS
+        or len(name.split()) > MAX_NAME_WORDS
+        or not name.isprintable()
+        or name.lower() in _NOT_NAMES
+        # "Sign in", "Log in", "Sign up" are names; "Send to Anna" is a task.
+        or _TASKY.search(re.sub(r"\s(?:in|on|out|up|off)$", "", name, flags=re.I))
+        or not any(c.isalnum() for c in name)
+    ):
+        return None
+    return name
+
+
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -167,7 +247,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | numbers | pick | named
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -176,6 +256,9 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    # numbers: "show" or "hide"; pick: count is the number; named: text is the
+    # control's name and point is True for "point to", False for "click".
+    point: bool = False
 
 
 def _quoted(s: str) -> str | None:
@@ -337,6 +420,19 @@ def match(
         shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
         return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 
+    m = _NUMBERS.match(low)
+    if m:
+        hide = m.group(1) in ("hide", "clear", "remove") or m.group(2) == "off"
+        return Intent("numbers", text="hide" if hide else "show")
+
+    m = _PICK.match(low)
+    if m and (n := number_word(m.group(1))) is not None:
+        return Intent("pick", count=n)
+
+    m = _PRESS_NAMED.match(s)
+    if m and (name := control_name(m.group(1))) is not None:
+        return Intent("named", text=name)
+
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
@@ -356,6 +452,14 @@ def match(
         if modifier == "right":
             return Intent("click", button="right")
         return Intent("click")
+
+    m = _CLICK_NAMED.match(s)
+    if m and (name := control_name(m.group(1))) is not None:
+        return Intent("named", text=name)
+
+    m = _POINT_NAMED.match(s)
+    if m and (name := control_name(m.group(1))) is not None:
+        return Intent("named", text=name, point=True)
 
     m = _REPEAT.match(low)
     if m and last_scroll is not None and now is not None:
@@ -412,7 +516,19 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if intent.count == 2:
             return [f"double {x} {y}"]
         return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]
+    if k in ("numbers", "pick", "named"):
+        raise InstantError("that needs the app to read the window's controls")
     raise InstantError(f"unknown instant command {k!r}")
+
+
+def named_lines(intent: Intent, found: dict) -> list[str]:
+    """The line for a control the client found (`ax.result.found`, frame
+    px): a click at its centre, or a point there labelled with its name."""
+    x = int(found["x"]) + int(found["w"]) // 2
+    y = int(found["y"]) + int(found["h"]) // 2
+    if intent.kind == "named" and intent.point:
+        return [f"point {x} {y} {quote(str(found.get('title') or intent.text)[:MAX_NAME_CHARS])}"]
+    return [f"click {x} {y}"]
 
 
 def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, int] | None:

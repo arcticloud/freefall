@@ -241,6 +241,9 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 # pixel click (`ax.query` with `at`). The Windows client reads it with UI
 # Automation timeouts of 0.3 s; no answer in time counts as unknown.
 AX_AT_S = 1.0
+# How long `ax.query` find, numbers or pick may take: the client caps reading
+# the window's controls at 0.7 s (clients/windows/src/win/ax.rs LIST_TIMEOUT_MS).
+AX_FIND_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
@@ -379,6 +382,9 @@ class Session(WakeListening):
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        # A question the gate asks before the next pointer line whatever the
+        # switch says: set only while a numbered pick runs (`click 3`).
+        self.ask_first = None
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -1361,6 +1367,20 @@ class Session(WakeListening):
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
+    # Why the client could not number or find a control (`ax.result.why`,
+    # clients/core/src/controls.rs), for the person.
+    CONTROL_ERRORS = {
+        "unsupported": "This app doesn't tell Heffy what controls it has.",
+        "own_window": "Heffy's own window is in front. Numbers work in other apps.",
+        "off_target_app": "This session only works in its target app.",
+        "slow_app": "The app took too long to list its controls. Try again.",
+        "no_frame_mapping": "Heffy hasn't seen the screen yet. Try again in a moment.",
+        "no_numbers": "There are no numbers on the screen. Say \u201cshow numbers\u201d first.",
+        "expired": "The numbers timed out. Say \u201cshow numbers\u201d again.",
+        "window_changed": "Another window came to the front. Say \u201cshow numbers\u201d again.",
+        "no_such_number": "That number isn't on the screen.",
+        "gone": "That control changed or moved. Say \u201cshow numbers\u201d again.",
+    }
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None):
         """Run an instant command as a task of its own (src/freefall/instant.py).
@@ -1387,6 +1407,9 @@ class Session(WakeListening):
         client acknowledgements as a model's lines; no model is called."""
         b = None
         status = "stopped"
+        to_model = False
+        ask = None
+        lines = []
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
@@ -1400,12 +1423,30 @@ class Session(WakeListening):
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
-                await self.publish_tasks()
-                await b.raw(lines)
+                if intent.kind in ("numbers", "pick", "named"):
+                    step = await self.control_lines(intent)
+                    if step is None:
+                        to_model = True
+                        lines = []
+                    else:
+                        lines, frame, ask = step
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
+                if lines:
+                    await self.publish_tasks()
+                    self.ask_first = ask
+                    try:
+                        await b.raw(lines, frame=frame)
+                    finally:
+                        self.ask_first = None
+            if to_model:
+                status = "model"
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if not to_model:
+                self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            if to_model:
+                pass
+            elif failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1445,10 +1486,108 @@ class Session(WakeListening):
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if to_model:
+            # Several controls or none by that name: the model plans the
+            # request as it did before there was a local check.
+            await self.instant_to_model(t, decider)
+            return
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    async def instant_to_model(self, t, decider=None):
+        """Hand an instant task the client could not settle to the model,
+        as `start` would have: same task, same key and dry-run checks."""
+        user = t.id in self.user_tasks
+        try:
+            provider = self.cfg.provider
+            self.require_key(provider)
+            if scripted(provider) and not self.scripted_ok(self.mode):
+                raise DryRunOnly()
+            b = self.brain(None, decider, planning=True, origin="user" if user else "model", request=t.title)
+        except (MissingKey, DryRunOnly) as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            code = "missing_key" if isinstance(exc, MissingKey) else "dry_run_only"
+            await self.emit("error", code=code, message=str(exc))
+            self.tasks.done(t.id)
+            self.current = None
+            await self.publish_tasks()
+            await self.label("Listening")
+            return
+        await self.plan(b, t)
+
+    async def control_lines(self, intent):
+        """Ask the client about the window in front (`ax.query` find,
+        numbers or pick, clients/core/src/controls.rs): the lines to run, the
+        frame their pixels belong to and a question the gate must ask (a
+        numbered pick), or None to hand the request to the model.
+
+        Control names stay on the client except the one control a request
+        names: the brain gets its role, name and place, never sends them to
+        a model, and the gate reads them like the name `ax.at` reports."""
+        if "ax.find" not in self.capabilities or self.local:
+            if intent.kind == "named":
+                return None
+            raise instant.InstantError("Numbers need the Heffy app for Windows.")
+        key = "find_" + uuid.uuid4().hex
+        if intent.kind == "numbers":
+            query = {"numbers": intent.text}
+        elif intent.kind == "pick":
+            query = {"pick": intent.count}
+        else:
+            query = {"find": intent.text[: instant.MAX_NAME_CHARS]}
+        reply = await self.request(key, "ax.query", AX_FIND_S, query_id=key, **query)
+        if not isinstance(reply, dict):
+            if intent.kind == "named":
+                return None
+            raise instant.InstantError("The app didn't answer in time. Try again.")
+        why = reply.get("why")
+        if intent.kind == "numbers":
+            if isinstance(why, str):
+                raise instant.InstantError(self.control_error(why))
+            if intent.text == "show" and not reply.get("count"):
+                raise instant.InstantError("There's nothing to number in the window in front.")
+            return [], None, None
+        found = reply.get("found")
+        if intent.kind == "named" and not isinstance(found, dict):
+            return None  # several, none, or the client could not read the window
+        if not isinstance(found, dict):
+            raise instant.InstantError(self.control_error(why if isinstance(why, str) else "gone"))
+        frame = self.frame_by_seq(found.get("frame_seq"))
+        if frame is None or not self.found_fits(found, frame):
+            if intent.kind == "named":
+                return None
+            raise instant.InstantError(self.control_error("gone"))
+        ask = None
+        if intent.kind == "pick":
+            # A number is a guess at what the person meant: always asked,
+            # also with confirmations off (Opensky asks before every
+            # numbered selection).
+            role = str(found.get("role") or "control")[:20]
+            ask = f"target is {role} {quote(str(found.get('title') or '')[:80])}, number {intent.count}"
+        return instant.named_lines(intent, found), frame, ask
+
+    def control_error(self, why):
+        return self.CONTROL_ERRORS.get(why, "Heffy couldn't read the window in front.")
+
+    def frame_by_seq(self, seq):
+        """The kept frame with this sequence number, or None."""
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            return None
+        return next((f for f in self.ring.latest(self.cfg.ring_size) if f.seq == seq), None)
+
+    @staticmethod
+    def found_fits(found, frame):
+        """A found control's rectangle: whole numbers, its centre inside the frame."""
+        try:
+            x, y, w, h = (found[k] for k in ("x", "y", "w", "h"))
+        except KeyError:
+            return False
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (x, y, w, h)) or w <= 0 or h <= 0:
+            return False
+        return 0 <= x + w // 2 < frame.width and 0 <= y + h // 2 < frame.height
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().

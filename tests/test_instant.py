@@ -108,7 +108,19 @@ def test_grammar_matches(text, kind, extra):
     ],
 )
 def test_everything_else_goes_to_the_model(text):
-    assert instant.match(text) is None
+    m = instant.match(text)
+    if text in NAMED_CONTROLS:
+        # A control's name: the client looks it up in the window in front
+        # first, and the model gets it when there is not exactly one, or no
+        # client that can look (test_instant_controls.py).
+        assert m is not None and m.kind == "named"
+        with pytest.raises(instant.InstantError):
+            instant.plan(m, 800, 600)
+        return
+    assert m is None
+
+
+NAMED_CONTROLS = {"press the blue button", "click the Send button"}
 
 
 @pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])

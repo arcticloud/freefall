@@ -415,6 +415,10 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+# The lines a session's `ask_first` question stops (session.control_lines).
+POINTER_ASKS = frozenset({"click", "double"})
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -602,6 +606,12 @@ class WireGate(SafetyGate):
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
+        ask = getattr(s, "ask_first", None)
+        if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:
+            # A numbered pick (`click 3`): the person sees which control the
+            # number names before anything is pressed, with confirmations
+            # off too. Deny rules still hold.
+            v = replace(v, action="confirm", reason=ask, asks=ask)
         # S14a: computer.safety.started goes out once the gate decided, and
         # names where the line will act only when the gate lets it through
         # unasked. A line that asks shows no point before the person answered
@@ -1125,8 +1135,9 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
-        frame = self.ring.newest()
+    async def raw(self, lines, frame=None):
+        """Run `lines` written for `frame` (default: the newest frame)."""
+        frame = frame or self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
