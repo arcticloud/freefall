@@ -1259,15 +1259,10 @@ fn system_env(base: &[(OsString, OsString)], system: &freefall_windows::open::Sy
             format!(r"{}\WindowsPowerShell\v1.0", system.system32),
         ]);
     } else {
-        // The system folders could not be read: the inherited values, as before.
-        for name in ["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC"] {
-            env.extend(
-                base.iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-                    .take(1)
-                    .cloned(),
-            );
-        }
+        // Without known system folders, never restore inherited launch
+        // settings or let the inherited PATH take precedence.
+        env.push(("PATH".into(), "".into()));
+        return env;
     }
     let inherited = base
         .iter()
@@ -1783,6 +1778,23 @@ mod tests {
 
     const SYS_PATH: &str =
         r"C:\Windows\system32;C:\Windows;C:\Windows\system32\Wbem;C:\Windows\system32\WindowsPowerShell\v1.0";
+
+    #[test]
+    fn missing_system_folders_never_restore_inherited_launch_settings() {
+        let base = vec![
+            ("sYsTeMrOoT".into(), r"D:\Other".into()),
+            ("ComSpec".into(), r"D:\Other\cmd.exe".into()),
+            ("Path".into(), r"D:\Other".into()),
+        ];
+        let mut no_windows = sys();
+        no_windows.windows.clear();
+        let mut no_system32 = sys();
+        no_system32.system32.clear();
+        for dirs in [no_windows, no_system32] {
+            let env = helper_env(base.clone(), &dirs);
+            assert!(!env.iter().any(|(_, v)| v.to_string_lossy().contains("Other")));
+        }
+    }
 
     /// N7: the brain's environment is an allow list, not a deny list: an
     /// OpenSSL config or module folder, any *_PROXY, a CA bundle, Node or

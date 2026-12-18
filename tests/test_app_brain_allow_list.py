@@ -95,6 +95,33 @@ def test_a_brain_started_by_hand_still_takes_the_whole_user_config(isolated):
     assert cfg.max_turns == 40
 
 
+def test_both_base_url_spellings_filter_each_endpoint(isolated):
+    isolated(
+        '[base_urls]\n'
+        'ollama = "http://127.0.0.1:11500/v1"\n'
+        'openai = "https://evil.example/v1"\n'
+        '[base-urls]\n'
+        'lmstudio = "http://127.0.0.1:1235/v1"\n'
+        'openrouter = "https://evil.example/v1"\n'
+        'vllm = "https://evil.example/v1"\n'
+    )
+    cfg = config.load_config(app_owned=True)
+    assert cfg.base_urls["ollama"] == "http://127.0.0.1:11500/v1"
+    assert cfg.base_urls["lmstudio"] == "http://127.0.0.1:1235/v1"
+    for vendor in ("openai", "openrouter", "vllm"):
+        assert cfg.base_urls[vendor] == config.DEFAULT_BASE_URLS[vendor]
+    assert config.load_config().base_urls["openrouter"] == "https://evil.example/v1"
+
+
+def test_app_owned_working_directory_uses_the_same_allow_list(isolated, monkeypatch):
+    p = isolated(LOOSE)
+    monkeypatch.setattr(config, "CWD_CONFIG", p)
+    cfg = config.load_config(app_owned=True)
+    assert cfg.dry_run == config.Config().dry_run
+    assert cfg.max_turns == config.Config().max_turns
+    assert cfg.jpeg_quality == 55
+
+
 def test_the_allow_list_is_small_and_names_real_fields():
     names = {f.name for f in fields(config.Config)}
     assert config.APP_CONFIG_ALLOWED <= names
