@@ -844,6 +844,23 @@ mod tests {
         assert_eq!((a.size, a.font), (TextSize::default(), FontChoice::default()), "the overlay falls back too");
     }
 
+    /// G2: the tray's Quit forgets every earlier click before the menu opens,
+    /// and counts only a real click of either button on its own item or a
+    /// real key from after the menu opened.
+    #[test]
+    fn g2_the_tray_quit_counts_only_input_from_after_the_menu_opened() {
+        let win = include_str!("win.rs");
+        let tray = &win[win.find("fn tray_menu(&mut self)").unwrap()..];
+        let tray = &tray[..tray.find("fn cleanup(&mut self)").unwrap()];
+        let reset = tray.find("super::clicks::reset();").expect("the clicks are forgotten");
+        assert!(reset < tray.find("TrackPopupMenuEx(").unwrap(), "before the menu opens, not after");
+        let quit = &tray[tray.find("MENU_QUIT => {").unwrap()..];
+        assert!(quit.contains("take_real_click(super::clicks::Button::Left, quit_rect.as_ref())"));
+        assert!(quit.contains("take_real_click(super::clicks::Button::Right, quit_rect.as_ref())"));
+        assert!(quit.contains("recent_real_key(since)") && quit.contains("opened.elapsed()"));
+        assert!(!quit.contains("Left, None"), "a click anywhere counts again");
+    }
+
     /// G1: Restart (the card, the folded line, Settings) and the panel's Quit
     /// send the proof of a real click (`injected: false` and the two points),
     /// not a bare message, which the shell takes as made by a program.

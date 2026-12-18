@@ -1724,6 +1724,11 @@ impl Shell {
             let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
             let (x, y) = cursor();
             let _ = SetForegroundWindow(self.tray_hwnd);
+            // G2: Quit installs a downloaded update, so only input from after
+            // the menu opened counts for it: forget every click so far (the
+            // panel being closed does not do that) and note the time.
+            super::clicks::reset();
+            let opened = Instant::now();
             let guard = super::shield::tray_menu();
             let cmd = TrackPopupMenuEx(
                 menu,
@@ -1734,6 +1739,13 @@ impl Shell {
                 None,
             );
             let _ = PostMessageW(Some(self.tray_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            // Where the Quit item was (the last one), for the click's check.
+            let quit_rect = {
+                let mut r = RECT::default();
+                let last = GetMenuItemCount(Some(menu)) - 1;
+                let ok = last >= 0 && GetMenuItemRect(None, menu, last as u32, &mut r).is_ok();
+                (ok && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
+            };
             let _ = DestroyMenu(menu);
             drop(guard);
             match cmd.0 as usize {
@@ -1761,9 +1773,13 @@ impl Shell {
                 }
                 MENU_QUIT => {
                     // Quit installs a downloaded update, so it must be the
-                    // person's own pick: a real click on the item or a real key.
-                    let real = super::clicks::take_real_click(super::clicks::Button::Left, None)
-                        || crate::hotkeys::recent_real_key(super::clicks::MAX_AGE);
+                    // person's own pick: a real click (either button, as the
+                    // menu takes both) on the item, or a real key, both from
+                    // after the menu opened.
+                    let since = opened.elapsed().as_secs_f64().min(super::clicks::MAX_AGE);
+                    let real = super::clicks::take_real_click(super::clicks::Button::Left, quit_rect.as_ref())
+                        || super::clicks::take_real_click(super::clicks::Button::Right, quit_rect.as_ref())
+                        || crate::hotkeys::recent_real_key(since);
                     let _ = self.actions.send(UiAction::Quit { injected: !real });
                 }
                 _ => {}
