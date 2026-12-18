@@ -1,7 +1,7 @@
 """MCP status polling across an app reconnect (public #1039).
 
-`freefall_run_task` returns a task id and the caller polls
-`freefall_task_status` with it. Task ids used to start again at 1 in every app
+`heffy_run_task` returns a task id and the caller polls
+`heffy_task_status` with it. Task ids used to start again at 1 in every app
 session, so after the app reconnected, an old id could answer for a newer task
 of the new session, even one with the same title. Ids are now unique for the
 life of the brain (one counter in the Hub shared by every session), and an id

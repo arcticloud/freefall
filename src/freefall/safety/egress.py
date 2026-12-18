@@ -1,6 +1,6 @@
 """Which providers and deciders a caller may pick (public #957).
 
-An MCP caller can name a provider or a decider for a task (`freefall_run_task`),
+An MCP caller can name a provider or a decider for a task (`heffy_run_task`),
 and the session client names the Live provider (`live.start`). Both choose
 where screen frames and the microphone go, so the brain checks them against
 the user's own configuration instead of taking the caller's word:

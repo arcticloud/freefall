@@ -62,6 +62,7 @@ NAMES = {
     "openai-compatible": "The custom provider",
     "ollama": "Ollama",
     "lmstudio": "LM Studio",
+    "vllm": "vLLM",
 }
 # Where a person gets or tops up a key (shown in the messages as words only).
 HOSTS = {
@@ -75,6 +76,9 @@ HOSTS = {
 KEY_VENDORS = ("openrouter", "openai", "anthropic", "gemini", "deepseek", "groq", "openai-compatible")
 LOCAL_VENDORS = ("ollama", "lmstudio")
 VENDORS = KEY_VENDORS + LOCAL_VENDORS
+# Providers whose model list can be read although the connect screens do not
+# offer them: doctor checks the selected model of a vLLM server as well.
+LISTABLE = VENDORS + ("vllm",)
 
 # Model ids that are not chat models (speech, images, embeddings, search):
 # left out of OpenAI's, Gemini's and Groq's lists, which do not say.
@@ -389,11 +393,33 @@ def _error_text(resp: httpx.Response) -> str:
 
 
 def _network(vendor: str, exc: Exception) -> ConnectError:
-    if vendor in LOCAL_VENDORS:
+    if vendor in LOCAL_VENDORS or vendor == "vllm":
         return problem("not-running", vendor)
     if isinstance(exc, httpx.TimeoutException):
         return problem("timeout", vendor)
     return problem("network", vendor)
+
+
+def _openrouter_limit(resp: httpx.Response) -> None:
+    """OpenRouter answers 200 for a key whose spending limit is used up. The
+    key's own page says how much is left (`limit_remaining`, and
+    `effective_budget.remaining_usd` for guardrail and workspace budgets).
+    No limit on the key (null or absent) is fine. The account balance itself
+    needs a management key, so it is not read here."""
+    try:
+        data = resp.json().get("data")
+    except (ValueError, AttributeError):
+        return
+    if not isinstance(data, dict):
+        return
+    budget = data.get("effective_budget")
+    for left in (data.get("limit_remaining"), budget.get("remaining_usd") if isinstance(budget, dict) else None):
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and left <= 0:
+            raise ConnectError(
+                "credit",
+                "The key works, but its spending limit on OpenRouter is used up. "
+                f"Raise the limit or add credit on {HOSTS['openrouter']}, then check again.",
+            )
 
 
 def list_models(
@@ -405,7 +431,7 @@ def list_models(
     transport: httpx.BaseTransport | None = None,
 ) -> list[Model]:
     """The provider's own list, asked with the key (which it checks)."""
-    if vendor not in VENDORS:
+    if vendor not in LISTABLE:
         raise ConnectError("other", f"Heffy cannot list the models of {vendor}.")
     if vendor in KEY_VENDORS and vendor != "openai-compatible" and not key:
         raise problem("key", vendor)
@@ -418,6 +444,7 @@ def list_models(
             resp = _get(f"{base}/key", _auth(vendor, key), transport, timeout)
             if resp.status_code >= 400:
                 raise classify(resp.status_code, _error_text(resp), vendor)
+            _openrouter_limit(resp)
             resp = _get(f"{base}/models", _auth(vendor, None), transport, timeout)
         elif vendor == "gemini":
             resp = _get(f"{base}/models?pageSize=1000", _auth(vendor, key), transport, timeout)
@@ -453,7 +480,7 @@ def list_models(
             models = parse_ollama(body)
             _ollama_vision(models, root, transport)
         else:
-            models = parse_plain(body, chat_only=vendor != "openai-compatible")
+            models = parse_plain(body, chat_only=vendor not in ("openai-compatible", "vllm"))
     except ConnectError:
         raise problem("url" if vendor == "openai-compatible" else "other", vendor, detail="no model list in the answer") from None
     except (TypeError, ValueError, KeyError):

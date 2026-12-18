@@ -259,6 +259,7 @@ class Session(WakeListening):
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
+        self.model_check = None  # the last op "check_model" (health.py)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         # task_ids: the brain's counter, shared by every session (Hub), so an
         # id is never reused after a reconnect (public #1039).
@@ -2052,6 +2053,17 @@ class Session(WakeListening):
                 )
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
+            case "health":
+                # `doctor --json`: read only, no key values (health.py).
+                from ..health import brain_health
+
+                return brain_health(self)
+            case "check_model":
+                # `doctor --json`: the provider's free model list, with the key
+                # the app gave this brain; read only, no tokens spent.
+                from ..health import check_model
+
+                return await check_model(self)
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:
