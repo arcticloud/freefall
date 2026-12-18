@@ -397,10 +397,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
             "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut",
             "SaveOpenAfterInstall", "WriteRunValue", "DeleteRunValue",
             "RemoveRunValue", "RemoveOptions", "SaveChoiceStamp",
+            "SaveMachineStartWithWindows",
         }
     ]
     sets = {p.get("Action"): p for p in deferred_sets}
-    assert len(sets) == 9
+    assert len(sets) == 10
     # Windows Installer passes a deferred action the property named after the
     # action itself; a shared CustomActionData property reaches none of them.
     for set_action, ca_id in (
@@ -412,6 +413,7 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         ("SetDeleteRunData", "DeleteRunValue"),
         ("SetRemoveRunValueData", "RemoveRunValue"),
         ("SetRemoveOptionsData", "RemoveOptions"),
+        ("SetSaveMachineStartWithWindowsData", "SaveMachineStartWithWindows"),
     ):
         assert sets[set_action].get("Id") == ca_id
         assert sets[set_action].get("Before") == ca_id
@@ -430,16 +432,26 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
-    # Each install run writes a stamp in the same protected transfer; the app
-    # seals it so a later edit of only the marker is ignored.
+    # Each install run writes a per-run stamp and the sign-in choice to
+    # machine-wide HKLM from non-impersonated (SYSTEM) actions; a normal-user
+    # edit of HKCU cannot forge the stamp. ProductCode alone is per-release, so
+    # Date and Time make a repeat/repair run of the same package distinct.
     stamp_set = sets["SetSaveChoiceStampData"]
     assert stamp_set.get("Id") == "SaveChoiceStamp"
     assert stamp_set.get("Before") == "SaveChoiceStamp"
-    stamp_set = stamp_set.get("Value")
-    assert "/v ChoiceStamp " in stamp_set and "/d \"[ProductCode]\" " in stamp_set
+    assert "HKLM\\Software\\Heffy\\Installer" in stamp_set.get("Value")
+    assert '/d "[ProductCode][Date][Time]" ' in stamp_set.get("Value")
     (stamp_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveChoiceStamp"]
     assert stamp_ca.get("DllEntry") == "WixQuietExec" and stamp_ca.get("Execute") == "deferred"
-    assert stamp_ca.get("Impersonate") == "yes" and stamp_ca.get("Return") == "ignore"
+    assert stamp_ca.get("Impersonate") == "no" and stamp_ca.get("Return") == "ignore"
+    machine_set = sets["SetSaveMachineStartWithWindowsData"]
+    assert machine_set.get("Id") == "SaveMachineStartWithWindows"
+    assert "HKLM\\Software\\Heffy\\Installer" in machine_set.get("Value")
+    assert "/v StartWithWindows " in machine_set.get("Value")
+    assert "/d [STARTWITHWINDOWS] " in machine_set.get("Value")
+    (machine_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveMachineStartWithWindows"]
+    assert machine_ca.get("DllEntry") == "WixQuietExec" and machine_ca.get("Execute") == "deferred"
+    assert machine_ca.get("Impersonate") == "no" and machine_ca.get("Return") == "ignore"
     # A cleared check box clears its property (null), so each option is
     # normalized to an explicit 0 or 1 before its deferred command is built.
     normalizers = {
@@ -452,7 +464,7 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         (normalizer,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") == set_action]
         assert normalizer.get("Id") == prop and normalizer.get("Value") == "0"
         assert normalizer.get("Before") == target and normalizer.get("Sequence") == "execute"
-        assert normalizer.get("Condition") == f'NOT REMOVE~="ALL" AND {prop} <> "1"'
+        assert normalizer.get("Condition") == f'NOT REMOVE~="ALL" AND {prop} <> "1"' 
     for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
@@ -473,13 +485,15 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         assert bool(custom.get("Before")) != bool(custom.get("After")), custom.get("Action")
     by_action = {c.get("Action"): c for c in seq}
     for (_, ca_id, _, _), before in zip(
-        saves, ["InstallFiles", "SaveChoiceStamp", "SaveDesktopShortcut", "SaveStartMenuShortcut"]
+        saves,
+        ["InstallFiles", "SaveMachineStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"],
     ):
         assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
         assert by_action[ca_id].get("After") == before
     assert by_action["SaveChoiceStamp"].get("After") == "SaveStartWithWindows"
     assert by_action["SaveChoiceStamp"].get("Before") is None
-    assert by_action["SaveDesktopShortcut"].get("After") == "SaveChoiceStamp"
+    assert by_action["SaveMachineStartWithWindows"].get("After") == "SaveChoiceStamp"
+    assert by_action["SaveDesktopShortcut"].get("After") == "SaveMachineStartWithWindows"
     assert by_action["WriteRunValue"].get("After") == "SaveOpenAfterInstall"
     assert by_action["DeleteRunValue"].get("After") == "WriteRunValue"
     assert by_action["RemoveRunValue"].get("Before") == "RemoveFiles"
