@@ -357,7 +357,7 @@
     },
     "WakeSound": {
       "x-events": ["wake.sound"], "x-direction": "client-to-brain",
-      "description": "Sent after wake.ended {heard: true}: whether this computer itself was playing sound while the name and the request were heard (the peak meter of the default output, read only while the wake stream was open and not muted for the agent's own voice). silent: nothing played, the request starts hands-free. playing or unknown (the client could not tell), or no wake.sound at all (an older client): the brain does not start it but asks first (confirm.request with wake true, summary \"Heard: <request>\"). A spoken stop always stops.",
+      "description": "Sent after wake.ended {heard: true}: whether this computer itself was playing sound while the name and the request were heard (Windows checks the peak meters of all active output devices during wake listening, excluding intervals muted for the agent's voice. Incomplete readings and device changes cannot establish silence). silent: nothing played, the request starts hands-free. playing or unknown (the client could not tell), or no wake.sound at all (an older client): the brain does not start it but asks first (confirm.request with wake true, summary \"Heard: <request>\"). A spoken stop always stops.",
       "type": "object", "required": ["sound"], "additionalProperties": false,
       "properties": {"sound": {"enum": ["silent", "playing", "unknown"]}},
       "examples": [{"sound": "silent"}, {"sound": "playing"}, {"sound": "unknown"}]
@@ -383,7 +383,7 @@
     },
     "WakeEnded": {
       "x-events": ["wake.ended"], "x-direction": "brain-to-client",
-      "description": "The request after the name ended. heard: speech was recorded and is being transcribed; the client answers with wake.sound, and a stop, a task with origin wake or a confirm.request with wake true follows (protocol/README.md, Wake word); false: nothing was said after the name, or wake.stop cut it off. The brain is listening for the name again.",
+      "description": "The request after the name ended. heard: speech was recorded and is being transcribed; the client answers with wake.sound, and a stop, a task with origin wake or a confirm.request with wake true follows (protocol/README.md, Wake word); false: nothing was said after the name, or wake.stop cut it off. The brain waits for transcription to finish before accepting another detection.",
       "type": "object", "required": ["heard"], "additionalProperties": false,
       "properties": {"heard": {"type": "boolean"}},
       "examples": [{"heard": true}, {"heard": false}]
@@ -525,7 +525,7 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. wake true: not a command but a request heard after the wake word while this computer was playing sound (or it could not tell); yes starts it as a task with origin wake, no or no answer drops it. The brain withdraws it (computer.label.updated Listening) when the person makes a request of their own first.",
+      "description": "A client without UI must deny wake questions. For other questions it uses its policy, which defaults to deny. A timeout is a denial. wake true: not a command but a request heard after the wake word while this computer was playing sound (or it could not tell); yes starts it as a task with origin wake, no or no answer drops it. The brain withdraws it (computer.label.updated Listening) when the person makes a request of their own first.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},

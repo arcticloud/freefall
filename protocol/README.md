@@ -235,6 +235,10 @@ ended (a picture sent again counts from when it was first sent): it waits
 for one as it does after a stop or a hold, and the task fails rather than
 plan on the old screen.
 
+The brain refuses simultaneous wake and Live streams. To switch modes,
+stop the current stream before starting the other. Wake recordings stay
+separate from the push-to-talk buffer.
+
 The client stops the stream, or sends `wake.stop`, while push to talk is
 held (push-to-talk audio must never reach the detector), while the
 computer is locked, disconnected or on a secure desktop, and while its own

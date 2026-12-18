@@ -95,6 +95,9 @@ class WakeListening:
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
             raise ValueError("wake unavailable")
+        if self.live is not None:
+            await self.emit("wake.state", on=False, error="Stop Live before listening for the wake word.")
+            return
         words, sensitivity = d.get("words"), d.get("sensitivity", "normal")
         if not (isinstance(words, list) and len(words) == 1 and isinstance(words[0], str) and len(words[0]) <= 41):
             raise ValueError("invalid wake words")
@@ -207,7 +210,8 @@ class WakeListening:
         """Return the finished request (possibly empty), or None while waiting."""
         req = self.wake_request
         req.heard += len(payload)
-        self.audio.extend(payload)
+        # Only this request's VAD owns wake PCM. The talk key consumes
+        # self.audio without a wake origin or a sound report.
         for ev in req.vad.feed(payload, emit_speech=False):
             if ev.kind == "start" and req.started_at is None:
                 req.started_at = req.heard
