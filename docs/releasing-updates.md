@@ -12,8 +12,8 @@ The private key never goes to GitHub, not even as a CI secret. Someone who
 takes over the GitHub account can then publish a release, but no installed
 Heffy will take it.
 
-While `update_keys.json` has no key, every build refuses every update. That
-is how the repository ships today.
+The current key is `2026-12`, made in December 2026. A build with no key in
+`update_keys.json` refuses every update.
 
 ## Once: make the update key
 
