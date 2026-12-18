@@ -239,6 +239,9 @@ struct Models {
     on_this_pc_plan: bool,
     /// Removed once the brain no longer uses it (after its restart).
     remove_after_brain: Option<String>,
+    /// The model on this PC is being repaired: the brain that held its
+    /// files is stopped and starts again when the repair ends.
+    repairing: bool,
     status_running: bool,
 }
 
@@ -1862,6 +1865,11 @@ impl Controller {
             s.voice_local = false;
             let restarts = was_local && self.brain_owned && self.conn != Conn::Off;
             self.save_settings(s);
+            if was_local && !self.settings.voice_local && super::offline::on_this_pc(&self.settings.provider) {
+                self.notice(
+                    "There is no speech model left on this PC, so Heffy cannot hear you until you download one in Settings > Models.",
+                );
+            }
             if restarts {
                 self.models.remove_after_brain = Some(spec);
                 return;
@@ -2144,8 +2152,16 @@ impl Controller {
     }
 
     fn save_settings(&mut self, mut new: Settings) {
-        let ready: Vec<String> = self.view.speech_models.iter().filter(|m| m.installed).map(|m| m.spec.clone()).collect();
-        on_this_pc::keep_local(&mut new, |m| ready.iter().any(|r| r == m), &self.view.on_this_pc.speech);
+        // The model being removed is not one to keep the voice on.
+        let removing = self.models.removing.clone();
+        let ready: Vec<String> = self
+            .view
+            .speech_models
+            .iter()
+            .filter(|m| m.installed && removing.as_deref() != Some(m.spec.as_str()))
+            .map(|m| m.spec.clone())
+            .collect();
+        on_this_pc::keep_local(&mut new, &ready, &self.view.on_this_pc.speech);
         // A page can only pick a built-in companion; anything else keeps the
         // current one.
         if !crate::companion::known(&new.companion) {

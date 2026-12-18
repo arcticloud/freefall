@@ -1666,14 +1666,19 @@
     on(() => {
       const o = PCV();
       const act = pcAction(o);
-      setText(pcT, o.active ? 'Everything stays on this PC' : 'Keep it on this PC');
-      setText(pcD, o.active
+      // In use and whole; when the files are gone or damaged the button is Repair.
+      const inUse = o.active && !['missing', 'downloading', 'testing', 'removing'].includes(o.state);
+      const repair = o.active && !inUse;
+      setText(pcT, repair ? 'The model on this PC needs repair' : o.active ? 'Everything stays on this PC' : 'Keep it on this PC');
+      setText(pcD, repair
+        ? 'Some of the model\u2019s files are missing or were changed, so Heffy cannot use it. Repair downloads what is missing, checks it and starts it again.'
+        : o.active
         ? 'Heffy reads your screen, hears you and checks risky steps right here. Nothing leaves this computer, so Live mode and cloud speech are off.'
         : 'Heffy downloads two models' + (o.total_mb ? ', ' + sizeText(o.total_mb) + ' in all' : '') + ': one reads the screen, the other hears you. After that nothing leaves this computer, and Heffy works with the internet off.');
-      const sig = JSON.stringify([o.active, act && act.t, act && !!act.off]);
+      const sig = JSON.stringify([inUse, act && act.t, act && !!act.off]);
       if (ctl.dataset.sig !== sig) {
         ctl.dataset.sig = sig;
-        ctl.replaceChildren(o.active ? h('span', { class: 'tag ok' }, icon('check'), 'In use')
+        ctl.replaceChildren(inUse ? h('span', { class: 'tag ok' }, icon('check'), 'In use')
           : act ? button(act.t === 'Pause' ? act.t : [icon('download'), act.t], 'small' + (act.t === 'Pause' ? '' : ' primary'), act.run || null, { disabled: !!act.off }) : null);
       }
       show(foot, !o.active && (o.state === 'downloaded' || o.state === 'ready'));
@@ -2458,6 +2463,8 @@
   // The main button now: Download, Pause, Continue or Test.
   function pcAction(o) {
     const left = sizeText(o.need_mb);
+    // In use, but its files are gone or damaged: download and test them again.
+    if (o.active && o.state === 'missing') return { t: 'Repair', run: pcKeep };
     switch (o.state) {
       case 'downloading': return { t: 'Pause', run: () => send({ type: 'cancel_on_this_pc' }) };
       case 'testing': return { t: 'Testing…', off: true };

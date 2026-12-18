@@ -17,7 +17,9 @@ use super::*;
 pub(super) const ON_THIS_PC: &str = "on-this-pc";
 
 /// A settings change that leaves the planner on this PC keeps everything
-/// else here too: the offline safety check, the Windows voice and, when a
+/// else here too: the brain Heffy starts itself (only it checks the model's
+/// files, and a brain the user started may run a cloud model), the offline
+/// safety check, the Windows voice and, when a
 /// speech model is on this PC, speech recognition on it (a cloud one would
 /// leave the brain with no speech at all: it gets `--stt off`).
 /// `installed`: is this speech model downloaded; `fallback`: the one the
@@ -26,6 +28,7 @@ pub(super) fn keep_local(s: &mut Settings, installed: impl Fn(&str) -> bool, fal
     if !offline::on_this_pc(&s.provider) {
         return;
     }
+    s.auto_start_brain = true;
     s.decider = "local".into();
     s.voice_engine = "system".into();
     if !s.voice_local {

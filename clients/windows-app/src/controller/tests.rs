@@ -1149,6 +1149,36 @@ fn on_this_pc_keeps_the_voice_on_this_pc_when_its_model_is_here() {
     assert!(!h.ctl.settings().voice_local);
 }
 
+/// [R1-3] A person who runs their own brain (maybe on a cloud model) and
+/// then keeps it on this PC gets Heffy's own brain, which checks the model's
+/// files; no page can turn that off while the model is in use.
+#[test]
+fn keep_it_on_this_pc_needs_the_brain_heffy_starts_itself() {
+    use super::offline::OfflineMsg;
+    let mut s = accepted();
+    s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+    s.auto_start_brain = false;
+    let mut h = Harness::connected(s);
+    h.act(UiAction::OpenSettings);
+    offline(&mut h, ready_plan());
+    h.act(UiAction::KeepOnThisPc);
+    offline(
+        &mut h,
+        OfflineMsg::Ready { vision: "local:qwen3-vl-2b".into(), speech: "gigaam:v4".into(), ms: 812.0, device: "gpu".into() },
+    );
+    assert_eq!(h.ctl.settings().provider, "local:qwen3-vl-2b");
+    assert!(h.ctl.settings().auto_start_brain, "the brain the user started is not used for it");
+    let ensure = h.rec.borrow().brain.iter().rev().find_map(|r| match r {
+        BrainReq::Ensure { settings, .. } => Some(settings.clone()),
+        _ => None,
+    });
+    assert!(ensure.expect("the brain restarts").auto_start_brain);
+    let mut page = h.ctl.settings().clone();
+    page.auto_start_brain = false;
+    h.act(UiAction::SaveSettings { settings: page });
+    assert!(h.ctl.settings().auto_start_brain, "a page cannot turn it off while the model is in use");
+}
+
 fn task(id: i64, state: &str, title: &str) -> SessionEvent {
     SessionEvent::Task(TaskUpdated {
         task_id: json!(id),

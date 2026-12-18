@@ -337,6 +337,15 @@ impl BrainHost {
 
         if !s.auto_start_brain {
             self.stop();
+            if on_this_pc(&s.provider) {
+                // The promise of this choice (nothing leaves this PC) holds
+                // only for the brain Heffy starts: it checks the model's
+                // files, and a brain the user started may run a cloud model.
+                return failed(
+                    "The model on this PC runs only in the brain Heffy starts itself. Turn on Start the brain automatically in Settings > Models, or pick another model."
+                        .into(),
+                );
+            }
             return if listening(addr) {
                 BrainView {
                     state: BrainState::Ready,
@@ -1625,6 +1634,29 @@ mod tests {
         // Any other planner keeps its keys as before.
         s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
         assert!(key_envs_for(&s).contains(&"OPENROUTER_API_KEY"));
+    }
+
+    /// [R1-3] The model on this PC is promised never to send the screen
+    /// anywhere, and only the brain Heffy starts checks its files: a brain
+    /// the user started (it may run a cloud model) never gets frames.
+    #[test]
+    fn a_brain_heffy_did_not_start_never_serves_the_model_on_this_pc() {
+        let dir = crate::settings::temp_dir("brainhost-own");
+        let mut host = BrainHost::new()
+            .with_log_path(dir.join("brain.log"))
+            .with_launcher(Launcher::cli(PathBuf::from("does-not-exist.exe")));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut s = settings();
+        s.brain_url = format!("ws://127.0.0.1:{port}/v1/session");
+        s.auto_start_brain = false;
+        s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+        assert_eq!(host.ensure(&s, &[]).state, BrainState::Ready, "the user's own brain, by choice, for another model");
+        s.provider = "local:qwen3-vl-2b".into();
+        let v = host.ensure(&s, &[]);
+        assert_eq!(v.state, BrainState::Failed);
+        assert!(v.detail.unwrap_or_default().contains("Start the brain automatically"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// TASK-VOICE 2: your own speech server goes to the brain as
