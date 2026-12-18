@@ -2356,13 +2356,14 @@
       show(bar, u.phase === 'downloading');
       bar.setAttribute('aria-valuenow', String(pct));
       bar.firstChild.style.width = pct + '%';
-      const msg = u.phase === 'idle' || !u.phase ? (u.message || '') : '';
+      const msg = u.phase === 'idle' || u.phase === 'ready' || !u.phase ? (u.message || '') : '';
       setText(said, msg);
       show(said, !!msg);
       said.classList.toggle('bad', !!u.error);
       check.disabled = busy;
       setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
-      show(check, u.phase !== 'ready' && !u.admin);
+      // Also while an update waits: a newer one replaces it.
+      show(check, !u.admin);
       show(restart, u.phase === 'ready' && !u.admin);
       show(auto, !!u.can_install && !u.admin);
       show(undecided, !!u.can_install && !u.admin && S().update_auto == null);

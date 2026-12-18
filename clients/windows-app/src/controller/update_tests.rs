@@ -525,3 +525,98 @@ fn the_daily_check_runs_once_a_day_only_when_on() {
     assert_eq!(h.ctl.view().update.phase, "downloading");
     assert!(rec(|r| r.launches.is_empty()));
 }
+
+// ------------------------------------------------ R1-8: a newer release replaces a waiting one
+
+/// A newer release is downloaded the same way: a check, then its download.
+fn newer_downloaded(h: &mut Harness, version: &str) {
+    update(h, UpdateMsg::Checked(Outcome::Available(offer(version))));
+    assert_eq!(h.ctl.view().update.phase, "downloading");
+    let dir = updates_dir(h);
+    leave_download(&dir);
+    update(
+        h,
+        UpdateMsg::Downloaded(Outcome::Downloaded(Offer {
+            path: Some(dir.join("Heffy-windows-x64.msi")),
+            ..offer(version)
+        })),
+    );
+}
+
+#[test]
+fn a_check_asked_for_while_an_update_waits_finds_a_newer_one_and_replaces_it() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    rec(|r| r.reqs.clear());
+    h.act(UiAction::CheckUpdates);
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Check { current: env!("CARGO_PKG_VERSION").into() }),
+        "a person who declined 0.9.0 can still look for 0.9.1"
+    );
+    newer_downloaded(&mut h, "0.9.1");
+    let v = h.ctl.view().update.clone();
+    assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", "0.9.1"));
+    h.act(UiAction::RestartToUpdate { injected: false });
+    let launched = rec(|r| r.launches.clone());
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].1.version, "0.9.1", "the newer one installs, never the one it replaced");
+}
+
+#[test]
+fn the_daily_check_runs_while_an_update_waits() {
+    let mut h = Harness::connected(Settings { update_auto: Some(true), ..accepted() });
+    to_ready(&mut h);
+    rec(|r| r.reqs.clear());
+    // A day later (the last check is long ago) and Heffy has run for a while.
+    h.ctl.updates_started_ago(std::time::Duration::from_secs(3600));
+    h.ctl.set_last_update_check_for_test(1.0);
+    h.ctl.tick();
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Check { current: env!("CARGO_PKG_VERSION").into() })
+    );
+}
+
+#[test]
+fn nothing_newer_or_a_failed_check_leaves_the_waiting_update_waiting() {
+    let mut h = Harness::connected(accepted());
+    let s = to_ready(&mut h);
+    let downloads = |h: &Harness| {
+        let _ = h;
+        rec(|r| r.reqs.iter().filter(|q| matches!(q, UpdateReq::Download { .. })).count())
+    };
+    let before = downloads(&h);
+    for answer in [
+        Outcome::Available(offer("0.9.0")),
+        Outcome::Available(offer("0.8.0")),
+        Outcome::UpToDate("Heffy is up to date.".into()),
+        Outcome::Failed("GitHub did not answer.".into()),
+    ] {
+        h.act(UiAction::CheckUpdates);
+        update(&mut h, UpdateMsg::Checked(answer));
+        let v = h.ctl.view().update.clone();
+        assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", "0.9.0"), "{v:?}");
+        assert_eq!(downloads(&h), before, "nothing was downloaded for {v:?}");
+    }
+    h.act(UiAction::RestartToUpdate { injected: false });
+    assert_eq!(rec(|r| r.launches.clone()), vec![(h.local.clone(), s, true)]);
+}
+
+#[test]
+fn a_download_that_fails_while_one_waits_checks_the_waiting_one_again() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    h.act(UiAction::CheckUpdates);
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.1"))));
+    update(&mut h, UpdateMsg::Downloaded(Outcome::Failed("The download stopped early.".into())));
+    assert_eq!(h.ctl.view().update.phase, "verifying", "the waiting one is verified again, not trusted");
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Verify { current: env!("CARGO_PKG_VERSION").into(), local: h.local.clone() })
+    );
+    let path = updates_dir(&h).join("Heffy-windows-x64.msi");
+    update(&mut h, UpdateMsg::Verified(Outcome::Verified(Offer { path: Some(path), ..offer("0.9.0") })));
+    let v = h.ctl.view().update.clone();
+    assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", "0.9.0"));
+}

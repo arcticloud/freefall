@@ -44,6 +44,9 @@ pub(super) struct Updates {
     last_check: f64,
     message: String,
     error: bool,
+    /// The running check or download began while an update was waiting: if it
+    /// finds nothing newer, or fails, that one is offered again.
+    resume: bool,
     /// The person declined Windows' prompt for the staged version: quitting
     /// no longer installs it, Restart still does.
     declined: bool,
@@ -82,6 +85,12 @@ impl Controller {
         }
     }
 
+    /// Tests: the last check was at `t` (unix seconds).
+    #[cfg(test)]
+    pub fn set_last_update_check_for_test(&mut self, t: f64) {
+        self.upd.last_check = t;
+    }
+
     /// Tests: Heffy started this long ago.
     #[cfg(test)]
     pub fn updates_started_ago(&mut self, d: std::time::Duration) {
@@ -95,7 +104,7 @@ impl Controller {
             .started
             .is_some_and(|t| t.elapsed() >= update::FIRST_CHECK_AFTER);
         if waited
-            && self.upd.phase == Phase::Idle
+            && matches!(self.upd.phase, Phase::Idle | Phase::Ready)
             && self.ports.updates.can_install()
             && !self.ports.updates.elevated()
             && self.settings.onboarded
@@ -112,14 +121,13 @@ impl Controller {
             self.upd.error = false;
             return;
         }
+        // While an update waits the check still runs: a person who put off
+        // 0.3.0 must be able to get the 0.3.1 that fixes something.
         match self.upd.phase {
-            Phase::Idle => {}
-            Phase::Ready if asked => {
-                self.upd.message.clear();
-                return;
-            }
+            Phase::Idle | Phase::Ready => {}
             _ => return,
         }
+        self.upd.resume = self.upd.phase == Phase::Ready && self.upd.staged.is_some();
         self.upd.asked = asked;
         self.upd.phase = Phase::Checking;
         self.upd.message.clear();
@@ -152,7 +160,10 @@ impl Controller {
     }
 
     fn checked(&mut self, o: Outcome) {
-        self.upd.phase = Phase::Idle;
+        // What the person is back to if nothing newer turns up.
+        let waiting = std::mem::take(&mut self.upd.resume);
+        let back = if waiting { Phase::Ready } else { Phase::Idle };
+        self.upd.phase = back.clone();
         match o {
             Outcome::Available(offer) => {
                 log(&format!("update: Heffy {} is available", offer.version));
@@ -160,9 +171,20 @@ impl Controller {
                     self.upd.message = format!("Heffy {} is out. Get it from the releases page.", offer.version);
                     return;
                 }
-                if let Err(e) = Folder::open(&self.upd.local, true) {
-                    return self.update_failed(e);
+                if waiting
+                    && self
+                        .upd
+                        .staged
+                        .as_ref()
+                        .is_some_and(|s| !update::is_newer(&offer.version, &s.version))
+                {
+                    log("update: nothing newer than the one waiting");
+                    return;
                 }
+                if let Err(e) = Folder::open(&self.upd.local, true) {
+                    return self.check_failed(e, back);
+                }
+                self.upd.resume = waiting;
                 self.upd.phase = Phase::Downloading(0.0);
                 self.ports.updates.send(UpdateReq::Download {
                     current: CURRENT.into(),
@@ -174,9 +196,18 @@ impl Controller {
                 log("update: nothing to install");
                 self.upd.message = m;
             }
-            Outcome::Failed(m) => self.update_failed(m),
-            Outcome::Downloaded(_) | Outcome::Verified(_) => self.update_failed(update::UNREADABLE.into()),
+            Outcome::Failed(m) => self.check_failed(m, back),
+            Outcome::Downloaded(_) | Outcome::Verified(_) => self.check_failed(update::UNREADABLE.into(), back),
         }
+    }
+
+    /// A check failed: said, and the update that was waiting still waits.
+    fn check_failed(&mut self, why: String, back: Phase) {
+        log("update: the check failed");
+        self.upd.phase = back;
+        self.upd.offer = None;
+        self.upd.message = why;
+        self.upd.error = true;
     }
 
     /// The file the brain names must be the one in our folder, with its
@@ -191,15 +222,16 @@ impl Controller {
 
     fn downloaded(&mut self, o: Outcome) {
         self.upd.phase = Phase::Idle;
+        let waiting = std::mem::take(&mut self.upd.resume);
         let offer = match o {
             Outcome::Downloaded(offer) => offer,
-            Outcome::Failed(m) => return self.update_failed(m),
-            _ => return self.update_failed(update::UNREADABLE.into()),
+            Outcome::Failed(m) => return self.download_failed(m, waiting),
+            _ => return self.download_failed(update::UNREADABLE.into(), waiting),
         };
         let f = match Folder::open(&self.upd.local, false) {
             Ok(Some(f)) => f,
-            Ok(None) => return self.update_failed(update::UNREADABLE.into()),
-            Err(e) => return self.update_failed(e),
+            Ok(None) => return self.download_failed(update::UNREADABLE.into(), waiting),
+            Err(e) => return self.download_failed(e, waiting),
         };
         // And the release the one this check offered.
         let same = self
@@ -209,6 +241,7 @@ impl Controller {
             .is_some_and(|w| w.sha256 == offer.sha256 && w.size == offer.size && w.version == offer.version);
         if !same || !self.kept_here(&f, &offer) {
             f.clean(&[]);
+            self.upd.staged = None;
             return self.update_failed(update::UNREADABLE.into());
         }
         let staged = Staged::of(&offer);
@@ -247,6 +280,22 @@ impl Controller {
                 log("update: the kept download did not verify again and was removed");
                 f.clean(&[]);
             }
+        }
+    }
+
+    /// The download of a newer release failed. A waiting update may have
+    /// been touched by it, so it is not trusted as it was: the brain checks
+    /// it again, and it is offered again only if that passes.
+    fn download_failed(&mut self, why: String, waiting: bool) {
+        self.update_failed(why);
+        if waiting && self.upd.staged.is_some() {
+            log("update: the waiting update is checked again");
+            self.upd.staged = None;
+            self.upd.phase = Phase::Verifying;
+            self.ports.updates.send(UpdateReq::Verify {
+                current: CURRENT.into(),
+                local: self.upd.local.clone(),
+            });
         }
     }
 
