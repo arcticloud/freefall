@@ -185,7 +185,34 @@
          deferred and impersonated, so HKCU is the user's, not SYSTEM's. A
          missing Run value is fine. Windows Installer gives a deferred action
          the property named after the action itself, so each SetProperty below
-         sets that action's Id rather than a shared CustomActionData property. -->
+         sets that action's Id rather than a shared CustomActionData property.
+         A cleared check box leaves its property empty (null), so normalize
+         every option to an explicit 0 or 1 before its command is built; a
+         saved 0 from an earlier install is kept as 0 on an upgrade. -->
+    <SetProperty Id="STARTWITHWINDOWS"
+                 Action="SetNormalizeStartWithWindows"
+                 Value="0"
+                 Before="SetSaveStartWithWindowsData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="DESKTOPSHORTCUT"
+                 Action="SetNormalizeDesktopShortcut"
+                 Value="0"
+                 Before="SetSaveDesktopShortcutData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND DESKTOPSHORTCUT &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="STARTMENUSHORTCUT"
+                 Action="SetNormalizeStartMenuShortcut"
+                 Value="0"
+                 Before="SetSaveStartMenuShortcutData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTMENUSHORTCUT &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="OPENHEFFY"
+                 Action="SetNormalizeOpenAfterInstall"
+                 Value="0"
+                 Before="SetSaveOpenAfterInstallData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND OPENHEFFY &lt;&gt; &quot;1&quot;" />
     <SetProperty Id="SaveStartWithWindows"
                  Action="SetSaveStartWithWindowsData"
                  Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f"
@@ -303,8 +330,8 @@
     <InstallExecuteSequence>
       <Custom Action="EndHeffyApp" Before="InstallValidate" />
       <Custom Action="SaveStartWithWindows" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SaveChoiceStamp" After="SaveStartWithWindows" Before="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SaveDesktopShortcut" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveChoiceStamp" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveDesktopShortcut" After="SaveChoiceStamp" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot;" />

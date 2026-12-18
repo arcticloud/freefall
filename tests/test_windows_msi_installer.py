@@ -440,6 +440,19 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     (stamp_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveChoiceStamp"]
     assert stamp_ca.get("DllEntry") == "WixQuietExec" and stamp_ca.get("Execute") == "deferred"
     assert stamp_ca.get("Impersonate") == "yes" and stamp_ca.get("Return") == "ignore"
+    # A cleared check box clears its property (null), so each option is
+    # normalized to an explicit 0 or 1 before its deferred command is built.
+    normalizers = {
+        "STARTWITHWINDOWS": ("SetNormalizeStartWithWindows", "SetSaveStartWithWindowsData"),
+        "DESKTOPSHORTCUT": ("SetNormalizeDesktopShortcut", "SetSaveDesktopShortcutData"),
+        "STARTMENUSHORTCUT": ("SetNormalizeStartMenuShortcut", "SetSaveStartMenuShortcutData"),
+        "OPENHEFFY": ("SetNormalizeOpenAfterInstall", "SetSaveOpenAfterInstallData"),
+    }
+    for prop, (set_action, target) in normalizers.items():
+        (normalizer,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") == set_action]
+        assert normalizer.get("Id") == prop and normalizer.get("Value") == "0"
+        assert normalizer.get("Before") == target and normalizer.get("Sequence") == "execute"
+        assert normalizer.get("Condition") == f'NOT REMOVE~="ALL" AND {prop} <> "1"'
     for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
@@ -455,10 +468,18 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
     seq = [c for s in pkg.findall(f"{W}InstallExecuteSequence") for c in s.findall(f"{W}Custom")]
+    # WiX requires exactly one scheduling anchor (Before or After) per action.
+    for custom in seq:
+        assert bool(custom.get("Before")) != bool(custom.get("After")), custom.get("Action")
     by_action = {c.get("Action"): c for c in seq}
-    for (_, ca_id, _, _), before in zip(saves, ["InstallFiles", "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"]):
+    for (_, ca_id, _, _), before in zip(
+        saves, ["InstallFiles", "SaveChoiceStamp", "SaveDesktopShortcut", "SaveStartMenuShortcut"]
+    ):
         assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
         assert by_action[ca_id].get("After") == before
+    assert by_action["SaveChoiceStamp"].get("After") == "SaveStartWithWindows"
+    assert by_action["SaveChoiceStamp"].get("Before") is None
+    assert by_action["SaveDesktopShortcut"].get("After") == "SaveChoiceStamp"
     assert by_action["WriteRunValue"].get("After") == "SaveOpenAfterInstall"
     assert by_action["DeleteRunValue"].get("After") == "WriteRunValue"
     assert by_action["RemoveRunValue"].get("Before") == "RemoveFiles"
