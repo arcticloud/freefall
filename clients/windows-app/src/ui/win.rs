@@ -2241,11 +2241,11 @@ mod panel_tests {
     use crate::contracts::{AppView, CantThink, ConfirmView};
 
     fn confirm(id: &str) -> ConfirmView {
-        ConfirmView { id: id.into(), summary: "Send the email?".into(), seconds_left: 12.0, detail: None }
+        ConfirmView { id: id.into(), summary: "Send the email?".into(), seconds_left: 12.0, voice: false, detail: None }
     }
 
     fn cant_think(short: &str) -> CantThink {
-        CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {short}."), fix: "retry".into() }
+        CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {short}."), fix: "retry".into(), saved: false }
     }
 
     /// UX-3a: only a new question id or a new brain error asks for the panel;
