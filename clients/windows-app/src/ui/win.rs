@@ -8,7 +8,7 @@
 use super::geom::{self, Rect};
 use super::icon;
 use super::page::{self, PageKind, PageMsg, UiExtras};
-use crate::contracts::{AppView, BrainState, Shortcut, UiAction, Waker};
+use crate::contracts::{AppView, BrainState, BuddyState, Shortcut, UiAction, UpdateView, Waker};
 use crate::hotkeys;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -69,6 +69,9 @@ const MENU_SETTINGS: usize = 11;
 const MENU_HISTORY: usize = 12;
 const MENU_QUIT: usize = 13;
 const MENU_UPDATE: usize = 14;
+const MENU_FIX: usize = 15;
+const MENU_ANSWER: usize = 16;
+const MENU_STOP: usize = 17;
 
 /// Panel width and the gap to the taskbar and screen edges, in DIP.
 const PANEL_WIDTH: f64 = 376.0;
@@ -1799,29 +1802,50 @@ impl Shell {
 
     fn tray_menu(&mut self) {
         self.hide_panel();
-        let status = match self.view.brain.state {
-            BrainState::Ready if self.view.label.is_empty() => "Ready".to_string(),
-            BrainState::Ready => self.view.label.clone(),
-            BrainState::Starting => "Starting the brain".into(),
-            _ => "The brain is not running".into(),
-        };
+        let items = tray_items(&self.view);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let status = HSTRING::from(format!("Heffy: {status}"));
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &status);
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Heffy"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History..."));
-            let (update_label, update_on) = tray_update_item(&self.view.update);
-            let _ = AppendMenuW(
-                menu,
-                if update_on { MF_STRING } else { MF_STRING | MF_GRAYED },
-                MENU_UPDATE,
-                &HSTRING::from(update_label),
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Heffy"));
+            for item in &items {
+                match item {
+                    TrayItem::Status(text) => {
+                        // A normal (not greyed) line: it says what Heffy is
+                        // doing today, so it stays readable.
+                        let _ = AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, &HSTRING::from(text.as_str()));
+                    }
+                    TrayItem::Separator => {
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                    TrayItem::Fix(text) => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_FIX, &HSTRING::from(text.as_str()));
+                    }
+                    TrayItem::Answer => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_ANSWER, w!("Answer the question..."));
+                    }
+                    TrayItem::Stop => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_STOP, w!("Stop"));
+                    }
+                    TrayItem::Open => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Heffy"));
+                    }
+                    TrayItem::Settings => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
+                    }
+                    TrayItem::History => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History..."));
+                    }
+                    TrayItem::Update { label, enabled } => {
+                        let _ = AppendMenuW(
+                            menu,
+                            if *enabled { MF_STRING } else { MF_STRING | MF_GRAYED },
+                            MENU_UPDATE,
+                            &HSTRING::from(label.as_str()),
+                        );
+                    }
+                    TrayItem::Quit => {
+                        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Heffy"));
+                    }
+                }
+            }
             let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
             let (x, y) = cursor();
             let _ = SetForegroundWindow(self.tray_hwnd);
@@ -1854,6 +1878,15 @@ impl Shell {
                     super::clicks::take_real_click(b, Some(area))
                 });
             match chosen {
+                MENU_FIX | MENU_ANSWER => {
+                    // The panel shows the error card or the question, with
+                    // the buttons that answer it.
+                    let _ = self.actions.send(UiAction::OpenPanel);
+                    self.show_panel();
+                }
+                MENU_STOP => {
+                    let _ = self.actions.send(UiAction::Stop);
+                }
                 MENU_OPEN => {
                     let _ = self.actions.send(UiAction::OpenPanel);
                     self.show_panel();
@@ -1949,6 +1982,94 @@ pub fn fatal(message: &str) {
     }
 }
 
+/// One item of the tray menu, from the view alone so the tests can pin it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TrayItem {
+    /// The state line at the top: a dot and words, not greyed.
+    Status(String),
+    Separator,
+    /// The way out of "Heffy cannot think": opens the panel's card with the fix.
+    Fix(String),
+    /// A confirmation or the safety-settings question waits for a person.
+    Answer,
+    /// A talk, a task or a live session can be stopped now.
+    Stop,
+    Open,
+    Settings,
+    History,
+    Update { label: String, enabled: bool },
+    Quit,
+}
+
+/// The tray menu's status line: what Heffy is doing now, in plain words.
+pub(super) fn tray_status(v: &AppView) -> String {
+    let word = if v.cant_think.is_some() {
+        "The brain isn't running".to_string()
+    } else if v.confirm.is_some() || v.settings_ask.is_some() {
+        "Waiting for you".to_string()
+    } else if v.listening {
+        "Listening".to_string()
+    } else {
+        match v.brain.state {
+            BrainState::Ready if v.label.trim().is_empty() => "Ready".to_string(),
+            BrainState::Ready => v.label.clone(),
+            BrainState::Starting => "Starting the brain".to_string(),
+            _ => "The brain isn't running".to_string(),
+        }
+    };
+    format!("\u{25cf} {word}")
+}
+
+/// Whether Stop makes sense now: Heffy is listening, has a task or a live
+/// session, or a label says it is thinking or working.
+fn tray_can_stop(v: &AppView) -> bool {
+    v.listening
+        || v.task.is_some()
+        || v.live_on
+        || matches!(v.buddy, BuddyState::Listening | BuddyState::Thinking | BuddyState::Working)
+        || matches!(v.label.as_str(), "Listening" | "Thinking" | "Working")
+}
+
+/// The updates item is shown only while something is actually happening or
+/// an update waits; an idle "Check for updates..." lives in Settings.
+fn tray_update_visible(u: &UpdateView) -> bool {
+    u.error || matches!(u.phase.as_str(), "checking" | "verifying" | "downloading" | "ready" | "installing")
+}
+
+/// The tray menu's items in order: status, what needs an answer now (fix,
+/// question, Stop), then the everyday items that are current, then Quit.
+pub(super) fn tray_items(v: &AppView) -> Vec<TrayItem> {
+    let mut items = vec![TrayItem::Status(tray_status(v)), TrayItem::Separator];
+    let mut urgent = false;
+    if let Some(c) = &v.cant_think {
+        items.push(TrayItem::Fix(format!("Fix: {}", c.short)));
+        urgent = true;
+    }
+    if v.confirm.is_some() || v.settings_ask.is_some() {
+        items.push(TrayItem::Answer);
+        urgent = true;
+    }
+    if tray_can_stop(v) {
+        items.push(TrayItem::Stop);
+        urgent = true;
+    }
+    if urgent {
+        items.push(TrayItem::Separator);
+    }
+    items.push(TrayItem::Open);
+    items.push(TrayItem::Settings);
+    if !v.recent.is_empty() {
+        items.push(TrayItem::History);
+    }
+    if tray_update_visible(&v.update) {
+        let (label, enabled) = tray_update_item(&v.update);
+        items.push(TrayItem::Update { label, enabled });
+    }
+    items.push(TrayItem::Separator);
+    items.push(TrayItem::Quit);
+    items
+}
+
 /// The tray's updates item: its words and whether it can be clicked now.
 pub(super) fn tray_update_item(u: &crate::contracts::UpdateView) -> (String, bool) {
     match u.phase.as_str() {
@@ -1965,8 +2086,17 @@ pub(super) fn tray_update_item(u: &crate::contracts::UpdateView) -> (String, boo
 
 #[cfg(test)]
 mod tray_tests {
-    use crate::contracts::UpdateView;
+    use crate::contracts::{
+        AppView, BrainState, BrainView, BuddyState, CantThink, ConfirmView, HistoryItem, SettingsAsk, TaskView,
+        UpdateView,
+    };
     use crate::ui::clicks::Button;
+
+    use super::TrayItem;
+
+    fn ready_view() -> AppView {
+        AppView { brain: BrainView { state: BrainState::Ready, detail: None }, ..AppView::default() }
+    }
 
     /// G2-1: no place for the item means no click counts (it fails closed);
     /// with one, a click of either button counts; a real Enter or Q counts on
@@ -2002,6 +2132,107 @@ mod tray_tests {
         assert_eq!(at("ready", None), ("Restart to update to 0.3.0...".into(), true));
         assert_eq!(at("installing", None), ("Installing the update...".into(), false));
         assert_eq!(at("verifying", None), ("Checking for updates...".into(), false));
+    }
+
+    /// UX-7: the status line at the top is a dot and plain words about now.
+    #[test]
+    fn the_status_line_has_a_dot_and_plain_words() {
+        let mut v = ready_view();
+        assert_eq!(super::tray_status(&v), "\u{25cf} Ready");
+        v.label = "Working".into();
+        assert_eq!(super::tray_status(&v), "\u{25cf} Working");
+        v.label.clear();
+        v.listening = true;
+        assert_eq!(super::tray_status(&v), "\u{25cf} Listening");
+        v.listening = false;
+        v.confirm = Some(ConfirmView::default());
+        assert_eq!(super::tray_status(&v), "\u{25cf} Waiting for you");
+        v.confirm = None;
+        v.settings_ask = Some(SettingsAsk { reason: "unsafe".into(), ..SettingsAsk::default() });
+        assert_eq!(super::tray_status(&v), "\u{25cf} Waiting for you");
+        v.settings_ask = None;
+        v.cant_think = Some(CantThink { short: "No brain connected".into(), fix: "connect".into(), ..CantThink::default() });
+        assert_eq!(super::tray_status(&v), "\u{25cf} The brain isn't running");
+        v.cant_think = None;
+        v.brain.state = BrainState::Starting;
+        assert_eq!(super::tray_status(&v), "\u{25cf} Starting the brain");
+        v.brain.state = BrainState::Failed;
+        assert_eq!(super::tray_status(&v), "\u{25cf} The brain isn't running");
+    }
+
+    /// UX-7: the fix comes first when Heffy cannot think, a waiting question
+    /// comes first when it waits, and empty History or idle updates stay out.
+    #[test]
+    fn the_menu_puts_the_fix_or_question_first_and_hides_empty_items() {
+        let mut v = ready_view();
+        let items = super::tray_items(&v);
+        assert_eq!(items[0], TrayItem::Status("\u{25cf} Ready".into()));
+        assert_eq!(items[1], TrayItem::Separator);
+        assert_eq!(items[2], TrayItem::Open);
+        assert!(items.contains(&TrayItem::Settings));
+        assert!(!items.contains(&TrayItem::History), "empty history is hidden");
+        assert!(!items.iter().any(|i| matches!(i, TrayItem::Update { .. })), "idle updates are hidden");
+        assert_eq!(items.last(), Some(&TrayItem::Quit));
+
+        v.cant_think = Some(CantThink {
+            short: "Another program has my port".into(),
+            fix: "brain".into(),
+            ..CantThink::default()
+        });
+        let items = super::tray_items(&v);
+        assert_eq!(items[2], TrayItem::Fix("Fix: Another program has my port".into()), "fix is first");
+
+        let mut v = ready_view();
+        v.confirm = Some(ConfirmView::default());
+        let items = super::tray_items(&v);
+        assert_eq!(items[2], TrayItem::Answer, "a confirmation comes first");
+
+        let mut v = ready_view();
+        v.settings_ask = Some(SettingsAsk::default());
+        let items = super::tray_items(&v);
+        assert_eq!(items[2], TrayItem::Answer, "the settings question comes first too");
+    }
+
+    /// UX-7: Stop appears only while there is something to stop.
+    #[test]
+    fn stop_appears_only_when_heffy_is_busy_or_listening() {
+        let mut v = ready_view();
+        assert!(!super::tray_items(&v).contains(&TrayItem::Stop));
+        v.listening = true;
+        assert!(super::tray_items(&v).contains(&TrayItem::Stop));
+        v.listening = false;
+        v.task = Some(TaskView::default());
+        assert!(super::tray_items(&v).contains(&TrayItem::Stop));
+        v.task = None;
+        v.live_on = true;
+        assert!(super::tray_items(&v).contains(&TrayItem::Stop));
+        v.live_on = false;
+        v.label = "Working".into();
+        assert!(super::tray_items(&v).contains(&TrayItem::Stop));
+        v.label.clear();
+        v.buddy = BuddyState::Thinking;
+        assert!(super::tray_items(&v).contains(&TrayItem::Stop));
+    }
+
+    /// UX-7: History shows with history; updates show only while actual.
+    #[test]
+    fn history_and_updates_appear_only_when_current() {
+        let mut v = ready_view();
+        v.recent = vec![HistoryItem::default()];
+        assert!(super::tray_items(&v).contains(&TrayItem::History));
+
+        v.update = UpdateView { phase: "idle".into(), ..UpdateView::default() };
+        assert!(!super::tray_items(&v).iter().any(|i| matches!(i, TrayItem::Update { .. })));
+        v.update = UpdateView { phase: "downloading".into(), version: "0.3.0".into(), progress: Some(0.42), ..UpdateView::default() };
+        assert!(super::tray_items(&v).contains(&TrayItem::Update {
+            label: "Downloading Heffy 0.3.0 (42%)".into(),
+            enabled: false,
+        }));
+        v.update = UpdateView { phase: "ready".into(), version: "0.3.0".into(), ..UpdateView::default() };
+        assert!(super::tray_items(&v).contains(&TrayItem::Update {
+            label: "Restart to update to 0.3.0...".into(),
+            enabled: true,
+        }));
     }
 }
 
