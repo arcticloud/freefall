@@ -1210,11 +1210,12 @@ fn the_model_on_this_pc_can_be_repaired_while_it_is_in_use() {
     let ensures = |h: &Harness| h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count();
     let before = ensures(&h);
     h.act(UiAction::KeepOnThisPc);
-    assert_eq!(
-        h.rec.borrow().speech.last(),
-        Some(&SpeechReq::Offline(OfflineReq::Install { speech: "gigaam:v4".into() }))
-    );
     assert!(h.rec.borrow().brain.iter().any(|r| matches!(r, BrainReq::Stop)), "the brain lets the files go first");
+    let install = SpeechReq::Offline(OfflineReq::Install { speech: "gigaam:v4".into() });
+    assert!(!h.rec.borrow().speech.contains(&install), "[G3] not before the brain has let the files go");
+    h.internal.send(Internal::BrainStopped).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.rec.borrow().speech.last(), Some(&install), "[G3] the download starts when the brain is gone");
     assert_eq!(ensures(&h), before, "and stays stopped meanwhile");
     offline(&mut h, OfflineMsg::Step("vision".into()));
     assert_eq!(h.ctl.view().on_this_pc.state, "downloading");
@@ -1231,6 +1232,28 @@ fn the_model_on_this_pc_can_be_repaired_while_it_is_in_use() {
     let before = ensures(&h);
     offline(&mut h, OfflineMsg::Failed("The download stopped.".into()));
     assert_eq!(ensures(&h), before + 1);
+    assert_eq!(h.ctl.view().on_this_pc.state, "missing");
+}
+
+/// [G3] A repair paused before the brain let go of the files never starts
+/// the download, and the brain comes back.
+#[test]
+fn a_repair_cancelled_while_the_brain_is_still_stopping_never_downloads() {
+    let mut s = accepted();
+    s.provider = "local:qwen3-vl-2b".into();
+    s.voice_local = true;
+    s.speech_model = Some("gigaam:v4".into());
+    let mut h = Harness::connected(s);
+    h.act(UiAction::OpenSettings);
+    offline(&mut h, missing_plan());
+    let ensures = |h: &Harness| h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count();
+    let before = ensures(&h);
+    h.act(UiAction::KeepOnThisPc);
+    h.act(UiAction::CancelOnThisPc);
+    h.internal.send(Internal::BrainStopped).unwrap();
+    h.ctl.tick();
+    assert!(!h.rec.borrow().speech.iter().any(|r| matches!(r, SpeechReq::Offline(super::offline::OfflineReq::Install { .. }))));
+    assert_eq!(ensures(&h), before + 1, "the brain starts again");
     assert_eq!(h.ctl.view().on_this_pc.state, "missing");
 }
 

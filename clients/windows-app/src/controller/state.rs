@@ -242,6 +242,9 @@ struct Models {
     /// The model on this PC is being repaired: the brain that held its
     /// files is stopped and starts again when the repair ends.
     repairing: bool,
+    /// The speech model of a repair that waits for the brain to let go of
+    /// the files: the download starts when the brain says it has stopped.
+    repair_install: Option<String>,
     status_running: bool,
 }
 
@@ -1430,6 +1433,11 @@ impl Controller {
                 match done {
                     None => self.view.brain = view,
                     Some(d) => self.brain_done(view, d),
+                }
+            }
+            Internal::BrainStopped => {
+                if let Some(speech) = self.models.repair_install.take() {
+                    self.ports.speech_models.send(SpeechReq::Offline(super::offline::OfflineReq::Install { speech }));
                 }
             }
             Internal::BrainExited(why) => {

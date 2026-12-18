@@ -32,6 +32,8 @@ pub enum Internal {
     },
     /// The brain this app started has exited; one line saying why.
     BrainExited(String),
+    /// `BrainReq::Stop` is done: the brain is gone and its files are free.
+    BrainStopped,
     /// From the microphone's capture thread.
     Mic { generation: u64, msg: MicMsg },
     /// From the session thread: a draw line of session `serial`, checked

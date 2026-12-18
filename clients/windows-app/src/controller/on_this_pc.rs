@@ -60,6 +60,12 @@ impl Controller {
             UiAction::OnThisPcPlan => self.on_this_pc_plan(),
             UiAction::KeepOnThisPc => self.keep_on_this_pc(),
             UiAction::CancelOnThisPc => {
+                if self.models.repair_install.take().is_some() {
+                    // Still waiting for the brain to let go: nothing runs yet.
+                    self.trace("on_this_pc_cancel".into());
+                    self.on_offline(OfflineMsg::Cancelled);
+                    return;
+                }
                 if self.models.installing.as_deref() == Some(ON_THIS_PC) {
                     self.trace("on_this_pc_cancel".into());
                     self.ports.speech_models.send(SpeechReq::Cancel);
@@ -109,6 +115,7 @@ impl Controller {
             return;
         }
         let speech = v.speech.clone();
+        let mut waits_for_brain = false;
         if offline::on_this_pc(&self.settings.provider) {
             // The model in use has files that are gone or damaged: repair it.
             // The brain that holds them lets go first, and starts again when
@@ -118,6 +125,7 @@ impl Controller {
             self.brain_owned = false;
             self.conn = Conn::Off;
             self.ports.brain.send(BrainReq::Stop);
+            waits_for_brain = true;
             self.view.brain = BrainView {
                 state: BrainState::Stopped,
                 detail: Some("Repairing the model on this PC.".into()),
@@ -131,7 +139,13 @@ impl Controller {
         v.test_ms = None;
         v.done_mb = (v.total_mb - v.need_mb).max(0.0);
         self.trace(format!("on_this_pc_install:{speech}"));
-        self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Install { speech }));
+        if waits_for_brain {
+            // The brain holds the files shut until it is gone: the download
+            // would meet "access denied". It starts on `Internal::BrainStopped`.
+            self.models.repair_install = Some(speech);
+        } else {
+            self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Install { speech }));
+        }
     }
 
     fn remove_on_this_pc(&mut self) {
