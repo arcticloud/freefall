@@ -687,6 +687,8 @@ pub struct ModelEntry {
     pub context: u64,
     /// In `tested_models.json`: passed Heffy's benchmark.
     pub tested: bool,
+    /// Heffy's suggested model for this provider (picked at once in the app).
+    pub recommended: bool,
 }
 
 /// The result of one check (`ConnectCheck`).
@@ -724,6 +726,10 @@ pub struct ConnectView {
     pub checks: std::collections::BTreeMap<String, CheckView>,
     /// Each target's model list from its last check.
     pub models: std::collections::BTreeMap<String, Vec<ModelEntry>>,
+    /// Ready models per provider for the app's Model dropdowns (from the
+    /// brain's `providers.MODEL_CHOICES`; the ChatGPT plan is read live from
+    /// Codex). Separate from `models`, which are the lists a key check read.
+    pub provider_models: std::collections::BTreeMap<String, Vec<ModelEntry>>,
     /// codex, claude, antigravity: signed-in, signed-out, missing, ... (`accounts.py`).
     pub accounts: std::collections::BTreeMap<String, String>,
     /// ollama, lmstudio.
@@ -1150,5 +1156,20 @@ mod secret_tests {
         assert_eq!(parse(r#"{"type":"connect_login"}"#), UiAction::ConnectLogin);
         assert_eq!(parse(r#"{"type":"connect_local"}"#), UiAction::ConnectLocal);
         assert_eq!(parse(r#"{"type":"connect_accounts"}"#), UiAction::ConnectAccounts);
+    }
+
+    /// The model dropdown: each provider's ready models carry a name and the
+    /// recommended mark, and a check result without the mark still parses.
+    #[test]
+    fn the_ready_model_lists_parse() {
+        let m: ModelEntry = serde_json::from_str(
+            r#"{"id":"gpt-6-luna","name":"GPT-6 Luna","vision":true,"recommended":true}"#,
+        )
+        .unwrap();
+        assert!(m.recommended && m.vision == Some(true) && m.name == "GPT-6 Luna");
+        let plain: ModelEntry = serde_json::from_str(r#"{"id":"a/b"}"#).unwrap();
+        assert!(!plain.recommended && plain.vision.is_none());
+        let view: ConnectView = serde_json::from_str(r#"{"provider_models":{"openai":[{"id":"gpt-6-luna","recommended":true}]}}"#).unwrap();
+        assert!(view.provider_models["openai"][0].recommended);
     }
 }

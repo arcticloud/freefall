@@ -1720,6 +1720,38 @@
     });
     const brainRow = row('Brain', h('span', null, brainSays, ' It plans every step, and it must read images, because it sees your screen.'),
       [brainVal, button('Change', 'small', () => send({ type: 'open_connect' }))], { icon: 'cpu' });
+    const pickBrainModel = (id) => {
+      const s = S();
+      const p = providerOf(s.provider || '');
+      const m = (id || '').trim();
+      if (p.vendor === 'fake') { save({ provider: 'fake:' + (m || 'demo') }); return; }
+      if (p.vendor === PC) { save({ provider: p.vendor + ':' + (m || p.model) }); return; }
+      if (p.vendor === 'chatgpt' || p.vendor === 'codex') { send({ type: 'use_subscription', model: m }); return; }
+      if (p.vendor === CUSTOM) {
+        const c = customOf(s.provider_base_url);
+        send({ type: 'connect_check', vendor: CUSTOM, base_url: s.provider_base_url, name: (c || {}).name || '', model: m, key: null, ping: true });
+        return;
+      }
+      send({ type: 'connect_check', vendor: p.vendor, model: m, key: null, ping: true });
+    };
+    const brainModelSel = ModelDropdown({
+      label: 'Brain model',
+      vendor: () => providerOf(S().provider || '').vendor,
+      value: () => {
+        const p = providerOf(S().provider || '');
+        return p.model || recommendedModel(p.vendor, '', '');
+      },
+      fallback: () => {
+        const p = providerOf(S().provider || '');
+        const m = p.model || recommendedModel(p.vendor, '', '');
+        return { id: m, name: m || 'Default model', recommended: true };
+      },
+      defaultLabel: 'Default model',
+      placeholder: 'Type the model name',
+      hint: () => '',
+      onPick: pickBrainModel,
+    });
+    const modelRow = row('Model', 'The model I think with. I check it with the saved key when you pick another one, or choose Other… and type a name.', brainModelSel, { icon: 'cpu' });
     const provDesc = h('span');
     on((v) => {
       const p = providerOf(S().provider || '');
@@ -1754,7 +1786,7 @@
       show(bDetail, !!v.brain.detail);
       setText(bDetail, v.brain.detail || '');
     });
-    const main = h('div', { class: 'group', 'data-anchor': 'brain' }, h('div', { class: 'rows' }, brainRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
+    const main = h('div', { class: 'group', 'data-anchor': 'brain' }, h('div', { class: 'rows' }, brainRow, modelRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
 
     const deciderSel = selectEl('Decider', () => {
       const opts = [['local', 'On this PC (no key)'], ['openai:gpt-6-luna', 'OpenAI gpt-6-luna'], ['structured:' + S().provider, 'The planner model']];
@@ -2868,6 +2900,97 @@
     return el;
   }
 
+  // The ready models of one provider for a Model dropdown (the brain's
+  // providers/__init__.py list, and the ChatGPT plan's live list from Codex).
+  // The recommended model is selected at once; "Other…" is last and opens a
+  // field for any model name.
+  function modelChoices(vendor) {
+    const c = CX();
+    const rows = ((c.provider_models || {})[vendor] || []).slice();
+    const live = ((c.models || {})[vendor] || []).slice();
+    if (live.length) {
+      for (const m of live) if (!rows.some((x) => x.id === m.id)) rows.push(m);
+      if (rows.some((m) => m.id === '' && m.recommended)) rows.splice(rows.findIndex((m) => m.id === '' && m.recommended), 1);
+    }
+    return rows;
+  }
+  function recommendedModel(vendor, fallbackId, fallbackName) {
+    const rows = modelChoices(vendor);
+    const rec = rows.find((m) => m.recommended) || rows[0];
+    if (rec) return rec.id;
+    return fallbackId || '';
+  }
+  function ModelDropdown(o) {
+    const OTHER = '__other__';
+    const label = o.label || 'Model';
+    const otherText = o.otherText || 'Other…';
+    const recommendedText = o.recommendedText || 'Recommended';
+    const sel = h('select', { class: 'field model-select', 'aria-label': label });
+    const other = h('input', { class: 'field mono model-other', type: 'text', spellcheck: 'false', autocomplete: 'off',
+      placeholder: o.placeholder || 'Type a model name', 'aria-label': label + ' name' });
+    const hint = h('div', { class: 'model-hint' });
+    const el = h('div', { class: 'model-dd' }, sel, other, hint);
+    let otherMode = false;
+    let built = '';
+    const vendor = () => (typeof o.vendor === 'function' ? o.vendor() : o.vendor);
+    const list = () => {
+      const out = modelChoices(vendor()).slice();
+      if (o.extraModels) for (const m of o.extraModels() || []) if (m && !out.some((x) => x.id === m.id)) out.push(m);
+      const fb = o.fallback ? o.fallback() : null;
+      if (!out.length && fb) out.push({ id: fb.id || '', name: fb.name || fb.id || '', recommended: fb.recommended !== false, vision: null });
+      if (!out.length) out.push({ id: '', name: o.emptyLabel || 'Default model', recommended: false, vision: null });
+      return out;
+    };
+    const current = () => String((o.value && o.value()) || '').trim();
+    const labelOf = (m) => {
+      const name = String(m.name || m.id || (o.defaultLabel || 'Default model'));
+      return name + (m.recommended ? ' — ' + recommendedText : '') + (m.vision === false ? ' (text only)' : '');
+    };
+    function draw(focusOther) {
+      const rows = list();
+      const cur = current();
+      const rec = rows.find((m) => m.recommended) || rows[0];
+      const shown = cur || (rec ? rec.id : '');
+      if (!otherMode && cur && rows.length && !rows.some((m) => m.id === cur)) otherMode = true;
+      const sig = JSON.stringify([rows.map((m) => [m.id, m.name, !!m.recommended, m.vision]), otherMode, shown]);
+      if (built !== sig) {
+        built = sig;
+        const opts = rows.map((m) => h('option', { value: m.id }, labelOf(m)));
+        opts.push(h('option', { value: OTHER }, otherText));
+        sel.replaceChildren(...opts);
+      }
+      sel.value = otherMode ? OTHER : shown;
+      if (!otherMode && sel.value !== shown && rows.length) sel.value = rows[0].id;
+      show(other, otherMode);
+      if (otherMode && document.activeElement !== other) other.value = cur;
+      if (otherMode && focusOther) setTimeout(() => other.focus(), 0);
+      const busy = ((CX().busy) || []).includes('models') && !rows.length;
+      hint.textContent = busy ? 'Loading the models each provider offers.' : (o.hint ? o.hint() : '');
+      show(hint, !!hint.textContent);
+    }
+    sel.addEventListener('change', () => {
+      if (sel.value === OTHER) {
+        otherMode = true;
+        draw(true);
+        return;
+      }
+      otherMode = false;
+      if (o.onPick) o.onPick(sel.value);
+      draw(false);
+    });
+    const commitOther = () => {
+      const v = other.value.trim();
+      if (!v && !o.allowEmpty) { other.focus(); return; }
+      if (o.onPick) o.onPick(v);
+      otherMode = true;
+      draw(false);
+    };
+    other.addEventListener('change', commitOther);
+    other.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); commitOther(); } });
+    on(() => draw(false));
+    return el;
+  }
+
   const GROUPS = [
     { id: 'sub', t: 'My subscription', d: 'Use your ChatGPT plan. No extra bill.', ic: 'person' },
     { id: 'key', t: 'An API key', d: 'Pay the provider for what you use. Gemini, Groq and OpenRouter have free choices.', ic: 'key' },
@@ -2904,41 +3027,39 @@
     const nameIn = h('input', { class: 'field', type: 'text', placeholder: 'For example: Work server', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name', value: entry ? entry.name : '' });
     const urlIn = h('input', { class: 'field mono', type: 'text', placeholder: 'For example, https://api.example.com/v1', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Address', value: entry ? entry.base_url : '' });
     if (entry) urlIn.readOnly = true;
-    const modelIn = h('input', { class: 'field mono', type: 'text', placeholder: 'Model name, or load the list first', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Model', value: entry ? entry.model : '' });
+    let modelVal = entry ? entry.model : '';
     const target = () => targetOf(CUSTOM, urlIn.value);
     const hasKey = () => !!entry && (CX().custom_keys || []).map(trimUrl).includes(trimUrl(urlIn.value));
     const submit = (model) => {
-      const m = model != null ? model : modelIn.value.trim();
+      const m = model != null ? model : modelVal.trim();
       if (!urlIn.value.trim()) { urlIn.focus(); return; }
       send({ type: 'connect_check', vendor: CUSTOM, base_url: urlIn.value.trim(), name: nameIn.value.trim(), model: m, key: kb.value() || null, ping: !!m });
     };
     const kb = keyBox('Key', hasKey, () => submit(), 'Paste the key, or leave it empty if your server needs none');
-    [nameIn, urlIn, modelIn].forEach((x) => x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); submit(); } }));
+    [nameIn, urlIn].forEach((x) => x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); submit(); } }));
     const go = button('Check and connect', 'small', () => submit());
-    on(() => setText(go, modelIn.value.trim() ? 'Check and connect' : 'Check and load the models'));
-    modelIn.addEventListener('input', () => render());
-    const picker = ModelPicker({
-      name: () => nameIn.value.trim() || 'the server',
-      models: () => (CX().models || {})[target()] || [],
-      busy: () => busyWith(target()),
-      current: () => modelIn.value.trim(),
-      inUse: () => {
-        const s = S(); const pv = providerOf(s.provider);
-        return pv.vendor === CUSTOM && trimUrl(s.provider_base_url) === trimUrl(urlIn.value) && isConnected(V) ? pv.model : null;
-      },
-      suggested: null,
-      empty: () => 'Fill in the address and press Check and load the models. The models your server lists show up here.',
-      onPick: (id) => { modelIn.value = id; submit(id); },
+    const loaded = () => (CX().models || {})[target()] || [];
+    const modelSel = ModelDropdown({
+      label: 'Model',
+      vendor: CUSTOM,
+      value: () => modelVal,
+      extraModels: loaded,
+      emptyLabel: 'Check and load the models',
+      placeholder: 'Type the model name your server uses',
+      hint: () => (loaded().length ? 'Pick the model your server should use, or choose Other… to type its name.'
+        : 'Fill in the address and press Check and load the models. The models your server lists then show up here.'),
+      onPick: (id) => { modelVal = id; submit(id); },
     });
+    on(() => setText(go, modelVal.trim() ? 'Check and connect' : 'Check and load the models'));
     const remove = entry ? link('Remove this server', () => send({ type: 'remove_custom', base_url: entry.base_url }), 'quiet') : null;
     const el = h('div', { class: 'cn-body', style: { display: 'flex', 'flex-direction': 'column', gap: '12px' } },
       h('div', { class: 'cn-form' },
         h('span', { class: 'ob-label' }, 'Name'), nameIn,
         h('span', { class: 'ob-label' }, 'Address'), urlIn,
         h('span', { class: 'ob-label' }, 'Key'), kb.el,
-        h('span', { class: 'ob-label' }, 'Model'), h('div', { class: 'row' }, modelIn, go)),
+        h('span', { class: 'ob-label' }, 'Model'), h('div', { class: 'row' }, modelSel, go)),
       checkLine(target, () => nameIn.value.trim() || 'your server', false, () => (CX().models || {})[target()]),
-      picker, remove);
+      remove);
     return { el, url: () => trimUrl(urlIn.value) };
   }
 
@@ -3058,14 +3179,31 @@
         };
       })(),
       sub: (() => {
-        const modelIn = h('input', { class: 'field mono', type: 'text', placeholder: 'Codex’s default model', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'ChatGPT model', style: { width: '100%', height: '40px' } });
-        let filled = false;
-        modelIn.addEventListener('input', () => render());
-        modelIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); useIt(); } });
-        const useIt = () => send({ type: 'use_subscription', model: modelIn.value.trim() });
+        let modelVal = '';
+        let touched = false;
+        const acc = () => (CX().accounts || {}).codex;
+        const onPlan = () => { const p = providerOf(S().provider); return p.vendor === 'chatgpt' || p.vendor === 'codex'; };
+        const currentModel = () => {
+          if (!touched) {
+            const p = providerOf(S().provider);
+            const want = onPlan() && p.model ? p.model : recommendedModel('chatgpt', '', '');
+            if (want) return want;
+          }
+          return modelVal;
+        };
         const state = h('div');
-        const modelRow = h('div', null, h('div', { class: 'ob-label', style: { 'margin-bottom': '6px' } }, 'Model'), modelIn,
-          h('div', { class: 'ob-hint', style: { 'margin-top': '6px' } }, 'Leave it empty to use the model Codex picks. Each step counts toward your plan’s Codex usage.'));
+        const useIt = () => send({ type: 'use_subscription', model: currentModel().trim() });
+        const modelSel = ModelDropdown({
+          label: 'Model',
+          vendor: 'chatgpt',
+          value: currentModel,
+          fallback: () => ({ id: '', name: 'Codex’s default model', recommended: true }),
+          defaultLabel: 'Codex’s default model',
+          placeholder: 'Type a Codex model name',
+          hint: () => 'Each step counts toward your plan’s Codex usage. Choose Other… to type a model name Codex did not list.',
+          onPick: (id) => { touched = true; modelVal = id; if (connected()) useIt(); },
+        });
+        const modelRow = h('div', null, h('div', { class: 'ob-label', style: { 'margin-bottom': '6px' } }, 'Model'), modelSel);
         const saveModel = button('Save the model', 'small', useIt);
         const again = link('Check again', () => send({ type: 'connect_accounts' }), 'quiet');
         const others = h('div', { class: 'cn-other' },
@@ -3073,11 +3211,8 @@
             link('How the API credits work', () => openUrl(CLAUDE_CREDITS)), ' · ', link('Use an Anthropic key', () => { st.vendor = 'anthropic'; go('key', 'Anthropic key'); })),
           h('p', null, h('b', null, 'Google AI Pro or Ultra? '), 'Google does not let other apps use these plans either. A Gemini API key from Google AI Studio works, and it has a free tier. ',
             link('Use a Gemini key', () => { st.vendor = 'gemini'; go('key', 'Gemini key'); })));
-        const acc = () => (CX().accounts || {}).codex;
-        const onPlan = () => { const p = providerOf(S().provider); return p.vendor === 'chatgpt' || p.vendor === 'codex'; };
         on((v) => {
           const p = providerOf(S().provider);
-          if (!filled && onPlan()) { modelIn.value = p.model; filled = true; }
           const a = acc();
           const login = busyWith('login');
           const looking = busyWith('accounts') && !a;
@@ -3093,7 +3228,7 @@
             state.replaceChildren(...kids);
           }
           show(modelRow, a === 'signed-in' && !login);
-          show(saveModel, onPlan() && connected() && modelIn.value.trim() !== p.model);
+          show(saveModel, onPlan() && connected() && currentModel().trim() !== p.model);
         });
         return {
           body: h('div', null, state, modelRow, saveModel, others),
@@ -3111,7 +3246,7 @@
             if (a === 'missing') return 'Heffy uses your plan through OpenAI’s Codex app. Install it, then come back here and press Check again.';
             if (a === 'api-key-only') return 'Codex is signed in with an API key, so it would bill that key instead of your plan. Sign in with your ChatGPT account to use the plan.';
             if (a === 'timed-out' || a === 'unknown') return 'Codex did not say whether it is signed in. Sign in again, or press Check again in a moment.';
-            if (a === 'signed-in') return 'Pick the model, or leave it empty. Then press Use my ChatGPT plan.';
+            if (a === 'signed-in') return 'Pick a model, or choose Other… and type one. Then press Use my ChatGPT plan.';
             return 'It works through OpenAI’s Codex app on this PC. You sign in with OpenAI, so Heffy never sees your password or a key.';
           },
           mood: () => (onPlan() && connected() ? 'done' : busyWith('login') ? 'thinking' : 'idle'),
@@ -3178,6 +3313,19 @@
           return a;
         };
         const current = (p) => { const pv = providerOf(S().provider); return st.chosen[p.v] || (pv.vendor === p.v && pv.model ? pv.model : p.model); };
+        const modelSel = ModelDropdown({
+          label: 'Model',
+          vendor: () => prov().v,
+          value: () => current(prov()),
+          fallback: () => {
+            const p = prov();
+            const id = p.model || recommendedModel(p.v, '', '');
+            return { id, name: id, recommended: true };
+          },
+          placeholder: 'Type the model name',
+          hint: () => 'Pick a model, or choose Other… and type one. I check the key and the model together.',
+          onPick: (id) => { st.chosen[prov().v] = id; },
+        });
         function submit() {
           const p = prov();
           const kb = box(p);
@@ -3209,7 +3357,7 @@
           if (lineSlot.firstChild !== lines[p.v]) lineSlot.replaceChildren(lines[p.v]);
         });
         return {
-          body: h('div', null, slot, lineSlot, warn, helpSlot),
+          body: h('div', null, slot, h('div', { class: 'key-model' }, h('span', { class: 'ob-label' }, 'Model'), modelSel), lineSlot, warn, helpSlot),
           say: () => {
             const p = prov(); const s = state(p); const r = checkFor(p);
             if (s === 'busy') return 'Checking with ' + p.t + '…';

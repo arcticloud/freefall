@@ -1,5 +1,5 @@
-//! The model step's worker: the brain's own `connect check|accounts|local|
-//! login` command (src/freefall/connect.py), found and started the way the
+//! The model step's worker: the brain's own `connect check|accounts|models|
+//! local|login` command (src/freefall/connect.py), found and started the way the
 //! speech models' command is (the brain's Python, no console window, a
 //! kill-on-close job, the brain's trimmed environment), one at a time on a
 //! thread of its own. Each run prints one JSON object.
@@ -37,6 +37,8 @@ pub enum ConnectReq {
         ping: bool,
     },
     Accounts,
+    /// The ready models each provider offers for the Model dropdowns.
+    Models,
     Local,
     Login,
 }
@@ -54,6 +56,7 @@ impl std::fmt::Debug for ConnectReq {
                 .field("ping", ping)
                 .finish(),
             ConnectReq::Accounts => f.write_str("Accounts"),
+            ConnectReq::Models => f.write_str("Models"),
             ConnectReq::Local => f.write_str("Local"),
             ConnectReq::Login => f.write_str("Login"),
         }
@@ -74,6 +77,7 @@ pub enum ConnectMsg {
     /// The request this answers (the key left out) and what was found.
     Checked { req: ConnectReq, result: Checked },
     Accounts(Result<std::collections::BTreeMap<String, String>, String>),
+    Models(Result<std::collections::BTreeMap<String, Vec<ModelEntry>>, String>),
     Local(Result<std::collections::BTreeMap<String, LocalServer>, String>),
     LoggedIn(Result<std::collections::BTreeMap<String, String>, String>),
 }
@@ -109,6 +113,7 @@ pub fn args(req: &ConnectReq) -> Result<Vec<String>, String> {
             }
         }
         ConnectReq::Accounts => a.push("accounts".into()),
+        ConnectReq::Models => a.push("models".into()),
         ConnectReq::Local => a.push("local".into()),
         ConnectReq::Login => a.extend(["login".into(), "codex".into()]),
     }
@@ -136,6 +141,13 @@ pub fn parse_check(out: &str) -> Result<Checked, String> {
         message: v.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
         models,
     })
+}
+
+/// The ready model lists (`connect.models`): vendor -> models, recommended first.
+pub fn parse_models(out: &str) -> Result<std::collections::BTreeMap<String, Vec<ModelEntry>>, String> {
+    let v: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| BROKEN.to_string())?;
+    let models = v.get("models").cloned().ok_or_else(|| BROKEN.to_string())?;
+    serde_json::from_value(models).map_err(|_| BROKEN.to_string())
 }
 
 const BROKEN: &str = "The brain did not answer the check. Reinstall Heffy if this keeps happening.";
@@ -193,6 +205,7 @@ fn handle(req: ConnectReq) -> ConnectMsg {
             }
         }
         ConnectReq::Accounts => ConnectMsg::Accounts(out.and_then(|o| map_of(&o))),
+        ConnectReq::Models => ConnectMsg::Models(out.and_then(|o| parse_models(&o))),
         ConnectReq::Login => ConnectMsg::LoggedIn(out.and_then(|o| map_of(&o))),
         ConnectReq::Local => ConnectMsg::Local(out.and_then(|o| {
             serde_json::from_str::<std::collections::BTreeMap<String, LocalServer>>(o.trim()).map_err(|_| BROKEN.to_string())
@@ -285,6 +298,20 @@ mod tests {
         }
         assert!(args(&check("openai-compatible", "m", "http://127.0.0.1:8000/v1", true)).is_ok());
         assert_eq!(args(&ConnectReq::Login).unwrap(), ["connect", "login", "codex"]);
+        assert_eq!(args(&ConnectReq::Models).unwrap(), ["connect", "models"]);
+    }
+
+    #[test]
+    fn ready_model_lists_are_read_from_the_brain() {
+        let r = parse_models(
+            r#"{"models":{"openai":[{"id":"gpt-6-luna","name":"GPT-6 Luna","vision":true,"recommended":true}],"chatgpt":[{"id":"gpt-6","name":"GPT-6","recommended":true}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(r["openai"][0].id, "gpt-6-luna");
+        assert!(r["openai"][0].recommended && r["openai"][0].vision == Some(true));
+        assert_eq!(r["chatgpt"][0].id, "gpt-6");
+        assert!(parse_models("not json").is_err());
+        assert!(parse_models(r#"{"other":{}}"#).is_err());
     }
 
     /// The check runs with the brain's cleaned environment and only the

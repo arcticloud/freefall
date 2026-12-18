@@ -17,6 +17,9 @@ same way keys reach the brain. Nothing here prints, logs or returns a key.
 - `accounts`: what `accounts.detect` finds (codex, claude, agy).
 - `local`: whether Ollama and LM Studio answer at their configured loopback
   addresses, and which models they have.
+- `models`: the ready models each provider offers for the app's dropdown
+  (`providers.MODEL_CHOICES`), with the ChatGPT plan's own list read from
+  Codex (`model/list`) when the person is signed in.
 - `login codex`: `codex login` in a console window of its own (Codex shows
   its own sign-in there and opens the browser), then the new sign-in state.
 
@@ -108,6 +111,7 @@ class Model:
     price_out: float | None = None
     context: int = 0
     tested: bool = False
+    recommended: bool = False
 
 
 # ------------------------------------------------------------------ messages
@@ -320,6 +324,82 @@ def ranked(models: list[Model], vendor: str, tested_path: Path | None = None) ->
         m.tested = m.id in tested
         out.append(m)
     return sorted(out, key=lambda m: (not m.tested, m.vision is not True, m.id.lower()))
+
+
+# ------------------------------------------------------------------ ready models
+def _as_models(rows: list[dict[str, Any]]) -> list[Model]:
+    out: list[Model] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        mid = str(row.get("id") or "")
+        if mid in seen:
+            continue
+        seen.add(mid)
+        vision = row.get("vision") if isinstance(row.get("vision"), bool) else None
+        out.append(
+            Model(
+                id=mid,
+                name=str(row.get("name") or mid),
+                vision=vision,
+                recommended=bool(
+                    row.get("recommended") or row.get("isDefault") is True or row.get("default") is True
+                ),
+            )
+        )
+    return out
+
+
+def _codex_models(cfg: Config) -> list[dict[str, Any]]:
+    """The models the signed-in ChatGPT plan offers, from Codex's app-server
+    (`model/list`). Empty when Codex is missing, signed out, or cannot answer;
+    the static fallback in `providers.MODEL_CHOICES` is then shown."""
+    from .providers import chatgpt
+
+    exe = chatgpt.find_codex(cfg)
+    if not exe or chatgpt.login_status(exe) != "chatgpt":
+        return []
+    workdir = Path(cfg.data_dir).expanduser() / "chatgpt-workdir"
+    try:
+        workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+    async def run() -> list[dict[str, Any]]:
+        try:
+            return await chatgpt.available_models(exe, workdir=str(workdir))
+        finally:
+            await chatgpt.close_all()
+
+    try:
+        return asyncio.run(run())
+    except Exception:
+        return []
+
+
+def choices(cfg: Config, *, codex_models: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Ready models per vendor for the app's Model dropdowns. Static lists
+    come from `providers.MODEL_CHOICES`; the ChatGPT plan gets the live list
+    from Codex when it is signed in (or `codex_models` is passed for a test)."""
+    from . import providers
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for vendor in providers.MODEL_CHOICES:
+        rows = _as_models(providers.known_models(vendor))
+        if rows and not any(m.recommended for m in rows):
+            rows[0].recommended = True
+        out[vendor] = [asdict(m) for m in rows]
+    live = codex_models if codex_models is not None else _codex_models(cfg)
+    live_rows = _as_models(live)
+    if live_rows:
+        if not any(m.recommended for m in live_rows):
+            live_rows[0].recommended = True
+        live_rows.sort(key=lambda m: not m.recommended)
+        data = [asdict(m) for m in live_rows]
+        out["chatgpt"] = data
+        out["codex"] = [dict(row) for row in data]
+    return out
 
 
 # ------------------------------------------------------------------ HTTP
@@ -634,6 +714,7 @@ def add_parser(sub: Any) -> None:
     ch.add_argument("--base-url", default="", help="the custom endpoint (openai-compatible only)")
     ch.add_argument("--no-ping", action="store_true", help="list only; no request to the model")
     csub.add_parser("accounts", help="signed-in agent CLIs (codex, claude, agy)")
+    csub.add_parser("models", help="ready models each provider offers for the app's Model dropdowns")
     csub.add_parser("local", help="Ollama and LM Studio on this PC and their models")
     lg = csub.add_parser("login", help="sign in to the ChatGPT plan with the Codex CLI")
     lg.add_argument("cli", choices=["codex"])
@@ -661,6 +742,8 @@ def cmd_connect(args: Any) -> int:
         )
     elif cmd == "accounts":
         result = accounts()
+    elif cmd == "models":
+        result = {"models": choices(cfg)}
     elif cmd == "local":
         result = local(cfg)
     else:

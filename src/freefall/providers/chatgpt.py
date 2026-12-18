@@ -516,6 +516,23 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
     raise ProviderError("could not confirm that Codex MCP servers are off (too many pages)")
 
 
+async def available_models(
+    codex: str,
+    *,
+    workdir: str | None = None,
+    run: Callable[..., Any] | None = None,
+    transport_factory: Callable[[list[str], str | None], "Transport"] | None = None,
+) -> list[dict[str, Any]]:
+    """The models this ChatGPT plan can use, as Codex's own app-server lists
+    them (`model/list`). Raises ProviderError when this Codex cannot answer."""
+    if run is None:
+        argv = await asyncio.to_thread(launch_argv, codex)
+    else:
+        argv = await asyncio.to_thread(launch_argv, codex, run)
+    client = await shared_client(argv, workdir, transport_factory)
+    return await client.list_models()
+
+
 # ---------------------------------------------------------------------- transport
 class Transport:
     """One JSON-RPC peer: newline-delimited JSON objects."""
@@ -706,6 +723,50 @@ class CodexClient:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}")
         return msg.get("result")
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        """The models this account can use (`model/list`), paging through the
+        whole answer. Each row: id, name, vision (bool or None), recommended."""
+        out: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(50):
+            params: dict[str, Any] = {"includeHidden": False}
+            if cursor:
+                params["cursor"] = cursor
+            page = await self.request("model/list", params, timeout=30)
+            data = page.get("data") if isinstance(page, dict) else None
+            if not isinstance(data, list):
+                raise ProviderError("Codex model/list returned no model list")
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                mid = item.get("model") or item.get("id")
+                if not isinstance(mid, str) or not mid:
+                    continue
+                name = item.get("displayName") or item.get("name") or mid
+                vision = item.get("vision") if isinstance(item.get("vision"), bool) else None
+                out.append(
+                    {
+                        "id": mid,
+                        "name": str(name),
+                        "vision": vision,
+                        "recommended": item.get("isDefault") is True or item.get("default") is True,
+                    }
+                )
+            cursor = page.get("nextCursor") if isinstance(page, dict) else None
+            if not cursor:
+                break
+        if out and not any(m["recommended"] for m in out):
+            out[0]["recommended"] = True
+        out.sort(key=lambda m: not m["recommended"])
+        seen: set[str] = set()
+        uniq: list[dict[str, Any]] = []
+        for m in out:
+            if m["id"] in seen:
+                continue
+            seen.add(m["id"])
+            uniq.append(m)
+        return uniq
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
         body: dict[str, Any] = {"id": request["id"]}

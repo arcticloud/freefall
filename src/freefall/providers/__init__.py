@@ -9,7 +9,81 @@ from typing import Any
 from ..config import Config, split_spec
 from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
 
-__all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec", "StreamTiming", "ProviderError"]
+__all__ = [
+    "get_provider",
+    "VENDORS",
+    "MODEL_CHOICES",
+    "known_models",
+    "Provider",
+    "Message",
+    "Frame",
+    "ToolSpec",
+    "StreamTiming",
+    "ProviderError",
+]
+
+# Ready models offered in the app's Model dropdowns, one short list per
+# provider: the ones Heffy was checked with, most useful first. The first
+# entry marked "recommended" is picked at once; the app adds "Other…" last so
+# a person can still type any model id. The model lists are the brain's own
+# defaults (cli.DEFAULT_PING_MODELS, config.py, providers/*.py); the app's
+# settings page, onboarding and connect step all read them from here.
+MODEL_CHOICES: dict[str, tuple[dict[str, Any], ...]] = {
+    "openrouter": (
+        {"id": "google/gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash Lite", "vision": True, "recommended": True},
+        {"id": "anthropic/claude-haiku-5-5", "name": "Claude Haiku 5.5", "vision": True, "recommended": False},
+        {"id": "openai/gpt-6-luna", "name": "GPT-6 Luna", "vision": True, "recommended": False},
+        {"id": "qwen/qwen2.5-vl-72b-instruct", "name": "Qwen2.5 VL 72B", "vision": True, "recommended": False},
+    ),
+    "openai": (
+        {"id": "gpt-6-luna", "name": "GPT-6 Luna", "vision": True, "recommended": True},
+        {"id": "gpt-6", "name": "GPT-6", "vision": True, "recommended": False},
+        {"id": "gpt-5.4-mini", "name": "GPT-5.4 Mini", "vision": True, "recommended": False},
+    ),
+    "anthropic": (
+        {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "vision": True, "recommended": True},
+        {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "vision": True, "recommended": False},
+    ),
+    "gemini": (
+        {"id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash Lite", "vision": True, "recommended": True},
+        {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite", "vision": True, "recommended": False},
+        {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "vision": True, "recommended": False},
+    ),
+    "deepseek": (
+        {"id": "deepseek-flash", "name": "DeepSeek Flash", "vision": True, "recommended": True},
+        {"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro", "vision": False, "recommended": False},
+    ),
+    "groq": (
+        {"id": "qwen/qwen3.8-27b", "name": "Qwen3.8 27B", "vision": True, "recommended": True},
+        {"id": "meta-llama/llama-4-scout-17b-16e-instruct", "name": "Llama 4 Scout 17B", "vision": True, "recommended": False},
+    ),
+    "ollama": (
+        {"id": "qwen2.5vl:7b", "name": "Qwen2.5 VL 7B", "vision": True, "recommended": True},
+        {"id": "qwen3-vl:8b", "name": "Qwen3 VL 8B", "vision": True, "recommended": False},
+    ),
+    "lmstudio": (
+        {"id": "qwen2.5-vl-7b-instruct", "name": "Qwen2.5 VL 7B Instruct", "vision": True, "recommended": True},
+        {"id": "qwen3-vl-8b", "name": "Qwen3 VL 8B", "vision": True, "recommended": False},
+    ),
+    "local": (
+        {"id": "qwen3-vl-2b", "name": "Qwen3 VL 2B, built into Heffy", "vision": True, "recommended": True},
+    ),
+    # The ChatGPT plan is read live from Codex (`model/list`); this is only
+    # shown before sign-in or when Codex cannot answer, and means "let Codex
+    # pick its own default model".
+    "chatgpt": (
+        {"id": "", "name": "Codex’s default model", "vision": None, "recommended": True},
+    ),
+    "codex": (
+        {"id": "", "name": "Codex’s default model", "vision": None, "recommended": True},
+    ),
+}
+
+
+def known_models(vendor: str) -> list[dict[str, Any]]:
+    """Copies of the ready models for `vendor` (empty for an unknown one)."""
+    return [dict(row) for row in MODEL_CHOICES.get(vendor, ())]
+
 
 # vendor alias -> module name inside freefall.providers
 VENDORS: dict[str, str] = {
