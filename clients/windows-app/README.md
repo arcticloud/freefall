@@ -92,6 +92,10 @@ build refuses these, so nothing on a person's PC can start them):
   draws the question pill instead: every text size and font, the pill with a
   short question and the one that hands a long one to the panel, light and
   dark, at 100, 125, 150 and 200 %, and whole 1366 x 768 desktops.
+  `--companion-sheet DIR --handsoff` draws a mock Mail window with `show
+  numbers` on it, a picked number with its ring and question, and a click
+  through UI Automation with the person's pointer left where it was, light
+  and dark, at 100 and 200 %.
 - `--headless-test --script FILE [--out FILE] [--brain URL] [--no-brain]
   [--fake] [--timeout SECS]`: the controller with the real brain host and
   sessions but no windows, driven by a JSON script of steps (settings,
