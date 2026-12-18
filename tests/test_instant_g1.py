@@ -109,3 +109,16 @@ def test_finding12_the_brain_takes_the_same_names_and_steps_as_the_app(text, ok)
 def test_G4_native_open_names_get_the_english_task_rules_too(said, opens):
     got = instant.match(said, platform="windows")
     assert (got is not None and got.kind == "open") == opens, got
+
+
+# G7: an English "start routine X" is not a German request.
+@pytest.mark.parametrize("said", ["start routine maintenance", "start routine backup"])
+def test_G7_an_english_start_routine_is_not_german(said):
+    got = instant.match(said, platform="windows")
+    assert got is None or got.lang != "de", got
+
+
+def test_G7_the_german_start_still_runs_a_routine():
+    for said in ("starte die routine suche", "starte routine suche", "f\u00fchre die routine suche aus"):
+        got = instant.match(said, platform="windows")
+        assert got is not None and got.kind == "run" and got.lang == "de", (said, got)

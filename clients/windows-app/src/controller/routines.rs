@@ -255,7 +255,7 @@ pub fn parse(text: &str) -> Option<Typed> {
                 count = Some(n);
                 i += 1;
             }
-            let said_commands = words.get(i).is_some_and(|w| w.starts_with("команд"));
+            let said_commands = words.get(i).is_some_and(|w| w.starts_with("команд") || w.starts_with("шаг"));
             if said_commands {
                 i += 1;
             }
@@ -494,6 +494,13 @@ mod tests {
         assert!(changed && r.list.len() == 1 && r.list[0].steps == vec!["type \"ferry tickets\"".to_string()]);
         let (_, changed) = apply(&mut r, &rec, &Typed::Delete { name: "search".into(), ru: false });
         assert!(changed && r.list.is_empty());
+    }
+
+    #[test]
+    fn russian_steps_count_like_russian_commands() {
+        let want = |count| Some(Typed::Save { count, name: "\u{43f}\u{43e}\u{438}\u{441}\u{43a}".into(), blank: false, ru: true });
+        assert_eq!(parse("\u{441}\u{43e}\u{445}\u{440}\u{430}\u{43d}\u{438} \u{43f}\u{43e}\u{441}\u{43b}\u{435}\u{434}\u{43d}\u{438}\u{435} 2 \u{448}\u{430}\u{433}\u{430} \u{43a}\u{430}\u{43a} \u{43f}\u{43e}\u{438}\u{441}\u{43a}"), want(2));
+        assert_eq!(parse("\u{441}\u{43e}\u{445}\u{440}\u{430}\u{43d}\u{438} \u{43f}\u{43e}\u{441}\u{43b}\u{435}\u{434}\u{43d}\u{438}\u{439} \u{448}\u{430}\u{433} \u{43a}\u{430}\u{43a} \u{43f}\u{43e}\u{438}\u{441}\u{43a}"), want(1));
     }
 
     #[test]

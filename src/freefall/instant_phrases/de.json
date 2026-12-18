@@ -128,7 +128,7 @@
     ]
   },
   "args": {
-    "run_named": ["(führe|führ) [die] routine {x} aus", "(starte|start) [die] routine {x}"],
+    "run_named": ["(führe|führ) [die] routine {x} aus", "starte [die] routine {x}", "start die routine {x}"],
     "run": ["(führe|führ) {x} aus"],
     "save_hint": [
       "(speichere|speicher) die letzten (1|2|3|4|5|6|7|8|zwei|drei|vier|fünf|sechs|sieben|acht) [(befehle|schritte)] als {x}",
