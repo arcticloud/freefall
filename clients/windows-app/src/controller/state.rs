@@ -227,6 +227,12 @@ struct Pending {
     deadline: Instant,
     /// A request heard after the wake word, not a command (S17).
     wake: bool,
+    /// B2: the brain allows a spoken yes/no for this question and this client
+    /// is listening for it (wake stream open, voice on, not Live). False:
+    /// click only, as for the most dangerous confirmations.
+    voice: bool,
+    /// The last `confirm.voice` sent for this question (ready, real level).
+    voice_sent: Option<(bool, Sound)>,
     /// The whole text the summary clipped, as shown (N4).
     detail: Option<String>,
 }
@@ -1022,6 +1028,7 @@ impl Controller {
         self.run_timers();
         self.sync_wake_test();
         self.sync_wake();
+        self.sync_confirm_voice();
         if self.last_prune.elapsed() >= PRUNE_EVERY {
             self.last_prune = Instant::now();
             self.history.prune(now_unix());
@@ -1149,6 +1156,7 @@ impl Controller {
             id: c.id.clone(),
             summary: c.summary.clone(),
             seconds_left: c.deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil(),
+            voice: c.voice,
             detail: c.detail.clone(),
         });
         if self.rendered.as_ref() != Some(&self.view) {
@@ -3184,6 +3192,59 @@ impl Controller {
             .retain(|(_, end)| end.is_none_or(|e| now.saturating_duration_since(e) < Duration::from_secs(60)));
     }
 
+    /// B2: tell the brain when this client listens for a spoken yes/no to an
+    /// open question, and the real output level meanwhile. Wait until Heffy's
+    /// own question finished playing and its short tail passed; a question
+    /// with no wake stream or voice is click-only (no message at all).
+    fn sync_confirm_voice(&mut self) {
+        let Some(c) = self.confirm.as_ref() else { return };
+        if !c.voice {
+            return;
+        }
+        let sent = c.voice_sent;
+        let id = c.id.clone();
+        let now = Instant::now();
+        let can = self.conn == Conn::Connected
+            && self.session.is_some()
+            && self.wake_word.mic
+            && !self.listening
+            && !self.live_on
+            && !self.wake_test.running()
+            && !self.wake_word.heard
+            && !self.desk_away;
+        let speaking = self.ports.speech.speaking();
+        let mute_left = self.wake_word.mute_until.is_some_and(|t| now < t);
+        let muted = lock(&self.route).muted;
+        let want = if can && !speaking && !mute_left && !muted {
+            // Real output peak meter over the last moment (not the open stream):
+            // a quiet stream, Heffy's own voice excluded, is silent.
+            let from = now.checked_sub(wakesound::NOW_WINDOW).unwrap_or(now);
+            let readings = self.ports.sound.readings(from);
+            let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
+            (true, sound)
+        } else if can && sent.is_some() && (speaking || mute_left || muted) {
+            // Already listening, but Heffy is speaking now (or muted): pause
+            // answers until the stream is unmuted again.
+            (false, Sound::Unknown)
+        } else if !can && sent.is_some() {
+            (false, Sound::Unknown)
+        } else {
+            return;
+        };
+        if sent == Some(want) {
+            return;
+        }
+        if let Some(c) = self.confirm.as_mut() {
+            c.voice_sent = Some(want);
+        }
+        self.trace(format!("confirm_voice:{}:{:?}", want.0, want.1));
+        self.send(Inbound::ConfirmVoice {
+            id,
+            ready: want.0,
+            sound: want.1,
+        });
+    }
+
     /// The name and a request were heard: tell the brain whether this
     /// computer was playing sound meanwhile (S17).
     fn report_wake_sound(&mut self) {
@@ -3532,11 +3593,25 @@ impl Controller {
                 self.buddy(BuddyState::Waiting, None);
                 let now = Instant::now();
                 let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 10.0 };
-                let mut summary = confirm_summary(&a.summary);
+                let asked = confirm_summary(&a.summary);
+                let mut summary = asked.clone();
                 if a.wake {
                     // "Heard: open my mail (this computer was playing sound)" (S17).
                     let sound = self.wake_word.last_sound.unwrap_or(Sound::Unknown);
                     summary = format!("{summary} ({})", wakesound::said(sound));
+                }
+                // B2: Heffy asks by voice as well as in the panel. A spoken
+                // answer is listened for only when the brain allows it (not
+                // the dangerous send/delete/pay/password ones), voice is on
+                // and the wake stream is open; the question itself is spoken
+                // for every confirmation.
+                let voice = a.voice && self.wake_word.mic && self.settings.voice_on && !self.live_on;
+                if self.settings.voice_on && !self.live_on && !self.stopped && !self.wake_word.heard {
+                    self.ports.speech.speak(&asked);
+                    if self.wake_word.mic {
+                        self.wake_word.mute_until = Some(now + SAY_MUTE);
+                        self.set_wake_mute(true);
+                    }
                 }
                 self.confirm = Some(Pending {
                     id: a.confirm_id.clone(),
@@ -3544,6 +3619,8 @@ impl Controller {
                     shown: now,
                     deadline: now + Duration::from_secs_f64(secs),
                     wake: a.wake,
+                    voice,
+                    voice_sent: None,
                     detail: a
                         .detail
                         .as_deref()

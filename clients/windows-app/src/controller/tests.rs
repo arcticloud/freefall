@@ -664,6 +664,7 @@ fn only_a_real_click_answers_a_confirmation() {
         summary: "Send the email".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
@@ -738,6 +739,7 @@ fn a_confirmation_summary_is_shown_without_control_or_format_characters() {
         summary: "Send \u{202E}txt.exe\u{202C}\n\n\n\n(held: \u{2066}shift\u{2069})\u{200B}".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     let want = "Send txt.exe (held: shift)";
@@ -765,6 +767,7 @@ fn the_card_shows_the_whole_text_the_question_clipped() {
         summary: "type: 851 characters, \"Dear Anna \u{2026}\"".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: Some(whole.clone()),
     }));
     let card = h.ctl.view().confirm.clone().unwrap();
@@ -784,6 +787,7 @@ fn the_card_shows_the_whole_text_the_question_clipped() {
         summary: "press return (send)".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert_eq!(h.ctl.view().confirm.as_ref().unwrap().detail, None);
@@ -801,6 +805,7 @@ fn the_card_shows_the_whole_text_the_question_clipped() {
         summary: "Heard: describe \u{2026} and the last line".into(),
         seconds: 30.0,
         wake: true,
+        voice: false,
         detail: Some("describe the blue button and the last line".into()),
     }));
     assert!(h.overlay().iter().any(|c| matches!(c, OverlayCmd::Confirm { id, more: true, .. } if id == "d3")));
@@ -815,6 +820,7 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
         summary: "Delete the file".into(),
         seconds: 5.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     h.act(UiAction::ConfirmReply {
@@ -829,6 +835,7 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
         summary: "Pay".into(),
         seconds: 5.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert!(h.ctl.view().confirm.is_some());
@@ -1762,6 +1769,7 @@ fn the_panel_card_settles_from_when_it_is_shown() {
         summary: "Send the email".into(),
         seconds: 30.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
@@ -1794,6 +1802,7 @@ fn a_hidden_companion_still_gets_the_question() {
         summary: "Send the email".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert!(h.overlay().contains(&OverlayCmd::Confirm {
@@ -1969,6 +1978,7 @@ fn an_answer_to_no_waiting_request_is_ignored() {
         summary: "Send".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     std::thread::sleep(super::state::CONFIRM_SETTLE + std::time::Duration::from_millis(50));
@@ -2792,6 +2802,7 @@ fn a_heard_request_is_asked_and_a_real_yes_resumes_first() {
         summary: "Heard: open my mail".into(),
         seconds: 30.0,
         wake: true,
+        voice: false,
         detail: None,
     }));
     let want = "Heard: open my mail (this computer was playing sound)";
@@ -2812,10 +2823,128 @@ fn a_heard_request_is_asked_and_a_real_yes_resumes_first() {
         summary: "Heard: open my mail".into(),
         seconds: 30.0,
         wake: true,
+        voice: false,
         detail: None,
     }));
     h.act(UiAction::ConfirmReply { id: "w2".into(), ok: false, injected: false });
     assert_eq!(h.confirms(), vec![Inbound::Confirm { id: "w2".into(), ok: false }]);
+}
+
+/// B2: a safe question is asked by voice and in the panel, and a spoken
+/// answer is listened for only after Heffy's question finished and while
+/// the real output level is silent. Risky questions stay click-only.
+#[test]
+fn a_safe_question_is_asked_and_answered_by_voice_only_when_silent() {
+    use freefall_client_core::protocol::Sound;
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.rec.borrow_mut().speaking = true;
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "v1".into(),
+        cmd_id: None,
+        summary: "Click the blue button".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: true,
+        detail: None,
+    }));
+    assert_eq!(h.rec.borrow().spoken, ["Click the blue button"], "Heffy asks by voice too");
+    assert!(h.ctl.view().confirm.as_ref().unwrap().voice);
+    assert!(
+        !h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })),
+        "not while Heffy still speaks the question"
+    );
+    // Heffy finished; after the short mute tail the client listens.
+    h.rec.borrow_mut().speaking = false;
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    h.ctl.tick();
+    assert!(
+        !h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })),
+        "not during the tail"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    h.ctl.tick();
+    let sent = h.sent();
+    assert!(
+        sent.contains(&Inbound::ConfirmVoice {
+            id: "v1".into(),
+            ready: true,
+            sound: Sound::Silent,
+        }),
+        "{sent:?}"
+    );
+    // A real sound while listening is reported, so a spoken yes cannot count.
+    h.rec.borrow_mut().sound_peak = Some(0.3);
+    h.ctl.tick();
+    assert!(h.sent().contains(&Inbound::ConfirmVoice {
+        id: "v1".into(),
+        ready: true,
+        sound: Sound::Playing,
+    }));
+    // A quiet browser stream (meter below the playing threshold) is silent.
+    h.rec.borrow_mut().sound_peak = Some(0.001);
+    h.ctl.tick();
+    assert!(h.sent().contains(&Inbound::ConfirmVoice {
+        id: "v1".into(),
+        ready: true,
+        sound: Sound::Silent,
+    }));
+    // The brain answered by voice: the card closes, no click reply follows.
+    h.event(SessionEvent::ConfirmDone {
+        confirm_id: "v1".into(),
+        approved: true,
+    });
+    assert!(h.ctl.view().confirm.is_none());
+    assert!(h.confirms().is_empty());
+    h.sent();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })));
+}
+
+/// B2: the dangerous ones (send, delete, pay, password) are askable by
+/// voice only when the brain allows it; a risky question is click-only.
+#[test]
+fn a_risky_question_is_spoken_but_stays_click_only() {
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "r1".into(),
+        cmd_id: None,
+        summary: "Send the email to Dana".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: false,
+        detail: None,
+    }));
+    assert_eq!(h.rec.borrow().spoken, ["Send the email to Dana"]);
+    assert!(!h.ctl.view().confirm.as_ref().unwrap().voice);
+    h.sent();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    h.ctl.tick();
+    assert!(
+        !h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })),
+        "a click-only question never reports voice readiness"
+    );
+    // A safe brain question still needs voice and the wake stream open.
+    let mut h = Harness::connected(accepted());
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "v2".into(),
+        cmd_id: None,
+        summary: "Click the blue button".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: true,
+        detail: None,
+    }));
+    assert!(!h.ctl.view().confirm.as_ref().unwrap().voice, "voice is off");
+    h.sent();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })));
 }
 
 // ------------------------------------------------------------------ S19: only the app's own stream
@@ -3445,6 +3574,7 @@ fn the_panel_header_has_the_open_microphone_in_every_state() {
         summary: "Send the email".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert!(h.ctl.view().confirm.is_some());
@@ -3482,6 +3612,7 @@ fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
                     summary: summary.into(),
                     seconds: 8.0,
                     wake: false,
+                    voice: false,
                     detail: detail.map(str::to_string),
                 }));
                 let at = format!("{size:?} {font:?} {id}");
@@ -4123,6 +4254,7 @@ fn a_dry_run_result_says_nothing_was_clicked_and_do_it_for_real_reruns_it() {
         summary: "Open Microsoft Edge".into(),
         seconds: 8.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     assert!(h.ctl.view().confirm.is_some(), "the question is on screen");

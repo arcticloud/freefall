@@ -1149,9 +1149,11 @@
       };
     }
     const confirmModeHint = backgroundHint('confirm', cBtn);
+    const cNote = h('div', { class: 'c-note' }, 'No answer counts as No.');
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
       h('div', { class: 'who' }, cRing, h('span', { class: 'c-head' }, 'Heffy asks first')),
-      cSummary, cDetail, cMore, cActions, h('div', { class: 'c-note' }, 'No answer counts as No.'), confirmModeHint.row);
+      cSummary, cDetail, cMore, cActions, cNote, confirmModeHint.row);
+
     function drawRead() {
       const scrolls = cDetail.scrollHeight > cDetail.clientHeight + 2;
       cDetail.classList.toggle('scrolls', scrolls);
@@ -1432,7 +1434,7 @@
         }
       }
       const c = v.confirm;
-      const key = JSON.stringify([c && c.id, c && c.summary, c && c.detail, sa]);
+      const key = JSON.stringify([c && c.id, c && c.summary, c && c.detail, c && c.voice, sa]);
       if (key !== cardKey) {
         cardKey = key;
         cSummary.scrollTop = cDetail.scrollTop = aList.scrollTop = 0;
@@ -1447,6 +1449,9 @@
         setText(cSummary, c.summary);
         setText(cDetail, c.detail || '');
         show(cDetail, !!c.detail);
+        setText(cNote, c.voice
+          ? 'Say yes or no, or click. No answer counts as No.'
+          : 'Only a click answers. No answer counts as No.');
         drawConfirm();
       } else cState.id = null;
       // A question takes the whole panel: nothing else to read or press.

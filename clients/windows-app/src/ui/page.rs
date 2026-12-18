@@ -1052,6 +1052,7 @@ mod tests {
             id: "d1".into(),
             summary: "type: 851 characters".into(),
             seconds_left: 8.0,
+            voice: false,
             detail: Some("<b>line one</b>\nline two".into()),
         });
         let v: serde_json::Value = serde_json::from_str(&view_message(&view, &UiExtras::default())).unwrap();

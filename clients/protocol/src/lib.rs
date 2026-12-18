@@ -26,6 +26,8 @@ pub mod ev {
     pub const TASK_DISMISS: &str = "task.dismiss";
     pub const TASK_FINISH: &str = "task.finish";
     pub const CONFIRM_REPLY: &str = "confirm.reply";
+    /// Spoken yes/no readiness and real output level for an open confirmation.
+    pub const CONFIRM_VOICE: &str = "confirm.voice";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
@@ -49,6 +51,8 @@ pub mod ev {
     pub const SAFETY_STARTED: &str = "computer.safety.started";
     pub const SAFETY_FINISHED: &str = "computer.safety.finished";
     pub const CONFIRM_REQUEST: &str = "confirm.request";
+    /// The brain resolved a confirmation by voice: close it, do not reply.
+    pub const CONFIRM_DONE: &str = "confirm.done";
     pub const INK_DRAW: &str = "ink.draw";
     pub const SAY: &str = "say";
     pub const TASK_UPDATED: &str = "task.updated";
@@ -75,7 +79,7 @@ pub mod ev {
     pub const WAKE_TEST_RESULT: &str = "wake.test.result";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 25] = [
+pub const CLIENT_TO_BRAIN: [&str; 26] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -85,6 +89,7 @@ pub const CLIENT_TO_BRAIN: [&str; 25] = [
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
     ev::CONFIRM_REPLY,
+    ev::CONFIRM_VOICE,
     ev::CLIENT_STATE,
     ev::FRAME_META,
     ev::LIVE_START,
@@ -109,6 +114,7 @@ pub const BRAIN_TO_CLIENT: [&str; 22] = [
     ev::SAFETY_STARTED,
     ev::SAFETY_FINISHED,
     ev::CONFIRM_REQUEST,
+    ev::CONFIRM_DONE,
     ev::INK_DRAW,
     ev::SAY,
     ev::TASK_UPDATED,
@@ -331,6 +337,16 @@ pub struct ConfirmReply {
     pub approved: bool,
 }
 
+/// `confirm.voice`: the client is listening for a spoken yes/no (or reports
+/// its latest real output-level verdict for the open question).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmVoice {
+    pub confirm_id: String,
+    pub ready: bool,
+    pub sound: Sound,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -516,9 +532,20 @@ pub struct ConfirmRequest {
     /// computer played sound (or could not tell). Yes starts it (S17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<bool>,
+    /// The brain accepts a spoken yes/no for this question (not risky ones).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<bool>,
     /// The whole text when `summary` shows it clipped (B2 review, N4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// `confirm.done`: the brain resolved a question by voice; close it without
+/// sending a `confirm.reply`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ConfirmDone {
+    pub confirm_id: String,
+    pub approved: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -847,6 +874,7 @@ pub enum BrainEvent {
     Label(LabelUpdated),
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
+    ConfirmDone(ConfirmDone),
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
@@ -892,6 +920,7 @@ impl BrainEvent {
                 BrainEvent::Commands(batch)
             }
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
+            ev::CONFIRM_DONE => BrainEvent::ConfirmDone(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),

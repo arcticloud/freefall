@@ -78,11 +78,11 @@
       "properties": {
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
-          "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
+          "task.activate", "task.dismiss", "task.finish", "confirm.reply", "confirm.voice", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "local_routines.set", "wake.start", "wake.stop", "wake.sound", "wake.test.start", "wake.test.stop",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
-          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
+          "computer.safety.finished", "confirm.request", "confirm.done", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query", "wake.state", "wake.detected", "wake.ended",
           "wake.test.state", "wake.test.level", "wake.test.result", "voice.mode"
         ]},
@@ -99,6 +99,7 @@
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
         {"if": {"properties": {"type": {"const": "confirm.reply"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ConfirmReply"}}}},
+        {"if": {"properties": {"type": {"const": "confirm.voice"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ConfirmVoice"}}}},
         {"if": {"properties": {"type": {"const": "client.state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ClientState"}}}},
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
@@ -120,6 +121,7 @@
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
         {"if": {"properties": {"type": {"const": "confirm.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmRequest"}}}},
+        {"if": {"properties": {"type": {"const": "confirm.done"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmDone"}}}},
         {"if": {"properties": {"type": {"const": "ink.draw"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/InkDraw"}}}},
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
@@ -328,6 +330,18 @@
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
       "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
       "examples": [{"confirm_id": "0004", "approved": false}]
+    },
+    "ConfirmVoice": {
+      "x-events": ["confirm.voice"], "x-direction": "client-to-brain", "x-swift": "ConfirmVoice",
+      "description": "Sent by a client that can answer a confirmation by voice (only while its wake stream is open and Heffy's own question has finished playing). ready true: the client is listening and the brain may take a spoken yes or no for this confirm_id within a few seconds. ready false: the current output level changed; sound is the latest real peak-meter verdict for this computer (silent, playing, unknown). A spoken yes counts only while sound is silent, and only if the question was sent with voice true. A client that never sends confirm.voice (older, or voice off) answers by click only.",
+      "type": "object", "required": ["confirm_id", "ready", "sound"], "additionalProperties": false,
+      "properties": {
+        "confirm_id": {"type": "string"},
+        "ready": {"type": "boolean"},
+        "sound": {"enum": ["silent", "playing", "unknown"]}
+      },
+      "examples": [{"confirm_id": "0004", "ready": true, "sound": "silent"},
+                   {"confirm_id": "0004", "ready": false, "sound": "playing"}]
     },
     "ClientState": {
       "x-events": ["client.state"], "x-direction": "client-to-brain", "x-swift": "ClientState",
@@ -617,11 +631,21 @@
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
         "wake": {"type": "boolean"},
-        "detail": {"type": "string", "description": "Optional: the whole text when `summary` shows it clipped (a long `type` or `open`, the line a Return runs in a terminal), every control and format character written as its escape, line breaks and tabs kept; at most 20000 characters. A client with room shows it in a scrolling box under the question. Older clients ignore it."}
+        "detail": {"type": "string", "description": "Optional: the whole text when `summary` shows it clipped (a long `type` or `open`, the line a Return runs in a terminal), every control and format character written as its escape, line breaks and tabs kept; at most 20000 characters. A client with room shows it in a scrolling box under the question. Older clients ignore it."},
+        "voice": {"type": "boolean", "description": "Optional: the brain accepts a spoken yes or no for this question (confirm.voice), unless the most dangerous confirmations (send, delete, pay, password) which need a click. Absent or false: click only (older brain, or risky)."}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
                    {"confirm_id": "0005", "cmd_id": "0005", "summary": "type: 400 characters, \"Dear Anna \u2026 [240 characters] \u2026 Best, Bob\"", "countdown_s": 60, "detail": "Dear Anna, ..."},
-                   {"confirm_id": "9f1c", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true}]
+                   {"confirm_id": "9f1c", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true},
+                   {"confirm_id": "9f1d", "summary": "Heard: open my mail", "countdown_s": 30, "wake": true, "voice": true}]
+    },
+    "ConfirmDone": {
+      "x-events": ["confirm.done"], "x-direction": "brain-to-client", "x-swift": "ConfirmDone",
+      "description": "The brain itself resolved a confirm.request by voice (a spoken yes or no). The client closes the question; confirm.reply is not sent and confirm.done is not followed by another. approved true: the brain proceeds. Clients that do not know this event ignore it.",
+      "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
+      "examples": [{"confirm_id": "0004", "approved": true},
+                   {"confirm_id": "0004", "approved": false}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
