@@ -132,6 +132,14 @@ def test_the_help_answers_in_the_language_it_was_asked_in():
     assert instant.match("what can I say").lang == "en"
 
 
+def test_a_comma_name_in_russian_remains_one_app():
+    i = instant.match("\u041e\u0442\u043a\u0440\u043e\u0439 \u042d\u0434\u0436, \u041c\u0430\u0439\u043a\u0440\u043e\u0441\u043e\u0444\u0442")
+    assert i.kind == "open" and i.text == "Microsoft Edge"
+    assert instant.launchable(i.text)
+    i = instant.match("\u041e\u0442\u043a\u0440\u043e\u0439 \u042d\u0434\u0436, \u041c\u0430\u0439\u043a\u0440\u043e\u0441\u043e\u0444\u0442.")
+    assert i.kind == "open" and i.text == "Microsoft Edge"
+
+
 def test_a_label_is_short_and_plain():
     assert said("label " + "x" * instant.MAX_LABEL_CHARS) == "label:" + "x" * instant.MAX_LABEL_CHARS
     assert said("label " + "x" * (instant.MAX_LABEL_CHARS + 1)) is None
