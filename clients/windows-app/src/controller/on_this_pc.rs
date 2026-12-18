@@ -102,6 +102,20 @@ impl Controller {
             return;
         }
         let speech = v.speech.clone();
+        if offline::on_this_pc(&self.settings.provider) {
+            // The model in use has files that are gone or damaged: repair it.
+            // The brain that holds them lets go first, and starts again when
+            // the download and the test are over (`end_repair`).
+            self.models.repairing = true;
+            self.close_session();
+            self.brain_owned = false;
+            self.conn = Conn::Off;
+            self.ports.brain.send(BrainReq::Stop);
+            self.view.brain = BrainView {
+                state: BrainState::Stopped,
+                detail: Some("Repairing the model on this PC.".into()),
+            };
+        }
         self.models.installing = Some(ON_THIS_PC.into());
         let v = &mut self.view.on_this_pc;
         v.state = "downloading".into();
@@ -127,6 +141,14 @@ impl Controller {
         self.view.on_this_pc.error = None;
         self.trace("on_this_pc_remove".into());
         self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Remove));
+    }
+
+    /// A repair is over, well or not: the brain starts again.
+    fn end_repair(&mut self) {
+        if std::mem::take(&mut self.models.repairing) {
+            self.brain_failures = 0;
+            self.connect();
+        }
     }
 
     pub(super) fn on_offline(&mut self, m: OfflineMsg) {
@@ -164,7 +186,7 @@ impl Controller {
                 self.trace(format!("on_this_pc_plan:{}", self.view.on_this_pc.state));
                 if active && !ready {
                     self.view.connect.needed = Some(
-                        "The model on this PC is not fully downloaded. Open Settings > Models and press Download.".into(),
+                        "The model on this PC is not fully downloaded. Open Settings > Models and press Repair.".into(),
                     );
                 }
             }
@@ -221,6 +243,7 @@ impl Controller {
                 self.view.connect.needed = None;
                 log(&format!("on this pc: switched to {}", s.provider));
                 self.save_settings(s);
+                self.end_repair();
                 // The speech model it brought shows as downloaded.
                 self.check_models();
             }
@@ -234,6 +257,7 @@ impl Controller {
                 v.step.clear();
                 v.state = "missing".into();
                 v.error = Some(if removing { format!("Not removed: {}", short(&why)) } else { short(&why) });
+                self.end_repair();
                 self.on_this_pc_plan();
             }
             OfflineMsg::Cancelled => {
@@ -242,6 +266,7 @@ impl Controller {
                 let v = &mut self.view.on_this_pc;
                 v.step.clear();
                 v.state = "missing".into();
+                self.end_repair();
                 self.on_this_pc_plan();
             }
             OfflineMsg::Removed => {

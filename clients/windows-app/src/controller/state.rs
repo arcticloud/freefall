@@ -239,6 +239,9 @@ struct Models {
     on_this_pc_plan: bool,
     /// Removed once the brain no longer uses it (after its restart).
     remove_after_brain: Option<String>,
+    /// The model on this PC is being repaired: the brain that held its
+    /// files is stopped and starts again when the repair ends.
+    repairing: bool,
     status_running: bool,
 }
 

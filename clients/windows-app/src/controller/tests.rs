@@ -1179,6 +1179,74 @@ fn keep_it_on_this_pc_needs_the_brain_heffy_starts_itself() {
     assert!(h.ctl.settings().auto_start_brain, "a page cannot turn it off while the model is in use");
 }
 
+fn missing_plan() -> super::offline::OfflineMsg {
+    super::offline::OfflineMsg::Plan {
+        vision: "qwen3-vl-2b".into(),
+        speech: "gigaam:v4".into(),
+        need: 1_100_000_000,
+        total: 2_206_922_152,
+        ready: false,
+        problem: None,
+        fast: Some(true),
+        card: String::new(),
+    }
+}
+
+/// [R1-7] The files of the model in use are gone or damaged: the panel
+/// offers Repair, the brain that held them stops, the download and the test
+/// run again, and the brain starts again.
+#[test]
+fn the_model_on_this_pc_can_be_repaired_while_it_is_in_use() {
+    use super::offline::{OfflineMsg, OfflineReq};
+    let mut s = accepted();
+    s.provider = "local:qwen3-vl-2b".into();
+    s.voice_local = true;
+    s.speech_model = Some("gigaam:v4".into());
+    let mut h = Harness::connected(s);
+    h.act(UiAction::OpenSettings);
+    offline(&mut h, missing_plan());
+    let v = h.ctl.view().on_this_pc.clone();
+    assert_eq!((v.state.as_str(), v.active), ("missing", true), "in use, but not whole");
+    let ensures = |h: &Harness| h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count();
+    let before = ensures(&h);
+    h.act(UiAction::KeepOnThisPc);
+    assert_eq!(
+        h.rec.borrow().speech.last(),
+        Some(&SpeechReq::Offline(OfflineReq::Install { speech: "gigaam:v4".into() }))
+    );
+    assert!(h.rec.borrow().brain.iter().any(|r| matches!(r, BrainReq::Stop)), "the brain lets the files go first");
+    assert_eq!(ensures(&h), before, "and stays stopped meanwhile");
+    offline(&mut h, OfflineMsg::Step("vision".into()));
+    assert_eq!(h.ctl.view().on_this_pc.state, "downloading");
+    offline(
+        &mut h,
+        OfflineMsg::Ready { vision: "local:qwen3-vl-2b".into(), speech: "gigaam:v4".into(), ms: 700.0, device: "gpu".into() },
+    );
+    assert_eq!(ensures(&h), before + 1, "the brain starts again with the repaired model");
+    let v = h.ctl.view().on_this_pc.clone();
+    assert_eq!((v.state.as_str(), v.active), ("ready", true));
+    // A repair that fails also brings the brain back (it says what is wrong).
+    offline(&mut h, missing_plan());
+    h.act(UiAction::KeepOnThisPc);
+    let before = ensures(&h);
+    offline(&mut h, OfflineMsg::Failed("The download stopped.".into()));
+    assert_eq!(ensures(&h), before + 1);
+    assert_eq!(h.ctl.view().on_this_pc.state, "missing");
+}
+
+/// [R1-7] The panel: Repair, not "In use", when the model in use is not whole.
+#[test]
+fn the_panel_offers_repair_for_a_model_in_use_that_is_not_whole() {
+    let js = include_str!("../../ui/app.js");
+    let act = &js[js.find("function pcAction").unwrap()..];
+    let act = &act[..act.find("\n  }").unwrap()];
+    assert!(act.contains("o.active && o.state === 'missing'") && act.contains("'Repair'"), "{act}");
+    let group = &js[js.find("function PcGroup").unwrap()..];
+    let group = &group[..group.find("\n  }").unwrap()];
+    assert!(group.contains("inUse"), "{group}");
+    assert!(!group.contains("o.active ? h('span', { class: 'tag ok' }"), "In use only when it is whole");
+}
+
 fn on_this_pc_with_speech(installed: &[&str]) -> Harness {
     let mut s = accepted();
     s.provider = "local:qwen3-vl-2b".into();
