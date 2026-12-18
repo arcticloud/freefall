@@ -144,6 +144,13 @@ pub enum SessionEvent {
     WakeDetected(WakeDetected),
     /// The request after the name ended (`heard`: a transcript and task follow).
     WakeEnded(WakeEnded),
+    /// "Test the name": the brain's answer to `wake.test.start` for the name
+    /// this client asked for (on: open the microphone for the test).
+    WakeTestState(WakeTestState),
+    /// The test's meter, only while the brain said the test is on.
+    WakeTestLevel(WakeTestLevel),
+    /// The test's result. It starts nothing: no transcript, no task.
+    WakeTestResult(WakeTestResult),
     /// The safety gate is checking a line; `at` is where it would act.
     SafetyStarted {
         event: SafetyEvent,
@@ -169,6 +176,14 @@ pub enum SessionEvent {
     Resumed,
     /// A local diagnostic line (never sent to the brain or a model).
     Log(String),
+    /// The launch step opened something for real (`WireCommand::launch`):
+    /// what (`name`: the app's description, the folder or the link) and,
+    /// for an app whose window came up, its program file's name (`exe`).
+    Opened {
+        kind: open::OpenKind,
+        name: String,
+        exe: Option<String>,
+    },
 }
 
 /// Receives [`SessionEvent`]s on the session thread.
@@ -218,6 +233,10 @@ pub struct ClientConfig {
     pub confirm_countdown: f64,
     /// The owner proof for the next connection (see [`OwnerAuth`]).
     pub owner: Option<OwnerAuth>,
+    /// The launch step: the person picked Background but no app yet, so
+    /// this session runs in dry-run and offers `open.launch`. Only with a
+    /// dry-run mode, the full screen and an input backend that can open.
+    pub open_launch: bool,
 }
 
 impl ClientConfig {
@@ -234,6 +253,7 @@ impl ClientConfig {
             app_notes: None,
             confirm_countdown: 10.0,
             owner: None,
+            open_launch: false,
         }
     }
 }
@@ -313,6 +333,13 @@ pub struct Client<T: Transport> {
     wake_requests: u64,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
+    /// ... and that it can test the name (`wake_test`).
+    brain_wake_test: bool,
+    /// The name this client asked the brain to test (wake.test.start, no
+    /// wake.test.stop since): test events count only then.
+    wake_test_name: Option<String>,
+    /// The brain said the test is on for that name: test audio goes out.
+    wake_test_on: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -340,6 +367,14 @@ pub struct Client<T: Transport> {
     live: bool,
     /// Tasks the brain reports as active or queued (frames go on meanwhile).
     tasks: HashSet<String>,
+    /// One local request, then one matched active task, then one launch.
+    /// Neither a task update nor a launch flag can mint this permission.
+    launch_request: Option<(String, &'static str)>,
+    launch_task: Option<(String, String, &'static str)>,
+    /// Spoken words need the person's confirmation of the transcript.
+    launch_voice: Option<&'static str>,
+    launch_heard: Option<(String, String, &'static str)>,
+    talk_audio: bool,
     /// The transport failed: the connection is gone, not just one command.
     broken: bool,
     /// The last command run (not withdrawn), and when it finished: a focus
@@ -404,6 +439,9 @@ impl<T: Transport> Client<T> {
             wake_request: false,
             wake_requests: 0,
             brain_wake: false,
+            brain_wake_test: false,
+            wake_test_name: None,
+            wake_test_on: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -419,6 +457,11 @@ impl<T: Transport> Client<T> {
             audio_seq: 0,
             live: false,
             tasks: HashSet::new(),
+            launch_request: None,
+            launch_task: None,
+            launch_voice: None,
+            launch_heard: None,
+            talk_audio: false,
             broken: false,
             last_ran: None,
             state_sent: None,
@@ -516,6 +559,9 @@ impl<T: Transport> Client<T> {
         self.wake_heard = false;
         self.wake_request = false;
         self.brain_wake = false;
+        self.brain_wake_test = false;
+        self.wake_test_name = None;
+        self.wake_test_on = false;
         self.frames.clear();
         self.tables.clear();
         self.last_table = None;
@@ -543,6 +589,8 @@ impl<T: Transport> Client<T> {
             }));
         }
         self.tasks.clear();
+        self.clear_launch();
+        self.talk_audio = false;
         // A new session numbers its commands afresh and gets a full report.
         self.last_ran = None;
         self.state_sent = None;
@@ -608,6 +656,9 @@ impl<T: Transport> Client<T> {
         }
         if self.b.input.can_open() {
             capabilities.push(CAP_OPEN.to_string());
+            if self.launch_step() {
+                capabilities.push(CAP_OPEN_LAUNCH.to_string());
+            }
         }
         if self.b.ax.names_points() {
             capabilities.push(CAP_AX_AT.to_string());
@@ -660,14 +711,32 @@ impl<T: Transport> Client<T> {
     /// asking again is the user's way back after Esc twice.
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.resume();
-        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+        self.clear_launch();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))?;
+        if self.launch_step() && !self.live_on() {
+            self.launch_request = Some((text.to_string(), "user"));
+        }
+        Ok(())
     }
 
     /// A History replay: the brain starts it as a model task (its title may
     /// be model text) and never remembers it.
     pub fn send_replay(&mut self, text: &str) -> Result<(), String> {
         self.resume();
+        self.clear_launch();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+    }
+
+    /// Do it for real on the Dry-run result of a request heard after the
+    /// name: a replay the brain starts with origin wake again.
+    pub fn send_heard_replay(&mut self, text: &str) -> Result<(), String> {
+        self.resume();
+        self.clear_launch();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true, "wake": true }))?;
+        if self.launch_step() && !self.live_on() {
+            self.launch_request = Some((text.to_string(), "wake"));
+        }
+        Ok(())
     }
 
     /// Esc twice (or Stop) is over: commands run again. Like Swift
@@ -691,6 +760,8 @@ impl<T: Transport> Client<T> {
     /// told (the link is gone): locally everything stopped all the same.
     fn stop_all(&mut self) -> Result<(), String> {
         self.stopped = true;
+        self.clear_launch();
+        self.talk_audio = false;
         let told = self.halt(NackScope::Escape).and_then(|_| self.deny_confirms());
         if told.is_err() {
             self.confirms.clear();
@@ -707,6 +778,10 @@ impl<T: Transport> Client<T> {
         if pcm.is_empty() {
             return Ok(());
         }
+        if !self.wake_listen && !self.live_on() && !self.talk_audio {
+            self.clear_launch();
+            self.talk_audio = true;
+        }
         self.audio_seq = self.audio_seq.wrapping_add(1);
         let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
         self.send_binary(frame)
@@ -716,12 +791,18 @@ impl<T: Transport> Client<T> {
     /// end. `pointer` (global points) is where a spoken "click" lands.
     pub fn end_audio(&mut self, pointer: Option<Point>) -> Result<(), String> {
         self.resume();
+        self.clear_launch();
+        if std::mem::take(&mut self.talk_audio) && self.launch_step() && !self.live_on() {
+            self.launch_voice = Some("user");
+        }
         self.send(ev::INPUT_AUDIO_END, &InputAudioEnd { pointer })
     }
 
     /// Start Live (voice and screen). `speak`: play the Live model's voice.
     pub fn start_live(&mut self, provider: Option<String>, speak: bool) -> Result<(), String> {
         self.resume();
+        self.clear_launch();
+        self.talk_audio = false;
         self.send(
             ev::LIVE_START,
             &LiveStart {
@@ -751,12 +832,35 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// A chunk from an earlier connection must never turn into talk-key or Live input.
+    /// A chunk from an earlier connection must never turn into talk-key or
+    /// Live input: it goes out only while this connection's brain listens for
+    /// the name or tests it, and never while Live is on.
     pub fn send_wake_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        if self.wake_listen && !self.live_on() {
+        if (self.wake_listen || self.wake_test_on) && !self.live_on() {
             self.send_audio(pcm)?;
         }
         Ok(())
+    }
+
+    /// "Test the name": listen for the name for a few seconds and say whether
+    /// it was heard. Refused, with nothing sent, to a brain that did not say
+    /// `wake` and `wake_test` in session.created (S20). The microphone opens
+    /// only on this connection's `wake.test.state {on: true}`.
+    pub fn start_wake_test(&mut self, test: &WakeTestStart) -> Result<(), String> {
+        if self.session.is_none() || !self.brain_wake_test {
+            return Err("this brain cannot test the name".into());
+        }
+        self.send(ev::WAKE_TEST_START, test)?;
+        self.wake_test_name = test.words.first().map(|s| s.trim().to_lowercase());
+        self.wake_test_on = false;
+        Ok(())
+    }
+
+    /// The test is over (result, cancel, closed): no more test audio goes out.
+    pub fn stop_wake_test(&mut self) -> Result<(), String> {
+        self.wake_test_name = None;
+        self.wake_test_on = false;
+        self.send(ev::WAKE_TEST_STOP, &json!({}))
     }
 
     pub fn stop_wake(&mut self) -> Result<(), String> {
@@ -772,7 +876,12 @@ impl<T: Transport> Client<T> {
     /// report for it is sent, with a fresh frame first. It never clears a
     /// stop by itself (S19).
     pub fn take_wake_request(&mut self) -> bool {
-        std::mem::take(&mut self.wake_request)
+        let heard = std::mem::take(&mut self.wake_request);
+        if heard && self.launch_step() && !self.live_on() {
+            self.clear_launch();
+            self.launch_voice = Some("wake");
+        }
+        heard
     }
 
     /// How many requests heard after the name this client has taken
@@ -812,6 +921,7 @@ impl<T: Transport> Client<T> {
 
     /// Activate, dismiss or finish a task by the brain's id.
     pub fn task_action(&mut self, op: TaskOp, task_id: &Value) -> Result<(), String> {
+        self.clear_launch();
         let task_id = match task_id {
             Value::Number(n) => n.as_i64().map(brain::TaskId::Int),
             Value::String(s) => Some(brain::TaskId::Str(s.clone())),
@@ -828,6 +938,7 @@ impl<T: Transport> Client<T> {
     /// line through the safety gate). Whitespace is collapsed and control
     /// characters dropped, as on macOS. False when nothing is left to type.
     pub fn insert_answer(&mut self, text: &str) -> Result<bool, String> {
+        self.clear_launch();
         let clean: String = text
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -852,8 +963,8 @@ impl<T: Transport> Client<T> {
         let Some(i) = self.confirms.iter().position(|(id, _)| id == confirm_id) else {
             return Ok(false);
         };
-        self.confirms.remove(i);
-        self.reply_confirm(confirm_id.to_string(), ok && !self.stopped)?;
+        let (_, deadline) = self.confirms.remove(i);
+        self.reply_confirm(confirm_id.to_string(), ok && !self.stopped && Instant::now() < deadline)?;
         Ok(true)
     }
 
@@ -863,6 +974,12 @@ impl<T: Transport> Client<T> {
     }
 
     fn reply_confirm(&mut self, confirm_id: String, approved: bool) -> Result<(), String> {
+        if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &confirm_id) {
+            let (_, text, origin) = self.launch_heard.take().unwrap();
+            if approved {
+                self.launch_request = Some((text, origin));
+            }
+        }
         self.emit(SessionEvent::ConfirmDone {
             confirm_id: confirm_id.clone(),
             approved,
@@ -1117,6 +1234,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.session = Some(c.session.clone());
                 self.brain_wake = c.wake == Some(true);
+                self.brain_wake_test = self.brain_wake && c.wake_test == Some(true);
                 self.emit(SessionEvent::Connected(c.clone()));
             }
             BrainEvent::Label(l) => {
@@ -1124,6 +1242,7 @@ impl<T: Transport> Client<T> {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
+                    self.clear_launch();
                     self.wake = None;
                     self.release_input();
                     self.deny_confirms()?;
@@ -1140,6 +1259,7 @@ impl<T: Transport> Client<T> {
                 self.emit(SessionEvent::Say(s.text.clone()));
             }
             BrainEvent::Error(e) => {
+                self.clear_launch();
                 if self.events.is_none() {
                     self.log.push(format!("brain error {}: {}", e.code, e.message));
                 }
@@ -1161,6 +1281,16 @@ impl<T: Transport> Client<T> {
                 let deadline = Instant::now() + Duration::from_secs_f64(seconds);
                 self.confirms.retain(|(id, _)| *id != r.confirm_id);
                 self.confirms.push((r.confirm_id.clone(), deadline));
+                if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &r.confirm_id) {
+                    self.launch_heard = None;
+                }
+                if r.wake == Some(true) && r.cmd_id.is_none() {
+                    if let Some(origin) = self.launch_voice.take() {
+                        if let Some(text) = r.summary.strip_prefix("Heard: ").filter(|_| r.detail.is_none()) {
+                            self.launch_heard = Some((r.confirm_id.clone(), text.to_string(), origin));
+                        }
+                    }
+                }
                 self.emit(SessionEvent::ConfirmAsk(ConfirmAsk {
                     confirm_id: r.confirm_id.clone(),
                     cmd_id: r.cmd_id.clone(),
@@ -1244,9 +1374,20 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(t) => {
                 let key = t.task_id.to_string();
                 if matches!(t.state.as_str(), "active" | "queued") {
-                    self.tasks.insert(key);
+                    self.tasks.insert(key.clone());
                 } else {
                     self.tasks.remove(&key);
+                }
+                if t.state == "active" {
+                    let builtin = t.planned_by.as_deref() == Some("builtin");
+                    if let Some((request, origin)) = self.launch_request.take() {
+                        self.launch_task = (builtin && t.origin.as_deref() == Some(origin) && t.title == request)
+                            .then_some((key.clone(), request, origin));
+                    } else if !builtin || self.launch_task.as_ref().is_some_and(|(id, title, origin)| id != &key || title != &t.title || t.origin.as_deref() != Some(*origin)) {
+                        self.launch_task = None;
+                    }
+                } else if self.launch_task.as_ref().is_some_and(|(id, _, _)| id == &key) {
+                    self.launch_task = None;
                 }
                 self.emit(SessionEvent::Task(t.clone()));
             }
@@ -1268,6 +1409,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::Clock(c) => self.emit(SessionEvent::Clock(c.clone())),
             BrainEvent::LiveState(l) => {
                 self.live = l.on;
+                if l.on {
+                    self.clear_launch();
+                }
                 self.emit(SessionEvent::LiveState(l.clone()));
             }
             BrainEvent::LiveTranscript(l) => self.emit(SessionEvent::LiveTranscript(l.clone())),
@@ -1304,6 +1448,36 @@ impl<T: Transport> Client<T> {
                     self.emit(SessionEvent::WakeEnded(*w));
                 } else {
                     self.note("wake: an end with no detection taken, dropped".into());
+                }
+            }
+            // "Test the name" (wake.test.*): an answer counts only from a
+            // proven brain, for the name this client asked it to test (S20).
+            BrainEvent::WakeTestState(t) => {
+                let asked = self.session.is_some()
+                    && self.wake_test_name.as_ref().is_some_and(|name| {
+                        !t.on || t.word.as_deref().is_some_and(|w| *name == w.trim().to_lowercase())
+                    });
+                if asked {
+                    self.wake_test_on = t.on && t.error.is_none();
+                    self.emit(SessionEvent::WakeTestState(t.clone()));
+                } else {
+                    self.note("wake test: a state for a test this client did not ask for, dropped".into());
+                }
+            }
+            BrainEvent::WakeTestLevel(l) => {
+                if self.session.is_some() && self.wake_test_on {
+                    self.emit(SessionEvent::WakeTestLevel(*l));
+                }
+            }
+            // A result follows the brain's on for this very ask: one still
+            // on its way from an earlier test is dropped.
+            BrainEvent::WakeTestResult(r) => {
+                if self.session.is_some() && self.wake_test_on {
+                    // The test is over on the brain's side: its audio stops here.
+                    self.wake_test_on = false;
+                    self.emit(SessionEvent::WakeTestResult(r.clone()));
+                } else {
+                    self.note("wake test: a result for a test this client did not ask for, dropped".into());
                 }
             }
             BrainEvent::Other(kind) => {
@@ -1414,7 +1588,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target);
+            return self.open(target, c.launch == Some(true));
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -1508,13 +1682,16 @@ impl<T: Transport> Client<T> {
     /// resolves the rest: dry-run only resolves, Background brings nothing
     /// forward, Drive brings what it opened forward and names it
     /// (`opened_app`, which the brain checks against the app in front).
-    fn open(&mut self, text: &str) -> Result<Value, String> {
+    fn open(&mut self, text: &str, launch: bool) -> Result<Value, String> {
         let text = text.trim();
         let link = open::link(text)?;
         let target = match &self.cfg.scope {
             CaptureScope::Private { binding, name, .. } => Some((*binding, name.as_str())),
             CaptureScope::FullScreen { .. } => None,
         };
+        if launch {
+            return self.launch(text, link.as_ref());
+        }
         if target.is_some() && link.as_ref().is_some_and(|l| l.mailto) {
             return Err(open::OFF_TARGET.into());
         }
@@ -1536,6 +1713,7 @@ impl<T: Transport> Client<T> {
             link: link.as_ref(),
             mode: self.cfg.mode,
             target,
+            launch: false,
         })?;
         let mut observed = json!({ "via": out.via, "open": out.kind.as_str() });
         if self.cfg.mode == Mode::Drive
@@ -1544,6 +1722,62 @@ impl<T: Transport> Client<T> {
             observed["opened_app"] = json!(app);
         }
         Ok(observed)
+    }
+
+    /// This session is the launch step: offered `open.launch`, may launch.
+    fn launch_step(&self) -> bool {
+        self.cfg.open_launch
+            && self.cfg.owner.is_some()
+            && self.cfg.mode == Mode::DryRun
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && self.b.input.can_open()
+    }
+
+    fn clear_launch(&mut self) {
+        self.launch_request = None;
+        self.launch_task = None;
+        self.launch_voice = None;
+        self.launch_heard = None;
+    }
+
+    /// The launch step's real `open` (TASK-OPEN-APP). The client checks it
+    /// again, whatever the brain says: only in the launch step, only while
+    /// one of the person's own instant commands runs, and only an installed
+    /// app by its plain name, a home folder or an http or https link. A mail
+    /// draft, a path, a file, an argument or another scheme is refused, and
+    /// so is everything else in this session: clicks, keys, scrolls and
+    /// typing stay a plan (`run` handles them as dry-run).
+    fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
+        if !self.launch_step() || self.live_on()
+            || !self.launch_task.as_ref().is_some_and(|(_, request, _)| open::launch_matches(request, text)) {
+            return Err(open::LAUNCH_REFUSED.into());
+        }
+        let ok = match link {
+            Some(l) => !l.mailto,
+            None => open::launch_name(text),
+        };
+        if !ok {
+            return Err(open::LAUNCH_REFUSED.into());
+        }
+        self.launch_task = None;
+        let out = self.b.input.open(&open::OpenRequest {
+            text,
+            link,
+            mode: Mode::DryRun,
+            target: None,
+            launch: true,
+        })?;
+        let launched = out.via != "dry-run";
+        if launched {
+            let name = out.opened_app.clone().unwrap_or_else(|| text.to_string());
+            self.note(format!("launch step: opened {} {name:?}", out.kind.as_str()));
+            self.emit(SessionEvent::Opened {
+                kind: out.kind,
+                name,
+                exe: out.exe.clone(),
+            });
+        }
+        Ok(json!({ "via": out.via, "open": out.kind.as_str(), "launched": launched }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -1638,6 +1872,7 @@ impl<T: Transport> Client<T> {
 
     /// Withdraw what is queued, let go of held input, and tell the brain.
     fn halt(&mut self, scope: NackScope) -> Result<(), String> {
+        self.clear_launch();
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();

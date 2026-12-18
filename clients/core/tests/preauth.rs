@@ -60,6 +60,7 @@ fn an_unproven_peer_runs_nothing_and_is_cut_off() {
             kind: OpenKind::Url,
             via: "shell",
             opened_app: None,
+            exe: None,
         })
     }));
     // The impostor never sends session.created; it sends these right away.
@@ -135,6 +136,7 @@ fn a_proven_brain_runs_commands_as_before() {
             kind: OpenKind::Url,
             via: "shell",
             opened_app: None,
+            exe: None,
         })
     }));
     peer.send_text(env(

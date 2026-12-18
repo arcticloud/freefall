@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..brand import words
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -376,6 +377,11 @@ class Session(WakeListening):
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        # task id -> how it was planned, for the app's History (task.updated
+        # planned_by): "builtin" (an instant command), "routine" (a saved
+        # routine replayed) or the planner's provider spec. No model was
+        # called for the first two.
+        self.planned_by = {}
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -496,7 +502,7 @@ class Session(WakeListening):
             **({"routines": True} if "routines" in self.capabilities else {}),
             # S20: this brain listens for a name for a client that can stream
             # its microphone for it; the client opens it only after this.
-            **({"wake": True} if "wake" in self.capabilities else {}),
+            **({"wake": True, "wake_test": True} if "wake" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -526,12 +532,12 @@ class Session(WakeListening):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
-        if kind == 2 and (self.wake is not None or self.wake_asked):
+        if kind == 2 and (self.wake is not None or self.wake_asked or self.wake_test_stream()):
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
             # Before the name: the local detector only (wake_listen.py). Asked
             # for but not listening (refused, failed): dropped, never kept.
-            if self.wake is not None:
+            if self.wake is not None or self.wake_test is not None:
                 self._wake_in = payload  # receive() feeds it off the event loop (S23)
             return
         if kind == 2:
@@ -661,7 +667,14 @@ class Session(WakeListening):
                 await self.wake_heard_request(text)
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                if self.launch_request(text):
+                    # The client cannot independently transcribe the audio.
+                    # Let the person approve the words before a real launch.
+                    self.idle()
+                    await self.withdraw_wake_question()
+                    self.wake_question = asyncio.create_task(self.wake_ask(text, "talk key", user=True))
+                else:
+                    await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -797,9 +810,16 @@ class Session(WakeListening):
                     required and (replay or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
+                # A replay of a request heard after the name ("Do it for real"
+                # on its Dry-run result): started as a wake request again,
+                # every wake rule but the "Heard: ..." question, which the
+                # person's own click on that result answered.
+                wake = d.get("wake", False)
+                if not isinstance(wake, bool) or (wake and not replay):
+                    raise ValueError("invalid wake flag")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
-                await self.start(d["text"], user=not replay)
+                await self.start(d["text"], user=not replay, origin="wake" if wake else None)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -861,6 +881,10 @@ class Session(WakeListening):
                 await self.wake_stop()
             case "wake.sound":
                 self.wake_sound_reported(d)
+            case "wake.test.start":
+                await self.wake_test_start(d)
+            case "wake.test.stop":
+                await self.wake_test_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -923,6 +947,7 @@ class Session(WakeListening):
             # memory keeps only these, never a task the model added, nor one
             # heard after the wake word ("wake", S17).
             origin=self.origin_of(t.id),
+            **({"planned_by": self.planned_by[t.id]} if t.id in self.planned_by else {}),
         )
 
     def origin_of(self, task_id):
@@ -942,7 +967,7 @@ class Session(WakeListening):
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, self.origin_of(t.id))
+                version = (t.status, t.id in self.stopped, self.origin_of(t.id), self.planned_by.get(t.id))
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
@@ -957,6 +982,28 @@ class Session(WakeListening):
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
+
+    def launch_stage(self, mode=None):
+        """The launch step of "Do it for me" (TASK-OPEN-APP): the person
+        picked Background but no app yet, so the client runs this session in
+        Dry-run and offers `open.launch`. The person's own `open` (typed, the
+        talk key, or after the name with every wake check) then opens for
+        real; nothing else acts. Never with a target app (S11b keeps `open`
+        to the bound instance there), never in a local session."""
+        return (
+            not self.local
+            and (mode or self.mode) == "dry-run"
+            and "open.launch" in self.capabilities  # instant.LAUNCH_CAPABILITY
+            and "open" in self.capabilities
+            and not self.target_app
+        )
+
+    def launch_request(self, text):
+        """Could these spoken words take the real launch step?"""
+        if not self.launch_stage():
+            return False
+        intent = instant.match(text, platform=self.platform)
+        return intent is not None and intent.kind == "open" and instant.launchable(intent.text)
 
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
@@ -1126,7 +1173,12 @@ class Session(WakeListening):
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None and not wake:
+        # A request heard after the name is an instant command only in the
+        # launch step and only as `open`: it runs with the wake gate (asks
+        # before risky steps and before an address it did not name), after
+        # the same "Heard: ..." question and on a frame from after it was said.
+        wake_launch = wake and self.launch_stage(mode)
+        if routine is None and key is None and provider is None and (not wake or wake_launch):
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1134,8 +1186,12 @@ class Session(WakeListening):
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is not None and wake and not (intent.kind == "open" and instant.launchable(intent.text)):
+                intent = None
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user, pointer=pointer)
+                return self.start_instant(
+                    text, intent, mode, decider, user=user, pointer=pointer, origin="wake" if wake else None
+                )
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1156,6 +1212,7 @@ class Session(WakeListening):
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        self.planned_by[t.id] = "routine" if routine else (provider or self.cfg.provider)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1363,18 +1420,43 @@ class Session(WakeListening):
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None, origin=None):
         """Run an instant command as a task of its own (src/freefall/instant.py).
-        `pointer`: where the person pointed with this request (theirs only)."""
+        `pointer`: where the person pointed with this request (theirs only).
+        origin="wake": only an `open` in the launch step (see start)."""
+        wake = origin == "wake"
+        if wake and (user or intent.kind != "open"):
+            raise ValueError("a wake request runs no instant command but open in the launch step")
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
+        self.planned_by[t.id] = "builtin"
         if user:
             self.user_tasks.add(t.id)
+        if wake:
+            self.wake_tasks.add(t.id)
+            log(f"task {t.id} origin wake: instant open in the launch step, confirmations on")
+            heard = getattr(self, "wake_heard_t", None)
+            if heard is not None and (self.fresh_after is None or heard > self.fresh_after):
+                self.fresh_after = heard
+        # The launch step: only the person's own `open` (typed, the talk key
+        # or after the name) opens for real; a model, an MCP client, Live or a
+        # model-added task never gets it (TASK-OPEN-APP).
+        launch = (user or wake) and intent.kind == "open" and self.launch_stage() and instant.launchable(intent.text)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer if user else None))
+        self.job = asyncio.create_task(
+            self.run_instant(
+                t,
+                intent,
+                decider,
+                pointer if user else None,
+                origin="wake" if wake else ("user" if launch else "model"),
+                request=text if wake or launch else "",
+                launch=launch,
+            )
+        )
         return self.describe(t)
 
     def pointer_px(self, frame, p):
@@ -1383,15 +1465,23 @@ class Session(WakeListening):
         frame centre and a typed "click" asks the user to point and say it."""
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None, pointer=None):
+    async def run_instant(self, t, intent, decider=None, pointer=None, origin="model", request="", launch=False):
         """The matched lines go through the same safety gate, mode checks and
-        client acknowledgements as a model's lines; no model is called."""
+        client acknowledgements as a model's lines; no model is called.
+        launch: the launch step's real `open` (start_instant): the gate
+        checks it as a line that acts (it asks, it is not just reported), and
+        the command carries `launch` for the client to open it for real."""
         b = None
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
-                b = self.brain(decider=decider, model=NoModel())
+                b = self.brain(decider=decider, model=NoModel(), origin=origin, request=request)
+                if launch:
+                    b.cfg.dry_run = False
+                    b.gate.live = True
+                    b.gate.mode = "mutating"
+                    b.executor.launch = True
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).
                 b.user_pointed = pointer is not None
@@ -1403,7 +1493,10 @@ class Session(WakeListening):
                     raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
                 await self.publish_tasks()
-                await b.raw(lines)
+                if launch:
+                    await b.raw(lines, task=request)
+                else:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1475,7 +1568,7 @@ class Session(WakeListening):
 
         if self.live is not None or self.guard_tripped():
             return
-        if self.wake_asked:
+        if self.wake_asked or self.wake_test is not None:
             reason = "Stop wake listening before starting Live."
             await self.emit("live.state", on=False, provider=redact(self.cfg.live_provider), error=reason)
             raise LiveStartError(reason)
@@ -1495,13 +1588,14 @@ class Session(WakeListening):
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
+            here = words().computer
             await self.emit(
                 "live.state",
                 on=False,
                 provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
+                error=f"Your voice stays on {here}: Live mode would stream your voice to its model",
             )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            raise ValueError(f"live mode is off while voice stays on {here}")
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
@@ -1742,6 +1836,7 @@ class Session(WakeListening):
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             cleanup.callback(self.wake_drop)
+            cleanup.callback(self.wake_test_drop)
             if self.wake_question is not None:
                 cleanup.callback(self.wake_question.cancel)
             if self.warming and not self.warming.done():

@@ -21,17 +21,24 @@ Keywords are text, so a new name needs no training and no restart: the next
 stream listens for it. An energy gate keeps both models idle while the room
 is quiet, which is where idle CPU stays near zero.
 
-Measured with Windows SAPI voices (135 positives: 6 English phrases x 5
-voices x 3 rates, 5 Russian x 3 x 3; 22 min of negatives with many
-near-misses; 58 min of long-form English and Russian speech), at "normal":
-  clean      EN 73/90, RU 32/45; white noise SNR 15 dB EN 36/90, RU 29/45;
-             babble SNR 10 dB EN 28/90, RU 4/45
-  false      0 in 58 min of speech; 0 of 127 unrelated sentences; 15 of 243
-             near-misses ("hefty fee", "Jeffy", "Taffy", "Хефе")
-  CPU        0.07 % of one core in a quiet room, 7.6 % while people talk
-  latency    440 ms median (620 ms p90) from the end of the name
-"low" hears 51/90 + 28/45 clean with 12 near-misses; "high" 71/90 + 35/45
-with 21. OneCore David's "Heffy" is missed at every setting.
+Measured with scripts/wake_bench.py (no microphone: open TTS voices, each
+phrase inside a continuous stream with room noise between phrases). Russian
+accent = Silero v4_ru (5 voices) and SAPI Irina, 108 clips per condition;
+"mild" = -35 dBFS, fan at 20 dB SNR, music at 15 dB, 16 and 44.1 kHz capture.
+At "normal":
+  RU accent  clean 102/108, mild 474/540, fan 10 / music 5 dB 136/216,
+             8 kHz capture 69/108
+  English    clean 50/72 (Piper and SAPI voices)
+  false      0 in 2.6 h of Russian and English speech (155 voice-bench
+             clips, LibriSpeech, Golos far-field and crowd, Podlodka);
+             7 of 252 near-misses ("Jeffy", "Heavy", "Hefty", "Hey there")
+  CPU        0.10 % of one core in a quiet room, 16 % while people talk
+             (10 % without the probe streams)
+"low": 94/108 clean, 446/540 mild; "high": 102/108, 475/540, English 54/72;
+both with the same near-misses. Before (boost 2.5, no hard-e or pinyin
+spellings) "normal" heard 73/108 clean and 387/540 mild with 11
+near-misses: the boost crowded the right path out of the 4-path beam.
+Piper's Russian voices say [k] for [x] ("ку би" for "Хобби") and are heard 9/72 at best.
 
 Models are fetched once with `freefall wake-model install` (Settings > Voice
 does the same), pinned and checked against the SHA-256 below, into the same
@@ -64,10 +71,13 @@ RING_S = 1.5  # the most audio kept before the name is heard
 PREFIX_S = 0.5  # of that ring, what a request starts with (words said right after the name)
 GATE_MIN_DB = -52.0  # quieter than this never wakes the models
 GATE_MARGIN_DB = 7.0  # above the room's noise floor
+FLOOR_S = 4.0  # the floor is learned from this much of the latest audio
+FLOOR_PERCENTILE = 0.1  # its quiet end: pauses between words count, speech does not
 GATE_PREROLL_S = 0.5  # fed to the models when the gate opens
 GATE_HANGOVER_S = 1.2  # how long the gate stays open after the last loud chunk
 GATE_RESET_S = 3.0  # closed this long: the next opening starts fresh streams
 DECODE_S = 0.1  # feed the models in 100 ms pieces
+PROBE_AT = 0.5  # the probe streams' share of the threshold: "close" for the diagnostics
 # S24 (GLM W3): two letters ("ok", "да") and the everyday words below come up
 # in ordinary speech and video all the time, so a name made only of them would
 # wake Heffy all the time. The app (contracts.rs) and the panel (app.js) carry
@@ -88,8 +98,8 @@ SENSITIVITIES = ("low", "normal", "high")
 # (threshold, boosting score) per model and sensitivity; tuned on the bench
 # (the numbers above). Higher threshold: harder to trigger.
 TUNING = {
-    "en": {"low": (0.25, 2.0), "normal": (0.12, 2.0), "high": (0.06, 2.5)},
-    "ru": {"low": (0.25, 2.5), "normal": (0.15, 2.5), "high": (0.08, 3.0)},
+    "en": {"low": (0.25, 1.0), "normal": (0.12, 1.0), "high": (0.06, 1.0)},
+    "ru": {"low": (0.25, 1.0), "normal": (0.15, 1.0), "high": (0.08, 1.0)},
 }
 
 NO_RUNTIME = (
@@ -520,6 +530,9 @@ def _ru_from_latin(word: str) -> str:
     return "".join(out)
 
 
+_RU_CONSONANTS = "бвгджзйклмнпрстфхцчшщ"
+
+
 def _collapse(s: str) -> str:
     return re.sub(r"(.)\1", r"\1", s)
 
@@ -534,6 +547,7 @@ class Spelling:
     ru: tuple[str, ...]
     shown_en: str
     shown_ru: str
+    zh: tuple[str, ...] = ()  # for the en model too: Mandarin syllables (see _pinyin)
 
 
 def spell(word: str) -> Spelling:
@@ -555,13 +569,52 @@ def spell(word: str) -> Spelling:
     en = [" ".join(c) for c in _combos(en_words)][:6]
     # Russian: as written, or transliterated; with single consonants and an
     # unstressed е said as и ("хиффи"), the way Russian speakers reduce it.
+    # A Latin e after a consonant is said by a Russian speaker as a hard э
+    # ("Heffy" is «хэфи», «хэффи»), and the Russian model writes it so: those
+    # spellings too (measured on Russian voices, scripts/wake_bench.py).
     ru_text = " ".join(p.lower() if cyrillic else _ru_from_latin(p) for p in parts)
     ru_forms = [ru_text, _collapse(ru_text)]
+    if not cyrillic:
+        hard = re.sub(f"(?<=[{_RU_CONSONANTS}])е", "э", ru_text)
+        ru_forms += [hard, _collapse(hard)]
     if "е" in ru_text:
         ru_forms += [ru_text.replace("е", "и", 1), _collapse(ru_text.replace("е", "и", 1))]
     ru_forms = list(dict.fromkeys(ru_forms))
     shown_en = "-".join(_readable(c[0]) for c in en_words) if en_words else ""
-    return Spelling(w, tuple(dict.fromkeys(en)), tuple(ru_forms), shown_en, ru_text)
+    zh = [] if len(parts) > 1 else _pinyin(en_words[0][0])
+    return Spelling(w, tuple(dict.fromkeys(en)), tuple(ru_forms), shown_en, ru_text, tuple(zh))
+
+
+# The en model (zh-en) hears a name said with a velar х, the way a Russian
+# speaker says "Heffy" («хэфи»), as Mandarin syllables: "h ēi f ēi", "h ēi x ī".
+# So a one-word Latin name made of consonant-vowel syllables is also listened
+# for as the nearest Mandarin syllables (first tone). Mandarin has no "fi":
+# F before IY is "fei" or "xi". Measured on Russian voices (scripts/wake_bench.py).
+_ZH_INITIAL = {
+    "HH": "h", "F": "f", "K": "k", "G": "g", "P": "p", "B": "b", "T": "t", "D": "d", "M": "m", "N": "n",
+    "L": "l", "S": "s", "SH": "sh", "CH": "ch", "Z": "z", "R": "r", "W": "w", "Y": "y",
+}  # fmt: skip
+_ZH_FINAL = {
+    "EH": ("ēi",), "EY": ("ēi",), "IY": ("ī",), "IH": ("ī",), "AA": ("ā",), "AH": ("ā",), "AE": ("āi",),
+    "AY": ("āi",), "AO": ("ō",), "OW": ("ōu",), "UW": ("ū",), "UH": ("ū",), "ER": ("ēr",),
+}  # fmt: skip
+_ZH_SYLLABLE = {("F", "IY"): ("f ēi", "x ī"), ("F", "IH"): ("f ēi", "x ī"), ("S", "IY"): ("x ī",), ("SH", "IY"): ("x ī",)}
+_ZH_TOKENS = frozenset(_ZH_INITIAL.values()) | {f for v in _ZH_FINAL.values() for f in v} | {"x"}
+
+
+def _pinyin(phones: str) -> list[str]:
+    ph = [p.rstrip("012") for p in phones.split()]
+    if not ph or len(ph) % 2 or len(ph) > 8:
+        return []
+    sylls: list[list[str]] = []
+    for c, v in zip(ph[::2], ph[1::2]):
+        if (c, v) in _ZH_SYLLABLE:
+            sylls.append(list(_ZH_SYLLABLE[c, v]))
+        elif c in _ZH_INITIAL and v in _ZH_FINAL:
+            sylls.append([f"{_ZH_INITIAL[c]} {f}" for f in _ZH_FINAL[v]])
+        else:
+            return []
+    return [" ".join(x) for x in _combos(sylls)][:3]
 
 
 def _merge(phones: list[str]) -> list[str]:
@@ -732,11 +785,13 @@ def _spotter(key: str):
 _pieces: dict[str, dict[str, float]] = {}
 
 
-def keywords(spelling: Spelling, sensitivity: str) -> dict[str, str]:
-    """The keyword line each model listens for (sherpa-onnx's format)."""
+def keywords(spelling: Spelling, sensitivity: str, scale: float = 1.0) -> dict[str, str]:
+    """The keyword line each model listens for (sherpa-onnx's format).
+    `scale` lowers the thresholds for the probe streams (diagnostics only)."""
     out = {}
     for key, forms in (("en", spelling.en), ("ru", spelling.ru)):
         thr, boost = TUNING[key][sensitivity]
+        thr = round(thr * scale, 4)
         if key == "ru":
             if "ru" not in _pieces:
                 _pieces["ru"] = load_pieces(model_dir("ru") / "bpe.model")
@@ -744,6 +799,7 @@ def keywords(spelling: Spelling, sensitivity: str) -> dict[str, str]:
             token_lines = [t for f in forms for t in segment(f, _pieces["ru"], 3) if not t.startswith("▁ ")]
         else:
             token_lines = [t for t in forms if _PHONES.match(t)]
+            token_lines += [t for t in spelling.zh if set(t.split()) <= _ZH_TOKENS]
         token_lines = list(dict.fromkeys(t for t in token_lines if _TOKENS.match(t)))
         if token_lines:
             out[key] = "/".join(f"{t} :{boost} #{thr} @W" for t in token_lines)
@@ -758,14 +814,48 @@ class Detection:
     prefix: bytes  # the audio right after the name (at most PREFIX_S), PCM16 24 kHz
 
 
+# What the detector can say about how it hears, for the log and for "Test
+# the name": levels, the gate, and per model how close the best match came to
+# its threshold, in three steps. Never audio, never words.
+UNDER, NEAR, HEARD = 0, 1, 2
+CLOSENESS = {UNDER: f"under {PROBE_AT:g}x", NEAR: f"{PROBE_AT:g}x to 1x", HEARD: "heard"}
+
+
+@dataclass
+class Hearing:
+    """What the detector heard over a stretch of audio (no audio, no words)."""
+
+    seconds: float = 0.0  # audio fed
+    open_s: float = 0.0  # of which the gate was open
+    peak_db: float = -120.0  # the loudest 40 ms chunk
+    floor_db: float = -120.0  # the room's level as the gate sees it now
+    gate_db: float = GATE_MIN_DB  # what opens the gate now
+    best: dict[str, int] = field(default_factory=dict)  # per model: UNDER, NEAR or HEARD
+
+    def line(self, thresholds: dict[str, float]) -> str:
+        models = ", ".join(
+            f"{k} {CLOSENESS[self.best.get(k, UNDER)]} of {thr:g}" for k, thr in sorted(thresholds.items())
+        )
+        return (
+            f"level peak {self.peak_db:.0f} dBFS, floor {self.floor_db:.0f}, gate at {self.gate_db:.0f}, "
+            f"open {self.open_s:.1f} of {self.seconds:.1f} s; best match: {models}"
+        )
+
+
 class WakeDetector:
     """Listens for one name in PCM16 24 kHz mono. Everything runs in this
     process; nothing is sent, transcribed or written. `local` says so to the
-    session, which refuses a detector that is not."""
+    session, which refuses a detector that is not.
+
+    With `probe`, each model also runs a second stream with the same
+    spellings at PROBE_AT of the threshold. It never wakes anything: it only
+    tells the diagnostics that a match came close (NEAR)."""
 
     local = True
 
-    def __init__(self, word: str, sensitivity: str = "normal", models: Iterable[str] = ("en", "ru")):
+    def __init__(
+        self, word: str, sensitivity: str = "normal", models: Iterable[str] = ("en", "ru"), probe: bool = True
+    ):
         if sensitivity not in SENSITIVITIES:
             raise ValueError("sensitivity must be low, normal or high")
         import numpy as np
@@ -780,16 +870,22 @@ class WakeDetector:
         self.models = {k: (_spotter(k), lines[k]) for k in models if k in lines}
         if not self.models:
             raise WakeError("This name cannot be heard by the wake word model. Try another name.")
+        self.thresholds = {k: TUNING[k][sensitivity][0] for k in self.models}
+        probes = keywords(self.spelling, sensitivity, PROBE_AT) if probe else {}
+        self.probes = {k: probes[k] for k in self.models if k in probes}
         self.streams: dict[str, object] = {}
-        for k, (spotter, line) in self.models.items():
-            self.streams[k] = spotter.create_stream(line)  # ValueError on a line it cannot encode
+        self.probe_streams: dict[str, object] = {}
+        self._fresh_streams()  # ValueError on a line a model cannot encode
         self.ring = bytearray()  # the newest audio, at most RING_S
         self.pending = bytearray()  # fed to the models in DECODE_S pieces
         self.samples = 0
-        self.floor = -70.0
+        self.fed = 0  # samples up to which the models have had the audio
+        self.levels: list[float] = []  # the last FLOOR_S of chunk levels, for the floor
+        self.floor = -120.0
         self.open_until = -1.0
         self.closed_since = 0.0
         self.paused = False
+        self.heard = Hearing()
 
     @property
     def ring_limit(self) -> int:
@@ -798,36 +894,64 @@ class WakeDetector:
     def _fresh_streams(self) -> None:
         for k, (spotter, line) in self.models.items():
             self.streams[k] = spotter.create_stream(line)
+            if k in self.probes:
+                self.probe_streams[k] = spotter.create_stream(self.probes[k])
 
     def reset(self) -> None:
         """Forget everything heard so far (after a request, a pause)."""
         self.ring.clear()
         self.pending.clear()
         self.open_until = -1.0
+        self.fed = self.samples
         self._fresh_streams()
+
+    def gate_db(self) -> float:
+        return max(GATE_MIN_DB, self.floor + GATE_MARGIN_DB)
+
+    def take_hearing(self) -> Hearing:
+        """What was heard since the last call (for the log, for a test)."""
+        h, self.heard = self.heard, Hearing()
+        h.floor_db, h.gate_db = self.floor, self.gate_db()
+        return h
+
+    def _level(self, db: float, n: int) -> None:
+        # The room's floor: a low percentile of the last FLOOR_S of chunk
+        # levels, open or closed, so a steady noise above GATE_MIN_DB does
+        # not hold the gate open for good and a quiet room is learned at once.
+        self.levels.append(db)
+        keep = max(1, int(FLOOR_S * RATE / max(1, n)))
+        del self.levels[: max(0, len(self.levels) - keep)]
+        ordered = sorted(self.levels)
+        self.floor = ordered[int(len(ordered) * FLOOR_PERCENTILE)]
 
     def feed(self, pcm: bytes) -> Detection | None:
         np = self.np
         pcm = pcm[: len(pcm) // 2 * 2]
         if not pcm:
             return None
+        n = len(pcm) // 2
         self.ring += pcm
         del self.ring[: max(0, len(self.ring) - self.ring_limit)]
-        self.samples += len(pcm) // 2
+        self.samples += n
         t = self.samples / RATE
         x = np.frombuffer(pcm, np.int16).astype(np.float32)
         rms = float(np.sqrt(np.mean(x * x))) / 32768 if len(x) else 0.0
         db = 20 * np.log10(rms) if rms > 0 else -120.0
-        loud = db > max(GATE_MIN_DB, self.floor + GATE_MARGIN_DB)
-        was_open = t - len(pcm) / 2 / RATE < self.open_until
-        if not loud and not was_open:
-            self.floor = 0.97 * self.floor + 0.03 * db if db > self.floor else 0.8 * self.floor + 0.2 * db
+        loud = db > self.gate_db()
+        self._level(db, n)
+        self.heard.seconds += n / RATE
+        self.heard.peak_db = max(self.heard.peak_db, db)
+        was_open = t - n / RATE < self.open_until
         if loud:
             if not was_open:
                 if t - self.closed_since > GATE_RESET_S:
                     self._fresh_streams()
-                pre = int(GATE_PREROLL_S * RATE) * 2
-                self.pending = bytearray(self.ring[-pre:])  # includes this chunk
+                    self.fed = 0
+                # The pre-roll: up to GATE_PREROLL_S before this chunk (it
+                # holds the first, quiet sounds of a word), never audio the
+                # models already had.
+                start = max(self.fed, self.samples - int(GATE_PREROLL_S * RATE), self.samples - len(self.ring) // 2)
+                self.pending = bytearray(self.ring[len(self.ring) - (self.samples - start) * 2 :])
             else:
                 self.pending += pcm
             self.open_until = t + GATE_HANGOVER_S
@@ -837,19 +961,30 @@ class WakeDetector:
                 self.closed_since = t
         else:
             return None
+        self.heard.open_s += n / RATE
         step = int(DECODE_S * RATE) * 2
         while len(self.pending) >= step or (self.pending and t >= self.open_until):
             piece, self.pending = bytes(self.pending[:step]), self.pending[step:]
             hit = self._decode(piece)
             if hit is not None:
+                self.heard.best[hit] = HEARD
                 prefix = bytes(self.ring[-int(PREFIX_S * RATE) * 2 :])
                 self.reset()
                 return Detection(self.word, hit, t, prefix)
+        self.fed = self.samples
         return None
 
     def _decode(self, piece: bytes) -> str | None:
         np = self.np
         wave = np.frombuffer(piece, np.int16).astype(np.float32) / 32768
+        for k, s in self.probe_streams.items():
+            spotter = self.models[k][0]
+            s.accept_waveform(RATE, wave)
+            while spotter.is_ready(s):
+                spotter.decode_stream(s)
+                if spotter.get_result(s):
+                    spotter.reset_stream(s)
+                    self.heard.best[k] = max(self.heard.best.get(k, UNDER), NEAR)
         for k, (spotter, _) in self.models.items():
             s = self.streams[k]
             s.accept_waveform(RATE, wave)

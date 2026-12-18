@@ -262,6 +262,8 @@ pub fn allowed_url(url: &str) -> bool {
         "openrouter.ai",
         "platform.openai.com",
         "console.anthropic.com",
+        // Anthropic's key page moved here (console.anthropic.com redirects).
+        "platform.claude.com",
         "aistudio.google.com",
         "platform.deepseek.com",
         "console.groq.com",
@@ -317,6 +319,15 @@ pub fn licences_file(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use crate::contracts::{Settings, Shortcut};
+
+    /// A source as the repository stores it, with LF line ends, whatever a
+    /// checkout gave it (Git for Windows with core.autocrlf writes CRLF), so
+    /// the checks below that quote several lines hold on every checkout.
+    fn lf(s: &'static str) -> &'static str {
+        if s.contains('\r') { Box::leak(s.replace("\r\n", "\n").into_boxed_str()) } else { s }
+    }
+    static JS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| lf(super::JS));
+    static CSS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| lf(super::CSS));
 
     #[test]
     fn every_page_is_self_contained_under_a_strict_csp() {
@@ -392,7 +403,7 @@ mod tests {
             (x.max(y) + 0.05) / (x.min(y) + 0.05)
         };
         let mut colours = Vec::new();
-        for src in [CSS, JS] {
+        for src in [*CSS, *JS] {
             for (i, _) in src.match_indices('#') {
                 let hex: String = src[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
                 if hex.len() == 6 {
@@ -704,6 +715,107 @@ mod tests {
         assert!(!CSS.contains("\"Source Sans"), "no stack names the reserved family");
     }
 
+    /// "How to get this key" (TASK-UI-HINTS): one table in app.js for setup
+    /// and Settings. Every provider whose key setup or Settings asks for has
+    /// an entry; each entry has three to five steps, the page its first step
+    /// opens is https on that provider's own host and passes the shell's
+    /// allowlist, and the source the steps were read from is on the same
+    /// host, with the date. The hints never ask for the key anywhere but the
+    /// field, and the advice after a failed check reads only how the typed
+    /// key starts, never shows it back.
+    #[test]
+    fn every_offered_key_has_its_steps_on_its_own_host() {
+        let start = JS.find("  const KEY_HINTS = ").expect("the table") + "  const KEY_HINTS = ".len();
+        let end = start + JS[start..].find(";\n  // KEY_HINTS end").expect("the end mark");
+        let table: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&JS[start..end]).expect("strict JSON");
+        // The providers that ask for a key: the brain's and speech to text's.
+        let vendors = |list: &str| -> Vec<(String, bool)> {
+            let at = JS.find(list).unwrap_or_else(|| panic!("{list}"));
+            let body = &JS[at..at + JS[at..].find("\n  ];").unwrap()];
+            body.split("{ v: '").skip(1).map(|s| (s[..s.find('\'').unwrap()].to_string(), !s[..s.find('}').unwrap_or(s.len())].contains("key: null"))).collect()
+        };
+        let mut offered: Vec<String> = vendors("const PROVIDERS = [").into_iter().filter(|(_, k)| *k).map(|(v, _)| v).collect();
+        for (v, _) in vendors("const STT_SERVICES = [") {
+            if !offered.contains(&v) {
+                offered.push(v);
+            }
+        }
+        assert_eq!(offered.len(), 8, "{offered:?}");
+        let mut keys: Vec<&String> = table.keys().collect();
+        keys.sort();
+        let mut want: Vec<&String> = offered.iter().collect();
+        want.sort();
+        assert_eq!(keys, want, "one entry for each provider offered, and no other");
+        let own = |v: &str| -> &[&str] {
+            match v {
+                "openrouter" => &["openrouter.ai"],
+                "openai" => &["openai.com"],
+                "anthropic" => &["claude.com", "anthropic.com"],
+                "gemini" => &["google.com"],
+                "deepseek" => &["deepseek.com"],
+                "groq" => &["groq.com"],
+                "assemblyai" => &["assemblyai.com"],
+                "deepgram" => &["deepgram.com"],
+                _ => panic!("no host for {v}"),
+            }
+        };
+        let host = |url: &str| -> String {
+            let rest = url.strip_prefix("https://").unwrap_or_else(|| panic!("https only: {url}"));
+            rest.split(['/', '?', '#']).next().unwrap().to_string()
+        };
+        let on_own = |v: &str, url: &str| own(v).iter().any(|d| host(url) == *d || host(url).ends_with(&format!(".{d}")));
+        for (v, e) in &table {
+            let s = |k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or_else(|| panic!("{v}.{k}")).to_string();
+            let page = s("page");
+            assert!(on_own(v, &page) && allowed_url(&page), "{v}: {page} is the provider's own page and the shell opens it");
+            let source = s("source");
+            assert!(on_own(v, &source), "{v}: the steps come from the provider's own documentation, {source}");
+            let checked = s("checked");
+            assert!(checked.len() == 10 && checked.as_bytes()[4] == b'-' && checked.starts_with("20"), "{v}: checked {checked}");
+            let steps: Vec<String> = e["steps"].as_array().expect("steps").iter().map(|x| x.as_str().unwrap().to_string()).collect();
+            assert!((3..=5).contains(&steps.len()), "{v}: three to five steps");
+            if let Some(p) = e.get("prefix").and_then(|x| x.as_str()) {
+                assert!(!p.is_empty() && p.is_ascii() && !p.contains(' '), "{v}: prefix {p:?}");
+            }
+            let a = s("a");
+            assert!(a.starts_with("a ") || a.starts_with("an "), "{v}: {a}");
+            let mut texts = steps.clone();
+            for k in ["open", "money", "credit", "list", "name"] {
+                assert!(!s(k).is_empty(), "{v}.{k}");
+                texts.push(s(k));
+            }
+            for t in &texts {
+                let low = t.to_lowercase();
+                for word in ["simply", "just "] {
+                    assert!(!low.contains(word), "{v}: no {word:?} in {t:?}");
+                }
+                // A key is pasted into the field and nowhere else.
+                for (i, _) in low.match_indices("paste") {
+                    assert!(low[i..].starts_with("paste it here") || low[i..].starts_with("paste the key here"), "{v}: {t:?}");
+                }
+            }
+        }
+        // Anthropic's tile, from the owner's first run of 0.2.1.
+        let anthropic = table["anthropic"]["steps"].to_string();
+        assert!(anthropic.contains("Somewhere else"), "{anthropic}");
+        // Setup's key step, the provider list, Settings > API keys and
+        // Models, and speech to text all use the same block.
+        assert!(JS.contains("'How to get this key'") && JS.contains("'How do I get a key?'") && JS.contains("'Show all steps'"));
+        assert!(JS.matches("keyHelp(").count() >= 5, "the key step, API keys, Models and speech to text");
+        assert!(JS.contains("orow(x.t, (KEY_HINTS[x.v] || {}).list,") && JS.contains("orow('Your own server', CUSTOM_LIST,"));
+        assert!(JS.contains("x.v === 'openrouter' ? h('span', { class: 'note' }, 'Recommended')"), "OpenRouter stays Recommended");
+        // The advice after a failed check: only how the text starts.
+        let at = JS.find("function keyOwner(").unwrap();
+        let advice = &JS[at..at + JS[at..].find("\n  }\n\n").unwrap()];
+        let at2 = JS.find("function keyAdvice(").unwrap();
+        let advice2 = &JS[at2..at2 + JS[at2..].find("\n  }\n").unwrap()];
+        for body in [advice, advice2] {
+            assert!(!body.contains("+ typed") && !body.contains("typed +") && !body.contains("typed.slice") && !body.contains("typed.length"), "the key is never shown back");
+        }
+        // Old key links are gone: the first step is the way to the page.
+        assert!(!JS.contains("'Get a key at '") && !JS.contains("'Make a new key at '") && !JS.contains("link('Get one at '"));
+    }
+
     /// The seam between the pages and the overlay: the Appearance page offers
     /// exactly the values the overlay and the controller accept
     /// (`overlay::theme`), in the same order, and an unknown value falls back
@@ -773,7 +885,7 @@ mod tests {
         assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
         // History, Quit, Live and the last result are still on the panel.
         assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
-        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on })"));
+        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => {") && panel.contains("send({ type: 'live', on: !V.live_on });"));
         assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
         // And idle carries nothing else: no Recent list, no rows of text.
         for gone in ["'Recent'", "'See all'", "p-wakemic", "p-sending", "p-heard", "'Talk while it watches and acts'", "modelLink"] {
@@ -882,7 +994,7 @@ mod tests {
         assert!(v["confirm"].get("detail").is_none());
         assert!(JS.contains("setText(cDetail, c.detail"), "the detail is set as text, never as markup");
         assert!(!JS.contains("cDetail.innerHTML"));
-        let css = include_str!("../../ui/style.css");
+        let css = lf(include_str!("../../ui/style.css"));
         let rule = css.split(".p-confirm .c-detail").nth(1).expect("a style for the box").split('}').next().unwrap();
         for want in ["overflow-y: auto", "white-space: pre-wrap", "max-height"] {
             assert!(rule.contains(want), "{want} in {rule}");
@@ -954,10 +1066,215 @@ mod tests {
         assert!(!allowed_url("https://groq.com.evil.net/pricing"));
         assert!(!allowed_url("https://assemblyai.com.evil.net/"));
         // The pages link only where this list lets them.
-        let js = include_str!("../../ui/app.js");
+        let js = lf(include_str!("../../ui/app.js"));
         for url in js.split('\'').filter(|s| s.starts_with("https://")) {
             assert!(allowed_url(url), "{url}");
         }
         assert!(!js.contains("Check for updates once a day"), "no promise of an update check that does not exist");
+    }
+
+    /// The JS between `from` and the next `to` after it.
+    fn js_part<'a>(from: &str, to: &str) -> &'a str {
+        let a = JS.find(from).unwrap_or_else(|| panic!("{from}"));
+        let b = a + JS[a..].find(to).unwrap_or_else(|| panic!("{to} after {from}"));
+        &JS[a..b]
+    }
+
+    /// First run, part 2 (A) and the controller's lines: setup asks once
+    /// whether to act or only show and sends the answer as
+    /// `choose_start_mode`, showing it picked only once the controller says
+    /// it was chosen; "Do it for me" asks for no app, because with none the
+    /// launch step opens apps and "Work in <app>" picks one; "All set" says
+    /// what the mode will do; the panel shows the controller's Dry-run and
+    /// "Opened" lines, and their one button goes only from a real mouse
+    /// click, like Yes on a question.
+    #[test]
+    fn the_person_picks_the_mode_and_a_dry_run_says_so() {
+        assert!(JS.contains("perm: 'permissions', act: 'permissions', wake: 'voice'"));
+        assert!(!JS.contains("actapp"));
+        let perm = js_part("      perm: (() => {", "      act: (() => {");
+        assert!(perm.contains("go('act', 'Continue')") && !perm.contains("go('wake'"));
+        let act = js_part("      act: (() => {", "      wake: (() => {");
+        assert!(act.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
+        assert!(act.contains("tile('hand', 'Do it for me'") && act.contains("h('span', { class: 'note' }, 'Recommended')"));
+        assert!(act.contains("tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.'"));
+        assert!(act.contains("without taking your mouse") && act.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
+        // The answer goes to the controller, which saves it; the page shows a
+        // pick only when the controller says one was made.
+        assert!(act.contains("const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };"));
+        assert!(act.contains("choose('background', 'Do it for me')") && act.contains("choose('dry-run', 'Only show me')"));
+        assert!(act.contains("const chosen = s.start_mode_chosen ? s.mode : '';"));
+        assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
+        assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("save(") && !act.contains("set_mode"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
+        let state = lf(include_str!("../controller/state.rs"));
+        assert!(state.contains("if !matches!(mode, \"background\" | \"dry-run\") {"));
+        // The practice screen no longer sets a mode on the side.
+        let practice = js_part("      practice: (() => {", "      ready: (() => {");
+        assert!(!practice.contains("set_mode") && !practice.contains("How should I help?"));
+        // The rule the page mirrors is the shell's.
+        assert!(state.contains("Some(Mode::Background) if private_app(s).is_none() => (") && state.contains("Some(Mode::Drive) if !s.drive_consent => ("));
+        assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'launch'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
+        assert!(JS.contains("note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.'"));
+        assert!(JS.contains("note: 'Shows what it would do. Nothing is clicked.'"));
+        // "All set" per mode.
+        let ready = js_part("  function readyLine(s, talk) {", "\n  }\n");
+        assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
+        assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';"));
+        assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
+        assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
+        // The panel's last outcome: the controller's line, and its one button
+        // only from a real click once the line has been seen, with the names
+        // the controller and the shell read.
+        let out = js_part("    let outGen = 0, outAt = Infinity;", "    function drawLast(v) {");
+        assert!(out.contains("const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outAt);"));
+        assert!(out.contains("{ type: 'run_for_real', task_id: V.dry_run.task_id }") && out.contains("{ type: 'work_in', task_id: V.opened.task_id }"));
+        assert_eq!(JS.matches("type: 'run_for_real'").count(), 1, "sent from that button only");
+        assert_eq!(JS.matches("type: 'work_in'").count(), 1, "sent from that button only");
+        assert!(!JS.contains("rerun_for_real"));
+        assert!(contracts.contains("RunForReal {\n        task_id: String,") && contracts.contains("WorkIn {\n        task_id: String,"));
+        assert!(out.contains("window.addEventListener('ff-shown', settleOut);") && out.contains("outAt = performance.now() + 600;"));
+        assert!(out.contains("setText(outText, o ? (o.button && o.line.includes(PRESS) ? o.line.slice(0, o.line.indexOf(PRESS)) : o.line) : d.line);") && out.contains("setText(workBtn, (o && o.button) || '');"));
+        // No button where it could not do it for real: no app (the
+        // controller's needs_app), or the Demo model for anything but an open.
+        assert!(out.contains("const why = !d || d.opens ? null") && out.contains(": d.needs_app ? ['To do it for real, I need one app to work in.'"));
+        assert!(out.contains("show(realBtn, !!d && !why);") && out.contains("show(workBtn, !!(o && o.button));"));
+        assert!(JS.contains("const actInner = h('div', null, now, answer, last, lastHow, outcome);"));
+        // A long app name wraps between words, never inside one.
+        let css = lf(include_str!("../../ui/style.css"));
+        assert!(css.contains(".p-out-act { display: flex; align-items: flex-end; justify-content: flex-end;"));
+        assert!(css.contains("white-space: normal; overflow-wrap: anywhere; word-break: normal; text-wrap: balance;"));
+        // The cant-think card says "I can't think right now" once, then the cause.
+        assert!(JS.contains("const CT = 'I can\u{2019}t think right now: ';") && state.contains("line: format!(\"I can\\u{2019}t think right now: {line}\")"));
+        // The cant-think card's "brain" fix opens Settings on the brain.
+        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:brain' })") && JS.contains("h('div', { class: 'group', 'data-anchor': 'brain' }"));
+    }
+
+    /// Test the name (Settings > Voice): only a real mouse click starts it,
+    /// with the message and field the controller and the shell read; Cancel
+    /// is any click; the result and its hint are the brain's words; no block
+    /// when this brain cannot test; the level bar runs from -60 to 0 dB.
+    #[test]
+    fn test_the_name_starts_only_from_a_real_click_and_shows_the_brains_words() {
+        let wt = js_part("    const testable = () =>", "    const wakeGroup = group('Wake word',");
+        assert!(wt.contains("answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));"));
+        assert_eq!(JS.matches("type: 'wake_test_start'").count(), 1, "sent from that button only");
+        assert!(wt.contains("button('Cancel', 'small', () => send({ type: 'wake_test_stop' }))"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(contracts.contains("WakeTestStart {\n        #[serde(default = \"synthetic\")]\n        injected: bool,") && contracts.contains("    WakeTestStop,"));
+        for f in ["pub available: bool,", "pub starting: bool,", "pub on: bool,", "pub word: Option<String>,", "pub seconds_left: Option<u32>,", "pub level_db: Option<f64>,", "pub gate_open: bool,", "pub hint_text: Option<String>,", "pub error: Option<String>,"] {
+            assert!(contracts.contains(f), "{f}");
+        }
+        let win = lf(include_str!("win.rs"));
+        assert!(win.contains("if let UiAction::WakeTestStart { injected } = &mut a {"));
+        assert!(wt.contains("'Not sure I hear you? Say the name and I will tell you what I hear.'"));
+        assert!(wt.contains("show(testRow, !!(t.available || t.on || t.starting || t.error));"));
+        assert!(wt.contains("setText(wtMsg, t.error || r.message || '');") && wt.contains("setText(wtHint, (!t.error && r.hint_text) || '');"));
+        assert!(wt.contains("((wtShown + 60) / 60 * 100)") && wt.contains("wtMeter.classList.toggle('open', !!t.gate_open);"));
+        assert!(JS.contains("row('Sensitivity', 'Normal is right for most rooms.',"));
+    }
+
+    /// First run, part 2 (B): Live is its own block in Models, named and in
+    /// words, apart from the brain, which says what it thinks with; the
+    /// panel's Live switch without its key says what is missing.
+    #[test]
+    fn live_is_explained_apart_from_the_brain() {
+        let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
+        assert!(models.contains("h('h3', null, 'Live mode')"));
+        assert!(models.contains("'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.'"));
+        assert!(models.contains("row(liveSays, ") && models.contains("button('Add the key', 'small'"));
+        assert!(models.contains("h('span', { class: 'mono live-id sel' })"), "the id only as small text");
+        assert!(JS.contains("text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key'") && JS.contains("text: 'Ready: ' + name"));
+        assert!(JS.contains("const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };"));
+        // The brain in words.
+        assert!(models.contains("h('span', null, brainSays, ' It plans every step") && JS.contains("return 'I think with ' + (name || "));
+        // Advanced: the Live model is gone from it, each field says what it is
+        // for, and where the brain runs is folded for developers.
+        let more = js_part("    const dev = expander('For developers'", "    return h('div', null, main, live,");
+        assert!(more.contains("row('Brain URL', 'The address the app talks to its brain at. Local by default.'") && more.contains("'auto_start_brain'"));
+        assert!(more.contains("expander('Safety check and the brain'") && more.contains("row('Safety decider', 'Decides whether a step is risky and must ask you first.'"));
+        assert!(!more.contains("Live"));
+        // The panel's switch: not set up, it does not start Live.
+        let chip = js_part("    const live = h('button', { class: 'p-livechip'", "window.addEventListener('ff-shown', () => show(liveNeed, false));");
+        let gate = chip.find("if (!V.live_on && !ls.ready) {").expect("the check");
+        assert!(gate < chip.find("send({ type: 'live', on: !V.live_on });").expect("the switch"));
+        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor]"));
+        assert_eq!(
+            parse_message(r#"{"type":"open_settings_at","tab":"keys:GEMINI_API_KEY"}"#),
+            PageMsg::Action(UiAction::OpenSettingsAt { tab: "keys:GEMINI_API_KEY".into() })
+        );
+        // API keys opens the key a button sent the person for.
+        assert!(JS.contains("const el = h('div', { class: 'r key-r', 'data-anchor': env }") && JS.contains("wantKey === env ||"));
+    }
+
+    /// Merge 6 seam: every message a page sends has a handler with that
+    /// name (a `UiAction` variant, or a `ui_*` the shell reads in `parse`),
+    /// every action is sent by a page or by the shell itself, and the
+    /// panel reads the fields the controller fills for the first run: the
+    /// wake header's reason, how a task was done, and each cant-think fix.
+    #[test]
+    fn every_page_message_has_its_handler_and_every_new_field_is_shown() {
+        let contracts = lf(include_str!("../contracts.rs"));
+        let snake = |v: &str| {
+            let mut o = String::new();
+            for (i, c) in v.chars().enumerate() {
+                if c.is_ascii_uppercase() && i > 0 {
+                    o.push('_');
+                }
+                o.push(c.to_ascii_lowercase());
+            }
+            o
+        };
+        let actions_src = &contracts[contracts.find("pub enum UiAction {").unwrap()..];
+        let actions_src = &actions_src[..actions_src.find("\n}\n").unwrap()];
+        let actions: Vec<String> = actions_src
+            .lines()
+            .filter_map(|l| l.strip_prefix("    "))
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+            .map(|l| snake(l.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap()))
+            .collect();
+        assert!(actions.len() > 40, "{actions:?}");
+        // What the pages send: `type: 'x'` outside the h() attributes that
+        // set an input's type.
+        let inputs = ["button", "password", "range", "search", "text"];
+        let sent: std::collections::BTreeSet<&str> = JS
+            .split("{ type: '")
+            .skip(1)
+            .filter_map(|r| r.split('\'').next())
+            .filter(|t| !inputs.contains(t))
+            .collect();
+        let shell = include_str!("page.rs");
+        for t in &sent {
+            if t.starts_with("ui_") {
+                assert!(shell.contains(&format!("\"{t}\" => PageMsg::")), "{t}: the shell does not read it");
+            } else {
+                assert!(actions.iter().any(|a| a == t), "{t}: no UiAction has that name");
+            }
+        }
+        // And back: an action no page sends is one the shell or the tray
+        // sends itself.
+        for a in &actions {
+            assert!(
+                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit"].contains(&a.as_str()),
+                "{a}: nothing sends it"
+            );
+        }
+        // The wake header's reason, how a task was done.
+        let state = lf(include_str!("../controller/state.rs"));
+        assert!(contracts.contains("    pub off: Option<String>,") && state.contains("self.view.wake.off = self.wake_off_reason();"));
+        assert!(JS.contains("} else if (wk.off && (!ready || word === 'Ready')) {"));
+        assert!(contracts.contains("    pub how: Option<String>,") && JS.contains("setText(lastHow, r.how || '');"));
+        // Each fix the controller names has its button on the card.
+        let ct = &state[state.find("    fn cant_think(&self) -> Option<CantThink> {").unwrap()..];
+        let ct = &ct[..ct.find("\n    }\n").unwrap()];
+        let mut fixes = 0;
+        for fix in ["connect", "retry", "brain"] {
+            if ct.contains(&format!("\"{fix}\"),")) || ct.contains(&format!("\"{fix}\")")) || ct.contains(&format!("\"{fix}\",\n")) {
+                fixes += 1;
+                assert!(JS.contains(&format!("ct.fix === '{fix}'")), "{fix}");
+            }
+        }
+        assert_eq!(fixes, 3, "the controller's fixes are connect, retry and brain");
     }
 }

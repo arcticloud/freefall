@@ -186,6 +186,8 @@ fn client_payloads_round_trip_with_every_field() {
     check::<WakeStart>(&s, "WakeStart");
     check::<Empty>(&s, "WakeStop");
     check::<WakeSound>(&s, "WakeSound");
+    check::<WakeTestStart>(&s, "WakeTestStart");
+    check::<Empty>(&s, "WakeTestStop");
 }
 
 #[test]
@@ -200,6 +202,9 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<WakeState>(&s, "WakeState");
     check::<WakeDetected>(&s, "WakeDetected");
     check::<WakeEnded>(&s, "WakeEnded");
+    check::<WakeTestState>(&s, "WakeTestState");
+    check::<WakeTestLevel>(&s, "WakeTestLevel");
+    check::<WakeTestResult>(&s, "WakeTestResult");
 }
 
 #[test]

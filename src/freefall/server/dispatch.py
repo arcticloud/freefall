@@ -686,6 +686,9 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        # The launch step (Session.start_instant): the person's own `open`
+        # goes out with `launch` and the client opens it for real.
+        self.launch = False
 
     async def _fresh_screen(self) -> bool:
         """True when the newest frame is at most FRAME_MAX_AGE_S old, waiting
@@ -743,6 +746,8 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if self.launch and cmd.verb == "open":
+            item["launch"] = True
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -1125,7 +1130,7 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, task="Direct commands"):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -1133,7 +1138,7 @@ class SessionBrain(Brain):
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
-        self.task = "Direct commands"
+        self.task = task
         async with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
