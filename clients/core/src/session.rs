@@ -273,6 +273,9 @@ struct InputRefusal {
 /// An error after which the rest of the batch must not run: the step may
 /// have acted or the screen is not as planned (`backend::AX_UNCERTAIN`,
 /// `backend::NOT_HANDS_OFF`, `backend::POINTER_NOT_THERE`).
+/// How often the window in front is looked at while nothing else asks.
+const FRONT_WATCH: Duration = Duration::from_millis(100);
+
 fn uncertain_step(error: &str) -> bool {
     let code = error.split(':').next().unwrap_or_default().trim();
     [
@@ -402,6 +405,8 @@ pub struct Client<T: Transport> {
     /// the person's pointer is not where the brain planned it: a button press
     /// with no point of its own is refused until a real move puts it there.
     pointer_virtual: bool,
+    /// When the backend was last asked which window is in front.
+    front_seen: Option<Instant>,
 }
 
 /// `client.state` as compared between reports: the pointer only coarsely.
@@ -481,6 +486,7 @@ impl<T: Transport> Client<T> {
             ring: false,
             hands_off_next: None,
             pointer_virtual: false,
+            front_seen: None,
         }
     }
 
@@ -1096,6 +1102,7 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.expire_confirms()?;
+        self.watch_front();
         self.check_numbers();
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let mut timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
@@ -1917,6 +1924,22 @@ impl<T: Transport> Client<T> {
         if self.numbers.take().is_some() | std::mem::take(&mut self.ring) {
             self.emit(SessionEvent::NumbersGone);
         }
+    }
+
+    /// Ask which window is in front every so often, whether or not numbers
+    /// are on screen: a backend that lists controls remembers the last window
+    /// that was not Heffy's own, so a request typed in Heffy's panel is still
+    /// about the window the person came from.
+    fn watch_front(&mut self) {
+        if !self.b.ax.lists_controls() {
+            return;
+        }
+        let now = Instant::now();
+        if self.front_seen.is_some_and(|t| now.saturating_duration_since(t) < FRONT_WATCH) {
+            return;
+        }
+        self.front_seen = Some(now);
+        let _ = self.b.ax.front_window();
     }
 
     /// The numbers go once they are out of time or another window is in front.

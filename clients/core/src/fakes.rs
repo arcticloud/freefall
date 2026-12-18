@@ -105,6 +105,25 @@ pub struct FakeAccessibility {
     pub front: Rc<RefCell<Option<u64>>>,
     /// How many times a fresh controls read was asked for.
     pub control_forgets: Rc<RefCell<u32>>,
+    /// The window truly in front, as (window, is it Heffy's own), like the
+    /// Windows backend sees it: while it is Heffy's own the backend answers
+    /// the last other window it saw in front, and has none before it saw one.
+    /// None: `front` is the answer.
+    pub raw_front: Rc<RefCell<Option<(u64, bool)>>>,
+    last_other: Option<u64>,
+}
+
+impl FakeAccessibility {
+    fn tracked_front(&mut self) -> Option<u64> {
+        match *self.raw_front.borrow() {
+            None => *self.front.borrow(),
+            Some((w, false)) => {
+                self.last_other = Some(w);
+                Some(w)
+            }
+            Some((_, true)) => self.last_other,
+        }
+    }
 }
 
 impl Accessibility for FakeAccessibility {
@@ -113,13 +132,16 @@ impl Accessibility for FakeAccessibility {
     }
     fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
         self.control_reads.borrow_mut().push(target);
+        if self.raw_front.borrow().is_some() && self.tracked_front().is_none() {
+            return Err(crate::controls::OWN_WINDOW.into());
+        }
         self.controls
             .borrow()
             .clone()
             .unwrap_or_else(|| Err(crate::controls::UNSUPPORTED.into()))
     }
     fn front_window(&mut self) -> Option<u64> {
-        *self.front.borrow()
+        self.tracked_front()
     }
     fn lists_controls(&self) -> bool {
         self.controls.borrow().is_some()
@@ -316,6 +338,7 @@ pub struct FakeHandles {
     pub control_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
     pub front: Rc<RefCell<Option<u64>>>,
     pub control_forgets: Rc<RefCell<u32>>,
+    pub raw_front: Rc<RefCell<Option<(u64, bool)>>>,
     pub hands_off: Rc<RefCell<bool>>,
     pub hands_off_asks: Rc<RefCell<u32>>,
     /// The control changed between the session's question and the post:
@@ -365,6 +388,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         control_reads: ax.control_reads.clone(),
         front: ax.front.clone(),
         control_forgets: ax.control_forgets.clone(),
+        raw_front: ax.raw_front.clone(),
         hands_off: input.hands_off.clone(),
         hands_off_asks: input.hands_off_asks.clone(),
         hands_off_gone: input.hands_off_gone.clone(),

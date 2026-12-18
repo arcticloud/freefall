@@ -388,6 +388,30 @@ fn numbers_show_then_one_pick_rings_it_and_uses_them_up() {
 }
 
 #[test]
+fn the_first_request_typed_in_the_panel_is_about_the_window_that_was_in_front_before() {
+    // SOL-8: the person opens Heffy's panel over the browser and types
+    // "show numbers". The panel is in front by then; the backend must already
+    // know the window before it, without anything having asked about it.
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, Some(controls()));
+    *h.raw_front.borrow_mut() = Some((7, false)); // the browser
+    std::thread::sleep(Duration::from_millis(150)); // the session looks every 100 ms
+    c.pump(Duration::from_millis(5)).unwrap();
+    *h.raw_front.borrow_mut() = Some((99, true)); // the panel
+    let r = ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    assert_eq!(r["count"], 5, "{r}");
+    assert!(r.get("why").is_none(), "{r}");
+}
+
+#[test]
+fn without_another_window_before_it_the_panel_alone_is_still_refused() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, Some(controls()));
+    *h.raw_front.borrow_mut() = Some((99, true));
+    c.pump(Duration::from_millis(5)).unwrap();
+    let r = ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    assert_eq!(r["why"], "own_window", "{r}");
+}
+
+#[test]
 fn numbers_go_when_another_window_comes_to_the_front() {
     let (mut c, mut brain, h, events, _) = session(Mode::Drive, false, Some(controls()));
     ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
