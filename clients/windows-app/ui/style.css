@@ -458,7 +458,7 @@ input[type="range"]:disabled { opacity: 0.4; }
 .c-actions.stack .yes { order: -1; }
 .c-actions .btn { width: 100%; min-width: 0; height: var(--p-bh); font-size: var(--p-btn); padding: 0 12px; font-family: var(--pf); }
 .c-actions .btn.waits { opacity: 0.45; }
-.c-note { text-align: center; font-size: var(--p-sm); line-height: 16px; color: var(--ink-2); margin: 10px 0 12px; flex: none; font-family: var(--font); }
+.c-note { text-align: center; font-size: var(--p-sm); line-height: 16px; color: var(--ink-2); margin: 10px 0 12px; flex: none; font-family: var(--font); white-space: pre-line; }
 .p-confirm .a-list { display: grid; gap: 4px; margin-top: 10px; font-size: var(--p-sm); line-height: 18px; overflow-y: auto; }
 .p-confirm .a-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
 .p-confirm .a-name { color: var(--ink-2); }

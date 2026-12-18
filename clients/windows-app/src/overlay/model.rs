@@ -347,7 +347,7 @@ impl Model {
                 self.hold_until = None;
             }
             OverlayCmd::Confirm { id, summary, seconds, more } => {
-                let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 10.0 };
+                let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 12.0 };
                 let (fx, fy) = self.fixed_place.unwrap_or_else(random_place);
                 let shown = freefall_client_core::safety::shown_text(&summary);
                 // A summary cut to fit the overlay is not the whole question:
@@ -1245,7 +1245,7 @@ mod hostile {
         m.apply(OverlayCmd::Confirm { id: "c".into(), summary: "s".repeat(10_000), seconds: f64::INFINITY, more: false }, 0.0, p, 1.0);
         let c = m.confirm.as_ref().unwrap();
         assert_eq!(c.summary.chars().count(), MAX_SUMMARY_CHARS);
-        assert_eq!(c.total, 10.0);
+        assert_eq!(c.total, 12.0);
         m.apply(OverlayCmd::MicLevel { level: f32::NAN }, 0.0, p, 1.0);
         assert_eq!(m.mic_raw, 0.0);
         assert_eq!(cap_text("short", 10, false), "short");

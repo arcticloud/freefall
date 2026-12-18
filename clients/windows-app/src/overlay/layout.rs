@@ -76,8 +76,9 @@ pub fn status_pill(m: &dyn Measure, text: &str, wave: bool, bounds: &Rect) -> St
 }
 
 /// The question pill (round 3): countdown ring, the question, a divider,
-/// No and Yes; or, when the question cannot be shown whole, the handover
-/// form: "Heffy has a question for you" and "Open the panel", no Yes.
+/// “Don’t send” and “Allow”; or, when the question cannot be shown whole,
+/// the handover form: "Heffy has a question for you" and "Open the panel",
+/// no “Allow”.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmPill {
     pub rect: Rect,
@@ -96,18 +97,18 @@ pub struct ConfirmPill {
     /// Lines of the handover text (stacked form only; 1 otherwise).
     pub lines: usize,
     pub divider: Option<Rect>,
-    /// No, only beside a question that fits.
+    /// “Don’t send”, only beside a question that fits.
     pub no: Option<Rect>,
     pub no_text: Option<Rect>,
-    /// Yes, or "Open the panel" when the question does not fit.
+    /// “Allow”, or "Open the panel" when the question does not fit.
     pub yes: Rect,
     pub yes_text: Rect,
     /// What the person chose in Settings > Appearance.
     pub look: Appearance,
 }
 
-pub const NO: &str = "No";
-pub const YES: &str = "Yes";
+pub const NO: &str = "Don’t send";
+pub const YES: &str = "Allow";
 pub const PANEL: &str = "Open the panel";
 /// The pill's line when the question does not fit it.
 pub const HANDOVER: &str = "Heffy has a question for you";
@@ -623,10 +624,11 @@ pub mod tests {
 
     #[test]
     fn confirm_parts_in_order_and_hit_rects() {
+        assert_eq!((NO, YES), ("Don’t send", "Allow"), "UX-5: the pill’s two buttons");
         let c = confirm_pill(&Fake, "Press Return in Mail", true, look(), 1.0, &screen());
         assert_eq!(c.rect.h, pill::MIN_H);
         assert!(c.fits && !c.stacked);
-        let (no, div) = (c.no.expect("No"), c.divider.expect("divider"));
+        let (no, div) = (c.no.expect("Don’t send"), c.divider.expect("divider"));
         assert!(c.ring.right() < c.text.x);
         assert!(c.text.right() < div.x);
         assert!(div.right() < no.x && no.right() < c.yes.x);
@@ -656,8 +658,9 @@ pub mod tests {
     /// is not there at all, and there is no Yes.
     #[test]
     fn a_question_that_does_not_fit_hands_over_to_the_panel() {
-        // 620 pt less the ring, divider, No (2 x 7 + 36 + 2) and Yes (3 x 7 + 36 + 2) and gaps.
-        let room = PILL_MAX_W - (12.0 + 28.0 + 12.0 + 12.0 + 1.0 + 12.0 + 52.0 + 12.0 + 59.0 + 8.0);
+        // 620 pt less the ring, divider, both buttons and the gaps.
+        let btn = |label: &str| up(label.chars().count() as f64 * 7.0, 1.0) + 2.0 * pill::BUTTON_PAD;
+        let room = PILL_MAX_W - (pill::PAD_L + pill::RING + 4.0 * pill::GAP + pill::DIVIDER + btn(NO) + btn(YES) + pill::PAD_R);
         let mut last_fit = 0;
         for n in 1..120 {
             let c = confirm_pill(&Fake, &"a".repeat(n), true, look(), 1.0, &screen());

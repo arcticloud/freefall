@@ -153,6 +153,24 @@ pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
     asked.min(cap)
 }
 
+/// A question that carries its whole text (`detail`, a long letter, a file)
+/// may wait this long, so it can be read to the end before the brain denies it.
+pub const DETAIL_CONFIRM_WAIT: f64 = 15.0;
+/// No asked confirmation waits longer than this, in seconds.
+pub const MAX_CONFIRM_WAIT: f64 = 60.0;
+
+/// Like [`confirm_wait`], and a question with its whole text (`detail`) may
+/// wait up to 15 s even when the person's countdown is the 12 s default. A
+/// longer person's limit stays, and nothing passes 60 s.
+pub fn confirm_wait_detail(requested: f64, limit: f64, detail: bool) -> f64 {
+    if !detail {
+        return confirm_wait(requested, limit);
+    }
+    let base = if limit.is_finite() && limit > 0.0 { limit } else { 10.0 };
+    let cap = base.max(DETAIL_CONFIRM_WAIT).min(MAX_CONFIRM_WAIT);
+    confirm_wait(requested, cap)
+}
+
 /// May a command with `cmd_mode` run in a session in `session_mode`?
 /// Err is the `bad_command` reason sent back.
 pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: bool, bound: bool) -> Result<(), String> {
@@ -356,5 +374,16 @@ mod tests {
         assert_eq!(confirm_wait(f64::NAN, 8.0), 8.0);
         assert_eq!(confirm_wait(60.0, 0.0), 10.0);
         assert_eq!(confirm_wait(-1.0, f64::INFINITY), 10.0);
+    }
+
+    #[test]
+    fn a_long_question_gets_fifteen_seconds_and_a_short_one_its_limit() {
+        assert_eq!(confirm_wait_detail(60.0, 12.0, false), 12.0);
+        assert_eq!(confirm_wait_detail(60.0, 12.0, true), 15.0);
+        assert_eq!(confirm_wait_detail(30.0, 12.0, true), 15.0);
+        assert_eq!(confirm_wait_detail(10.0, 12.0, true), 10.0);
+        assert_eq!(confirm_wait_detail(60.0, 30.0, true), 30.0);
+        assert_eq!(confirm_wait_detail(60.0, 3600.0, true), 60.0);
+        assert_eq!(confirm_wait_detail(60.0, 0.0, true), 15.0);
     }
 }

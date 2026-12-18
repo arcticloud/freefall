@@ -251,9 +251,9 @@ fn on_this_pc_speech(spec: &str) -> bool {
 }
 
 /// A confirmation waits 3 to 60 s (U3-13): long enough to read, never a
-/// pill that stays for an hour.
+/// pill that stays for an hour. A missing or nonsense value is 12 s.
 pub fn clamp_countdown(c: f64) -> f64 {
-    if c.is_finite() { c.clamp(3.0, 60.0) } else { 8.0 }
+    if c.is_finite() { c.clamp(3.0, 60.0) } else { 12.0 }
 }
 
 /// What Credential Manager gave for the copy.
@@ -841,9 +841,9 @@ mod tests {
         let p = Settings { capture_mode: "private".into(), private_app: Some("bank".into()), ..d.clone() };
         assert_eq!(restrictive(&p).private_app, None);
         // Countdown: 3 to 60 s, never longer than the default when unsure.
-        assert_eq!(restrictive(&Settings { countdown: 3600.0, ..d.clone() }).countdown, 8.0);
+        assert_eq!(restrictive(&Settings { countdown: 3600.0, ..d.clone() }).countdown, 12.0);
         assert_eq!(restrictive(&Settings { countdown: 4.0, ..d.clone() }).countdown, 4.0);
-        assert_eq!(clamp_countdown(f64::NAN), 8.0);
+        assert_eq!(clamp_countdown(f64::NAN), 12.0);
         assert_eq!(clamp_countdown(0.5), 3.0);
         // What is not a safety field stays.
         let s = Settings { voice_rate: 1.3, onboarded: true, ..d };

@@ -1117,8 +1117,8 @@
     const settled = (e) => e.timeStamp >= readyAt;
     const cBtn = answerButtons(() => generation, (e, b) => settled(e) && (!b.classList.contains('yes') || readToEnd()));
     const confirmBtn = (label, ok, cls) => cBtn(label, cls, () => V && V.confirm && ({ type: 'confirm_reply', id: V.confirm.id, ok }));
-    const cNo = confirmBtn('No', false, 'no');
-    const cYes = confirmBtn('Yes', true, 'primary yes');
+    const cNo = confirmBtn('Don’t send', false, 'no');
+    const cYes = confirmBtn('Allow', true, 'primary yes');
     const cActions = h('div', { class: 'c-actions' }, cNo, cYes);
     const cNote = h('div', { class: 'c-note' }, 'No answer counts as No.');
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
@@ -1417,8 +1417,8 @@
         setText(cDetail, c.detail || '');
         show(cDetail, !!c.detail);
         setText(cNote, c.voice
-          ? 'Say yes or no, or click. No answer counts as No.'
-          : 'Only a click answers. No answer counts as No.');
+          ? 'Say yes or no, or click.\nNo answer counts as No.'
+          : 'Click Allow. Voice can’t approve this.\nNo answer counts as No.');
         drawConfirm();
       } else cState.id = null;
       // A question takes the whole panel: nothing else to read or press.
@@ -1676,10 +1676,10 @@
 
     const cd = h('span');
     on(() => setText(cd, Math.round(S().countdown) + ' s'));
-    const step = (d) => save({ countdown: Math.min(10, Math.max(1, Math.round(S().countdown) + d)) });
+    const step = (d) => save({ countdown: Math.min(15, Math.max(1, Math.round(S().countdown) + d)) });
     const safety = group('Safety',
       toggleRow('Ask before sending, deleting, paying or entering a password', 'Everything else runs without asking. Off: Heffy never asks.', 'confirm_risky', null, 'shield'),
-      row('Countdown', 'How long a confirmation waits. If you don’t choose, Heffy does not do it.',
+      row('Countdown', 'How long a confirmation waits before Heffy takes it as Don’t send. 12 seconds by default; a long text waits up to 15 seconds.',
         h('div', { class: 'stepper' }, h('button', { type: 'button', 'aria-label': 'Shorter', onclick: () => step(-1) }, '−'), cd,
           h('button', { type: 'button', 'aria-label': 'Longer', onclick: () => step(1) }, '+')), { icon: 'clock' }),
       toggleRow('Allow Drive mode', 'Drive uses your real mouse and keyboard. Press Esc twice to stop.', 'drive_consent', null, 'hand'),
@@ -1946,11 +1946,11 @@
     ringEl.querySelector('.arc').style.strokeDasharray = RING.toFixed(2);
     ringEl.querySelector('.arc').style.strokeDashoffset = (RING * 0.2).toFixed(2);
     ringEl.append(h('span', { class: 'n' }, '24'));
-    const pvActions = h('div', { class: 'c-actions' }, h('button', { class: 'btn no', type: 'button', tabindex: '-1' }, 'No'), h('button', { class: 'btn primary yes', type: 'button', tabindex: '-1' }, 'Yes'));
+    const pvActions = h('div', { class: 'c-actions' }, h('button', { class: 'btn no', type: 'button', tabindex: '-1' }, 'Don’t send'), h('button', { class: 'btn primary yes', type: 'button', tabindex: '-1' }, 'Allow'));
     const pvPanel = h('div', { class: 'pv-panel', 'aria-label': 'Preview of the panel' },
       h('div', { class: 'p-head' }, mark(28), h('span', { class: 'name' }, 'Heffy'), h('span', { class: 'p-status' }, 'Waiting for you'), h('span', { class: 'iconbtn' }, icon('gear'))),
       h('div', { class: 'p-confirm' }, h('div', { class: 'who' }, ringEl, h('span', { class: 'c-head' }, 'Heffy asks first')),
-        h('div', { class: 'c-sum' }, SAMPLE.q), h('div', { class: 'c-detail' }, SAMPLE.detail), pvActions, h('div', { class: 'c-note' }, 'No answer counts as No.')));
+        h('div', { class: 'c-sum' }, SAMPLE.q), h('div', { class: 'c-detail' }, SAMPLE.detail), pvActions, h('div', { class: 'c-note' }, 'Click Allow. Voice can’t approve this.\nNo answer counts as No.')));
     const preview = h('div', { class: 'preview' }, h('span', { class: 'pv-lab' }, 'Preview'), tabs, pvPanel);
     function draw() {
       preview.classList.toggle('dark', dark);
