@@ -366,8 +366,13 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
-    /// A step that ended uncertain is being read against the person's input (G1).
-    stepping: bool,
+    /// The step that just ran, while the person's input during it is read: whether
+    /// it acted without the pointer. None outside that moment.
+    stepping: Option<bool>,
+    /// Mouse moves that came in while a step without the pointer was read
+    /// after it ran: they may belong to what runs next, so they wait for the
+    /// next look at the person's input.
+    deferred_moves: Vec<UserEvent>,
     /// This client asked the brain to listen for the name on this
     /// connection (wake.start, no wake.stop since). Wake events count only
     /// then (S19).
@@ -500,7 +505,8 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
-            stepping: false,
+            stepping: None,
+            deferred_moves: Vec::new(),
             wake_name: None,
             wake_listen: false,
             wake_heard: false,
@@ -1616,6 +1622,9 @@ impl<T: Transport> Client<T> {
                     });
                 }
             }
+            // Read before the step runs and the queue moves on: whether the
+            // person's mouse may move during it.
+            let without_pointer = self.cached_hands_off();
             let result = self.execute(&c);
             self.emit(SessionEvent::CommandDone {
                 cmd_id: result.cmd_id.clone(),
@@ -1626,14 +1635,14 @@ impl<T: Transport> Client<T> {
             let unsure = result.error.as_deref().is_some_and(uncertain_step);
             self.finished.push(result);
             self.queue.pop_front();
+            // The person's key, click or scroll while this step ran is a
+            // takeover whether it succeeded or not: read it now, with the step
+            // counted as running, before the batch ends and nothing is busy.
+            self.stepping = Some(without_pointer);
+            let polled = self.poll_user();
+            self.stepping = None;
+            polled?;
             if unsure {
-                // The person's key, click or scroll while this step ran is
-                // still a takeover: read it now, with the step counted as
-                // running, before the batch ends and nothing is busy.
-                self.stepping = true;
-                let polled = self.poll_user();
-                self.stepping = false;
-                polled?;
                 // A step that may or may not have acted, or one that could no
                 // longer act as promised: the screen is not what the rest of
                 // the batch was planned on. The brain looks again.
@@ -1815,10 +1824,11 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
-        let events = match self.monitor.as_mut() {
-            Some(m) => m(),
+        let mut events = std::mem::take(&mut self.deferred_moves);
+        match self.monitor.as_mut() {
+            Some(m) => events.extend(m()),
             None => return Ok(Decision::Ignore),
-        };
+        }
         let mut strongest = Decision::Ignore;
         for e in events {
             match self.on_user_event(e)? {
@@ -2019,8 +2029,15 @@ impl<T: Transport> Client<T> {
         // control) lets the person keep moving the mouse; a key, a button
         // press or a scroll still takes over.
         let moves_pass = interrupts && e.kind == safety::UserEventKind::MouseMove && self.cached_hands_off();
-        let busy =
-            interrupts && !moves_pass && (self.stepping || !self.queue.is_empty() || !self.b.input.held().is_empty());
+        if moves_pass && self.stepping.is_some() {
+            // Read right after a step: a move now may as well be the person's
+            // hand before what runs next, which may use the real pointer.
+            self.deferred_moves.push(e);
+            return Ok(Decision::Ignore);
+        }
+        let busy = interrupts
+            && !moves_pass
+            && (self.stepping.is_some() || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         match d {
             Decision::Ignore => {}
@@ -2141,6 +2158,9 @@ impl<T: Transport> Client<T> {
     fn cached_hands_off(&self) -> bool {
         if self.cfg.mode != Mode::Drive || !self.b.input.held().is_empty() {
             return false;
+        }
+        if let Some(ran) = self.stepping {
+            return ran; // the step just finished, not the next one in the queue
         }
         match (self.queue.front(), &self.hands_off_next) {
             (Some(c), Some((id, v))) => *id == c.cmd_id && *v,

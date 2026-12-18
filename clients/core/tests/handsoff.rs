@@ -175,6 +175,32 @@ fn a_key_pressed_during_a_step_that_ends_uncertain_is_still_a_takeover() {
 }
 
 #[test]
+fn a_key_pressed_during_a_step_that_succeeds_is_still_a_takeover() {
+    // G2-1: a one-command batch (what the brain sends) whose hands-off step
+    // succeeds: the key pressed while it ran must still reach the brain.
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    c.set_user_monitor(monitor(vec![vec![], key()]));
+    let (nack, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100")]));
+    assert!(nack.is_some(), "the key was ignored: {results:?}");
+    assert_eq!(results[0]["observed"]["via"], "ax-press", "{results:?}");
+    assert_eq!(results.len(), 1, "one result per command: {results:?}");
+}
+
+#[test]
+fn moving_the_mouse_during_a_hands_off_step_is_not_a_takeover_even_when_it_ended_uncertain() {
+    // G2-1: the exemption belongs to the step that ran, not to the next one in the queue.
+    for uncertain in [false, true] {
+        let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+        *h.hands_off.borrow_mut() = true;
+        *h.uncertain.borrow_mut() = uncertain;
+        c.set_user_monitor(monitor(vec![vec![], wiggle()]));
+        let (nack, _) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", "click 200 200")]));
+        assert!(nack.is_none(), "uncertain={uncertain}: a mouse move does not stop a step without the pointer");
+    }
+}
+
+#[test]
 fn moving_the_mouse_still_takes_over_real_input() {
     // A click the backend can not do without the pointer moves the real one.
     let (mut c, mut brain, _h, _, _) = session(Mode::Drive, false, None);
