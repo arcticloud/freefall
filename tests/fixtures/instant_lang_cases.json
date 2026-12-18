@@ -1,0 +1,85 @@
+{
+  "about": "Phrases people say, per language, and what instant.match makes of them with a scroll 1 s ago in Chrome on Windows. 'down'/'up': a scroll (or page) that way; 'repeat'; 'press:KEYS'; 'open:NAME'; 'click', 'click2', 'clickR'; 'type:TEXT'; 'label:TEXT'; 'run:WORDS'; 'help', 'screenshot', 'routines', 'save_hint'. 'no' lists near misses that must go to the model (or are stop words).",
+  "ru": {
+    "yes": [
+      ["прокрути вниз", "down"], ["Листай ниже.", "down"], ["Хеффи, прокрути вниз, пожалуйста", "down"],
+      ["пролистай вверх", "up"], ["чуть-чуть ниже", "down"], ["страницу вниз", "down"], ["ещё", "repeat"],
+      ["ещё немного", "repeat"], ["открой загрузки", "open:Downloads"], ["Открой папку загрузки", "open:Downloads"],
+      ["открой документы", "open:Documents"], ["открой Блокнот", "open:Notepad"], ["открой Telegram", "open:Telegram"],
+      ["назад", "press:alt+left"], ["вперёд", "press:alt+right"], ["новая вкладка", "press:control+t"],
+      ["обнови страницу", "press:control+r"], ["следующая вкладка", "press:control+tab"], ["двойной клик", "click2"],
+      ["правый клик", "clickR"], ["кликни", "click"], ["напиши «привет»", "type:привет"],
+      ["нажми ctrl+t", "press:control+t"], ["надпись Смотри сюда", "label:Смотри сюда"], ["скриншот", "screenshot"],
+      ["сделай скриншот", "screenshot"], ["что я могу сказать", "help"], ["мои сценарии", "routines"],
+      ["выполни сценарий поиск", "run:поиск"], ["выполни поиск с билетами", "run:поиск с билетами"],
+      ["сохрани последние 2 как поиск", "save_hint"], ["увеличь", "press:control+="], ["отмени это", "press:control+z"]
+    ],
+    "no": ["открой настройки и включи тёмную тему", "напиши привет Ане", "отмена", "прокрути вниз до раздела цен",
+      "открой почту и найди письмо от Ани", "листай пока не найдёшь отзывы", "открой последнюю загрузку",
+      "что я могу сказать маме", "назад в прошлое"]
+  },
+  "es": {
+    "yes": [["Desplázate hacia abajo", "down"], ["baja", "down"], ["sube un poco", "up"], ["otra página", "repeat"],
+      ["abre descargas", "open:Downloads"], ["abre el bloc de notas", "open:Notepad"], ["nueva pestaña", "press:control+t"],
+      ["atrás", "press:alt+left"], ["haz una captura de pantalla", "screenshot"], ["¿qué puedo decir?", "help"],
+      ["doble clic", "click2"], ["escribe «hola»", "type:hola"]],
+    "no": ["¡Deshaz eso!", "¿Puedes volver atrás?", "abre el correo y responde a Ana", "baja hasta los precios",
+      "escribe hola a Ana"]
+  },
+  "pt": {
+    "yes": [["rola para baixo", "down"], ["desce", "down"], ["sobe a página", "up"], ["abre os downloads", "open:Downloads"],
+      ["nova aba", "press:control+t"], ["voltar", "press:alt+left"], ["tira um print", "screenshot"],
+      ["o que eu posso dizer", "help"], ["clique duplo", "click2"]],
+    "no": ["abre o e-mail e responde ao João", "rola até o fim do artigo", "volta para a página de preços"]
+  },
+  "de": {
+    "yes": [["Scroll nach unten bitte", "down"], ["runterscrollen", "down"], ["nach oben scrollen", "up"],
+      ["öffne den Editor", "open:Notepad"], ["mach Downloads auf", "open:Downloads"], ["neuer Tab", "press:control+t"],
+      ["zurück", "press:alt+left"], ["Screenshot machen", "screenshot"], ["was kann ich sagen", "help"],
+      ["Doppelklick", "click2"], ["Rechtsklick", "clickR"]],
+    "no": ["öffne die Einstellungen und schalte den Dunkelmodus ein", "scroll bis zu den Preisen", "schreib Anna eine Mail"]
+  },
+  "fr": {
+    "yes": [["descends", "down"], ["fais défiler vers le bas", "down"], ["remonte", "up"], ["va à l'onglet suivant", "press:control+tab"],
+      ["capture d'écran", "screenshot"], ["ouvre le dossier des téléchargements", "open:Downloads"],
+      ["nouvel onglet", "press:control+t"], ["retour", "press:alt+left"], ["qu'est-ce que je peux dire", "help"],
+      ["double-clic", "click2"]],
+    "no": ["ouvre les paramètres et active le mode sombre", "descends jusqu'aux prix", "écris à Anne"]
+  },
+  "zh": {
+    "yes": [["向下滚动", "down"], ["往下翻", "down"], ["向上滚动", "up"], ["再滚动一点", "repeat"], ["打开下载", "open:Downloads"],
+      ["打开记事本", "open:Notepad"], ["新标签页", "press:control+t"], ["后退", "press:alt+left"], ["截图", "screenshot"],
+      ["我能说什么", "help"], ["双击", "click2"], ["右键", "clickR"]],
+    "no": ["打开设置然后开启深色模式", "滚动到价格那里", "取消", "下拉"]
+  },
+  "ja": {
+    "yes": [["下にスクロールしてください", "down"], ["上にスクロール", "up"], ["ダウンロードを開いて", "open:Downloads"],
+      ["メモ帳を開いて", "open:Notepad"], ["新しいタブ", "press:control+t"], ["戻って", "press:alt+left"],
+      ["スクリーンショット", "screenshot"], ["何て言えばいい", "help"], ["ダブルクリック", "click2"]],
+    "no": ["設定を開いてダークモードにして", "価格のところまでスクロールして", "やめて"]
+  },
+  "ko": {
+    "yes": [["아래로 스크롤해 줘", "down"], ["위로 스크롤", "up"], ["다운로드 열어 줘", "open:Downloads"],
+      ["메모장 열어", "open:Notepad"], ["새 탭", "press:control+t"], ["뒤로 가기", "press:alt+left"],
+      ["스크린샷", "screenshot"], ["뭐라고 말할 수 있어", "help"], ["더블 클릭", "click2"]],
+    "no": ["설정 열고 다크 모드 켜 줘", "가격 나올 때까지 스크롤해", "취소"]
+  },
+  "ar": {
+    "yes": [["مرر للأسفل", "down"], ["انزل", "down"], ["مرر للأعلى", "up"], ["افتح التنزيلات", "open:Downloads"],
+      ["افتح المفكرة", "open:Notepad"], ["علامة تبويب جديدة", "press:control+t"], ["ارجع", "press:alt+left"],
+      ["لقطة شاشة", "screenshot"], ["ماذا يمكنني أن أقول", "help"], ["نقرة مزدوجة", "click2"]],
+    "no": ["افتح الإعدادات وفعّل الوضع الداكن", "مرر حتى الأسعار", "توقف"]
+  },
+  "hi": {
+    "yes": [["नीचे स्क्रॉल करो", "down"], ["ऊपर स्क्रॉल करो", "up"], ["डाउनलोड खोलो", "open:Downloads"],
+      ["नोटपैड खोलो", "open:Notepad"], ["नया टैब", "press:control+t"], ["वापस जाओ", "press:alt+left"],
+      ["स्क्रीनशॉट लो", "screenshot"], ["मैं क्या बोल सकता हूँ", "help"], ["डबल क्लिक", "click2"]],
+    "no": ["सेटिंग्स खोलो और डार्क मोड चालू करो", "कीमत तक स्क्रॉल करो", "रुको"]
+  },
+  "en": {
+    "yes": [["what can I say", "help"], ["screenshot", "screenshot"], ["take a screenshot", "screenshot"],
+      ["label Look here", "label:Look here"], ["run search with tickets", "run:search with tickets"],
+      ["my routines", "routines"], ["save the last 2 as search", "save_hint"]],
+    "no": ["label the photos in my Pictures folder by date and move them", "what can I say to my landlord"]
+  }
+}
