@@ -2467,8 +2467,11 @@
     const said = h('div', { class: 'd u-said', role: 'status' });
     const check = button('Check now', '', () => send({ type: 'check_updates' }));
     const restart = restartBtn('Restart', 'primary');
+    // The links come from the controller, which keeps only github.com/arcticloud/heffy pages (merge 7).
+    let notesUrl = '', releasesUrl = 'https://github.com/arcticloud/heffy/releases';
+    const notes = button('What’s new', '', () => notesUrl && openUrl(notesUrl));
     const title = h('div', { class: 't' });
-    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, check));
+    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check));
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
@@ -2501,6 +2504,9 @@
       // Also while an update waits: a newer one replaces it.
       show(check, !u.admin);
       show(restart, u.phase === 'ready' && !u.admin);
+      notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
+      releasesUrl = u.releases_url || releasesUrl;
+      show(notes, !!notesUrl && !u.admin);
       show(auto, !!u.can_install && !u.admin);
       show(undecided, !!u.can_install && !u.admin && S().update_auto == null);
       show(manual, !u.can_install && !u.admin);
@@ -2508,7 +2514,7 @@
     });
     return group('Updates', status, auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
-      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl('https://github.com/arcticloud/heffy/releases'))));
+      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl))));
   }
 
   // ---------------------------------------------------------------- History

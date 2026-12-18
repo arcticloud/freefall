@@ -1329,4 +1329,57 @@ mod tests {
         }
         assert_eq!(fixes, 3, "the controller's fixes are connect, retry and brain");
     }
+
+    /// Merge 7 seam: the Settings tabs of the alt wave do not collide, and
+    /// every field the controller fills for them is read by a page. Updates
+    /// (alt-update) live in About, "Keep it on this PC" (alt-offline) in
+    /// Models, the saved-routine and help answers (alt-instant) in the
+    /// panel's answer and history lines; each is drawn once.
+    #[test]
+    fn the_alt_wave_settings_do_not_collide_and_every_new_field_is_shown() {
+        let tabs = js_part("    const TABS = [\n      { id: 'general'", "    ];\n    let tab = 'general';");
+        let ids: Vec<&str> = tabs.split("{ id: '").skip(1).filter_map(|r| r.split('\'').next()).collect();
+        let unique: std::collections::BTreeSet<&&str> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len(), "a Settings tab id twice: {ids:?}");
+        assert_eq!(ids.len(), 8, "the wave adds no tab: {ids:?}");
+        // One group each, in the tab it belongs to.
+        assert_eq!(JS.matches("group('Updates',").count(), 1);
+        assert_eq!(JS.matches("const updates = UpdatesGroup();").count(), 1);
+        assert_eq!(JS.matches("function PcGroup(").count(), 1);
+        let about = js_part("  function About() {", "\n  }\n");
+        assert!(about.contains("UpdatesGroup()"), "Updates is in About");
+        let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
+        assert!(models.contains("PcGroup("), "Keep it on this PC is in Models");
+        assert!(!models.contains("UpdatesGroup(") && !about.contains("PcGroup("));
+        // Every field of the two new views, the saved-routine marks and the
+        // update opt-in is read by the page.
+        let contracts = lf(include_str!("../contracts.rs"));
+        let fields = |s: &str| {
+            let body = &contracts[contracts.find(&format!("pub struct {s} {{")).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            body.lines()
+                .filter_map(|l| l.trim().strip_prefix("pub "))
+                .filter(|l| !l.starts_with("struct"))
+                .filter_map(|l| l.split(':').next())
+                .map(String::from)
+                .collect::<Vec<String>>()
+        };
+        for (view, fs) in [("OnThisPcView", fields("OnThisPcView")), ("UpdateView", fields("UpdateView"))] {
+            assert!(fs.len() >= 12, "{view}: {fs:?}");
+            for f in fs {
+                assert!(
+                    JS.contains(&format!(".{f}")) || JS.contains(&format!("{{ {f}")) || JS.contains(&format!(", {f}")),
+                    "{view}.{f}: the controller fills it and no page reads it"
+                );
+            }
+        }
+        for f in ["answer_local", "update_auto", "on_this_pc", "update", "local"] {
+            assert!(JS.contains(&format!(".{f}")), "{f}: no page reads it");
+        }
+        // Every update message the pages send is a real click's, and the
+        // notice's answers carry the proof the shell reads.
+        assert!(JS.contains("type: 'restart_to_update'") && JS.contains("type: 'check_updates'"));
+        assert!(JS.contains("type: 'update_notice'") && JS.contains("type: 'on_this_pc_plan'"));
+        assert!(JS.contains("type: 'keep_on_this_pc'") && JS.contains("type: 'remove_on_this_pc'"));
+    }
 }
