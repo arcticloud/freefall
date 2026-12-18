@@ -348,13 +348,34 @@ def test_named_targets_become_coordinates_found_on_the_same_screenshot(tmp_path)
         out = asyncio.run(collect(p, [Message("system", sys_msg), Message("user", "Task: save")], [frame()]))
     finally:
         srv.stop()
-    assert "".join(out) == "move 687 703\nscroll 500 500 0 300\ndouble 687 703\n"
+    # The scroll changes the screen: the named double click would be found on
+    # the screenshot from before it, so the turn ends there.
+    assert "".join(out) == "move 687 703\nscroll 500 500 0 300\n"
     reqs = requests_of(tmp_path)
-    assert [r["stream"] for r in reqs] == [True, False, False]
+    assert [r["stream"] for r in reqs] == [True, False]
     assert all(r["images"] == 1 for r in reqs)
     assert "Heffy finds it on the screenshot" in reqs[0]["texts"][0]
-    assert "center of the Save button" in reqs[1]["texts"][0] and "Budget.xlsx" in reqs[2]["texts"][0]
+    assert "center of the Save button" in reqs[1]["texts"][0]
     assert p.coordinate_space == "norm1000"
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["click 500 500", "double 500 500", "drag 1 2 3 4", "scroll 500 500 0 300", 'type "x"', "press return", "hold shift", "wait 500"],
+)
+def test_a_named_target_after_a_line_that_changes_the_screen_is_not_searched_on_the_old_screenshot(tmp_path, change):
+    """[R1-6] The named line after it is dropped and the turn ends, whatever
+    kind of line changed the screen; no question about it goes to the model."""
+    srv = fake_server(tmp_path, plan=change + '\\nclick "Save button"\\ndone "saved"\\n')
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [frame()]))
+    finally:
+        srv.stop()
+    assert "".join(out) == change + "\n"
+    assert [r["stream"] for r in requests_of(tmp_path)] == [True], "the target was not looked for"
+    assert p.grounded == []
 
 
 def test_a_target_the_model_cannot_find_becomes_a_note_not_a_click(tmp_path):
@@ -366,6 +387,18 @@ def test_a_target_the_model_cannot_find_becomes_a_note_not_a_click(tmp_path):
     finally:
         srv.stop()
     assert out == ['note "Mute button was not found on the screen"\n']
+
+
+def test_a_target_that_is_not_found_ends_the_turn_so_a_later_done_cannot_finish_the_task(tmp_path):
+    """[R1-6] `done "saved"` after a click that never happened must not reach the brain."""
+    srv = fake_server(tmp_path, plan='click "Save button"\\ndone "saved"\\n', point="none")
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [frame()]))
+    finally:
+        srv.stop()
+    assert out == ['note "Save button was not found on the screen"\n']
 
 
 def test_guide_mode_points_by_name(tmp_path):

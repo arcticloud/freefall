@@ -10,10 +10,13 @@ question on the last full screenshot (never on an `inspect` zoom, whose
 grid is not the screen's) before the line reaches the brain as an ordinary
 `click X Y` on the 0-1000 grid. Lines with numbers pass as written.
 
-A named click or double click may change the screen, and every later line
-of the turn would be found on, or written for, the screenshot from before
-it. So the turn ends there: the rest of the plan is dropped and the next
-turn plans again from a new screenshot.
+Anything that may change the screen (a click, a scroll, typing, a key, a
+wait) leaves every later named target to be found on the screenshot from
+before it. So a named line after one of those ends the turn, and so does
+a named click or double click itself: the rest of the plan is dropped and
+the next turn plans again from a new screenshot. A target that is not
+found ends the turn too, so a later `done` cannot finish a task whose
+click never happened.
 
 The runner is the brain's own child on 127.0.0.1; every connection to it is
 checked to end at that process (local_vision.owned_transport). Nothing here
@@ -62,6 +65,8 @@ _TARGET = re.compile(
 )
 _NUMBERS = re.compile(r"^(?P<verb>click|double|move)\s+(?P<xy>-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?)(?P<rest>.*)$", re.I)
 _OPTION = re.compile(r"^(left|right|middle|x[1-3])$", re.I)
+# The first word of a line that may change what is on the screen.
+CHANGES_SCREEN = frozenset({"click", "double", "drag", "scroll", "type", "press", "hold", "release", "focus", "wait"})
 
 
 def options(verb: str, rest: str) -> str:
@@ -125,7 +130,8 @@ class LocalVisionProvider:
         self._server = server  # tests: a Server already started
         self.timing = StreamTiming()
         self.grounded: list[tuple[str, tuple[int, int] | None]] = []
-        self._ended = False  # a named click ended this turn
+        self._ended = False  # this turn is over: the rest of the plan is dropped
+        self._changed = False  # a line of this turn may have changed the screen
 
     async def server(self) -> local_vision.Server:
         if self._server is not None:
@@ -157,6 +163,7 @@ class LocalVisionProvider:
         shot = screen_shot(images)
         pending = ""
         self._ended = False
+        self._changed = False
         try:
             async with srv.client().stream("POST", f"{srv.url}/v1/chat/completions", json=payload) as resp:
                 self.timing.mark_headers()
@@ -201,7 +208,13 @@ class LocalVisionProvider:
         if found is None:
             if line.strip():
                 self.timing.mark_token()
+                if not guide and line.split(None, 1)[0].lower() in CHANGES_SCREEN:
+                    self._changed = True
             yield tidy(line, guide) + "\n"
+            return
+        if not guide and self._changed:
+            # The screen is not the screenshot any more: plan again from a new one.
+            self._ended = True
             return
         target, template = found
         point = await local_vision.ground(srv, shot, target)
@@ -209,7 +222,9 @@ class LocalVisionProvider:
         self.timing.mark_token()
         if point is None:
             # Not on this screen: the next turn says so and gets a new screenshot.
+            # Nothing after it runs: a `done` must not finish the task.
             yield f'note "{target} was not found on the screen"\n'
+            self._ended = not guide
             return
         yield template.format(xy=f"{point[0]} {point[1]}") + "\n"
         if not guide and template.split(" ", 1)[0] in ("click", "double"):
