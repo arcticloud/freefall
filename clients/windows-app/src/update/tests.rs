@@ -567,3 +567,27 @@ fn an_install_without_its_brain_has_no_launcher_and_never_searches_path() {
     assert_eq!(launcher_for(true, &exe, &all).unwrap_err(), NO_BRAIN);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// G6: an environment name that starts with a letter outside ASCII (Cyrillic,
+/// accented) must not stop the installer from running.
+#[cfg(windows)]
+#[test]
+fn an_environment_entry_may_start_with_any_letter() {
+    let w = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+    let split = |t: &str| win_env::split_entry(&w(t));
+    let pair = |a: &str, b: &str| Some((std::ffi::OsString::from(a), std::ffi::OsString::from(b)));
+    assert_eq!(split("PATH=C:\\a;C:\\b"), pair("PATH", "C:\\a;C:\\b"));
+    assert_eq!(split("=C:=C:\\Users"), pair("=C:", "C:\\Users"));
+    assert_eq!(split("Ёж=1"), pair("Ёж", "1"));
+    assert_eq!(split("É=a=b"), pair("É", "a=b"));
+    assert_eq!(split("ПУТЬ=C:\\папка"), pair("ПУТЬ", "C:\\папка"));
+    assert_eq!(split("NOEQUALS"), None);
+}
+
+/// G6: the user's own environment is read only when Heffy is to open again.
+#[test]
+fn the_user_environment_is_read_only_for_a_restart() {
+    let src = include_str!("mod.rs");
+    assert!(src.contains("reopen_env: if relaunch { win_env::user_env()"));
+    assert!(!src.contains("reopen_env: win_env::user_env()"));
+}

@@ -955,7 +955,8 @@ pub fn finish(args: &[String]) -> Result<(), String> {
         installed,
         installed_version: msi::installed_version(),
         elevated: folder::elevated(),
-        reopen_env: win_env::user_env().unwrap_or_else(|| env.clone()),
+        // Only a restart opens Heffy again; nothing reads the user's block otherwise.
+        reopen_env: if relaunch { win_env::user_env().unwrap_or_else(|| env.clone()) } else { env.clone() },
         env,
         verify: &verify,
     };
@@ -1234,17 +1235,23 @@ mod win_env {
                 if n == 0 {
                     break;
                 }
-                let entry = OsString::from_wide(std::slice::from_raw_parts(p, n));
-                let text = entry.to_string_lossy().into_owned();
-                // "=C:=C:\..." entries start with '='; the name is before the next '='.
-                if let Some(i) = text[1..].find('=').map(|i| i + 1) {
-                    out.push((OsString::from(&text[..i]), OsString::from(&text[i + 1..])));
-                }
+                out.extend(split_entry(std::slice::from_raw_parts(p, n)));
                 p = p.add(n + 1);
             }
             destroy(block);
             Some(out)
         }
+    }
+
+    #[cfg(windows)]
+    /// One `NAME=value` entry of an environment block, split on the raw
+    /// UTF-16 (a name may start with any letter, Cyrillic or accented ones
+    /// included; there is no UTF-8 to slice). Entries like `=C:=C:\...` start
+    /// with `=`: the name is what lies before the next `=`.
+    pub fn split_entry(entry: &[u16]) -> Option<(OsString, OsString)> {
+        use std::os::windows::ffi::OsStringExt;
+        let i = entry.iter().skip(1).position(|&c| c == u16::from(b'=')).map(|i| i + 1)?;
+        Some((OsString::from_wide(&entry[..i]), OsString::from_wide(&entry[i + 1..])))
     }
 
     #[cfg(not(windows))]
