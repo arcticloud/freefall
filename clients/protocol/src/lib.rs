@@ -63,9 +63,15 @@ pub mod ev {
     pub const WAKE_STATE: &str = "wake.state";
     pub const WAKE_DETECTED: &str = "wake.detected";
     pub const WAKE_ENDED: &str = "wake.ended";
+    /// Test the name for 10 s (Settings > Voice); the brain says `wake_test`.
+    pub const WAKE_TEST_START: &str = "wake.test.start";
+    pub const WAKE_TEST_STOP: &str = "wake.test.stop";
+    pub const WAKE_TEST_STATE: &str = "wake.test.state";
+    pub const WAKE_TEST_LEVEL: &str = "wake.test.level";
+    pub const WAKE_TEST_RESULT: &str = "wake.test.result";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 22] = [
+pub const CLIENT_TO_BRAIN: [&str; 24] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -88,8 +94,10 @@ pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::WAKE_START,
     ev::WAKE_STOP,
     ev::WAKE_SOUND,
+    ev::WAKE_TEST_START,
+    ev::WAKE_TEST_STOP,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 18] = [
+pub const BRAIN_TO_CLIENT: [&str; 21] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -108,6 +116,9 @@ pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::WAKE_STATE,
     ev::WAKE_DETECTED,
     ev::WAKE_ENDED,
+    ev::WAKE_TEST_STATE,
+    ev::WAKE_TEST_LEVEL,
+    ev::WAKE_TEST_RESULT,
 ];
 
 /// Capabilities every Rust client implements. The CLI sends these only; the
@@ -410,6 +421,10 @@ pub struct SessionCreated {
     /// it the client never sends `wake.start` nor a wake stream (S20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<bool>,
+    /// The brain can test the name (`wake.test.start`), sent with `wake`.
+    /// Without it the client never sends `wake.test.start` (S20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_test: Option<bool>,
     /// Speech-to-text runs on this computer; Live is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,
@@ -715,6 +730,50 @@ pub struct WakeEnded {
     pub heard: bool,
 }
 
+/// `wake.test.start`: listen for the name for 10 s and say whether it was
+/// heard (Settings > Voice). The microphone opens only on
+/// `wake.test.state {on: true}`; nothing is kept, transcribed or started.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WakeTestStart {
+    pub words: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<WakeSensitivity>,
+}
+
+/// `wake.test.state`: the answer to `wake.test.start`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WakeTestState {
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `wake.test.level`: the meter during a test (dBFS, and whether the
+/// detector's level gate is open).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct WakeTestLevel {
+    pub db: f64,
+    pub open: bool,
+}
+
+/// `wake.test.result`: `message` is the headline ("Heard you." or "Did not
+/// hear the name."), `hint_text` the one line under it (absent when heard).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WakeTestResult {
+    pub heard: bool,
+    /// none, quiet, close, close_high, higher, say or no_audio.
+    pub hint: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint_text: Option<String>,
+    pub level_db: f64,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Speaker {
@@ -761,6 +820,9 @@ pub enum BrainEvent {
     WakeState(WakeState),
     WakeDetected(WakeDetected),
     WakeEnded(WakeEnded),
+    WakeTestState(WakeTestState),
+    WakeTestLevel(WakeTestLevel),
+    WakeTestResult(WakeTestResult),
     Other(String),
 }
 
@@ -802,6 +864,9 @@ impl BrainEvent {
             ev::WAKE_STATE => lenient(&env, BrainEvent::WakeState),
             ev::WAKE_DETECTED => lenient(&env, BrainEvent::WakeDetected),
             ev::WAKE_ENDED => lenient(&env, BrainEvent::WakeEnded),
+            ev::WAKE_TEST_STATE => lenient(&env, BrainEvent::WakeTestState),
+            ev::WAKE_TEST_LEVEL => lenient(&env, BrainEvent::WakeTestLevel),
+            ev::WAKE_TEST_RESULT => lenient(&env, BrainEvent::WakeTestResult),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

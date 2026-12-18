@@ -2027,6 +2027,29 @@ mod tests {
         assert_eq!(redact("ключ 0123456789abcdef и всё", &secrets), "ключ sk".replace("sk", "[redacted]") + " и всё");
     }
 
+    /// TASK-WAKE-TEST 7: the brain's wake line (every 5 s while the gate
+    /// was open; no audio, no words) reaches brain.log and the kept tail
+    /// whole, with the lines around it, and keys stay redacted next to it.
+    #[test]
+    fn the_wake_diagnostic_line_reaches_the_brain_log_whole() {
+        let dir = crate::settings::temp_dir("brainlog-wake");
+        let path = dir.join("brain.log");
+        let key = "sk-or-v1-0123456789abcdefghijklmnopqrstuvwxyz".to_string();
+        let mut sink = LogSink::open(&path, vec![key.clone()]);
+        // As wake_listen.py prints it (Hearing.line), the longest form.
+        let diag = "wake: level peak -23 dBFS, floor -61, gate at -48, open 2.4 of 5.0 s; best match: en 0.5x to 1x of 0.5, ru under 0.5x of 0.45";
+        sink.line("brain: listening on 127.0.0.1:8765");
+        sink.line(diag);
+        sink.line("wake: test the name: heard (none, peak -12 dBFS)");
+        sink.line(&format!("provider error: bad key {key}"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], diag, "{text}");
+        assert_eq!(lines[2], "wake: test the name: heard (none, peak -12 dBFS)");
+        assert!(!text.contains(&key));
+        assert!(sink.tail_text().contains(diag));
+    }
+
     #[test]
     fn the_log_redacts_and_rotates() {
         let dir = crate::settings::temp_dir("brainlog");

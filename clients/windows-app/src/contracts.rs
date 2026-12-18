@@ -344,6 +344,52 @@ pub struct WakeView {
     pub armed: bool,
 }
 
+/// "Test the name" (Settings > Voice) as the page shows it: the brain's
+/// detector listens for the name for a few seconds and says whether it heard
+/// it. Only the person's own click starts it (`UiAction::WakeTestStart`);
+/// `UiAction::WakeTestStop` cancels it. Nothing heard here is transcribed,
+/// kept or started.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeTestView {
+    /// The connected brain is the one Heffy started and it can test the
+    /// name (`wake_test` in session.created, S20).
+    pub available: bool,
+    /// Asked (`wake.test.start`); the brain's answer is awaited and the
+    /// microphone is still closed.
+    pub starting: bool,
+    /// The brain said the test is on: the microphone is open for it, with
+    /// the red dot.
+    pub on: bool,
+    /// The name being tested, as the brain spells it.
+    pub word: Option<String>,
+    /// Seconds of the test left while it is on.
+    pub seconds_left: Option<u32>,
+    /// The microphone's level during the test (dBFS, `wake.test.level`).
+    pub level_db: Option<f64>,
+    /// The detector's level gate is open (it hears speech, not just noise).
+    pub gate_open: bool,
+    /// The last test's result, from the brain.
+    pub result: Option<WakeTestResultView>,
+    /// Why the test did not start or ended without a result, one line.
+    pub error: Option<String>,
+}
+
+/// `wake.test.result` as the brain sent it: `message` is the headline
+/// ("Heard you." or "Did not hear the name."), `hint_text` the line under it
+/// (absent when heard), `hint` its code (none, quiet, close, close_high,
+/// higher, say, no_audio).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeTestResultView {
+    pub heard: bool,
+    pub hint: String,
+    pub message: String,
+    pub hint_text: Option<String>,
+    /// The loudest moment of the test (dBFS).
+    pub level_db: f64,
+}
+
 /// The last speech-to-text key check (Settings > Voice, onboarding).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -472,6 +518,19 @@ pub enum UiAction {
     /// its Retry): listening may start now, the detector is fetched if
     /// missing, and an earlier refusal is tried again.
     WakeSetup,
+    /// "Test the name" (Settings > Voice): it opens the microphone, so only
+    /// the person's own click on the button counts, in the visible panel or
+    /// the Settings window: the shell sets `injected` unless the mouse hook
+    /// saw a real click there (as for `ConfirmReply`), and a missing flag
+    /// counts as synthetic. Nothing else sends it: not the model, a task, a
+    /// request after the name or a timer.
+    WakeTestStart {
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
+    /// Cancel the test. Any click (closing the microphone is always allowed);
+    /// the shell sends it too when the Settings window closes.
+    WakeTestStop,
     AcceptDisclosure,
     FinishOnboarding,
     OpenPanel,
@@ -813,6 +872,9 @@ pub struct AppView {
     pub keys: Vec<KeyStatus>,
     pub speech_models: Vec<SpeechModelView>,
     pub wake: WakeView,
+    /// "Test the name" (Settings > Voice).
+    #[serde(default)]
+    pub wake_test: WakeTestView,
     /// Why no speech model can run on this PC (the brain has no local speech).
     pub speech_problem: Option<String>,
     /// The last speech-to-text key check.

@@ -874,8 +874,10 @@ impl Shell {
         };
         // S20: the tray follows the microphone, whatever the panel and the
         // companion show: the Drop gets a red dot while it is open for the name.
-        if self.view.wake.listening != self.tray_listening {
-            self.tray_listening = self.view.wake.listening;
+        // "Test the name" holds the microphone open too.
+        let mic_for_name = self.view.wake.listening || self.view.wake_test.on;
+        if mic_for_name != self.tray_listening {
+            self.tray_listening = mic_for_name;
             if self.tray_added {
                 let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) } as u32;
                 let fresh = if self.tray_listening {
@@ -1351,6 +1353,20 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::WakeTestStart { injected } = &mut a {
+                    // "Test the name" opens the microphone: the same rule as
+                    // a question's Yes, in the visible panel or the Settings
+                    // window, while the page offers the test.
+                    let shown = self.view.wake_test.available && !self.view.wake_test.on && !self.view.wake_test.starting;
+                    let here = match kind {
+                        PageKind::Panel => self.panel_visible,
+                        PageKind::Settings => true,
+                        _ => false,
+                    };
+                    if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::SettingsAnswer { injected, .. } = &mut a {
                     // U3-2: the same rule for "keep the file's settings?":
                     // the panel shows it, and one real click answers.
@@ -1625,6 +1641,10 @@ impl Shell {
         }
         if self.recording {
             self.set_recording(false);
+        }
+        if self.hosts[i].kind == PageKind::Settings && (self.view.wake_test.on || self.view.wake_test.starting) {
+            // The test lives in Settings: closing the window closes its microphone.
+            let _ = self.actions.send(UiAction::WakeTestStop);
         }
         self.drop_controller(i);
         let host = self.hosts.remove(i);

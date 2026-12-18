@@ -1609,3 +1609,133 @@ fn a_wake_request_ends_with_the_connection_and_leaves_the_talk_key_free() {
     }
     h.shutdown();
 }
+
+/// Every message the brain said so far is taken (one per pump).
+fn settle(c: &mut Client<MemTransport>) {
+    for _ in 0..4 {
+        c.pump(Duration::from_millis(20)).unwrap();
+    }
+}
+
+fn tests_of_the_name(events: &Events) -> Vec<SessionEvent> {
+    take(events)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::WakeTestState(_) | SessionEvent::WakeTestLevel(_) | SessionEvent::WakeTestResult(_)
+            )
+        })
+        .collect()
+}
+
+/// "Test the name" (S20): wake.test.start goes only to a brain whose
+/// session.created says wake and wake_test; the test's events count only
+/// for the name this client asked about; its audio goes out only while
+/// the brain says the test is on, and never after the result, a stop or
+/// a lost link.
+#[test]
+fn the_name_test_goes_only_to_a_brain_that_offers_it_and_its_audio_only_while_on() {
+    let test = WakeTestStart {
+        words: vec!["Heffy".into()],
+        sensitivity: Some(WakeSensitivity::Normal),
+    };
+    // A brain that listens for a name but does not say wake_test.
+    let (mut c, mut brain, events) = app_session(app_config());
+    assert!(c.start_wake_test(&test).unwrap_err().contains("cannot test the name"));
+    assert!(brain.idle(), "nothing sent");
+    brain.say("wake.test.state", json!({"on": true, "word": "Heffy", "seconds": 10}));
+    settle(&mut c);
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle(), "no test audio to a brain that was not asked");
+    assert!(tests_of_the_name(&events).is_empty());
+
+    // A brain that offers it.
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "wake": true, "wake_test": true}),
+    );
+    let mut c = Client::new(app_config(), client_end, fakes::backends(None).0);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    take(&events);
+
+    // Unasked: its state, level and result are dropped, its audio stays here.
+    brain.say("wake.test.state", json!({"on": true, "word": "Heffy", "seconds": 10}));
+    brain.say("wake.test.level", json!({"db": -20, "open": true}));
+    brain.say(
+        "wake.test.result",
+        json!({"heard": true, "hint": "none", "message": "Heard you.", "level_db": -20}),
+    );
+    settle(&mut c);
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle());
+    assert!(tests_of_the_name(&events).is_empty(), "nothing asked, nothing counts");
+
+    c.start_wake_test(&test).unwrap();
+    assert_eq!(brain.expect("wake.test.start"), json!({"words": ["Heffy"], "sensitivity": "normal"}));
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle(), "no audio before the brain says on");
+    // An answer for another name does not open it.
+    brain.say("wake.test.state", json!({"on": true, "word": "Jarvis", "seconds": 10}));
+    settle(&mut c);
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle());
+    assert!(tests_of_the_name(&events).is_empty());
+
+    brain.say("wake.test.state", json!({"on": true, "word": "heffy", "seconds": 10}));
+    settle(&mut c);
+    let seen = tests_of_the_name(&events);
+    assert!(matches!(&seen[..], [SessionEvent::WakeTestState(s)] if s.on), "{seen:?}");
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    let m = brain.expect("media");
+    assert_eq!((m["kind"].as_u64(), m["len"].as_u64()), (Some(2), Some(4)), "wake audio: kind 2");
+    brain.say("wake.test.level", json!({"db": -31, "open": true}));
+    settle(&mut c);
+    assert!(matches!(&tests_of_the_name(&events)[..], [SessionEvent::WakeTestLevel(l)] if l.open));
+
+    // The result ends the audio; nothing else comes of it.
+    brain.say(
+        "wake.test.result",
+        json!({"heard": true, "hint": "none", "message": "Heard you.", "level_db": -12}),
+    );
+    settle(&mut c);
+    let seen = take(&events);
+    assert!(matches!(&seen[..], [SessionEvent::WakeTestResult(r)] if r.heard), "{seen:?}");
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle(), "no audio after the result");
+    c.stop_wake_test().unwrap();
+    brain.expect("wake.test.stop");
+
+    // A stop ends it too, and a lost link forgets it.
+    c.start_wake_test(&test).unwrap();
+    brain.expect("wake.test.start");
+    brain.say("wake.test.state", json!({"on": true, "word": "Heffy", "seconds": 10}));
+    settle(&mut c);
+    assert_eq!(tests_of_the_name(&events).len(), 1);
+    c.stop_wake_test().unwrap();
+    brain.expect("wake.test.stop");
+    c.send_wake_audio(&[1, 2, 3, 4]).unwrap();
+    assert!(brain.idle(), "no audio after the stop");
+    brain.say("wake.test.level", json!({"db": -31, "open": true}));
+    brain.say(
+        "wake.test.result",
+        json!({"heard": false, "hint": "say", "message": "Did not hear the name.", "level_db": -40}),
+    );
+    settle(&mut c);
+    assert!(tests_of_the_name(&events).is_empty(), "a stopped test says nothing more");
+
+    c.start_wake_test(&test).unwrap();
+    brain.expect("wake.test.start");
+    brain.say("wake.test.state", json!({"on": true, "word": "Heffy", "seconds": 10}));
+    settle(&mut c);
+    c.link_lost();
+    assert!(c.start_wake_test(&test).is_err(), "a lost link offers no test");
+}

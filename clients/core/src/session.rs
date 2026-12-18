@@ -144,6 +144,13 @@ pub enum SessionEvent {
     WakeDetected(WakeDetected),
     /// The request after the name ended (`heard`: a transcript and task follow).
     WakeEnded(WakeEnded),
+    /// "Test the name": the brain's answer to `wake.test.start` for the name
+    /// this client asked for (on: open the microphone for the test).
+    WakeTestState(WakeTestState),
+    /// The test's meter, only while the brain said the test is on.
+    WakeTestLevel(WakeTestLevel),
+    /// The test's result. It starts nothing: no transcript, no task.
+    WakeTestResult(WakeTestResult),
     /// The safety gate is checking a line; `at` is where it would act.
     SafetyStarted {
         event: SafetyEvent,
@@ -326,6 +333,13 @@ pub struct Client<T: Transport> {
     wake_requests: u64,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
+    /// ... and that it can test the name (`wake_test`).
+    brain_wake_test: bool,
+    /// The name this client asked the brain to test (wake.test.start, no
+    /// wake.test.stop since): test events count only then.
+    wake_test_name: Option<String>,
+    /// The brain said the test is on for that name: test audio goes out.
+    wake_test_on: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -420,6 +434,9 @@ impl<T: Transport> Client<T> {
             wake_request: false,
             wake_requests: 0,
             brain_wake: false,
+            brain_wake_test: false,
+            wake_test_name: None,
+            wake_test_on: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -533,6 +550,9 @@ impl<T: Transport> Client<T> {
         self.wake_heard = false;
         self.wake_request = false;
         self.brain_wake = false;
+        self.brain_wake_test = false;
+        self.wake_test_name = None;
+        self.wake_test_on = false;
         self.frames.clear();
         self.tables.clear();
         self.last_table = None;
@@ -778,12 +798,35 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// A chunk from an earlier connection must never turn into talk-key or Live input.
+    /// A chunk from an earlier connection must never turn into talk-key or
+    /// Live input: it goes out only while this connection's brain listens for
+    /// the name or tests it, and never while Live is on.
     pub fn send_wake_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        if self.wake_listen && !self.live_on() {
+        if (self.wake_listen || self.wake_test_on) && !self.live_on() {
             self.send_audio(pcm)?;
         }
         Ok(())
+    }
+
+    /// "Test the name": listen for the name for a few seconds and say whether
+    /// it was heard. Refused, with nothing sent, to a brain that did not say
+    /// `wake` and `wake_test` in session.created (S20). The microphone opens
+    /// only on this connection's `wake.test.state {on: true}`.
+    pub fn start_wake_test(&mut self, test: &WakeTestStart) -> Result<(), String> {
+        if self.session.is_none() || !self.brain_wake_test {
+            return Err("this brain cannot test the name".into());
+        }
+        self.send(ev::WAKE_TEST_START, test)?;
+        self.wake_test_name = test.words.first().map(|s| s.trim().to_lowercase());
+        self.wake_test_on = false;
+        Ok(())
+    }
+
+    /// The test is over (result, cancel, closed): no more test audio goes out.
+    pub fn stop_wake_test(&mut self) -> Result<(), String> {
+        self.wake_test_name = None;
+        self.wake_test_on = false;
+        self.send(ev::WAKE_TEST_STOP, &json!({}))
     }
 
     pub fn stop_wake(&mut self) -> Result<(), String> {
@@ -1144,6 +1187,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.session = Some(c.session.clone());
                 self.brain_wake = c.wake == Some(true);
+                self.brain_wake_test = self.brain_wake && c.wake_test == Some(true);
                 self.emit(SessionEvent::Connected(c.clone()));
             }
             BrainEvent::Label(l) => {
@@ -1337,6 +1381,36 @@ impl<T: Transport> Client<T> {
                     self.emit(SessionEvent::WakeEnded(*w));
                 } else {
                     self.note("wake: an end with no detection taken, dropped".into());
+                }
+            }
+            // "Test the name" (wake.test.*): an answer counts only from a
+            // proven brain, for the name this client asked it to test (S20).
+            BrainEvent::WakeTestState(t) => {
+                let asked = self.session.is_some()
+                    && self.wake_test_name.as_ref().is_some_and(|name| {
+                        !t.on || t.word.as_deref().is_some_and(|w| *name == w.trim().to_lowercase())
+                    });
+                if asked {
+                    self.wake_test_on = t.on && t.error.is_none();
+                    self.emit(SessionEvent::WakeTestState(t.clone()));
+                } else {
+                    self.note("wake test: a state for a test this client did not ask for, dropped".into());
+                }
+            }
+            BrainEvent::WakeTestLevel(l) => {
+                if self.session.is_some() && self.wake_test_on {
+                    self.emit(SessionEvent::WakeTestLevel(*l));
+                }
+            }
+            // A result follows the brain's on for this very ask: one still
+            // on its way from an earlier test is dropped.
+            BrainEvent::WakeTestResult(r) => {
+                if self.session.is_some() && self.wake_test_on {
+                    // The test is over on the brain's side: its audio stops here.
+                    self.wake_test_on = false;
+                    self.emit(SessionEvent::WakeTestResult(r.clone()));
+                } else {
+                    self.note("wake test: a result for a test this client did not ask for, dropped".into());
                 }
             }
             BrainEvent::Other(kind) => {

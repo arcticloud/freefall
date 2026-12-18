@@ -360,6 +360,7 @@ fn created() -> SessionCreated {
         decider: None,
         routines: None,
         wake: Some(true),
+        wake_test: Some(true),
         voice_local: None,
         owner_proof: None,
     }
@@ -3879,4 +3880,439 @@ fn the_shell_lets_only_a_real_panel_click_through_to_work_in() {
         "{rule}"
     );
     assert!(rule.contains("*injected = true;"));
+}
+
+// ------------------------------------------------------------------ Test the name (TASK-WAKE-TEST)
+
+use freefall_client_core::protocol::{WakeTestLevel, WakeTestResult, WakeTestState};
+use std::time::Duration;
+
+fn test_state(on: bool, word: &str, seconds: f64, error: Option<&str>) -> SessionEvent {
+    SessionEvent::WakeTestState(WakeTestState {
+        on,
+        word: Some(word.into()),
+        seconds: Some(seconds),
+        error: error.map(Into::into),
+    })
+}
+
+fn test_result(heard: bool) -> SessionEvent {
+    SessionEvent::WakeTestResult(if heard {
+        WakeTestResult {
+            heard: true,
+            hint: "none".into(),
+            message: "Heard you.".into(),
+            hint_text: None,
+            level_db: -12.0,
+        }
+    } else {
+        WakeTestResult {
+            heard: false,
+            hint: "higher".into(),
+            message: "Did not hear the name.".into(),
+            hint_text: Some("Try the higher sensitivity, and say the name on its own.".into()),
+            level_db: -38.0,
+        }
+    })
+}
+
+fn test_start() -> Inbound {
+    Inbound::WakeTestStart {
+        words: vec!["Heffy".into()],
+        sensitivity: WakeSensitivity::Normal,
+    }
+}
+
+/// The person's own click on "Test the name", as the shell passes it on.
+fn real_test_click() -> UiAction {
+    UiAction::WakeTestStart { injected: false }
+}
+
+impl Harness {
+    /// Connected to the brain Heffy started, the detector here, the wake
+    /// word off: a test may start.
+    fn ready_to_test(settings: Settings) -> Harness {
+        let mut h = Harness::connected(settings);
+        h.internal
+            .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+            .unwrap();
+        h.ctl.tick();
+        h.sent();
+        h.overlay();
+        h
+    }
+
+    fn mic_open(&self) -> bool {
+        let r = self.rec.borrow();
+        r.mic_starts > r.mic_stops
+    }
+
+    /// The person clicks, the brain says on: the test's microphone is open.
+    fn testing(&mut self, seconds: f64) {
+        let starts = self.rec.borrow().mic_starts;
+        self.act(real_test_click());
+        let sent = self.sent();
+        assert!(sent.contains(&test_start()), "{sent:?}");
+        assert!(!sent.iter().any(|m| matches!(m, Inbound::WakeStart { .. })), "{sent:?}");
+        assert!(!self.mic_open(), "the microphone waits for the brain's on (S20)");
+        assert!(self.ctl.view().wake_test.starting);
+        self.event(test_state(true, "Heffy", seconds, None));
+        assert_eq!(self.rec.borrow().mic_starts, starts + 1);
+        assert!(self.mic_open());
+        let v = &self.ctl.view().wake_test;
+        assert!(v.on && !v.starting, "{v:?}");
+        assert_eq!(v.word.as_deref(), Some("Heffy"));
+        assert!(self.overlay().contains(&OverlayCmd::Wake { on: true }), "the red dot");
+    }
+}
+
+/// Only the person's own click starts the test: a synthetic click, a page
+/// message without the shell's mark, the model's words and tasks, an
+/// unasked answer from the brain and the clock leave the microphone closed.
+/// The test's audio goes the wake stream's way (kind 2 through
+/// `WakeAudio`), never the talk key's.
+#[test]
+fn only_the_persons_own_click_starts_the_name_test() {
+    let mut h = Harness::ready_to_test(accepted());
+    assert!(h.ctl.view().wake_test.available);
+    h.act(UiAction::WakeTestStart { injected: true });
+    let untagged: UiAction = serde_json::from_str(r#"{"type":"wake_test_start"}"#).unwrap();
+    assert_eq!(untagged, UiAction::WakeTestStart { injected: true }, "no flag: synthetic");
+    h.act(untagged);
+    // The model's words and its task.
+    h.event(task(1, "active", "Test the name"));
+    h.event(SessionEvent::Say("Test the name now.".into()));
+    h.event(task(1, "done", "Test the name"));
+    // The brain's on for a test nobody asked for.
+    h.event(test_state(true, "Heffy", 10.0, None));
+    h.event(SessionEvent::WakeTestLevel(WakeTestLevel { db: -20.0, open: true }));
+    h.event(test_result(true));
+    // The clock.
+    std::thread::sleep(Duration::from_millis(30));
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0, "the microphone stayed closed");
+    let v = h.ctl.view().wake_test.clone();
+    assert!(!v.on && !v.starting && v.result.is_none() && v.level_db.is_none(), "{v:?}");
+
+    h.testing(10.0);
+    h.chunk(5);
+    let sent = h.sent();
+    assert!(sent.contains(&Inbound::WakeAudio(vec![5; 4])), "{sent:?}");
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::Audio(_))), "never talk-key audio");
+    h.event(SessionEvent::WakeTestLevel(WakeTestLevel { db: -31.0, open: true }));
+    let v = h.ctl.view().wake_test.clone();
+    assert_eq!((v.level_db, v.gate_open), (Some(-31.0), true));
+    assert_eq!(v.seconds_left, Some(10));
+    // A second click while it runs asks nothing more.
+    h.act(real_test_click());
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+}
+
+/// Every way a test ends closes its microphone and the red dot, tells the
+/// brain wake.test.stop while the connection lives, and listening for the
+/// name comes back as it was.
+#[test]
+fn every_end_of_the_name_test_closes_the_microphone_and_listening_comes_back() {
+    for end in [
+        "result", "off", "cancel", "settings closed", "timer", "no answer", "mic failed", "locked", "disconnected",
+        "brain exited",
+    ] {
+        let mut h = Harness::listening_for_name(wake_on());
+        h.sent();
+        h.overlay();
+        if end == "no answer" {
+            h.ctl.set_wake_answer_wait(Duration::from_millis(10));
+            h.act(real_test_click());
+            let sent = h.sent();
+            let stop = sent.iter().position(|m| *m == Inbound::WakeStop).expect("wake.stop");
+            let start = sent.iter().position(|m| *m == test_start()).expect("wake.test.start");
+            assert!(stop < start, "{end}: {sent:?}");
+            assert!(!h.mic_open(), "{end}");
+            std::thread::sleep(Duration::from_millis(30));
+            h.ctl.tick();
+        } else {
+            h.ctl.set_wake_test_margin(Duration::from_millis(10));
+            h.act(real_test_click());
+            // The name's stream ends first (its tail chunk goes ahead of wake.stop).
+            let sent: Vec<_> = h.sent().into_iter().filter(|m| !matches!(m, Inbound::WakeAudio(_))).collect();
+            assert_eq!(sent, vec![Inbound::WakeStop, test_start()], "{end}");
+            assert!(!h.ctl.view().wake.listening, "{end}");
+            h.event(test_state(true, "Heffy", if end == "timer" { 0.01 } else { 10.0 }, None));
+            assert!(h.mic_open() && h.ctl.view().wake_test.on, "{end}");
+            h.overlay();
+            match end {
+                "result" => h.event(test_result(false)),
+                "off" => h.event(test_state(false, "Heffy", 0.0, Some("The detector stopped."))),
+                "cancel" | "settings closed" => h.act(UiAction::WakeTestStop),
+                "timer" => {
+                    std::thread::sleep(Duration::from_millis(40));
+                    h.ctl.tick();
+                }
+                "mic failed" => h.mic_fails("unplugged"),
+                "locked" => {
+                    h.rec.borrow_mut().away = true;
+                    h.ctl.tick();
+                }
+                "disconnected" => h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None }),
+                "brain exited" => {
+                    h.internal.send(Internal::BrainExited("boom".into())).unwrap();
+                    h.ctl.tick();
+                }
+                _ => unreachable!(),
+            }
+            assert!(h.overlay().contains(&OverlayCmd::Wake { on: false }), "{end}: the red dot goes out");
+        }
+        assert!(!h.mic_open(), "{end}: the microphone is closed");
+        let v = h.ctl.view().wake_test.clone();
+        assert!(!v.on && !v.starting && v.seconds_left.is_none(), "{end}: {v:?}");
+        let alive = !matches!(end, "disconnected" | "brain exited");
+        let sent = h.sent();
+        assert_eq!(sent.contains(&Inbound::WakeTestStop), alive, "{end}: {sent:?}");
+        match end {
+            "result" => assert!(v.result.is_some() && v.error.is_none(), "{end}: {v:?}"),
+            "cancel" | "settings closed" => assert!(v.result.is_none() && v.error.is_none(), "{end}: {v:?}"),
+            _ => assert!(v.error.is_some(), "{end}: says why: {v:?}"),
+        }
+        // Listening for the name comes back: at once while connected and
+        // unlocked, after the unlock, or with the next brain.
+        match end {
+            "locked" => {
+                assert!(!sent.iter().any(|m| matches!(m, Inbound::WakeStart { .. })), "{end}: {sent:?}");
+                h.rec.borrow_mut().away = false;
+                h.ctl.tick();
+                assert!(h.sent().contains(&wake_start("Heffy")), "{end}");
+            }
+            "disconnected" => {
+                h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+                assert!(h.sent().contains(&wake_start("Heffy")), "{end}");
+            }
+            "brain exited" => {
+                assert!(!h.ctl.view().wake_test.available, "{end}");
+                continue;
+            }
+            _ => {
+                let stop = sent.iter().position(|m| *m == Inbound::WakeTestStop).unwrap();
+                let again = sent.iter().position(|m| *m == wake_start("Heffy"));
+                assert!(again.is_some_and(|a| a > stop), "{end}: wake.start after wake.test.stop: {sent:?}");
+            }
+        }
+        let starts = h.rec.borrow().mic_starts;
+        h.brain_listens("Heffy");
+        assert_eq!(h.rec.borrow().mic_starts, starts + 1, "{end}");
+        assert!(h.ctl.view().wake.listening, "{end}: listening for the name again");
+    }
+}
+
+/// A test with the wake word off leaves it off.
+#[test]
+fn a_name_test_with_the_wake_word_off_leaves_it_off() {
+    let mut h = Harness::ready_to_test(accepted());
+    h.testing(10.0);
+    h.event(test_result(false));
+    let sent = h.sent();
+    assert!(sent.contains(&Inbound::WakeTestStop));
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::WakeStart { .. })), "{sent:?}");
+    assert!(!h.mic_open());
+    let r = h.ctl.view().wake_test.result.clone().expect("the result");
+    assert_eq!(r.message, "Did not hear the name.");
+    assert_eq!(r.hint, "higher");
+    assert_eq!(r.hint_text.as_deref(), Some("Try the higher sensitivity, and say the name on its own."));
+}
+
+/// The test's sound never becomes a request: a result heard starts
+/// nothing, shows no "Heard", plays no chime and reports no sound.
+#[test]
+fn a_heard_name_test_starts_nothing() {
+    let mut h = Harness::ready_to_test(wake_on());
+    h.brain_listens("Heffy");
+    h.sent();
+    h.testing(10.0);
+    let chimes = h.rec.borrow().chimes;
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    h.event(test_result(true));
+    let v = h.ctl.view().clone();
+    let r = v.wake_test.result.clone().expect("the result");
+    assert!(r.heard && r.message == "Heard you." && r.hint_text.is_none(), "{r:?}");
+    assert!(!v.wake.heard, "no Heard from the test");
+    assert!(v.confirm.is_none() && v.task.is_none(), "{v:?}");
+    assert!(!matches!(v.buddy, BuddyState::Listening | BuddyState::Thinking | BuddyState::Working), "{:?}", v.buddy);
+    assert_eq!(h.rec.borrow().chimes, chimes, "no chime");
+    let sent = h.sent();
+    assert!(
+        !sent.iter().any(|m| matches!(
+            m,
+            Inbound::WakeSound(_) | Inbound::Ask { .. } | Inbound::AudioEnd { .. } | Inbound::Audio(_) | Inbound::Resume
+        )),
+        "{sent:?}"
+    );
+    assert!(!h.mic_open() || h.ctl.view().wake.listening, "only the name's own stream may open again");
+}
+
+/// The talk key, Live and a request after the name wait while the test
+/// runs, with a reason; and the test does not start while any of them, or a
+/// task, has the microphone or the screen.
+#[test]
+fn the_name_test_and_the_other_microphone_users_refuse_each_other() {
+    // The test first: the others are refused.
+    let mut h = Harness::ready_to_test(accepted());
+    h.testing(10.0);
+    let starts = h.rec.borrow().mic_starts;
+    h.act(UiAction::TalkDown);
+    assert!(!h.ctl.view().listening);
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("testing its name")), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::TalkUp);
+    h.act(UiAction::Live { on: true });
+    assert!(!h.ctl.view().live_on);
+    assert_eq!(h.rec.borrow().mic_starts, starts, "the test keeps the microphone");
+    let sent = h.sent();
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::LiveStart { .. } | Inbound::AudioEnd { .. })), "{sent:?}");
+    assert!(h.ctl.view().wake_test.on, "the test runs on");
+    h.act(UiAction::WakeTestStop);
+
+    // The others first: the test is refused with a reason.
+    let mut h = Harness::ready_to_test(accepted());
+    h.act(UiAction::TalkDown);
+    h.act(real_test_click());
+    assert_eq!(h.ctl.view().wake_test.error.as_deref(), Some("Let go of the talk key first."));
+    h.act(UiAction::TalkUp);
+    h.sent();
+    h.act(UiAction::Live { on: true });
+    h.act(real_test_click());
+    assert_eq!(h.ctl.view().wake_test.error.as_deref(), Some("Stop Live before testing the name."));
+    h.act(UiAction::Live { on: false });
+    h.event(task(1, "active", "open mail"));
+    h.act(real_test_click());
+    assert!(h.ctl.view().wake_test.error.as_deref().is_some_and(|e| e.contains("doing a task")));
+    h.event(task(1, "done", "open mail"));
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+
+    let mut h = Harness::listening_for_name(wake_on());
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert!(h.ctl.view().wake.heard);
+    h.act(real_test_click());
+    assert_eq!(
+        h.ctl.view().wake_test.error.as_deref(),
+        Some("Heffy is hearing a request. Try again in a moment.")
+    );
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+
+    // The brain's own refusal (Live on its side) is shown as it said it.
+    let mut h = Harness::ready_to_test(accepted());
+    h.act(real_test_click());
+    h.event(test_state(false, "Heffy", 0.0, Some("Stop Live before testing the name.")));
+    assert!(!h.mic_open());
+    assert_eq!(h.ctl.view().wake_test.error.as_deref(), Some("Stop Live before testing the name."));
+}
+
+/// S20: only the brain Heffy started tests the name, its moved port
+/// included. A brain started by hand, a foreign listener on the port and a
+/// brain that does not offer the test get no wake.test.start.
+#[test]
+fn only_the_brain_heffy_started_tests_the_name() {
+    // Started by hand: connected, but not ours.
+    let mut s = accepted();
+    s.auto_start_brain = false;
+    let mut h = harness_with(s);
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: None },
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: None }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    h.event(SessionEvent::Connected(created()));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    h.sent();
+    assert!(!h.ctl.view().wake_test.available);
+    h.act(real_test_click());
+    h.event(test_state(true, "Heffy", 10.0, None));
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    assert!(h.ctl.view().wake_test.error.as_deref().is_some_and(|e| e.contains("did not start this brain")));
+
+    // Another program holds the brain's port: no session, no test.
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    brain_result(&mut h, BrainState::Foreign, "Another program uses the brain's port.", Some("python.exe"));
+    h.act(real_test_click());
+    assert!(h.rec.borrow().drivers.iter().all(|d| !d.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. }))));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    assert!(!h.ctl.view().wake_test.available);
+    assert!(h.ctl.view().wake_test.error.is_some());
+
+    // Ours, but older: it does not say wake_test.
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.brain_ready();
+    h.event(SessionEvent::Connected(SessionCreated { wake_test: None, ..created() }));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    h.sent();
+    assert!(!h.ctl.view().wake_test.available);
+    h.act(real_test_click());
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeTestStart { .. })));
+    assert!(h.ctl.view().wake_test.error.as_deref().is_some_and(|e| e.contains("cannot test the name")));
+
+    // Ours on a moved port: the test goes there.
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    let line = crate::brainhost::moved_line(8765, Some("python.exe"), 50123);
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: Some(line.clone()) },
+            done: Some(BrainDone {
+                owned: true,
+                target: Ok(None),
+                url: Some("ws://127.0.0.1:50123/v1/session".into()),
+                moved: Some(line),
+                held_by: None,
+            }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    h.event(SessionEvent::Connected(created()));
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    h.sent();
+    assert!(h.ctl.view().wake_test.available);
+    h.testing(10.0);
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().url, "ws://127.0.0.1:50123/v1/session");
+}
+
+/// The shell's rule for "Test the name" (ui/win.rs): a real click in the
+/// visible panel or the Settings window, while the page offers the test;
+/// closing Settings cancels a running test; the tray's red dot shows for it.
+#[test]
+fn the_shell_lets_only_a_real_click_start_the_name_test() {
+    let win = include_str!("../ui/win.rs");
+    let rule = win.split("if let UiAction::WakeTestStart { injected } = &mut a {").nth(1).expect("the rule");
+    let rule = &rule[..rule.find("\n                }").unwrap()];
+    assert!(rule.contains("self.view.wake_test.available && !self.view.wake_test.on && !self.view.wake_test.starting"), "{rule}");
+    assert!(rule.contains("PageKind::Panel => self.panel_visible,"), "{rule}");
+    assert!(rule.contains("PageKind::Settings => true,"), "{rule}");
+    assert!(rule.contains("_ => false,"), "{rule}");
+    assert!(rule.contains("if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {"), "{rule}");
+    assert!(rule.contains("*injected = true;"));
+    let close = win.split("fn close_host(&mut self, i: usize) {").nth(1).expect("close_host");
+    let close = &close[..close.find("\n    }").unwrap()];
+    assert!(
+        close.contains("self.hosts[i].kind == PageKind::Settings && (self.view.wake_test.on || self.view.wake_test.starting)"),
+        "{close}"
+    );
+    assert!(close.contains("self.actions.send(UiAction::WakeTestStop)"), "{close}");
+    assert!(win.contains("let mic_for_name = self.view.wake.listening || self.view.wake_test.on;"));
 }
