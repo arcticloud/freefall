@@ -771,12 +771,14 @@ impl Controller {
             }
         };
         // The installer's page asks whether Heffy should start with Windows.
-        // The elevated installer writes that choice and a per-run stamp to
-        // HKLM (readable, not writable by a normal-user process), and also
-        // keeps the HKCU marker for its own upgrade page. The app seals the
-        // stamp it has consumed in its protected copy: after first setup,
-        // only a new trusted HKLM stamp can change the sealed choice, and any
-        // edit of HKCU values alone is ignored.
+        // The elevated installer writes one atomic record for this user's SID
+        // to HKLM (choice + run stamp + whether the options page confirmed
+        // it), readable but not writable by a normal-user process, and keeps
+        // the HKCU marker for its own upgrade page. The app seals the stamp it
+        // consumed in its protected copy: after first setup, only a new
+        // confirmed HKLM stamp changed by a person can change the sealed
+        // choice. A /passive or silent upgrade consumes its new stamp but
+        // keeps the sealed choice, and any edit of HKCU alone is ignored.
         if settings_ask.is_none() {
             let machine = crate::autostart::installed_machine_transfer();
             let legacy = if had_protected_copy || machine.is_some() {
@@ -787,16 +789,23 @@ impl Controller {
             let transfer = crate::autostart::trusted_installer_transfer(
                 had_protected_copy,
                 settings.installer_stamp.as_deref(),
-                machine.as_ref().map(|(on, stamp)| (*on, stamp.as_str())),
+                machine
+                    .as_ref()
+                    .map(|m| (m.on, m.stamp.as_str(), m.confirmed)),
                 legacy,
             );
-            if let Some((on, stamp)) = transfer {
-                if settings.launch_at_login != on || settings.installer_stamp != stamp {
-                    let changed = settings.launch_at_login != on;
-                    settings.launch_at_login = on;
-                    settings.installer_stamp = stamp;
+            if let Some(t) = transfer {
+                let changed = t.apply && settings.launch_at_login != t.on;
+                let stamp_changed = settings.installer_stamp != t.stamp;
+                if changed || stamp_changed {
+                    if t.apply {
+                        settings.launch_at_login = t.on;
+                    }
+                    settings.installer_stamp = t.stamp;
                     if changed {
                         log("settings: the installer's sign-in choice was applied");
+                    } else if !t.apply && stamp_changed {
+                        log("settings: an unconfirmed installer choice kept the sealed sign-in setting");
                     }
                     if let Err(e) = ports.keys.safety_write(&settings) {
                         log(&format!(
