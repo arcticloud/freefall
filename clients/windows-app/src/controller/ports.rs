@@ -32,6 +32,7 @@ pub enum Internal {
     },
     /// The brain this app started has exited; one line saying why.
     BrainExited(String),
+    HomeAccessRepaired { generation: u64, result: Result<(), String> },
     /// `BrainReq::Stop` is done: the brain is gone and its files are free.
     BrainStopped,
     /// From the microphone's capture thread.
@@ -94,6 +95,7 @@ pub enum BrainReq {
     },
     /// Report `Internal::BrainExited` if ours died.
     Check,
+    RepairHomeAccess { generation: u64 },
     Stop,
 }
 
@@ -108,6 +110,7 @@ impl std::fmt::Debug for BrainReq {
                 .field("private", private)
                 .finish(),
             BrainReq::Check => f.write_str("Check"),
+            BrainReq::RepairHomeAccess { generation } => f.debug_tuple("RepairHomeAccess").field(generation).finish(),
             BrainReq::Stop => f.write_str("Stop"),
         }
     }

@@ -513,6 +513,7 @@ pub enum UiAction {
     DismissAnswer,
     Replay { task_id: String },
     RetryBrain,
+    RepairHomeAccess,
     InstallSpeechModel { spec: String },
     RemoveSpeechModel { spec: String },
     /// Stop the running download.
@@ -749,6 +750,7 @@ pub enum BrainState {
     /// A listener the app did not start holds the port.
     Foreign,
     Failed,
+    HomeAccessDenied,
     Stopped,
 }
 

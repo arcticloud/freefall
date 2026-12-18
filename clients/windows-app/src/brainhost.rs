@@ -609,9 +609,9 @@ impl BrainHost {
         loop {
             let r = self.running.as_mut().expect("just started");
             if let Ok(Some(status)) = r.child.try_wait() {
-                let why = self.explain_exit(status.code().unwrap_or(-1));
+                let view = self.explain_exit(status.code().unwrap_or(-1));
                 self.stop();
-                return failed(why);
+                return view;
             }
             let foreign = match self.ours_listening(addr) {
                 Listen::Ours => {
@@ -672,9 +672,9 @@ impl BrainHost {
         }
     }
 
-    fn explain_exit(&mut self, code: i32) -> String {
+    fn explain_exit(&mut self, code: i32) -> BrainView {
         let Some(r) = &mut self.running else {
-            return String::new();
+            return failed("The brain stopped.".into());
         };
         // Let the readers drain what the brain printed before it exited.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -683,7 +683,8 @@ impl BrainHost {
         }
         let mut l = lock(&r.log);
         l.line(&format!("--- the brain exited (code {code})"));
-        explain(&l.tail_text(), r.addr.port(), r.bundled, &self.log_path)
+        let tail = l.tail_text();
+        home_failure(code, &tail).unwrap_or_else(|| failed(explain(&tail, r.addr.port(), r.bundled, &self.log_path)))
     }
 
     /// A fresh nonce and proofs for one `session.create` to the brain this
@@ -738,7 +739,7 @@ impl BrainHost {
         };
         let why = self.explain_exit(code);
         self.stop();
-        Some(why)
+        why.detail
     }
 
     /// Stops the brain this host started (a no-op for anyone else's): closes
@@ -771,6 +772,18 @@ fn failed(detail: String) -> BrainView {
         state: BrainState::Failed,
         detail: Some(detail),
     }
+}
+
+// Paired with home.py. A generic PermissionError (e.g. in a model or
+// interpreter file) must not offer to change the home folder permissions.
+fn home_failure(code: i32, tail: &str) -> Option<BrainView> {
+    let state = match code {
+        73 => BrainState::HomeAccessDenied,
+        74 => BrainState::Failed,
+        _ => return None,
+    };
+    let detail = tail.lines().rev().find_map(|line| line.strip_prefix("heffy-home-error: "))?;
+    Some(BrainView { state, detail: Some(detail.into()) })
 }
 
 fn starting(secs: u64) -> BrainView {
@@ -1582,6 +1595,18 @@ pub fn explain(tail: &str, port: u16, bundled: bool, log: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_home_write_denial_keeps_its_path_and_offers_repair() {
+        let detail = r#"Heffy could not write to its data folder at "C:\Users\User\.heffy". Access is denied."#;
+        let log = format!("note: starting\nheffy-home-error: {detail}\n");
+        let view = home_failure(73, &log).unwrap();
+        assert_eq!(view.state, BrainState::HomeAccessDenied);
+        assert_eq!(view.detail.as_deref(), Some(detail));
+        assert_eq!(home_failure(74, &log).unwrap().state, BrainState::Failed);
+        assert!(home_failure(1, &log).is_none());
+        assert!(home_failure(73, "PermissionError: python.exe").is_none());
+    }
 
     fn settings() -> Settings {
         Settings::default()

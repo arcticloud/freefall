@@ -86,6 +86,10 @@ impl BrainWorker {
                                     send(Internal::BrainExited(why));
                                 }
                             }
+                            BrainReq::RepairHomeAccess { generation } => {
+                                let result = crate::home_acl::request_repair();
+                                send(Internal::HomeAccessRepaired { generation, result });
+                            }
                             BrainReq::Stop => {
                                 lock(&h).stop();
                                 send(Internal::BrainStopped);

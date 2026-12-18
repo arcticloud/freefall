@@ -1030,6 +1030,7 @@
     const probTitle = h('h2');
     const probText = h('p', { class: 'sel' });
     const retry = button('Retry', 'retry', () => send({ type: 'retry_brain' }));
+    const repair = button('Repair', 'primary', () => send({ type: 'repair_home_access' }));
     // No model can run: one way back to the brain step.
     const connectBtn = button('Connect a brain', 'primary', () => send({ type: 'open_connect' }));
     // A model on this PC whose app is closed: start it and retry, or pick another.
@@ -1040,7 +1041,7 @@
     const probPose = poseFigure(150, probMark);
     const probArt = h('div', { class: 'p-art' }, probPose.el);
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
-      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink), retry);
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink, repair), retry);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -1366,10 +1367,15 @@
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
       show(problem, !ready || unverified);
-      [connectBtn, retryBtn, brainBtn, otherLink, retry].forEach((x) => show(x, false));
+      [connectBtn, retryBtn, brainBtn, otherLink, retry, repair].forEach((x) => show(x, false));
       problem.classList.toggle('slim', unverified || (b.state === 'starting' && !needs));
       if (unverified) {
         setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
+      } else if (b.state === 'home_access_denied') {
+        probPose.set(null);
+        setText(probTitle, 'Heffy can’t open its data folder.');
+        setText(probText, (b.detail || '') + ' Choose Repair to restore your access. Windows will ask for permission.');
+        show(repair, true);
       } else if (!ready) {
         const needed = (v.connect || {}).needed;
         const starting = b.state === 'starting' && !needed;
@@ -1380,7 +1386,7 @@
         const CT = 'I can’t think right now: ';
         const ctOwn = !!ct && ct.line.startsWith(CT);
         setText(probTitle, ctOwn ? 'I can’t think right now.' : needed || ct ? 'I can’t think without a brain.' : 'My brain is not running.');
-        setText(probText, ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
+        setText(probText, starting ? b.detail || 'Starting the brain on this PC.' : ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || 'The brain is not running.');
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
         show(connectBtn, ct ? ct.fix === 'connect' && !onPc : !!needed && !onPc);
         probPose.set(needed && !onPc ? 'sleeping' : null);

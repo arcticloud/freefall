@@ -146,6 +146,19 @@ pub fn current_user_sid() -> Option<String> {
     }
 }
 
+/// Read the owner and DACL on an open Windows file with READ_CONTROL.
+#[cfg(windows)]
+pub fn file_security(file: &std::fs::File) -> Option<(Security, bool)> {
+    win::security_with_protection(file)
+}
+
+/// Read the user SID of a token opened with TOKEN_QUERY.
+#[cfg(windows)]
+pub fn token_user_sid(token: std::os::windows::io::BorrowedHandle<'_>) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    win::token_user_sid(token.as_raw_handle())
+}
+
 /// Only absolute drive paths without parent traversal. Skip UNC entries
 /// before testing whether a PATH candidate exists.
 #[cfg(windows)]
@@ -223,6 +236,7 @@ mod win {
         ) -> u32;
         fn ConvertSidToStringSidW(sid: *mut c_void, out: *mut *mut u16) -> i32;
         fn GetAce(acl: *mut c_void, index: u32, ace: *mut *mut c_void) -> i32;
+        fn GetSecurityDescriptorControl(sd: *mut c_void, control: *mut u16, revision: *mut u32) -> i32;
         fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
         fn GetTokenInformation(token: *mut c_void, class: i32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
     }
@@ -264,25 +278,25 @@ mod win {
                 if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                     return None;
                 }
-                let mut buf = vec![0u64; 64]; // 512 bytes, pointer-aligned
-                let mut len = 0u32;
-                let ok = GetTokenInformation(
-                    token,
-                    TOKEN_USER_CLASS,
-                    buf.as_mut_ptr().cast(),
-                    (buf.len() * 8) as u32,
-                    &mut len,
-                ) != 0;
+                let user = token_user_sid(token);
                 CloseHandle(token);
-                if !ok {
-                    return None;
-                }
-                // TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field is the SID pointer.
-                let sid = *(buf.as_ptr() as *const *mut c_void);
-                sid_string(sid)
+                user
             }
         })
         .clone()
+    }
+
+    pub(super) fn token_user_sid(token: *mut c_void) -> Option<String> {
+        let mut buf = [0u64; 64]; // 512 bytes, pointer-aligned
+        let mut len = 0u32;
+        // SAFETY: TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first
+        // field is the SID pointer into the buffer returned by Windows.
+        unsafe {
+            if GetTokenInformation(token, TOKEN_USER_CLASS, buf.as_mut_ptr().cast(), 512, &mut len) == 0 {
+                return None;
+            }
+            sid_string(*buf.as_ptr().cast::<*mut c_void>())
+        }
     }
 
     pub(super) fn open(path: &Path, check_acl: bool) -> Option<File> {
@@ -309,6 +323,10 @@ mod win {
 
     /// Query the open object without resolving its name again.
     pub(super) fn security(file: &File) -> Option<Security> {
+        security_with_protection(file).map(|(security, _)| security)
+    }
+
+    pub(super) fn security_with_protection(file: &File) -> Option<(Security, bool)> {
         let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: out pointers into the one security descriptor, freed below.
         unsafe {
@@ -325,9 +343,11 @@ mod win {
             if err != 0 {
                 return None;
             }
-            let out = read(owner, dacl);
+            let (mut control, mut revision) = (0, 0);
+            let ok = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0;
+            let out = ok.then(|| (read(owner, dacl), control & 0x1000 != 0)); // SE_DACL_PROTECTED
             LocalFree(sd);
-            Some(out)
+            out
         }
     }
 

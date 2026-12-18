@@ -15,16 +15,86 @@ models in it (clients/windows-app/src/controller/speech.rs).
 from __future__ import annotations
 
 import os
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 NAME = ".heffy" if sys.platform == "win32" else ".freefall"
 LEGACY_NAME = ".freefall"
+HOME_ACCESS_EXIT = 73  # brainhost.rs
+HOME_ERROR_EXIT = 74
+
+
+class ElevatedProcessError(OSError):
+    pass
+
+
+class HomeWriteError(OSError):
+    def __init__(self, directory: Path, cause: OSError):
+        self.repairable = isinstance(cause, PermissionError)
+        super().__init__(f'Heffy could not write to its data folder at "{directory}". {cause}')
+
+
+def require_normal_user() -> None:
+    if sys.platform != "win32":
+        return
+    from ._win32 import process_elevated
+
+    try:
+        elevated = process_elevated()
+    except OSError as exc:
+        raise ElevatedProcessError(f"Heffy could not check its Windows permissions. {exc}") from exc
+    if elevated:
+        raise ElevatedProcessError("Heffy is running as administrator. Open Heffy from the Start menu with your usual permissions.")
 
 
 def home_dir() -> Path:
     """`~/.heffy` on Windows, `~/.freefall` elsewhere. Never creates it."""
     return Path.home() / NAME
+
+
+def ensure_home(directory: Path | None = None) -> Path:
+    directory = home_dir() if directory is None else directory
+    if sys.platform != "win32":
+        directory.mkdir(mode=0o700, exist_ok=True)
+        return directory
+
+    from ._win32 import create_private_directory
+
+    require_normal_user()
+    try:
+        create_private_directory(str(directory))
+    except FileExistsError:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError("The path must be a folder in your profile, with no link or junction.")
+    return directory
+
+
+def mkdir_private(directory: Path, *, mode: int = 0o700) -> None:
+    """Use the private Windows home ACL even when a nested folder is made first."""
+    if sys.platform == "win32":
+        root = home_dir()
+        if directory.is_relative_to(root):
+            ensure_home(root)
+            if directory != root:
+                directory.mkdir(parents=True, exist_ok=True)
+            return
+    directory.mkdir(mode=mode, parents=True, exist_ok=True)
+
+
+def check_writable() -> None:
+    """Probe the same directory and file operations the control endpoint needs."""
+    directory = home_dir()
+    try:
+        ensure_home(directory)
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".heffy-write-") as probe:
+            probe.write(b"\0")
+    except ElevatedProcessError:
+        raise
+    except OSError as exc:
+        raise HomeWriteError(directory, exc) from exc
 
 
 def legacy_dir() -> Path | None:
@@ -62,7 +132,7 @@ def _migrate(base: Path, old_name: str, new_name: str) -> list[str]:
     try:
         if not old.is_dir() or old.is_symlink() or _is_junction(old):
             return []
-        new.mkdir(mode=0o700, exist_ok=True)
+        ensure_home(new)
         moved = []
         for entry in sorted(old.iterdir()):
             target = new / entry.name

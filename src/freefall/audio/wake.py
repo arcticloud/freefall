@@ -64,6 +64,7 @@ from typing import Callable, Iterable
 import httpx
 
 from .. import net
+from ..home import mkdir_private
 from .local_speech import CHUNK, LocalSpeechError, download_problem, models_root, python_supported
 
 RATE = 24000  # what the clients stream (media kind 2)
@@ -312,7 +313,7 @@ def install(progress: Callable[[float], None] = lambda _: None, *, http: httpx.C
         for key, m in MODELS.items():
             folder = model_dir(key)
             try:
-                folder.mkdir(parents=True, exist_ok=True)
+                mkdir_private(folder, mode=0o777)
             except OSError as exc:
                 raise WakeError(f"Cannot create the wake word folder: {exc.strerror or exc}") from exc
             if intact(key):  # S23: a file with the wrong bytes is fetched again

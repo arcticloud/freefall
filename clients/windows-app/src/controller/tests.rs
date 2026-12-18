@@ -3703,6 +3703,36 @@ fn keyless() -> Settings {
 
 const PORT_LINE: &str = "python.exe (process 45504) listens on port 8765 on every network address, so Heffy will not send your screen to that port.";
 
+#[test]
+fn repairing_home_access_waits_for_windows_and_restarts_the_brain_on_success() {
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    h.act(UiAction::RepairHomeAccess);
+    let generation = h.last_ensure_gen();
+    assert!(!h.rec.borrow().brain.iter().any(|r| matches!(r, BrainReq::RepairHomeAccess { .. })));
+
+    let why = r"Heffy could not write to C:\Users\User\.heffy. Access is denied.";
+    brain_result(&mut h, BrainState::HomeAccessDenied, why, None);
+    h.act(UiAction::RepairHomeAccess);
+    h.act(UiAction::RepairHomeAccess);
+    assert_eq!(h.ctl.view().brain.state, BrainState::Starting);
+    assert_eq!(
+        h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::RepairHomeAccess { generation: g } if *g == generation)).count(),
+        1
+    );
+    h.internal.send(Internal::HomeAccessRepaired {
+        generation,
+        result: Err("Windows did not approve the repair.".into()),
+    }).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().brain.state, BrainState::HomeAccessDenied);
+    assert!(h.ctl.view().brain.detail.as_deref().unwrap().contains(why));
+    h.act(UiAction::RepairHomeAccess);
+    h.internal.send(Internal::HomeAccessRepaired { generation, result: Ok(()) }).unwrap();
+    h.ctl.tick();
+    assert!(h.last_ensure_gen() > generation);
+}
+
 /// The owner's 0.2.1 run, and every other way a request can lose its
 /// brain: each ends on screen the moment it is dropped, with the reason,
 /// and nothing keeps saying "listening" or "thinking".

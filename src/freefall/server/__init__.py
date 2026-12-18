@@ -25,14 +25,19 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidOrigin, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
-from ..home import home_dir
+from ..home import ElevatedProcessError, HomeWriteError, ensure_home, home_dir
 from .session import Session
 
 
 def socket_path(port):
     directory = home_dir()
     if sys.platform == "win32":
-        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            ensure_home(directory)
+        except ElevatedProcessError:
+            raise
+        except OSError as exc:
+            raise HomeWriteError(directory, exc) from exc
         return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
@@ -331,7 +336,10 @@ async def serve(host, port, cfg):
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=MESSAGE_MAX, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
-            control = await _start_windows_control(hub, path)
+            try:
+                control = await _start_windows_control(hub, path)
+            except PermissionError as exc:
+                raise HomeWriteError(path.parent, exc) from exc
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:

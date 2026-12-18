@@ -32,6 +32,7 @@ import httpx
 
 from .. import net
 from ..brand import sentence, words
+from ..home import mkdir_private
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
@@ -375,7 +376,7 @@ def install(
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        mkdir_private(folder, mode=0o777)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     if any(_complete(folder, files) and _verified(folder, files) for files in model.legacy):

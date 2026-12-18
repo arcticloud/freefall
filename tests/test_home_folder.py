@@ -5,6 +5,7 @@ before the Heffy rename kept in ~/.freefall."""
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +96,55 @@ def test_what_the_new_folder_already_has_wins_and_the_rest_stays(tmp_path):
 def test_nothing_to_move_creates_nothing(tmp_path):
     assert home._migrate(tmp_path, ".freefall", ".heffy") == []
     assert not (tmp_path / ".heffy").exists()
+
+
+def test_an_elevated_brain_cannot_create_or_migrate_its_home(monkeypatch, tmp_path, capsys):
+    from freefall import _win32, cli
+
+    directory = tmp_path / ".heffy"
+    old = make_old(tmp_path)
+    monkeypatch.setattr(home, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(home, "home_dir", lambda: directory)
+    monkeypatch.setattr(_win32, "process_elevated", lambda: True)
+
+    assert cli.main(["serve", "--provider", "fake:x"]) == 2
+    assert "Heffy is running as administrator." in capsys.readouterr().err
+    with pytest.raises(home.ElevatedProcessError):
+        home.check_writable()
+    assert home._migrate(tmp_path, ".freefall", ".heffy") == []
+    assert old.is_dir()
+    assert not directory.exists()
+
+
+def test_access_denied_reports_the_path_and_reason_before_the_brain_starts(monkeypatch, tmp_path, capsys):
+    from freefall import _win32, cli
+
+    directory = tmp_path / ".heffy"
+    directory.mkdir()
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    monkeypatch.setattr(home, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(home, "home_dir", lambda: directory)
+    monkeypatch.setattr(_win32, "process_elevated", lambda: False)
+    monkeypatch.setattr(_win32, "create_private_directory", lambda path: None)
+
+    def deny(**kwargs):
+        assert kwargs["dir"] == directory
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(home.tempfile, "NamedTemporaryFile", deny)
+    assert cli.main(["serve", "--provider", "fake:x"]) == home.HOME_ACCESS_EXIT
+    out = capsys.readouterr()
+    assert "heffy-home-error:" in out.err
+    assert str(directory) in out.err
+    assert "Access is denied" in out.err
+    assert "brain listening" not in out.out
+
+
+def test_the_write_check_leaves_no_probe_file(monkeypatch, tmp_path):
+    directory = tmp_path / ".heffy"
+    monkeypatch.setattr(home, "home_dir", lambda: directory)
+    home.check_writable()
+    assert list(directory.iterdir()) == []
 
 
 @pytest.mark.skipif(not WINDOWS, reason="a junction is a Windows folder link")

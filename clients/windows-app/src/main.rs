@@ -11,6 +11,7 @@ mod contracts;
 mod controller;
 mod desk;
 mod history;
+mod home_acl;
 mod hotkeys;
 mod keys;
 mod overlay;
@@ -78,6 +79,16 @@ fn main() {
     let started_in = std::env::current_dir().ok();
     harden();
     let args = absolute_file_args(std::env::args().skip(1).collect(), started_in.as_deref());
+    #[cfg(windows)]
+    if args.first().is_some_and(|arg| arg == home_acl::REPAIR_FLAG) {
+        // The elevated helper never starts the app, opens its settings or
+        // receives a path from the caller. The parent reports the result.
+        std::process::exit(if args.len() == 1 && home_acl::repair().is_ok() { 0 } else { 1 });
+    }
+    if let Err(e) = home_acl::require_normal_user() {
+        ui::fatal(&e);
+        std::process::exit(1);
+    }
     let result = match args.first().map(String::as_str) {
         // Developer tools: debug builds only (U3-1).
         Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test" | "--companion-sheet")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),

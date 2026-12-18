@@ -217,13 +217,16 @@ const ALWAYS_KEPT: [&str; 2] = [LOG, super::LAST_CHECK_FILE];
 pub fn elevated() -> bool {
     #[cfg(windows)]
     {
-        win::elevated()
+        crate::home_acl::is_elevated().unwrap_or(true)
     }
     #[cfg(not(windows))]
     {
         false
     }
 }
+
+#[cfg(windows)]
+pub(crate) use win::chain_whole;
 
 #[cfg(windows)]
 mod win {
@@ -251,8 +254,6 @@ mod win {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
     const SDDL_REVISION_1: u32 = 1;
-    const TOKEN_QUERY: u32 = 0x0008;
-    const TOKEN_ELEVATION: i32 = 20;
 
     #[repr(C)]
     #[derive(Default)]
@@ -278,31 +279,12 @@ mod win {
             len: *mut u32,
         ) -> i32;
         fn SetKernelObjectSecurity(handle: *mut c_void, info: u32, sd: *mut c_void) -> i32;
-        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
-        fn GetTokenInformation(token: *mut c_void, class: i32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LocalFree(mem: *mut c_void) -> *mut c_void;
-        fn GetCurrentProcess() -> *mut c_void;
-        fn CloseHandle(handle: *mut c_void) -> i32;
         fn GetFileInformationByHandle(file: *mut c_void, info: *mut ByHandleInfo) -> i32;
         fn GetFinalPathNameByHandleW(file: *mut c_void, out: *mut u16, len: u32, flags: u32) -> u32;
-    }
-
-    pub(super) fn elevated() -> bool {
-        // SAFETY: this process's token, queried into a u32 and closed.
-        unsafe {
-            let mut token: *mut c_void = std::ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                // Cannot tell: treated as elevated, so nothing is touched.
-                return true;
-            }
-            let (mut value, mut len) = (0u32, 0u32);
-            let ok = GetTokenInformation(token, TOKEN_ELEVATION, (&mut value as *mut u32).cast(), 4, &mut len) != 0;
-            CloseHandle(token);
-            !ok || value != 0
-        }
     }
 
     /// One folder of the chain, opened as itself (a link is opened as the
@@ -335,7 +317,7 @@ mod win {
     /// became a junction after it was opened fails the first test; one that
     /// was opened through a junction (its parent was one a moment before)
     /// fails the second, even if the junction is gone again (G5).
-    pub(super) fn chain_whole(held: &[File]) -> bool {
+    pub(crate) fn chain_whole(held: &[File]) -> bool {
         if held.is_empty() || !held.iter().all(plain_dir) {
             return false;
         }

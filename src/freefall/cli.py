@@ -1753,6 +1753,7 @@ def _serve_base_url(cfg: Config, url: str) -> str | None:
 
 
 def cmd_serve(args):
+    from . import home
     from .server import OWNER_TOKEN_ENV, OWNER_TOKEN_MIN, serve
 
     # Started by the app (it put its owner token in our environment, which
@@ -1769,6 +1770,8 @@ def cmd_serve(args):
             flush=True,
         )
         sys.exit(2)
+    if sys.platform == "win32":
+        home.check_writable()
     cfg = _config_from_args(args, app_owned=bool(token))
     if getattr(args, "base_url", None):
         if (why := _serve_base_url(cfg, args.base_url)) is not None:
@@ -1780,8 +1783,6 @@ def cmd_serve(args):
     if token:
         # The app's brain, before it opens anything in its folder: what an
         # older build kept in ~/.freefall moves to ~/.heffy (Windows, home.py).
-        from . import home
-
         if moved := home.migrate_legacy():
             print(f"note: {home.moved_note(moved)}", flush=True)
     for note in serve_notes(cfg):
@@ -2076,9 +2077,18 @@ def cmd_mcp(args):
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import home
+
     args = build_parser().parse_args(argv)
     try:
+        home.require_normal_user()
         return int(args.func(args) or 0)
+    except home.ElevatedProcessError as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 2
+    except home.HomeWriteError as exc:
+        print(f"heffy-home-error: {exc}", file=sys.stderr, flush=True)
+        return home.HOME_ACCESS_EXIT if exc.repairable else home.HOME_ERROR_EXIT
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

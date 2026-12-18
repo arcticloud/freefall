@@ -124,7 +124,7 @@ async def _try_lock_async(fd: int) -> bool:
 def _open_lock() -> int:
     path = lock_path()
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        home.mkdir_private(path.parent)
         return os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError as exc:
         raise LockUnavailable(exc) from None

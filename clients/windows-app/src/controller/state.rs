@@ -1486,6 +1486,24 @@ impl Controller {
                     self.ports.speech_models.send(SpeechReq::Offline(super::offline::OfflineReq::Install { speech }));
                 }
             }
+            Internal::HomeAccessRepaired { generation, result } => {
+                if generation != self.generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        self.brain_failures = 0;
+                        self.connect();
+                    }
+                    Err(error) => {
+                        self.view.brain.state = BrainState::HomeAccessDenied;
+                        self.view.brain.detail = Some(match &self.conn {
+                            Conn::Failed(why) => format!("{why} {error}"),
+                            _ => error,
+                        });
+                    }
+                }
+            }
             Internal::BrainExited(why) => {
                 if !self.brain_owned {
                     return;
@@ -1715,6 +1733,13 @@ impl Controller {
             UiAction::RetryBrain => {
                 self.brain_failures = 0;
                 self.connect();
+            }
+            UiAction::RepairHomeAccess => {
+                if self.view.brain.state == BrainState::HomeAccessDenied {
+                    self.view.brain.state = BrainState::Starting;
+                    self.view.brain.detail = Some("Heffy is waiting for Windows to restore access to its data folder.".into());
+                    self.ports.brain.send(BrainReq::RepairHomeAccess { generation: self.generation });
+                }
             }
             UiAction::InstallSpeechModel { spec } => self.install_model(spec),
             UiAction::RemoveSpeechModel { spec } => self.remove_model(spec),

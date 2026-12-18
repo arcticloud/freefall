@@ -1,0 +1,352 @@
+//! Repair the protected home directory left by an elevated Python mkdir(0700).
+//! The elevated mode takes no path or SID from the caller. It uses the
+//! desktop user's token and changes only the existing .heffy directory.
+
+#[cfg(windows)]
+pub const REPAIR_FLAG: &str = "--repair-home-access";
+
+#[cfg(windows)]
+pub use win::{is_elevated, repair, request_repair, require_normal_user};
+
+#[cfg(not(windows))]
+pub fn require_normal_user() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn request_repair() -> Result<(), String> {
+    Err("Heffy can repair its folder permissions on Windows only.".into())
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::{OsString, c_void};
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Path, PathBuf};
+
+    use freefall_windows::trust::{self, SYSTEM_SIDS, Security};
+    use windows::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WAIT_OBJECT_0};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_HIDE};
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    const REFUSED: &str = "Heffy could not verify that it was safe to change its data folder permissions.";
+    const FULL_ACCESS: u32 = 0x1f01ff;
+
+    #[link(name = "userenv")]
+    unsafe extern "system" {
+        fn GetUserProfileDirectoryW(token: HANDLE, path: *mut u16, size: *mut u32) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string: PCWSTR, revision: u32, sd: *mut *mut c_void, size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorOwner(sd: *mut c_void, owner: *mut *mut c_void, defaulted: *mut i32) -> i32;
+        fn GetSecurityDescriptorDacl(sd: *mut c_void, present: *mut i32, dacl: *mut *mut c_void, defaulted: *mut i32) -> i32;
+        fn SetSecurityInfo(
+            handle: *mut c_void, object: i32, info: u32, owner: *mut c_void,
+            group: *mut c_void, dacl: *mut c_void, sacl: *mut c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    fn token(process: HANDLE) -> windows::core::Result<OwnedHandle> {
+        let mut token = HANDLE::default();
+        // SAFETY: OpenProcessToken returns an owned handle on success.
+        unsafe {
+            OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+            Ok(OwnedHandle::from_raw_handle(token.0))
+        }
+    }
+
+    pub fn is_elevated() -> windows::core::Result<bool> {
+        let token = token(unsafe { GetCurrentProcess() })?;
+        let mut value = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        // SAFETY: the token is live and the buffer is sized for TokenElevation.
+        unsafe {
+            GetTokenInformation(
+                HANDLE(token.as_raw_handle()), TokenElevation,
+                Some((&mut value as *mut TOKEN_ELEVATION).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut size,
+            )?;
+        }
+        Ok(value.TokenIsElevated != 0)
+    }
+
+    pub fn require_normal_user() -> Result<(), String> {
+        if is_elevated().map_err(|e| format!("Heffy could not check its Windows permissions. {e}"))? {
+            return Err("Heffy is running as administrator. Open Heffy from the Start menu with your usual permissions.".into());
+        }
+        Ok(())
+    }
+
+    /// Resolve the profile through Windows, including when UAC used another
+    /// account's credentials. USERPROFILE from the environment is not trusted.
+    fn desktop_profile() -> Result<(String, PathBuf), String> {
+        // SAFETY: Win32 writes the shell's PID to an initialized u32.
+        let desktop = unsafe { GetShellWindow() };
+        let mut pid = 0;
+        if desktop.0.is_null() || unsafe { GetWindowThreadProcessId(desktop, Some(&mut pid)) } == 0 {
+            return Err(REFUSED.into());
+        }
+        // SAFETY: OpenProcess returns an owned handle on success.
+        let process = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|_| REFUSED)?;
+            OwnedHandle::from_raw_handle(h.0)
+        };
+        let token = token(HANDLE(process.as_raw_handle())).map_err(|_| REFUSED)?;
+        let user = trust::token_user_sid(token.as_handle()).ok_or(REFUSED)?;
+        let handle = HANDLE(token.as_raw_handle());
+        let mut size = 0;
+        // SAFETY: Windows sizes the buffer, then writes at most that many UTF-16 units.
+        unsafe { GetUserProfileDirectoryW(handle, std::ptr::null_mut(), &mut size) };
+        if size == 0 || size > 32_768 {
+            return Err(REFUSED.into());
+        }
+        let mut path = vec![0; size as usize];
+        if unsafe { GetUserProfileDirectoryW(handle, path.as_mut_ptr(), &mut size) } == 0 {
+            return Err(REFUSED.into());
+        }
+        let end = path.iter().position(|&c| c == 0).ok_or(REFUSED)?;
+        Ok((user, PathBuf::from(OsString::from_wide(&path[..end]))))
+    }
+
+    pub fn request_repair() -> Result<(), String> {
+        let (user, profile) = desktop_profile()?;
+        if trust::current_user_sid().as_deref() != Some(&user)
+            || std::env::var_os("USERPROFILE").map(PathBuf::from).as_ref() != Some(&profile)
+        {
+            return Err(REFUSED.into());
+        }
+        let exe = std::env::current_exe().map_err(|_| REFUSED)?;
+        let held = trust::pin_program(&exe, false)?;
+        let exe = HSTRING::from(exe.as_os_str());
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpVerb: w!("runas"),
+            lpParameters: w!("--repair-home-access"),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        // SAFETY: both strings outlive the call and hProcess is owned on success.
+        let child = unsafe {
+            ShellExecuteExW(&mut info).map_err(|e| {
+                if e.code().0 as u32 == 0x8007_04c7 { // ERROR_CANCELLED
+                    "Windows did not approve the repair. You can try again when you are ready.".into()
+                } else {
+                    format!("Windows could not start the repair. {e}")
+                }
+            })?;
+            if info.hProcess.is_invalid() {
+                return Err(REFUSED.into());
+            }
+            OwnedHandle::from_raw_handle(info.hProcess.0)
+        };
+        drop(held);
+        let mut code = 1;
+        let child = HANDLE(child.as_raw_handle());
+        // SAFETY: the process handle stays live until its result is read.
+        if unsafe { WaitForSingleObject(child, 60_000) } == WAIT_OBJECT_0
+            && unsafe { GetExitCodeProcess(child, &mut code) }.is_ok()
+            && code == 0
+        {
+            Ok(())
+        } else {
+            Err("Heffy could not restore the folder permissions. Windows may have changed the folder or its security settings.".into())
+        }
+    }
+
+    fn is_directory(file: &File) -> bool {
+        file.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+    }
+
+    fn open_directory(path: &Path, access: u32) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .access_mode(access)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        if !is_directory(&file) {
+            return Err(io::Error::other(REFUSED));
+        }
+        Ok(file)
+    }
+
+    fn legacy_acl(sd: &Security, protected: bool) -> bool {
+        let legacy_sids = [SYSTEM_SIDS[0], SYSTEM_SIDS[1], "S-1-3-4"];
+        protected && sd.owner.as_deref() == Some(SYSTEM_SIDS[1]) && sd.dacl.as_ref().is_some_and(|aces| {
+            aces.len() == legacy_sids.len() && legacy_sids.iter().all(|sid| {
+                aces.iter().any(|ace| ace.kind == 0 && ace.flags == 0x03 && ace.mask == FULL_ACCESS
+                    && ace.sid.as_deref() == Some(*sid))
+            })
+        })
+    }
+
+    fn private_profile(sd: &Security, user: &str) -> bool {
+        // The control endpoint contains a secret, so inherited read access
+        // matters too. A profile with an unfamiliar ACL needs manual review.
+        trust::decide(sd, user) && sd.dacl.as_ref().is_some_and(|aces| {
+            aces.iter().all(|ace| ace.kind == 0 && ace.sid.as_deref().is_some_and(|sid| {
+                sid == user || SYSTEM_SIDS.contains(&sid) || (sid == "S-1-3-0" && ace.flags & 0x08 != 0)
+            }))
+        })
+    }
+
+    pub fn repair() -> Result<(), String> {
+        if !is_elevated().map_err(|_| REFUSED)? {
+            return Err(REFUSED.into());
+        }
+        let (user, profile) = desktop_profile()?;
+        let mut held = Vec::new();
+        let home = profile.join(".heffy");
+        if !trust::local_path(&home) {
+            return Err(REFUSED.into());
+        }
+        let ancestors: Vec<_> = profile.ancestors().collect();
+        for path in ancestors.into_iter().rev() {
+            held.push(open_directory(path, READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0).map_err(|_| REFUSED)?);
+        }
+        let parent = held.last().and_then(trust::file_security).ok_or(REFUSED)?.0;
+        if !private_profile(&parent, &user) {
+            return Err(REFUSED.into());
+        }
+        // MAXIMUM_ALLOWED tells SetSecurityInfo to change only this handle's
+        // ACL. Inheritance is enabled here without walking any child paths.
+        held.push(open_directory(&home, 0x0200_0000).map_err(|_| REFUSED)?);
+        let dir = held.last().ok_or(REFUSED)?;
+        let (security, protected) = trust::file_security(dir).ok_or(REFUSED)?;
+        if !crate::update::folder::chain_whole(&held) || !legacy_acl(&security, protected) {
+            return Err(REFUSED.into());
+        }
+        if trust::current_user_sid().as_deref() != Some(&user) {
+            enable_restore_privilege().map_err(|e| format!("Windows could not authorize restoring the owner. {e}"))?;
+        }
+        restore_access(dir, &user).map_err(|e| format!("Heffy could not restore the permissions on {}. {e}", home.display()))
+    }
+
+    /// UAC may use a different administrator. Assigning an owner outside
+    /// that token requires SeRestorePrivilege. Only the one-shot helper
+    /// enables it, after validating and holding its target.
+    fn enable_restore_privilege() -> windows::core::Result<()> {
+        let mut token = HANDLE::default();
+        let mut luid = LUID::default();
+        // SAFETY: token is owned on success. The privilege list contains one
+        // entry, and its buffer stays live for AdjustTokenPrivileges.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token)?;
+            let owned = OwnedHandle::from_raw_handle(token.0);
+            LookupPrivilegeValueW(PCWSTR::null(), w!("SeRestorePrivilege"), &mut luid)?;
+            let privileges = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+            };
+            AdjustTokenPrivileges(HANDLE(owned.as_raw_handle()), false, Some(&privileges), 0, None, None)?;
+            if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+                return Err(ERROR_NOT_ALL_ASSIGNED.into());
+            }
+            Ok(())
+        }
+    }
+
+    fn restore_access(dir: &File, user: &str) -> io::Result<()> {
+        let sddl = HSTRING::from(format!("O:{user}D:(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        // SAFETY: Windows allocates the descriptor and owns the lifetime of
+        // its nested pointers until LocalFree. The directory handle stays live.
+        unsafe {
+            let mut sd = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), 1, &mut sd, std::ptr::null_mut()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut owner = std::ptr::null_mut();
+            let mut dacl = std::ptr::null_mut();
+            let (mut present, mut defaulted) = (0, 0);
+            let result = if GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) == 0
+                || GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+            {
+                Err(io::Error::last_os_error())
+            } else if owner.is_null() || present == 0 || dacl.is_null() {
+                Err(io::Error::other(REFUSED))
+            } else {
+                // SE_FILE_OBJECT, OWNER | DACL | UNPROTECTED_DACL_SECURITY_INFORMATION.
+                match SetSecurityInfo(dir.as_raw_handle(), 1, 0x2000_0005, owner, std::ptr::null_mut(), dacl, std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    error => Err(io::Error::from_raw_os_error(error as i32)),
+                }
+            };
+            LocalFree(sd);
+            result
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use freefall_windows::trust::Ace;
+
+        #[test]
+        fn recognizes_only_the_protected_python_acl_owned_by_administrators() {
+            let acl = [SYSTEM_SIDS[0], SYSTEM_SIDS[1], "S-1-3-4"].map(|sid| Ace {
+                kind: 0, flags: 3, mask: FULL_ACCESS, sid: Some(sid.into()),
+            });
+            let mut sd = Security { owner: Some(SYSTEM_SIDS[1].into()), dacl: Some(acl.to_vec()) };
+            assert!(legacy_acl(&sd, true));
+            assert!(!legacy_acl(&sd, false));
+            sd.owner = Some("S-1-5-21-123".into());
+            assert!(!legacy_acl(&sd, true));
+            assert!(!private_profile(&sd, "S-1-5-21-123"));
+        }
+
+        #[test]
+        fn restores_inheritance_and_access_on_a_temporary_windows_directory() {
+            let folder = std::env::temp_dir().join(format!("heffy-home-acl-{}", std::process::id()));
+            std::fs::create_dir(&folder).unwrap();
+            let user = trust::current_user_sid().unwrap();
+            let mine = format!("*{user}:(OI)(CI)F");
+            let icacls = Path::new(&freefall_windows::win::system_dirs().system32).join("icacls.exe");
+            let output = std::process::Command::new(icacls)
+                .arg(&folder)
+                .args(["/inheritance:r", "/grant:r", &mine, "/Q"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            {
+                let dir = open_directory(&folder, 0x0200_0000).unwrap();
+                assert!(trust::file_security(&dir).unwrap().1);
+                restore_access(&dir, &user).unwrap();
+                let (sd, protected) = trust::file_security(&dir).unwrap();
+                assert!(!protected);
+                assert_eq!(sd.owner.as_deref(), Some(user.as_str()));
+                assert!(sd.dacl.unwrap().iter().any(|a| a.sid.as_deref() == Some(user.as_str()) && a.mask == FULL_ACCESS));
+            }
+            std::fs::write(folder.join("probe"), b"").unwrap();
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+}
