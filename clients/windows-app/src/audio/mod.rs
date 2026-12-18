@@ -190,8 +190,9 @@ pub fn mic_test() -> Result<(), String> {
     let t0 = Instant::now();
     mic.start(
         None,
-        Box::new(move |c: Vec<u8>| {
+        Box::new(move |c: CapturedAudio| {
             let peak = c
+                .pcm
                 .chunks_exact(2)
                 .map(|p| i16::from_le_bytes([p[0], p[1]]).unsigned_abs())
                 .max()
@@ -200,7 +201,7 @@ pub fn mic_test() -> Result<(), String> {
                 *g = (*g).max(peak);
             }
             if let Ok(mut g) = s2.lock() {
-                g.push(c.len());
+                g.push(c.pcm.len());
             }
         }),
         Box::new(move |l| {
