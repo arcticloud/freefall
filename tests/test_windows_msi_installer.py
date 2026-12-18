@@ -480,10 +480,19 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     assert '/d "\\"[InstallDir]bin\\heffy.exe\\"" /f' in write_run
     assert 'STARTWITHWINDOWS = "1"' in sets["SetWriteRunData"].get("Condition")
     assert 'STARTWITHWINDOWS <> "1"' in sets["SetDeleteRunData"].get("Condition")
-    # An unconfirmed /passive upgrade leaves the existing Run value alone;
-    # a fresh install and a confirmed options page still set/remove it.
-    for action in ("SetWriteRunData", "SetDeleteRunData"):
-        assert "(NOT Installed OR CHOICECONFIRMED = \"1\")" in sets[action].get("Condition")
+    # A confirmed options page sets/removes Run. A fresh install (NOT
+    # Installed with no major upgrade detected) also does; an unconfirmed
+    # /passive major upgrade must not touch Run even though the new
+    # ProductCode means Installed is false during its install.
+    fresh = "(NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE)"
+    assert sets["SetWriteRunData"].get("Condition") == (
+        'NOT REMOVE~="ALL" AND STARTWITHWINDOWS = "1" AND '
+        f'(CHOICECONFIRMED = "1" OR {fresh})'
+    )
+    assert sets["SetDeleteRunData"].get("Condition") == (
+        'NOT REMOVE~="ALL" AND STARTWITHWINDOWS <> "1" AND '
+        f'(CHOICECONFIRMED = "1" OR {fresh})'
+    )
     for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
@@ -537,6 +546,35 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         "the saved installer choices are still there after uninstall",
     ):
         assert needle in CHECK, needle
+
+
+def test_an_unconfirmed_major_upgrade_leaves_the_run_value_alone():
+    """A /passive major upgrade has Installed=false (new ProductCode) and
+    CHOICECONFIRMED=0; it must not pass the first-install guard. A confirmed
+    options page and a genuinely fresh install still change the Run value."""
+    pkg = wxs().find(f"{W}Package")
+    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "CustomActionData"}
+    by_action = {
+        c.get("Action"): c
+        for seq in pkg.findall(f"{W}InstallExecuteSequence")
+        for c in seq.findall(f"{W}Custom")
+    }
+    fresh = "(NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE)"
+    for set_action, ca_id, choice in (
+        ("SetWriteRunData", "WriteRunValue", 'STARTWITHWINDOWS = "1"'),
+        ("SetDeleteRunData", "DeleteRunValue", 'STARTWITHWINDOWS <> "1"'),
+    ):
+        cond = sets[set_action].get("Condition")
+        assert cond == f'NOT REMOVE~="ALL" AND {choice} AND (CHOICECONFIRMED = "1" OR {fresh})'
+        assert by_action[ca_id].get("Condition") == cond
+
+        def allowed(*, installed, detected, upgrading, confirmed):
+            return confirmed or (not installed and not detected and not upgrading)
+
+        assert allowed(installed=False, detected=True, upgrading=False, confirmed=False) is False
+        assert allowed(installed=False, detected=True, upgrading=False, confirmed=True) is True
+        assert allowed(installed=False, detected=False, upgrading=False, confirmed=False) is True
+        assert allowed(installed=True, detected=False, upgrading=False, confirmed=False) is False
 
 
 def test_on_device_speech_ships_with_its_cpp_runtime():
