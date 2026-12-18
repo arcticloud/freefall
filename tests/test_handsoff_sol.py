@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from test_pointer_target import DOCS, client
+from test_instant_controls import Model, found, say
 from test_server import send
 
 from brain_host import as_brain_host
@@ -96,5 +97,56 @@ def test_a_move_after_a_click_through_ui_automation_lets_a_press_follow():
             lines = ["click 4 6", "move 8 8", "hold mouse", "release mouse"]
             sent, _ = await play(s, ws, lines, ui_automation_click)
             assert sent == ["click 4 6", "move 8 8", "hold mouse", "release mouse"], sent
+
+    run(go())
+
+
+# ---------------------------------------------------------------- SOL-3
+def spoken(s, x=60.0, y=20.0):
+    """Start the request the way a push-to-talk one does: with the point the
+    person's pointer was at."""
+
+    async def start(text):
+        s.request_pointer = {"x": x, "y": y}
+        await s.start(text, user=True)
+
+    return start
+
+
+@pytest.mark.parametrize(
+    "under, why",
+    [
+        (None, "an unnamed control (a delete button) sits in the middle of the field"),
+        ({"role": "button", "title": "Delete"}, "another control is under the point"),
+    ],
+    ids=["unnamed", "other"],
+)
+def test_a_spoken_click_by_name_does_not_inherit_the_pointed_exemption(monkeypatch, under, why):
+    """SOL-3: the pointer sent with the voice request only belongs to a click
+    on "here". A click on a name lands where the client found the control; if
+    what is under that point is not that control, nothing is pressed."""
+    Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            sent, asked, _, errors = await say(
+                ws, "click Search", controls=lambda q: {"found": found("Search")}, at=under, start=spoken(s)
+            )
+            assert sent == [], why
+            assert asked == [], asked
+
+    run(go())
+
+
+def test_a_spoken_click_by_name_on_the_right_control_still_runs_unasked(monkeypatch):
+    model = Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            at = {"role": "button", "title": "Search"}
+            sent, asked, _, _ = await say(
+                ws, "click Search", controls=lambda q: {"found": found("Search")}, at=at, start=spoken(s)
+            )
+            assert sent == ["click 55 16"] and asked == [] and model.calls == 0
 
     run(go())

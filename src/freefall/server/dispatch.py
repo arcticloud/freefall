@@ -655,6 +655,8 @@ class WireGate(SafetyGate):
                 reason=f"{lead} no longer points at {ask['what']}: Heffy now reads {now} there",
                 asks="",
             )
+        if ask.get("verify"):
+            return v  # the control is the one found; a click on a name asks nothing more
         tag = f"number {n}" if n is not None else "on a page or in a message"
         shown = v.action == "confirm" and (
             v.terminal or v.reason.startswith(("target is ", "runs ", UNKNOWN_UNDER_POINTER, *URL_REASONS))

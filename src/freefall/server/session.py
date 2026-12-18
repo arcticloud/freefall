@@ -1422,7 +1422,9 @@ class Session(WakeListening):
                 b = self.brain(decider=decider, model=NoModel())
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).
-                b.user_pointed = pointer is not None
+                # A click on a name or a number does not: the client picks its
+                # point from the control it found, not from the pointer.
+                b.user_pointed = pointer is not None and intent.kind not in ("numbers", "pick", "named")
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1596,6 +1598,13 @@ class Session(WakeListening):
                 "title": title,
                 "what": f"{role} {quote(title[:80])}",
             }
+        elif intent.kind == "named" and not intent.point:
+            # A click on a name asks nothing more, but the control the client
+            # names under the point must be the one it found (an unnamed
+            # button can sit in the middle of a field): else nothing is pressed.
+            role = str(found.get("role") or "control")[:20]
+            title = str(found.get("title") or "")
+            ask = {"n": None, "role": role, "title": title, "what": f"{role} {quote(title[:80])}", "verify": True}
         return instant.named_lines(intent, found), frame, ask
 
     async def hide_numbers(self):
