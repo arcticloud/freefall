@@ -34,6 +34,8 @@ VENDORS: dict[str, str] = {
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "fake": "fake",
+    # The model Heffy runs itself on this PC (local_vision.py).
+    "local": "local_vision",
 }
 
 

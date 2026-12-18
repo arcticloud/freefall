@@ -101,6 +101,18 @@ def sync_client(url: str = "", **kw: Any) -> httpx.Client:
     return httpx.Client(**_options(url or "https://remote.invalid", kw))
 
 
+def loopback_client(url: str, *, transport: httpx.AsyncBaseTransport, **kw: Any) -> httpx.AsyncClient:
+    """A client for a server on this computer only (the local model Heffy
+    started): no environment, no proxy, and the caller's transport, which
+    decides who may answer (local_vision.owned_transport)."""
+    if not _loopback(url) or not url.startswith("http://127.0.0.1:"):
+        raise ValueError(f"{url} is not a loopback address")
+    for banned in ("trust_env", "verify", "proxy", "mounts"):
+        if banned in kw:
+            raise TypeError(f"net clients set {banned} themselves")
+    return httpx.AsyncClient(transport=transport, trust_env=False, **kw)
+
+
 def ws_options(url: str) -> dict[str, Any]:
     """`proxy` and `ssl` for websockets' connect."""
     return {"proxy": proxy_for(url), "ssl": ssl_context() if url.startswith("wss://") else None}
