@@ -718,6 +718,11 @@ def _quiet(fn, *a):
 
 # --- pointing ----------------------------------------------------------------
 
+# The pointing prompt, the model (Qwen3-VL 2B Q4_K_M with its F16 vision
+# file, at the same Hugging Face revision) and starting llama-server from the
+# model folder with relative paths come from Opensky (app/local-vision.js,
+# app/on-device.js; MIT License, Copyright (c) 2026 Saad Kamal and Opensky
+# contributors). The prompt sentence is theirs word for word; the code is ours.
 GROUND = (
     "Point to the center of the {target} in this screenshot. Return only one [x,y] pair, "
     "normalized from 0 to 1000 with origin at the top left. No explanation or markdown."
