@@ -265,6 +265,20 @@ select.field {
 }
 select.field option { background: var(--flyout-solid); color: var(--ink); }
 
+/* Model dropdown: ready models first, the recommended one picked;
+   "Other…" opens the text field below for any name. */
+.model-dd { display: flex; flex-direction: column; gap: 6px; min-width: 230px; max-width: 430px; }
+.model-dd .model-select, .model-dd .model-other { width: 100%; min-width: 0; }
+.model-hint { font-size: 12px; line-height: 16px; color: var(--ink-2); text-wrap: pretty; }
+.r .ctl .model-dd { width: 300px; }
+.key-model { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: start; gap: 10px 12px; margin-top: 12px; }
+.key-model > .ob-label { padding-top: 8px; }
+.key-model .model-dd { max-width: 460px; }
+.ob .model-dd { min-width: 0; max-width: 460px; }
+.cn-form .row { align-items: flex-start; }
+.cn-form .model-dd { min-width: 0; max-width: none; }
+.cn-form .model-dd .model-select, .cn-form .model-dd .model-other { height: 36px; }
+
 input[type="range"] { appearance: none; height: 22px; background: transparent; width: 150px; }
 input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--field-line); }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%; background: var(--layer-2); border: 5px solid var(--fill); box-shadow: 0 0 0 1px var(--stroke-strong); }

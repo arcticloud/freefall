@@ -834,3 +834,56 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+def test_model_list_pages_and_marks_the_default():
+    class Models(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if "id" not in msg or "method" not in msg:
+                return
+            method, rid, params = msg["method"], msg["id"], msg.get("params") or {}
+            if method == "model/list":
+                if not params.get("cursor"):
+                    result = {"data": [{"id": "a", "displayName": "Model A"}], "nextCursor": "p2"}
+                else:
+                    result = {"data": [{"model": "b", "isDefault": True}, {"id": "a"}], "nextCursor": None}
+            else:
+                result = {}
+            self.from_codex.put_nowait({"id": rid, "result": result})
+
+    async def go():
+        t = Models()
+        client = chatgpt.CodexClient(t)
+        client._reader = asyncio.create_task(client._read_loop())
+        try:
+            return await client.list_models(), t.sent
+        finally:
+            await client.close()
+
+    rows, sent = asyncio.run(go())
+    assert [row["id"] for row in rows] == ["b", "a"]
+    assert rows[0]["recommended"] is True and rows[1]["recommended"] is False
+    assert [m["method"] for m in sent if m.get("method") == "model/list"] == ["model/list", "model/list"]
+    assert next(m for m in sent if m.get("method") == "model/list")["params"]["includeHidden"] is False
+
+
+def test_connect_lists_the_codex_plan_models_live(codex):
+    from freefall import connect
+
+    cfg = Config(codex_bin=codex.exe, data_dir=str(codex.home / "data"))
+    out = connect.choices(cfg)
+    rows = out["chatgpt"]
+    assert [row["id"] for row in rows] == ["gpt-6", "gpt-6-mini"]
+    assert rows[0]["recommended"] is True and rows[0]["name"] == "GPT-6"
+    assert any(e.get("in", {}).get("method") == "model/list" for e in codex.entries())
+    assert out["codex"] == rows
+
+
+def test_connect_falls_back_to_codex_default_when_signed_out(codex):
+    from freefall import connect
+
+    codex.mode("signed-out")
+    cfg = Config(codex_bin=codex.exe, data_dir=str(codex.home / "data"))
+    rows = connect.choices(cfg)["chatgpt"]
+    assert len(rows) == 1 and rows[0]["id"] == "" and rows[0]["recommended"] is True
+    assert not any(e.get("in", {}).get("method") == "model/list" for e in codex.entries())

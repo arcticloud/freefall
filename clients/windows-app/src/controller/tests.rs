@@ -3263,6 +3263,50 @@ fn the_chatgpt_plan_is_used_only_when_codex_is_signed_in() {
     assert_eq!(h.ctl.view().connect.verified.as_deref(), Some("chatgpt:gpt-6"));
 }
 
+/// The Model dropdowns: opening the model step asks the brain for the ready
+/// models of every provider (and Codex's own list), the view carries the
+/// recommended mark, and the recommended Codex model is used when the page
+/// sends the plan without naming one.
+#[test]
+fn the_model_step_lists_ready_models_and_uses_the_recommended_codex_model() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::OpenConnect);
+    assert!(h.rec.borrow().connect.contains(&ConnectReq::Models));
+    let mut acc = std::collections::BTreeMap::new();
+    acc.insert("codex".to_string(), "signed-in".to_string());
+    h.internal.send(Internal::Connect(ConnectMsg::Accounts(Ok(acc)))).unwrap();
+    h.ctl.tick();
+    let mut lists = std::collections::BTreeMap::new();
+    lists.insert(
+        "openai".to_string(),
+        vec![
+            ModelEntry { id: "gpt-6-luna".into(), name: "GPT-6 Luna".into(), vision: Some(true), recommended: true, ..Default::default() },
+            ModelEntry { id: "gpt-6".into(), name: "GPT-6".into(), vision: Some(true), ..Default::default() },
+        ],
+    );
+    lists.insert(
+        "chatgpt".to_string(),
+        vec![
+            ModelEntry { id: "gpt-6".into(), name: "GPT-6".into(), recommended: true, ..Default::default() },
+            ModelEntry { id: "gpt-6-mini".into(), name: "GPT-6 Mini".into(), ..Default::default() },
+        ],
+    );
+    h.internal.send(Internal::Connect(ConnectMsg::Models(Ok(lists)))).unwrap();
+    h.ctl.tick();
+    let c = &h.ctl.view().connect;
+    assert!(!c.busy.iter().any(|b| b == "models"));
+    assert_eq!(c.provider_models["openai"][0].id, "gpt-6-luna");
+    assert!(c.provider_models["openai"][0].recommended);
+    assert_eq!(c.provider_models["chatgpt"][0].id, "gpt-6");
+    assert!(c.provider_models["chatgpt"][0].recommended);
+    // The page may send the empty default; the recommended live model wins.
+    h.act(UiAction::UseSubscription { model: String::new() });
+    assert_eq!(h.ctl.settings().provider, "chatgpt:gpt-6");
+    // A model word typed under "Other…" still works.
+    h.act(UiAction::UseSubscription { model: "gpt-custom-x".into() });
+    assert_eq!(h.ctl.settings().provider, "chatgpt:gpt-custom-x");
+}
+
 fn vendor(spec: &str) -> &str {
     spec.split(':').next().unwrap_or("")
 }

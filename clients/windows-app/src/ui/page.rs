@@ -1423,4 +1423,31 @@ mod tests {
         assert!(JS.contains("type: 'update_notice'") && JS.contains("type: 'on_this_pc_plan'"));
         assert!(JS.contains("type: 'keep_on_this_pc'") && JS.contains("type: 'remove_on_this_pc'"));
     }
+
+    /// Task D: the Model field is a dropdown of the provider's ready models,
+    /// the recommended one picked at once, with "Other…" last that opens a
+    /// text field. The same control is in Settings > Models, the ChatGPT sign-in
+    /// step, the key step and a custom server.
+    #[test]
+    fn the_model_field_is_a_dropdown_with_other_last_and_a_recommended_choice() {
+        assert!(JS.contains("function modelChoices(vendor)") && JS.contains("c.provider_models"));
+        assert!(JS.contains("function ModelDropdown(o)"));
+        let dd = js_part("  function ModelDropdown(o) {", "\n  const GROUPS = [");
+        assert!(dd.contains("const OTHER = '__other__'"));
+        assert!(dd.contains("const otherText = o.otherText || 'Other…'"));
+        assert!(dd.contains("const recommendedText = o.recommendedText || 'Recommended'"));
+        assert!(dd.contains("opts.push(h('option', { value: OTHER }, otherText));"), "Other is the last option");
+        assert!(dd.contains("show(other, otherMode)"), "Other opens the text field");
+        assert!(dd.contains("rows.find((m) => m.recommended)"), "the recommended model is picked first");
+        let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
+        assert!(models.contains("row('Model'") && models.contains("brainModelSel"));
+        let sub = js_part("      sub: (() => {", "      provider: (() => {");
+        assert!(sub.contains("ModelDropdown(") && sub.contains("vendor: 'chatgpt'"));
+        assert!(!sub.contains("placeholder: 'Codex’s default model'"), "no bare text field as the Model control");
+        let key = js_part("      key: (() => {", "      model: (() => {");
+        assert!(key.contains("ModelDropdown("), "a key provider gets the same model list");
+        let custom = js_part("  function CustomCard(url) {", "  // The three models to offer first:");
+        assert!(custom.contains("ModelDropdown(") && !custom.contains("aria-label': 'Model'"));
+        assert!(!JS.contains("placeholder: 'Codex’s default model'"));
+    }
 }

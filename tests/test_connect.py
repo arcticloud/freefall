@@ -369,3 +369,44 @@ def test_openrouter_key_with_room_left_or_no_limit_is_fine(data):
     t = transport({"https://openrouter.ai/api/v1/key": (200, {"data": data}), "https://openrouter.ai/api/v1/models": (200, {"data": []})})
     r = connect.check("openrouter", Config(), key=KEY, do_ping=False, transport=t, pinger=no_ping)
     assert r["ok"], r
+
+def test_ready_model_choices_cover_every_provider_and_pick_one_recommended():
+    out = connect.choices(Config(), codex_models=[])
+    for vendor in ("openrouter", "openai", "anthropic", "gemini", "deepseek", "groq", "ollama", "lmstudio", "local", "chatgpt"):
+        rows = out[vendor]
+        assert rows, vendor
+        recommended = [row for row in rows if row["recommended"]]
+        assert len(recommended) == 1, vendor
+        assert recommended[0]["id"] == rows[0]["id"], f"{vendor}: the recommended model is offered first"
+        assert all(row["name"] for row in rows)
+    assert out["openai"][0]["id"] == connect.choices(Config(), codex_models=[])["openai"][0]["id"]
+    assert out["openai"][0]["id"] == "gpt-6-luna"
+    assert out["anthropic"][0]["id"] == "claude-haiku-5-5"
+    assert out["gemini"][0]["id"] == "gemini-3.1-flash-lite"
+    # A provider's list comes from the one table in providers/__init__.py.
+    from freefall.providers import MODEL_CHOICES
+
+    assert set(MODEL_CHOICES) >= set(out)
+
+
+def test_choices_use_the_signed_in_codex_list_when_given():
+    out = connect.choices(
+        Config(),
+        codex_models=[
+            {"id": "gpt-x", "name": "GPT X", "vision": True},
+            {"id": "gpt-y", "name": "GPT Y", "isDefault": True},
+        ],
+    )
+    assert [row["id"] for row in out["chatgpt"]] == ["gpt-y", "gpt-x"]
+    assert out["chatgpt"][0]["recommended"] is True
+    assert out["chatgpt"][1]["recommended"] is False
+    assert out["codex"] == out["chatgpt"]
+
+
+def test_the_cli_prints_ready_models_for_the_dropdown(monkeypatch, capsys):
+    from freefall.cli import build_parser
+
+    monkeypatch.setattr(connect, "choices", lambda cfg: {"openai": [{"id": "gpt-6-luna", "recommended": True}]})
+    args = build_parser().parse_args(["connect", "models"])
+    assert args.func(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"models": {"openai": [{"id": "gpt-6-luna", "recommended": True}]}}

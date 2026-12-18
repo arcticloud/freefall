@@ -157,6 +157,19 @@ def serve():
                 )
             )
             out({"id": rid, "result": {"account": account, "requiresOpenaiAuth": True}})
+        elif method == "model/list":
+            out(
+                {
+                    "id": rid,
+                    "result": {
+                        "data": [
+                            {"id": "gpt-6", "model": "gpt-6", "displayName": "GPT-6", "isDefault": True},
+                            {"id": "gpt-6-mini", "model": "gpt-6-mini", "displayName": "GPT-6 Mini", "isDefault": False},
+                        ],
+                        "nextCursor": None,
+                    },
+                }
+            )
         elif method == "mcpServerStatus/list":
             if MODE == "mcp-status-unsupported":
                 out({"id": rid, "error": {"code": -32601, "message": "unknown method"}})

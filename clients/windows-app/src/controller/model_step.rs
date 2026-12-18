@@ -8,6 +8,9 @@
 //!   restarts with it.
 //! - The ChatGPT plan: `connect accounts` says whether Codex is signed in;
 //!   `connect login` runs `codex login`; `UseSubscription` picks it.
+//! - `connect models` brings the ready models each provider offers (the
+//!   brain's `providers.MODEL_CHOICES`; the ChatGPT plan's own list from
+//!   Codex), which the Model dropdowns in setup and Settings show.
 //! - On this PC: `connect local` finds Ollama and LM Studio and their
 //!   models. A brain whose planner is on this PC is checked against it, so
 //!   "Ready" never stands for a server that is not running.
@@ -78,6 +81,7 @@ impl Controller {
     /// servers on this PC, found again.
     pub(super) fn probe_model_step(&mut self) {
         self.connect_probe(ConnectReq::Accounts, "accounts");
+        self.connect_probe(ConnectReq::Models, "models");
         self.connect_probe(ConnectReq::Local, "local");
     }
 
@@ -251,6 +255,19 @@ impl Controller {
                                 self.view.connect.needed = Some(signin_line(&self.view.connect.accounts));
                             }
                         }
+                        if self.signed_in() && !self.has_live_codex_models() {
+                            self.connect_probe(ConnectReq::Models, "models");
+                        }
+                    }
+                    Err(e) => self.view.connect.error = Some(e),
+                }
+            }
+            ConnectMsg::Models(r) => {
+                self.view.connect.busy.retain(|b| b != "models");
+                match r {
+                    Ok(map) => {
+                        self.view.connect.provider_models = map;
+                        self.view.connect.error = None;
                     }
                     Err(e) => self.view.connect.error = Some(e),
                 }
@@ -269,6 +286,14 @@ impl Controller {
         }
     }
 
+    fn has_live_codex_models(&self) -> bool {
+        self.view
+            .connect
+            .provider_models
+            .get("chatgpt")
+            .is_some_and(|rows| rows.iter().any(|m| m.recommended && !m.id.is_empty()))
+    }
+
     fn signed_in(&self) -> bool {
         self.view.connect.accounts.get("codex").is_some_and(|s| s == "signed-in")
     }
@@ -283,6 +308,18 @@ impl Controller {
             return;
         }
         let model = model.trim();
+        let model = if model.is_empty() {
+            self.view
+                .connect
+                .provider_models
+                .get("chatgpt")
+                .and_then(|rows| rows.iter().find(|m| m.recommended && !m.id.is_empty()))
+                .map(|m| m.id.clone())
+                .unwrap_or_default()
+        } else {
+            model.to_string()
+        };
+        let model = model.as_str();
         if model.len() > 100 || !model.chars().all(|c| c.is_ascii_graphic()) || model.starts_with('-') {
             self.notice("That model name has spaces or other characters a model name cannot have.");
             return;

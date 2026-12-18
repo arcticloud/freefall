@@ -34,6 +34,8 @@ class Words:
     computer: str  # "this Mac", "this PC"
     serve: str  # the command that starts a brain by hand in a terminal
     cli: str  # the brain's other commands (doctor, notes, models, ...)
+    other_model: str  # the last choice in a model list: type another name
+    recommended_model: str  # marks the model Heffy suggests
 
 
 WINDOWS = Words(
@@ -44,6 +46,8 @@ WINDOWS = Words(
     computer="this PC",
     serve="heffy-brain.cmd",
     cli="python -m freefall.cli",
+    other_model="Other…",
+    recommended_model="Recommended",
 )
 MACOS = Words(
     app="Freefall.app",
@@ -53,6 +57,8 @@ MACOS = Words(
     computer="this Mac",
     serve="freefall serve",
     cli="freefall",
+    other_model="Other…",
+    recommended_model="Recommended",
 )
 OTHER = Words(
     app="the app",
@@ -62,6 +68,8 @@ OTHER = Words(
     computer="this computer",
     serve="freefall serve",
     cli="freefall",
+    other_model="Other…",
+    recommended_model="Recommended",
 )
 
 
