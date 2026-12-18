@@ -96,6 +96,16 @@ impl Folder {
             .ok_or_else(|| REFUSED.to_string())
     }
 
+    /// The names in the folder, links and broken links included.
+    pub fn names(&self) -> Vec<String> {
+        if !self.still_plain() {
+            return Vec::new();
+        }
+        std::fs::read_dir(&self.path)
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default()
+    }
+
     pub fn exists(&self, name: &str) -> bool {
         self.named(name).is_ok_and(|p| std::fs::symlink_metadata(p).is_ok())
     }

@@ -479,3 +479,46 @@ fn the_install_check_holds_the_files_and_rehashes_the_installer() {
     drop(f);
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
 }
+
+/// R1-5: before the brain re-checks a kept download, its manifest, its
+/// signature and every installer in the folder are held, and a link in the
+/// place of any of them (to a file, or to a network share Windows would sign
+/// in to) is refused without the brain being asked at all.
+#[cfg(windows)]
+#[test]
+fn a_kept_download_is_held_and_a_link_among_its_files_is_refused() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = root.join("Heffy");
+    std::fs::create_dir_all(&root).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    for (name, data) in [(MANIFEST, &b"{}"[..]), (SIGNATURE, b"sig"), ("Heffy-windows-x64.msi", b"msi"), ("update.log", b"")] {
+        std::fs::write(f.path().join(name), data).unwrap();
+    }
+    {
+        let held = hold_kept(&f).expect("three plain files");
+        assert_eq!(held.len(), 3, "the manifest, the signature and the installer; not the log");
+        for name in [MANIFEST, SIGNATURE, "Heffy-windows-x64.msi"] {
+            let p = f.path().join(name);
+            assert!(std::fs::OpenOptions::new().write(true).open(&p).is_err(), "{name} cannot be written");
+            assert!(std::fs::remove_file(&p).is_err(), "{name} cannot be replaced");
+        }
+    }
+    for name in [MANIFEST, SIGNATURE, "Heffy-windows-x64.msi"] {
+        for target in [root.join("elsewhere.bin"), PathBuf::from(r"\\192.0.2.1\heffy\x")] {
+            std::fs::write(root.join("elsewhere.bin"), b"x").unwrap();
+            let p = f.path().join(name);
+            let kept = std::fs::read(&p).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            if std::os::windows::fs::symlink_file(&target, &p).is_err() {
+                std::fs::write(&p, kept).unwrap();
+                continue; // no right to make links here
+            }
+            assert!(hold_kept(&f).is_err(), "{name} -> {}", target.display());
+            std::fs::remove_file(&p).unwrap();
+            std::fs::write(&p, kept).unwrap();
+        }
+    }
+    drop(f);
+    let _ = std::fs::remove_dir_all(&root);
+}

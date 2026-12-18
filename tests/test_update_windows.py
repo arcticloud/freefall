@@ -356,3 +356,34 @@ def test_https_to_github_never_goes_through_a_proxy(monkeypatch):
         update._open(update.Feed(), "https://api.github.com/repos/arcticloud/heffy/releases", "application/json", 5)
     assert made == [{"host": "api.github.com", "port": None, "context": made[0]["context"], "tunnel": None}]
     assert made[0]["context"] is not None
+
+
+# R1-5: the three files are opened as themselves; a link in their place is refused, never followed.
+def _link_in_place(to, name, target):
+    (to / name).unlink()
+    try:
+        os.symlink(target, to / name)
+    except OSError:
+        pytest.skip("no right to make a symbolic link here")
+
+
+@pytest.mark.parametrize("name", ["heffy-update.json", "heffy-update.json.sig", NAME])
+@pytest.mark.parametrize("where", ["a real copy", "a network share"])
+def test_r1_5_verify_never_follows_a_link_to_a_file_or_a_share(gh, feed_dir, key, tmp_path, name, where):
+    import time
+
+    to, keys = downloaded(gh, feed_dir, key, tmp_path)
+    if where == "a real copy":
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.write_bytes((to / name).read_bytes())
+        target = str(elsewhere)
+    else:
+        # A server Windows would try to sign in to: reaching it is the harm.
+        target = "\\\\192.0.2.1\\heffy-update\\" + name
+    _link_in_place(to, name, target)
+    before = len(gh.requests)
+    started = time.monotonic()
+    code, out, _ = brain(gh, keys, "verify", at=to)
+    assert code == 1 and out["status"] == "error" and "link" in out["error"], out
+    assert time.monotonic() - started < 5, "nothing waited for a network share"
+    assert len(gh.requests) == before

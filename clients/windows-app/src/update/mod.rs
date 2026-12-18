@@ -803,6 +803,20 @@ pub fn hold_update(f: &Folder, s: &Staged) -> Result<Vec<std::fs::File>, String>
     Ok(vec![msi, manifest, sig])
 }
 
+/// Holds the kept manifest, its signature and every installer in the folder
+/// (nobody can change them meanwhile), refusing a link among them: the
+/// brain re-checks these files by name, and it must never be sent to a file
+/// or a network share the name only points at (R1-5).
+pub fn hold_kept(f: &Folder) -> Result<Vec<std::fs::File>, String> {
+    let mut held = Vec::new();
+    for name in f.names() {
+        if name == MANIFEST || name == SIGNATURE || name.to_lowercase().ends_with(".msi") {
+            held.push(f.hold(&name)?);
+        }
+    }
+    Ok(held)
+}
+
 /// What the waiter needs from the app (tests give their own).
 pub struct Launch {
     /// `%LOCALAPPDATA%\Heffy`.

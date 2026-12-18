@@ -554,10 +554,54 @@ def _write_replace(path: Path, data: bytes) -> None:
         raise
 
 
+def _open_plain(path: Path):
+    """The file at `path` opened for reading as itself. A link, junction or
+    other reparse point in its place is refused, never followed: a link to a
+    network share would make Windows sign in to a stranger's server (R1-5)."""
+    link = UpdateError("A file beside the update is a link, not the file itself, so it was not installed.")
+    if os.name != "nt":
+        try:
+            return open(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb")
+        except FileNotFoundError:
+            raise
+        except OSError:
+            raise link from None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ, shared for reading only, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    h = kernel32.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80 | 0x00200000, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        code = ctypes.get_last_error()
+        if code in (2, 3):  # not found
+            raise FileNotFoundError(str(path))
+        raise OSError(code, "cannot open", str(path))
+    fd = msvcrt.open_osfhandle(h, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    fh = os.fdopen(fd, "rb")
+    if os.fstat(fh.fileno()).st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        fh.close()
+        raise link
+    return fh
+
+
 def _read_capped(path: Path, cap: int) -> bytes:
     try:
-        with open(path, "rb") as fh:
+        with _open_plain(path) as fh:
             data = fh.read(cap + 1)
+    except UpdateError:
+        raise
     except FileNotFoundError:
         raise UpdateError("The signed manifest is missing beside the update, so it was not installed.") from None
     except OSError:
@@ -593,7 +637,7 @@ def verify(current_version: str, from_dir: str | Path, platform: str | None = No
     digest, got = hashlib.sha256(), 0
     bad = "The installer does not match the signed manifest, so it was not installed."
     try:
-        with open(path, "rb") as fh:
+        with _open_plain(path) as fh:
             while chunk := fh.read(1 << 20):
                 got += len(chunk)
                 if got > a.size:
