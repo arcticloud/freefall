@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "wake"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "wake", "voice.mode"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -84,7 +84,7 @@
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query", "wake.state", "wake.detected", "wake.ended",
-          "wake.test.state", "wake.test.level", "wake.test.result"
+          "wake.test.state", "wake.test.level", "wake.test.result", "voice.mode"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -134,6 +134,7 @@
         {"if": {"properties": {"type": {"const": "wake.ended"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeEnded"}}}},
         {"if": {"properties": {"type": {"const": "wake.test.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestState"}}}},
         {"if": {"properties": {"type": {"const": "wake.test.level"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestLevel"}}}},
+        {"if": {"properties": {"type": {"const": "voice.mode"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VoiceActNow"}}}},
         {"if": {"properties": {"type": {"const": "wake.test.result"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestResult"}}}}
       ]
     },
@@ -447,6 +448,13 @@
       "properties": {"db": {"type": "number"}, "open": {"type": "boolean"}},
       "examples": [{"db": -31, "open": true}]
     },
+    "VoiceActNow": {
+      "x-events": ["voice.mode"], "x-direction": "brain-to-client",
+      "description": "A transcribed request to work in Background. The client accepts it only from the brain it started, for a current talk-key or checked wake request. It does not answer a confirmation.",
+      "type": "object", "required": ["origin", "text"], "additionalProperties": false,
+      "properties": {"origin": {"enum": ["user", "wake"]}, "text": {"type": "string"}},
+      "examples": [{"origin": "wake", "text": "делай сразу"}]
+    },
     "WakeTestResult": {
       "x-events": ["wake.test.result"], "x-direction": "brain-to-client",
       "description": "The test ended: on detection, after 10 s of audio, or 15 s after it started. message: the headline to show (\"Heard you.\" or \"Did not hear the name.\"); hint_text: one line under it, absent when heard. hint: none; quiet (the loudest moment stayed under -45 dBFS or never opened the gate); close or close_high (a match reached half the threshold; close asks for the name slower and on its own, with High only as the last resort); higher (heard speech but nothing close: the name on its own, then High as the last resort); say (the same at high); no_audio (under a second of audio arrived). level_db: the loudest moment in dBFS.",
@@ -570,7 +578,7 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
-        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in a dry-run session without a target app: the person picked Background but no app yet, and this `open` is the person's own instant request (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
+        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in any mode, when the request is the person's own instant open (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
                    "type": "boolean"},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},

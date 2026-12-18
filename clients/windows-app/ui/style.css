@@ -415,6 +415,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-out.opened .p-out-ic { color: var(--ok); }
 .p-out-act { display: flex; align-items: flex-end; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
 .p-out-act .btn { height: auto; min-height: calc(var(--p-bh) - 8px); min-width: 0; max-width: 100%; padding: 5px 14px; font-family: var(--pf); font-size: calc(var(--p-btn) - 1px); line-height: 1.25; white-space: normal; overflow-wrap: anywhere; word-break: normal; text-wrap: balance; text-align: center; }
+.mode-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
+.mode-hint > span { flex: 1 1 190px; }
 .p-out-next { flex: 1 1 auto; min-width: 0; font-size: var(--p-sm); line-height: 1.4; color: var(--ink-2); }
 .p-out-next .link { font-size: inherit; white-space: nowrap; }
 /* How the last task was done, quiet, under its row and lined up with its title. */

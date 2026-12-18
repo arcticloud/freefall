@@ -708,7 +708,7 @@ class WireSink(Executor):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
-        if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
+        if s.mode == "guide" and cmd.verb not in GUIDE_VERBS and not (self.launch and cmd.verb == "open"):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":

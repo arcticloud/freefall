@@ -183,6 +183,8 @@ pub struct Settings {
     /// `mode` is then their choice, and setup shows it selected. False on a
     /// fresh install, so nothing looks chosen that they did not choose.
     pub start_mode_chosen: bool,
+    /// The person declined the suggestion to switch to Background.
+    pub background_hint_dismissed: bool,
 }
 
 pub const TEXT_SIZE_DEFAULT: &str = "default";
@@ -263,6 +265,7 @@ impl Default for Settings {
             provider_base_url: String::new(),
             custom_providers: Vec::new(),
             start_mode_chosen: false,
+            background_hint_dismissed: false,
         }
     }
 }
@@ -275,7 +278,7 @@ impl Settings {
     /// step, where the person can still uncheck it (the controller's
     /// `wake_armed`).
     pub fn new_install() -> Settings {
-        Settings { wake_on: true, ..Settings::default() }
+        Settings { mode: "background".into(), wake_on: true, ..Settings::default() }
     }
 }
 
@@ -484,6 +487,13 @@ pub enum UiAction {
     /// or `dry-run`, saved as the mode the panel starts in. Leaves
     /// `confirm_risky` as it is.
     ChooseStartMode { mode: String },
+    /// A choice on the panel's suggestion to switch to Background.
+    BackgroundHint {
+        id: String,
+        enable: bool,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     /// "Do it for real" under a Dry-run result: Background, and the same
     /// request again. Only the person's own click on the panel's button
     /// counts: the shell sets `injected` unless the mouse hook saw a real
@@ -951,6 +961,9 @@ pub struct AppView {
     pub task: Option<TaskView>,
     /// The confirmation the brain waits for, if any.
     pub confirm: Option<ConfirmView>,
+    /// The confirmation or preview that can offer a switch to Background.
+    #[serde(default)]
+    pub background_hint: Option<String>,
     /// Heffy could not read its protected copy of the safety settings and
     /// asks whether to keep the file's values (U3-2).
     #[serde(default)]

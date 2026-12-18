@@ -1398,6 +1398,7 @@ fn launch_session_with_owner(open_launch: bool, verified: bool) -> (Client<MemTr
     let mut cfg = ClientConfig::new("freefall-windows/0.2");
     cfg.mode = Mode::DryRun;
     cfg.open_launch = open_launch;
+    cfg.extra_capabilities.push(ev::VOICE_ACT_NOW.into());
     cfg.confirm = ConfirmPolicy::Ask;
     cfg.owner = verified.then(|| freefall_client_core::session::OwnerAuth {
         nonce: "a".repeat(32), app_proof: "1".repeat(64), expected_brain_proof: "2".repeat(64),
@@ -1420,7 +1421,7 @@ fn task(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, state: &str, 
 fn open_task(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, state: &str, origin: &str, planned_by: &str, title: &str) {
     brain.say(
         "task.updated",
-        json!({"task_id": id, "state": state, "title": title, "origin": origin, "planned_by": planned_by}),
+        json!({"task_id": id, "state": state, "title": title, "origin": origin, "planned_by": planned_by, "local": "command"}),
     );
     c.pump(T).unwrap();
 }
@@ -1496,16 +1497,12 @@ fn the_launch_step_opens_the_persons_own_open_for_real_and_says_what() {
 }
 
 #[test]
-fn speech_needs_actual_audio_and_a_confirmed_transcript() {
+fn a_talk_key_open_needs_actual_audio() {
     let (mut c, mut brain, h, _, _) = launch_session(true);
     c.send_audio(&[1, 2]).unwrap();
     brain.expect("media");
     c.end_audio(None).unwrap();
     brain.expect(ev::INPUT_AUDIO_END);
-    brain.say("confirm.request", json!({"confirm_id":"heard", "summary":"Heard: open Microsoft Edge", "wake":true, "countdown_s":30}));
-    c.pump(T).unwrap();
-    assert!(c.answer_confirm("heard", true).unwrap());
-    assert_eq!(brain.expect(ev::CONFIRM_REPLY)["approved"], true);
     task(&mut brain, &mut c, "t1", "active", "user", "builtin");
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Notepad"))[0]["ok"], false);
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], true);
@@ -1518,7 +1515,7 @@ fn speech_needs_actual_audio_and_a_confirmed_transcript() {
 }
 
 #[test]
-fn a_wake_launch_needs_a_physical_yes_even_after_a_paired_detection() {
+fn a_wake_launch_during_playback_still_needs_a_physical_yes() {
     use freefall_client_core::protocol::WakeStart;
     let (mut c, mut brain, h, _, _) = launch_session(true);
     c.start_wake(&WakeStart { words: vec!["Heffy".into()], sensitivity: None }).unwrap();
@@ -1530,6 +1527,8 @@ fn a_wake_launch_needs_a_physical_yes_even_after_a_paired_detection() {
     brain.say("wake.ended", json!({"heard":true}));
     c.pump(T).unwrap();
     assert!(c.take_wake_request());
+    c.send_wake_sound(freefall_client_core::protocol::Sound::Playing).unwrap();
+    brain.expect(ev::WAKE_SOUND);
     task(&mut brain, &mut c, "t1", "active", "wake", "builtin");
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], false);
     brain.say("confirm.request", json!({"confirm_id":"heard", "summary":"Heard: open Microsoft Edge", "wake":true, "countdown_s":30}));
@@ -1540,6 +1539,47 @@ fn a_wake_launch_needs_a_physical_yes_even_after_a_paired_detection() {
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Notepad"))[0]["ok"], false);
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], true);
     assert_eq!(h.opened.borrow().len(), 1);
+}
+
+#[test]
+fn a_wake_launch_on_a_silent_pc_consumes_its_authority_once() {
+    use freefall_client_core::protocol::{Sound, WakeStart};
+    let (mut c, mut brain, h, _, _) = launch_session(true);
+    c.start_wake(&WakeStart { words: vec!["Heffy".into()], sensitivity: None }).unwrap();
+    brain.expect(ev::WAKE_START);
+    brain.say("wake.state", json!({"on":true,"word":"Heffy"}));
+    c.pump(T).unwrap();
+    brain.say("wake.detected", json!({"word":"Heffy","at":1.0}));
+    c.pump(T).unwrap();
+    brain.say("wake.ended", json!({"heard":true}));
+    c.pump(T).unwrap();
+    assert!(c.take_wake_request());
+    c.send_wake_sound(Sound::Silent).unwrap();
+    brain.expect(ev::WAKE_SOUND);
+    brain.say(ev::TASK_UPDATED, json!({"task_id":"t1","state":"active","title":"Открой Эдж","origin":"wake","planned_by":"builtin","local":"command"}));
+    c.pump(T).unwrap();
+    assert_eq!(command(&mut brain, &mut c, launch_cmd("Notepad"))[0]["ok"], false);
+    assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], true);
+    assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], false);
+    assert_eq!(h.opened.borrow().len(), 1);
+}
+
+#[test]
+fn only_a_current_voice_request_can_switch_to_background() {
+    let (mut c, mut brain, _, _, seen) = launch_session(true);
+    let request = json!({"origin":"user", "text":"Делай сразу!"});
+    brain.say(ev::VOICE_ACT_NOW, request.clone());
+    c.pump(T).unwrap();
+    assert!(!seen.borrow().iter().any(|e| matches!(e, SessionEvent::VoiceActNow)));
+    c.send_audio(&[1, 2]).unwrap();
+    brain.expect("media");
+    c.end_audio(None).unwrap();
+    brain.expect(ev::INPUT_AUDIO_END);
+    for _ in 0..2 {
+        brain.say(ev::VOICE_ACT_NOW, request.clone());
+        c.pump(T).unwrap();
+    }
+    assert_eq!(seen.borrow().iter().filter(|e| matches!(e, SessionEvent::VoiceActNow)).count(), 1);
 }
 
 #[test]

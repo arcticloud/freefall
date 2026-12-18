@@ -481,10 +481,10 @@
   }
 
   const MODES = [
-    { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. Nothing is clicked.' },
+    { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. It still opens apps, folders and links you ask for directly.' },
     { v: 'background', t: 'Background', note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.' },
     { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
-    { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
+    { v: 'guide', t: 'Guide', note: 'Explains, points and draws. It also opens apps, folders and links you ask for directly.' },
   ];
   // `model`: the one suggested until the person picks from the provider's list.
   const PROVIDERS = [
@@ -624,7 +624,7 @@
     const app = sharedApp(s);
     const ask = s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d ' : 'Hold ' + talk + ' and say \u201copen Notepad.\u201d ';
     if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';
-    if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';
+    if (r.mode === 'dry-run') return ask + 'I can open it for you. For other tasks, I’ll show what I would do.';
     if (r.mode === 'background') return 'In ' + app + ', ' + (s.wake_on ? 'say \u201c' + name + ', scroll down.\u201d Or hold ' + talk + ' and tell me what to do there.' : 'hold ' + talk + ' and tell me what to do there.');
     if (r.mode === 'guide') return (s.wake_on ? 'Say \u201c' + name + ', where is the search box?\u201d' : 'Hold ' + talk + ' and ask where something is.') + ' I will point, and you click.';
     return s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
@@ -764,7 +764,7 @@
     if (kind === 'failed') g.innerHTML = I.x;
     return g;
   }
-  const modeTitle = (m) => (MODES.find((x) => x.v === m) || { t: m }).t;
+  const modeTitle = (m) => m === 'direct-open' ? 'Opened directly' : (MODES.find((x) => x.v === m) || { t: m }).t;
   // Tasks that ran on this PC with no AI model (task.updated `local`): the
   // History line and its tooltip.
   const LOCAL_KIND = {
@@ -1120,9 +1120,36 @@
     const cNo = confirmBtn('No', false, 'no');
     const cYes = confirmBtn('Yes', true, 'primary yes');
     const cActions = h('div', { class: 'c-actions' }, cNo, cYes);
+    function backgroundHint(kind, makeButton) {
+      const text = h('span');
+      const choice = (label, enable, style) => makeButton(label, style, () => {
+        const id = V && V.background_hint;
+        return id && id.startsWith(kind + '/') ? { type: 'background_hint', id, enable } : null;
+      });
+      const enable = choice('Switch to Background', true, 'small');
+      const dismiss = choice('No thanks', false, 'small');
+      const row = h('div', { class: 'mode-hint hidden' }, text, enable, dismiss);
+      return {
+        row,
+        draw(v, message) {
+          show(row, !!(v.background_hint && v.background_hint.startsWith(kind + '/')));
+          const ru = /^ru(?:-|$)/i.test(v.settings.voice_language) || /[А-Яа-яЁё]/.test(message || '');
+          setText(enable, ru ? 'Делать по-настоящему' : 'Switch to Background');
+          setText(dismiss, ru ? 'Не надо' : 'No thanks');
+          setText(text, kind === 'confirm'
+            ? (ru
+              ? 'В фоновом режиме я могу работать в выбранном приложении. Я всё равно спрошу, если не уверен, кто говорил, или если шаг опасен.'
+              : 'In Background mode I can work in the app you share. I still ask before risky steps or when I’m unsure who spoke.')
+            : (ru
+              ? 'Сейчас я показываю шаги. В фоновом режиме я смогу выполнять их в выбранном приложении.'
+              : 'I’m showing the steps. In Background mode I can carry them out in the app you share.'));
+        },
+      };
+    }
+    const confirmModeHint = backgroundHint('confirm', cBtn);
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
       h('div', { class: 'who' }, cRing, h('span', { class: 'c-head' }, 'Heffy asks first')),
-      cSummary, cDetail, cMore, cActions, h('div', { class: 'c-note' }, 'No answer counts as No.'));
+      cSummary, cDetail, cMore, cActions, h('div', { class: 'c-note' }, 'No answer counts as No.'), confirmModeHint.row);
     function drawRead() {
       const scrolls = cDetail.scrollHeight > cDetail.clientHeight + 2;
       cDetail.classList.toggle('scrolls', scrolls);
@@ -1206,6 +1233,7 @@
     document.addEventListener('visibilitychange', settleOut);
     const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outAt);
     const realBtn = oBtn('Do it for real', 'primary small', () => V && V.dry_run && !V.task ? { type: 'run_for_real', task_id: V.dry_run.task_id } : null);
+    const previewModeHint = backgroundHint('task', oBtn);
     const workBtn = oBtn('', 'primary small', () => V && V.opened && V.opened.button && !V.task ? { type: 'work_in', task_id: V.opened.task_id } : null);
     const outIcon = h('span', { class: 'p-out-ic' });
     const outText = h('span', { class: 'sel' });
@@ -1214,11 +1242,12 @@
     const outNext = h('div', { class: 'p-out-next' }, outWhy, outFix);
     const outActs = h('div', { class: 'p-out-act' }, outNext, realBtn, workBtn);
     const outcome = h('div', { class: 'p-out hidden', role: 'status' },
-      h('div', { class: 'p-out-line' }, outIcon, outText), outActs);
+      h('div', { class: 'p-out-line' }, outIcon, outText), outActs, previewModeHint.row);
     function drawOutcome(v) {
       const o = !v.task && v.opened;
       const d = !v.task && !o && v.dry_run;
       show(outcome, !!(o || d));
+      previewModeHint.draw(v, d && d.line);
       if (!o && !d) { outcome.dataset.sig = ''; return; }
       // What stops "Do it for real", when something does: no app for
       // Background to act in (the controller says so), or the Demo model,
@@ -1230,7 +1259,7 @@
         : d.needs_app ? ['To do it for real, I need one app to work in.', 'Pick the app', () => send({ type: 'open_settings_at', tab: 'general' })]
         : fake ? ['The Demo model only shows. Pick a real model to do it for real.', 'Change model', () => send({ type: 'open_connect' })]
         : null;
-      const sig = JSON.stringify([o, d, why && why[1]]);
+      const sig = JSON.stringify([o, d, why && why[1], v.background_hint, s.background_hint_dismissed]);
       if (outcome.dataset.sig === sig) return;
       outcome.dataset.sig = sig;
       outcome.classList.toggle('opened', !!o);
@@ -1239,7 +1268,7 @@
       // line, so only its first sentence stays above it.
       const PRESS = ' To let me work inside it, press ';
       setText(outText, o ? (o.button && o.line.includes(PRESS) ? o.line.slice(0, o.line.indexOf(PRESS)) : o.line) : d.line);
-      show(realBtn, !!d && !why);
+      show(realBtn, !!d && !why && !v.background_hint && !s.background_hint_dismissed);
       show(workBtn, !!(o && o.button));
       setText(workBtn, (o && o.button) || '');
       workBtn.title = o && o.button ? 'Lets me act inside ' + o.name + ' while you keep working. Settings → General changes it.' : '';
@@ -1408,6 +1437,7 @@
         settleCards();
       }
       show(confirmCard, !!c && !sa);
+      confirmModeHint.draw(v, c && c.summary);
       if (c) {
         const until = nowS() + c.seconds_left;
         if (c.id !== cState.id) cState = { id: c.id, total: Math.max(1, c.seconds_left), deadline: until };
@@ -3480,17 +3510,12 @@
           foot: () => ({ primary: { t: 'Continue', run: () => go('act', 'Continue') } }),
         };
       })(),
-      // One decision: act, or only show. Nothing is picked for the person
-      // until they answer (`start_mode_chosen`); "Do it for me" is the
-      // recommended one. The controller saves the answer as the mode the
-      // panel starts in (`choose_start_mode`). "Do it for me" is Background:
-      // with no app picked it opens apps, folders and links for real (the
-      // launch step) and "Work in <app>" then picks the app, so this turn
-      // asks for no app. Asking before risky steps is not touched here.
+      // Background is the default. Setup also lets the person choose to see
+      // a preview of work beyond the apps, folders and links they open.
       act: (() => {
         const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };
         const doIt = tile('hand', 'Do it for me', '', () => choose('background', 'Do it for me'), h('span', { class: 'note' }, 'Recommended'));
-        const showMe = tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.', () => choose('dry-run', 'Only show me'));
+        const showMe = tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.', () => choose('dry-run', 'Only show me'));
         doIt.setAttribute('role', 'radio');
         showMe.setAttribute('role', 'radio');
         const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. It can open apps, but pick a real model before you ask me to do anything else.');
@@ -3499,7 +3524,7 @@
           const app = sharedApp(s);
           setText(doIt.querySelector('.d'), (app ? 'I work in ' + app + ' without taking your mouse' : 'I open apps for you and work inside the one you let me, without taking your mouse')
             + (s.confirm_risky ? ', and I still ask before anything risky.' : '.'));
-          const chosen = s.start_mode_chosen ? s.mode : '';
+          const chosen = s.mode;
           doIt.setAttribute('aria-checked', String(chosen === 'background'));
           showMe.setAttribute('aria-checked', String(chosen === 'dry-run'));
           show(demo, providerOf(s.provider || '').vendor === 'fake');
@@ -3509,7 +3534,10 @@
           say: () => 'Should I do things for you, or only show what I would do?',
           lede: () => 'You can switch any time in the panel.',
           mood: () => 'idle',
-          foot: () => ({ primary: null }),
+          foot: () => ({ primary: { t: 'Continue', run: () => {
+            const mode = S().mode === 'dry-run' ? 'dry-run' : 'background';
+            choose(mode, mode === 'background' ? 'Do it for me' : 'Only show me');
+          } } }),
         };
       })(),
       wake: (() => {

@@ -42,11 +42,12 @@ enum NoBrain {
 
 /// What the pill says while a request ends because the brain went away.
 /// What a task that ended in Dry-run says, in the panel and the bubble.
-pub const DRY_RUN_LINE: &str = "I only showed what I would do. Nothing was clicked.";
+pub const DRY_RUN_LINE: &str = "I only showed what I would do. I did not take any action.";
+const DRY_RUN_LINE_RU: &str = "Я только показал, ничего не делал.";
 /// The status pill's form of it: one line of at most 260 pt. The bubble
 /// above the companion is not used, because it is marked "AI model" (S14d)
 /// and these are Heffy's own words; the panel has the whole line.
-pub const DRY_RUN_PILL: &str = "Dry run: nothing was clicked";
+pub const DRY_RUN_PILL: &str = "I only showed what I would do.";
 
 /// What the launch step says once it opened something (TASK-OPEN-APP), and
 /// the pill's short form ("Opened Microsoft Edge").
@@ -310,6 +311,7 @@ pub struct Controller {
     /// Tasks that sent an `open` line (so "Do it for real" with no app
     /// picked opens it in the launch step).
     open_tasks: HashSet<String>,
+    background_requested: bool,
     /// What the launch step opened, by task, until the task ends.
     launches: HashMap<String, (OpenKind, String, Option<String>)>,
     /// The app "Work in" picks: (task, program file name), with the
@@ -545,6 +547,11 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
             Some(format!("Unknown mode {:?}: Heffy runs in Dry run.", s.mode)),
         ),
     }
+}
+
+fn russian_request(settings: &Settings, title: &str) -> bool {
+    settings.voice_language.split('-').next() == Some("ru")
+        || title.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё'))
 }
 
 /// The app Private mode shares, when Private mode is on.
@@ -812,6 +819,7 @@ impl Controller {
             no_brain: None,
             dry_run_user: false,
             open_tasks: HashSet::new(),
+            background_requested: false,
             launches: HashMap::new(),
             work_in: None,
             talk_cut: false,
@@ -1113,6 +1121,7 @@ impl Controller {
         self.view.speech_by_model =
             crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set));
         self.view.settings_ask = self.ask_view();
+        self.view.background_hint = self.background_hint();
         self.view.update = self.update_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
@@ -1582,10 +1591,10 @@ impl Controller {
         cfg.confirmations = Some(s.confirm_risky);
         cfg.confirm_countdown = crate::seal::clamp_countdown(s.countdown);
         cfg.extra_capabilities = capabilities(&s);
-        // The launch step: Background picked, no app yet (effective_mode
-        // runs it in Dry-run); the person's own `open` opens for real.
-        cfg.open_launch = self.brain_owned && mode == Mode::DryRun
-            && Mode::parse(s.mode.trim()) == Some(Mode::Background) && private_app(&s).is_none();
+        cfg.open_launch = self.brain_owned;
+        if self.brain_owned {
+            cfg.extra_capabilities.push("voice.mode".into());
+        }
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
                 display: t.display,
@@ -1660,6 +1669,17 @@ impl Controller {
                 }
             }
             UiAction::ChooseStartMode { mode } => self.choose_start_mode(&mode),
+            UiAction::BackgroundHint { id, enable, injected } => {
+                if !injected && self.background_hint().as_deref() == Some(&id) {
+                    if enable {
+                        self.background_requested = true;
+                        self.apply_background_request();
+                    } else {
+                        self.settings.background_hint_dismissed = true;
+                        self.persist();
+                    }
+                }
+            }
             UiAction::RunForReal { task_id, injected } => self.run_for_real(task_id, injected),
             UiAction::WorkIn { task_id, injected } => self.work_in(task_id, injected),
             UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
@@ -2132,6 +2152,32 @@ impl Controller {
             self.persist();
         }
         log(&format!("setup: starts in {mode}"));
+    }
+
+    fn background_hint(&self) -> Option<String> {
+        if self.background_requested || self.settings.background_hint_dismissed
+            || !matches!(self.settings.mode.as_str(), "dry-run" | "guide")
+        {
+            return None;
+        }
+        if let Some(confirm) = &self.confirm {
+            return Some(format!("confirm/{}", confirm.id));
+        }
+        self.view.dry_run.as_ref().map(|done| format!("task/{}", done.task_id))
+    }
+
+    fn apply_background_request(&mut self) {
+        if self.background_requested && self.confirm.is_none() && !self.busy() {
+            self.background_requested = false;
+            if matches!(self.settings.mode.as_str(), "dry-run" | "guide") {
+                self.set_mode("background");
+                self.notice(if private_app(&self.settings).is_some() {
+                    "I can now work in the app you shared. I still ask before risky steps."
+                } else {
+                    "Background mode is on. Choose an app in Settings to let me work inside it."
+                });
+            }
+        }
     }
 
     /// "Do it for real": Background, and the request on screen again. The
@@ -3465,9 +3511,13 @@ impl Controller {
                 if let Some(e) = &error {
                     log(&format!("command {cmd_id} failed: {}", applog::kind(e)));
                 }
+                let launched = line.starts_with("open ") && self.active_task.as_ref().is_some_and(|id| self.launches.contains_key(id));
+                let preview = matches!(self.session_mode.as_str(), "dry-run" | "guide") && !launched;
+                let russian = russian_request(&self.settings, self.active_task.as_ref()
+                    .and_then(|id| self.tasks.get(id)).map_or("", |task| task.title.as_str()));
                 self.record_step(StepRec {
                     cmd_id,
-                    words: book::words(&line),
+                    words: book::words(&line, preview, ok, russian),
                     ok: Some(ok),
                     timing: None,
                 });
@@ -3516,6 +3566,15 @@ impl Controller {
                     self.confirm = None;
                 }
                 self.overlay(OverlayCmd::ConfirmDone { id: confirm_id });
+                if !approved {
+                    self.apply_background_request();
+                }
+            }
+            SessionEvent::VoiceActNow => {
+                if self.brain_owned && self.view.settings_ask.is_none() && !self.stopped {
+                    self.background_requested = true;
+                    self.apply_background_request();
+                }
             }
             SessionEvent::LiveState(l) => {
                 if let Some(e) = &l.error {
@@ -3581,6 +3640,7 @@ impl Controller {
                 }
                 self.show_error(&message);
                 self.show_notice(message);
+                self.apply_background_request();
             }
             SessionEvent::Nack { scope, .. } => {
                 self.trace(format!("nack:{scope:?}"));
@@ -3746,12 +3806,15 @@ impl Controller {
         // The launch step opened it for real: that is what it says instead.
         let launched = if finished { self.launches.remove(&key) } else { None };
         let opens = self.open_tasks.contains(&key) && rec.planned_by.as_deref() == Some("builtin");
-        let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()
-            && rec.local.as_deref() != Some("answer")
+        let russian = russian_request(&self.settings, &rec.title);
+        let preview = t.state == "done" && matches!(rec.mode.as_str(), "dry-run" | "guide") && launched.is_none()
+            && rec.local.as_deref() != Some("answer");
+        let dry = (preview && ours
             && !rec.title.trim().is_empty() && rec.title.chars().count() <= freefall_client_core::safety::MAX_DETAIL_CHARS).then(|| DryRunDone {
             task_id: key.clone(),
             title: rec.title.clone(),
-            line: format!("{DRY_RUN_LINE}\nRequest: {}", freefall_client_core::safety::detail_text(&rec.title)),
+            line: format!("{}\n{} {}", if russian { DRY_RUN_LINE_RU } else { DRY_RUN_LINE },
+                if russian { "Запрос:" } else { "Request:" }, freefall_client_core::safety::detail_text(&rec.title)),
             needs_app: false,
             opens,
         });
@@ -3831,6 +3894,10 @@ impl Controller {
         }
         let mut pill = None;
         if let Some((kind, name, exe)) = launched.filter(|_| t.state == "done") {
+            if let Some(rec) = self.tasks.get_mut(&key) {
+                rec.mode = "direct-open".into();
+                self.history.upsert(rec.item());
+            }
             let button = exe.as_ref().filter(|_| kind == OpenKind::App).map(|e| format!("Work in {name} ({e}.exe)"));
             self.work_in = exe.filter(|_| button.is_some()).map(|e| (key.clone(), e));
             self.view.opened = Some(OpenedDone {
@@ -3842,11 +3909,15 @@ impl Controller {
             pill = Some(cap(&format!("Opened {name}"), 40));
         }
         if t.state == "done" && self.view.buddy != BuddyState::Error {
-            let dry = self.view.dry_run.as_ref().is_some_and(|d| d.task_id == key);
-            self.buddy(BuddyState::Done, pill.or_else(|| dry.then(|| DRY_RUN_PILL.into())));
+            self.buddy(BuddyState::Done, pill.or_else(|| preview.then(|| {
+                if russian { DRY_RUN_LINE_RU } else { DRY_RUN_PILL }.into()
+            })));
         }
-        if finished && self.settings.follow_cursor {
-            self.overlay(OverlayCmd::Follow);
+        if finished {
+            if self.settings.follow_cursor {
+                self.overlay(OverlayCmd::Follow);
+            }
+            self.apply_background_request();
         }
     }
 

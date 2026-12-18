@@ -17,7 +17,7 @@ from PIL import Image
 
 from .. import draw, instant, instant_lang
 from ..app_notes import AppNotes
-from ..brand import words
+from ..brand import preview_only, words
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -685,14 +685,7 @@ class Session(WakeListening):
                 await self.wake_heard_request(text)
                 return
             if not self.guard_tripped():
-                if self.launch_request(text):
-                    # The client cannot independently transcribe the audio.
-                    # Let the person approve the words before a real launch.
-                    self.idle()
-                    await self.withdraw_wake_question()
-                    self.wake_question = asyncio.create_task(self.wake_ask(text, "talk key", user=True))
-                else:
-                    await self.start(text, user=True)  # spoken by the user
+                await self.start(text, user=True, voice=True)
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1013,27 +1006,20 @@ class Session(WakeListening):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
-    def launch_stage(self, mode=None):
-        """The launch step of "Do it for me" (TASK-OPEN-APP): the person
-        picked Background but no app yet, so the client runs this session in
-        Dry-run and offers `open.launch`. The person's own `open` (typed, the
-        talk key, or after the name with every wake check) then opens for
-        real; nothing else acts. Never with a target app (S11b keeps `open`
-        to the bound instance there), never in a local session."""
-        return (
-            not self.local
-            and (mode or self.mode) == "dry-run"
-            and "open.launch" in self.capabilities  # instant.LAUNCH_CAPABILITY
-            and "open" in self.capabilities
-            and not self.target_app
-        )
+    def launch_stage(self):
+        """The client offers a separate, one-use launcher for direct requests.
+        Capture, model commands and normal input stay in their session mode."""
+        return not self.local and "open.launch" in self.capabilities and "open" in self.capabilities
 
     def launch_request(self, text):
-        """Could these spoken words take the real launch step?"""
-        if not self.launch_stage():
-            return False
-        intent = instant.match(text, platform=self.platform)
+        """Does the complete request match a direct open?"""
+        intent = instant.match(text, platform=self.platform) if self.launch_stage() else None
         return intent is not None and intent.kind == "open" and instant.launchable(intent.text)
+
+    def act_now_request(self, text):
+        return "voice.mode" in self.capabilities and text.strip().rstrip(".!?…").strip().casefold() in (
+            "делай сразу", "do it right away",
+        )
 
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
@@ -1172,12 +1158,13 @@ class Session(WakeListening):
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, origin=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, origin=None, voice=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
         origin="wake": heard after the wake word (S17): never an instant
-        command or a routine, confirmations always on, not the user's."""
+        command except a direct open, and never a routine. Confirmations are on.
+        voice=True is a direct request from the talk key."""
         wake = origin == "wake"
         if wake and user:
             raise ValueError("a wake request is not a user request")
@@ -1193,6 +1180,9 @@ class Session(WakeListening):
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if (voice or wake) and self.act_now_request(text):
+            await self.emit("voice.mode", text=text, origin="wake" if wake else "user")
+            return
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1203,11 +1193,9 @@ class Session(WakeListening):
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        # A request heard after the name is an instant command only in the
-        # launch step and only as `open`: it runs with the wake gate (asks
-        # before risky steps and before an address it did not name), after
-        # the same "Heard: ..." question and on a frame from after it was said.
-        wake_launch = wake and self.launch_stage(mode)
+        # Only a direct open can take the wake launch path. It still has
+        # the sound check, a current frame and the gate's mandatory rules.
+        wake_launch = wake and self.launch_request(text)
         if routine is None and key is None and provider is None and (not wake or wake_launch):
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
@@ -1408,6 +1396,8 @@ class Session(WakeListening):
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
+                if b.cfg.dry_run and result.status == "done":
+                    outcome = preview_only(self.cfg.stt_language, t.title)
                 if result.status != "done":
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
@@ -1418,7 +1408,12 @@ class Session(WakeListening):
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
-                self.tasks.note(result.summary or result.status, t.id)
+                summary = (
+                    preview_only(self.cfg.stt_language, t.title)
+                    if result.status == "done" and (b.cfg.dry_run or b.cfg.guide)
+                    else result.summary or result.status
+                )
+                self.tasks.note(summary, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
@@ -1605,8 +1600,12 @@ class Session(WakeListening):
                 b = self.brain(decider=decider, model=NoModel(), origin=origin, request=request)
                 if launch:
                     b.cfg.dry_run = False
+                    b.cfg.guide = False
                     b.gate.live = True
-                    b.gate.mode = "mutating"
+                    # The restricted launcher needs no risk model. The
+                    # mandatory URL, executable and shell rules still run.
+                    b.gate.mode = "off"
+                    b.gate.confirmations = True
                     b.executor.launch = True
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).

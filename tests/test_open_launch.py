@@ -1,13 +1,4 @@
-"""The launch step of "Do it for me" (TASK-OPEN-APP): the person picked
-Background but no app yet, so the Windows client runs the session in Dry-run
-and offers `open.launch`. Only the person's own instant `open` (typed, the
-talk key, or heard after the name with every wake rule) goes out with
-`launch: true`; nothing else acts, and a model, a model-added task, a History
-replay or an MCP client never gets it.
-
-No TCP, model or OS input: real WebSocket frames, a fake planner, a recording
-socket.
-"""
+"""A direct open uses the restricted launcher in every client mode."""
 
 import asyncio
 import json
@@ -55,7 +46,8 @@ def run_typed(monkeypatch, text, *, mode="dry-run", capabilities=LAUNCH, replay=
     monkeypatch.setattr(session_mod.Session, "brain", record)
 
     async def run():
-        async with client(mode, platform="windows", capabilities=capabilities, **create) as (ws, s):
+        async with client(mode, platform="windows", capabilities=capabilities,
+                          modes=["dry-run", "background", "drive", "guide"], drive_consent=True, **create) as (ws, s):
             extra = {"replay": True} if replay else {}
             await send(ws, "input.text.append", text=text, **extra)
             return await commands_until_done(ws, text)
@@ -64,10 +56,12 @@ def run_typed(monkeypatch, text, *, mode="dry-run", capabilities=LAUNCH, replay=
     return sent, done, brains
 
 
-def test_the_persons_typed_open_launches_for_real_and_says_no_model(monkeypatch):
-    sent, done, brains = run_typed(monkeypatch, "open Microsoft Edge")
+@pytest.mark.parametrize("mode", ["dry-run", "guide", "background", "drive"])
+@pytest.mark.parametrize("target_app", [None, "notepad"])
+def test_the_persons_typed_open_launches_for_real_and_says_no_model(monkeypatch, mode, target_app):
+    sent, done, brains = run_typed(monkeypatch, "open Microsoft Edge", mode=mode, target_app=target_app)
     assert [c["line"] for c in sent] == ['open "Microsoft Edge"']
-    assert sent[0]["launch"] is True and sent[0]["mode"] == "dry-run"
+    assert sent[0]["launch"] is True and sent[0]["mode"] == mode
     assert done["state"] == "done" and done["planned_by"] == "builtin" and done["origin"] == "user"
     # The gate checks it as a line that acts: it would ask, not just report.
     b = brains[-1]
@@ -80,7 +74,7 @@ def test_a_web_link_launches_too(monkeypatch):
     assert [c["line"] for c in sent] == ['open "https://example.com"'] and sent[0]["launch"] is True
 
 
-def test_spoken_launch_confirms_the_transcript_before_start(monkeypatch):
+def test_talk_key_launch_starts_without_a_confirm_card(monkeypatch):
     from types import SimpleNamespace
     from test_wake import SPEECH, settle
 
@@ -100,12 +94,8 @@ def test_spoken_launch_confirms_the_transcript_before_start(monkeypatch):
         await s.listen(SPEECH * 20)
         await settle()
         questions = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
-        assert not started and len(questions) == 1
-        question = questions[0]
-        assert question["summary"] == "Heard: open Notepad" and question["wake"] is True
-        await s.receive(json.dumps({"type": "confirm.reply", "data": {"confirm_id": question["confirm_id"], "approved": True}}))
-        await s.wake_question
-        assert started == [("open Notepad", {"user": True})]
+        assert not questions
+        assert started == [("open Notepad", {"user": True, "voice": True})]
 
     asyncio.run(run())
 
@@ -135,13 +125,6 @@ def test_without_the_capability_open_stays_a_plan(monkeypatch):
 def test_a_history_replay_never_launches(monkeypatch):
     sent, done, _ = run_typed(monkeypatch, "open Notepad", replay=True)
     assert "launch" not in sent[0] and done["origin"] == "model"
-
-
-def test_with_an_app_picked_open_keeps_its_private_rules(monkeypatch):
-    """Background with a target app is not the launch step (S11b: `open`
-    there is the bound instance, the client decides)."""
-    sent, _, _ = run_typed(monkeypatch, "open Notepad", mode="background", target_app="notepad")
-    assert sent and all("launch" not in c for c in sent)
 
 
 def test_the_models_open_never_launches(monkeypatch):
@@ -184,7 +167,7 @@ def wake_start(monkeypatch, text, *, capabilities=LAUNCH, mode="dry-run", target
 
     async def run():
         s, _ = await new_session(monkeypatch, capabilities=capabilities)
-        s.modes, s.consent = {"dry-run", "background", "drive"}, True
+        s.modes, s.consent = {"dry-run", "background", "drive", "guide"}, True
         s.mode, s.target_app = mode, target
         s.confirmations = False  # the switch is off; a wake task still asks
 
@@ -233,17 +216,30 @@ def test_after_the_name_anything_but_a_launchable_open_goes_to_the_planner(monke
     assert seen["via"] == "planner" and seen["origin"] == "wake"
 
 
-@pytest.mark.parametrize(
-    "where",
-    [
-        dict(capabilities=["open"]),  # no launch step offered
-        dict(mode="background", target="notepad"),  # an app is picked
-        dict(mode="drive"),
-    ],
-)
-def test_outside_the_launch_step_a_wake_request_is_never_instant(monkeypatch, where):
-    seen = wake_start(monkeypatch, "open Notepad", **where)
+def test_without_the_capability_a_wake_request_uses_the_planner(monkeypatch):
+    seen = wake_start(monkeypatch, "open Notepad", capabilities=["open"])
     assert seen["via"] == "planner"
+
+
+@pytest.mark.parametrize("mode", ["guide", "background", "drive"])
+def test_a_wake_open_uses_the_launcher_in_each_mode(monkeypatch, mode):
+    seen = wake_start(monkeypatch, "open Notepad", mode=mode, target="notepad")
+    assert seen["via"] == "instant" and seen["launch"] is True
+
+
+@pytest.mark.parametrize("origin", ["user", "wake"])
+def test_voice_act_now_is_local_and_does_not_plan(monkeypatch, origin):
+    async def run():
+        s, ws = await new_session(monkeypatch, capabilities=[*LAUNCH, "voice.mode"])
+        s.mode = "dry-run"
+        opts = {"user": True, "voice": True} if origin == "user" else {"origin": "wake"}
+        await s.start("Делай сразу!", **opts)
+        assert [e["data"] for e in ws.events if e["type"] == "voice.mode"] == [
+            {"text": "Делай сразу!", "origin": origin},
+        ]
+        assert s.job is None and s.mode == "dry-run"
+
+    asyncio.run(run())
 
 
 def test_do_it_for_real_on_a_wake_result_starts_it_as_wake_again(monkeypatch):
@@ -267,7 +263,7 @@ def test_do_it_for_real_on_a_wake_result_starts_it_as_wake_again(monkeypatch):
     sent, done = asyncio.run(run())
     assert sent[0]["launch"] is True and done["origin"] == "wake"
     b = brains[-1]
-    assert b.gate.live and not b.cfg.dry_run and b.gate.mode == "mutating"
+    assert b.gate.live and not b.cfg.dry_run and b.gate.mode == "off"
     assert b.gate.confirmations and b.gate.origin == "wake" and b.gate.request == "open Notepad"
 
 
