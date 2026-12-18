@@ -23,8 +23,12 @@
   shortcut, add a Start menu shortcut, and open Heffy after installation.
   Their answers are stored per user under HKCU\Software\Heffy\Installer (the
   app also updates StartWithWindows when its own setting changes), so an
-  upgrade finds the same answers through RegistrySearch and keeps them. The
-  sign-in value is written to HKCU\...\Run as the user, never as SYSTEM.
+  upgrade finds the same answers through RegistrySearch and keeps them. For
+  the app's trust boundary, the elevated installer also writes one atomic
+  per-user value under HKLM\Software\Heffy\Installer\Users\<UserSID>
+  with the sign-in choice, a per-run stamp and whether the options page was
+  confirmed; an unconfirmed /passive upgrade keeps the app's sealed choice.
+  The sign-in value is written to HKCU\...\Run as the user, never as SYSTEM.
   Open Heffy runs from the last page through WixUnelevatedShellExec, so it
   starts without administrator rights. An uninstall removes the Run value and
   the installer's choices, and an install, upgrade or uninstall first ends a
@@ -74,6 +78,10 @@
     <Property Id="STARTWITHWINDOWS" Value="1" Secure="yes">
       <RegistrySearch Id="SearchStartWithWindows" Root="HKCU" Key="Software\Heffy\Installer" Name="StartWithWindows" Type="raw" />
     </Property>
+    <!-- Set to 1 only when the person clicks Next on the options page.
+         /passive and /silent skip that page and leave it 0, so an upgrade
+         does not silently overwrite the app's sealed sign-in choice. -->
+    <Property Id="CHOICECONFIRMED" Value="0" Secure="yes" />
     <Property Id="DESKTOPSHORTCUT" Value="1" Secure="yes">
       <RegistrySearch Id="SearchDesktopShortcut" Root="HKCU" Key="Software\Heffy\Installer" Name="DesktopShortcut" Type="raw" />
     </Property>
@@ -179,14 +187,15 @@
 
     <!-- Save the options page's answers to HKCU\Software\Heffy\Installer (the
          user who installs; these feed the installer's upgrade page), then set
-         or remove the Run value for this user. The elevated, non-impersonated
-         SaveChoiceStamp and SaveMachineStartWithWindows actions also write a
-         per-run stamp and the sign-in choice to HKLM, which a normal-user
-         process can read but not change: that is the app's trust boundary
-         after the first sealed copy. The Run value is written with the quoted
-         exe path, because the app's own setting uses the same value; an
-         upgrade keeps the choice, and a full uninstall removes both the value
-         and the saved choices. A missing Run value is fine. -->
+         or remove the Run value for this user. One elevated, non-impersonated
+         SaveMachineChoice action writes one atomic value for this user's SID
+         under HKLM: choice + per-run stamp + options-page confirmation. A
+         normal-user process can read it but not change it, and because it is
+         one registry value a failed write cannot pair a new stamp with an old
+         choice. The Run value is written with the quoted exe path, because the
+         app's own setting uses the same value; an upgrade keeps the choice,
+         and a full uninstall removes both the value and the saved choices. A
+         missing Run value is fine. -->
     <SetProperty Id="CustomActionData"
                  Action="SetSaveStartWithWindowsData"
                  Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f"
@@ -200,24 +209,12 @@
                   Impersonate="yes"
                   Return="ignore" />
     <SetProperty Id="CustomActionData"
-                 Action="SetSaveChoiceStampData"
-                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKLM\Software\Heffy\Installer&quot; /v ChoiceStamp /t REG_SZ /d &quot;[ProductCode][Date][Time]&quot; /f"
-                 Before="SaveChoiceStamp"
+                 Action="SetSaveMachineChoiceData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKLM\Software\Heffy\Installer\Users\[UserSID]&quot; /v Choice /t REG_SZ /d &quot;v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]&quot; /f"
+                 Before="SaveMachineChoice"
                  Sequence="execute"
                  Condition="NOT REMOVE~=&quot;ALL&quot;" />
-    <CustomAction Id="SaveChoiceStamp"
-                  BinaryRef="Wix4UtilCA_X64"
-                  DllEntry="WixQuietExec"
-                  Execute="deferred"
-                  Impersonate="no"
-                  Return="ignore" />
-    <SetProperty Id="CustomActionData"
-                 Action="SetSaveMachineStartWithWindowsData"
-                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKLM\Software\Heffy\Installer&quot; /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f"
-                 Before="SaveMachineStartWithWindows"
-                 Sequence="execute"
-                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
-    <CustomAction Id="SaveMachineStartWithWindows"
+    <CustomAction Id="SaveMachineChoice"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
                   Execute="deferred"
@@ -264,7 +261,7 @@
                  Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /t REG_SZ /d &quot;\&quot;[InstallDir]bin\heffy.exe\&quot;&quot; /f"
                  Before="WriteRunValue"
                  Sequence="execute"
-                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot;" />
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
     <CustomAction Id="WriteRunValue"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
@@ -276,7 +273,7 @@
                  Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /f"
                  Before="DeleteRunValue"
                  Sequence="execute"
-                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot;" />
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
     <CustomAction Id="DeleteRunValue"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
@@ -316,13 +313,12 @@
     <InstallExecuteSequence>
       <Custom Action="EndHeffyApp" Before="InstallValidate" />
       <Custom Action="SaveStartWithWindows" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SaveChoiceStamp" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SaveMachineStartWithWindows" After="SaveChoiceStamp" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SaveDesktopShortcut" After="SaveMachineStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveMachineChoice" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveDesktopShortcut" After="SaveMachineChoice" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot;" />
-      <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot;" />
+      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
+      <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
       <Custom Action="RemoveRunValue" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveOptions" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
@@ -420,7 +416,8 @@
       <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Condition="LicenseAccepted = &quot;1&quot;" />
 
       <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
-      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Property="CHOICECONFIRMED" Value="1" Order="1" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
 
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />

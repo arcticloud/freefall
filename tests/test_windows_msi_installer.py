@@ -182,6 +182,7 @@ def test_heffy_wxs_defines_nothing_the_stock_ui_defines():
         "ARPPRODUCTICON",
         "DefaultUIFont",
         "STARTWITHWINDOWS",
+        "CHOICECONFIRMED",
         "DESKTOPSHORTCUT",
         "STARTMENUSHORTCUT",
         "OPENHEFFY",
@@ -373,7 +374,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
 
     assert publish("LicenseAgreementDlg", "Next", "NewDialog", Value="OptionsDlg")
     assert publish("OptionsDlg", "Back", "NewDialog", Value="LicenseAgreementDlg")
-    assert publish("OptionsDlg", "Next", "NewDialog", Value="VerifyReadyDlg")
+    confirmed = publish("OptionsDlg", "Next", None, Property="CHOICECONFIRMED", Value="1")
+    assert len(confirmed) == 1 and confirmed[0].get("Order") == "1"
+    assert [p for _, _, _, p in publishes if p.get("Property") == "CHOICECONFIRMED"] == confirmed
+    next_page = publish("OptionsDlg", "Next", "NewDialog", Value="VerifyReadyDlg")
+    assert len(next_page) == 1 and next_page[0].get("Order") == "2"
     assert publish("VerifyReadyDlg", "Back", "NewDialog", Value="OptionsDlg", Condition="NOT Installed")
 
     # A desktop shortcut component, on by default and removable; the Start
@@ -407,26 +412,34 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
-    # Each install run writes a per-run stamp and the choice to machine-wide
-    # HKLM from non-impersonated (SYSTEM) actions; a normal-user edit of HKCU
-    # cannot forge the stamp. ProductCode alone is per-release, so Date and
-    # Time make a repeat/repair run of the same package distinct.
-    stamp_set = sets["SetSaveChoiceStampData"].get("Value")
-    assert "HKLM\\Software\\Heffy\\Installer" in stamp_set
-    assert "/v ChoiceStamp " in stamp_set and "/d \"[ProductCode][Date][Time]\" " in stamp_set
-    machine_choice_set = sets["SetSaveMachineStartWithWindowsData"].get("Value")
-    assert "HKLM\\Software\\Heffy\\Installer" in machine_choice_set
-    assert "/v StartWithWindows " in machine_choice_set and "/d [STARTWITHWINDOWS] " in machine_choice_set
-    for ca_id in ("SaveChoiceStamp", "SaveMachineStartWithWindows"):
-        (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
-        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
-        assert ca.get("Impersonate") == "no" and ca.get("Return") == "ignore"
+    # Each install run writes one atomic per-user SID record to machine-wide
+    # HKLM from a single non-impersonated (SYSTEM) action: choice + per-run
+    # stamp + confirmation. A normal-user edit of HKCU cannot forge it, one
+    # registry value prevents a new stamp paired with an old choice, Date and
+    # Time make a repeat/repair of the same package distinct, and the record
+    # is bound to the installing user's SID.
+    assert props["CHOICECONFIRMED"].get("Value") == "0" and props["CHOICECONFIRMED"].get("Secure") == "yes"
+    assert props["CHOICECONFIRMED"].findall(f"{W}RegistrySearch") == [], "HKCU cannot forge confirmation"
+    machine_set = sets["SetSaveMachineChoiceData"].get("Value")
+    assert "HKLM\\Software\\Heffy\\Installer\\Users\\[UserSID]" in machine_set
+    assert "/v Choice " in machine_set
+    assert 'v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]' in machine_set
+    assert "SetSaveChoiceStampData" not in sets and "SetSaveMachineStartWithWindowsData" not in sets
+    (machine_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveMachineChoice"]
+    assert machine_ca.get("DllEntry") == "WixQuietExec" and machine_ca.get("Execute") == "deferred"
+    assert machine_ca.get("Impersonate") == "no" and machine_ca.get("Return") == "ignore"
+    assert [c.get("Id") for c in pkg.findall(f"{W}CustomAction") if c.get("Id") in
+            ("SaveChoiceStamp", "SaveMachineStartWithWindows")] == []
     for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
     assert "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" in sets["SetWriteRunData"].get("Value")
     assert 'STARTWITHWINDOWS = "1"' in sets["SetWriteRunData"].get("Condition")
     assert 'STARTWITHWINDOWS <> "1"' in sets["SetDeleteRunData"].get("Condition")
+    # An unconfirmed /passive upgrade leaves the existing Run value alone;
+    # a fresh install and a confirmed options page still set/remove it.
+    for action in ("SetWriteRunData", "SetDeleteRunData"):
+        assert "(NOT Installed OR CHOICECONFIRMED = \"1\")" in sets[action].get("Condition")
     for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
@@ -435,12 +448,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     by_action = {c.get("Action"): c for c in seq}
     for (_, ca_id, _, _), before in zip(
         saves,
-        ["InstallFiles", "SaveMachineStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"],
+        ["InstallFiles", "SaveMachineChoice", "SaveDesktopShortcut", "SaveStartMenuShortcut"],
     ):
         assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
         assert by_action[ca_id].get("After") == before
-    assert by_action["SaveChoiceStamp"].get("After") == "SaveStartWithWindows"
-    assert by_action["SaveMachineStartWithWindows"].get("After") == "SaveChoiceStamp"
+    assert by_action["SaveMachineChoice"].get("After") == "SaveStartWithWindows"
     # WiX Custom accepts only one scheduling attribute (Before or After).
     for custom in seq:
         assert not (custom.get("Before") and custom.get("After")), custom.attrib
@@ -465,6 +477,8 @@ def test_the_options_page_and_upgrades_keep_the_choices():
 
     autostart = (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
     assert 'pub const INSTALL_KEY: &str = r"Software\\Heffy\\Installer";' in autostart
+    assert 'pub const INSTALL_MACHINE_KEY: &str = r"Software\\Heffy\\Installer\\Users";' in autostart
+    assert 'pub const INSTALL_TRANSFER_VALUE: &str = "Choice";' in autostart
     assert 'pub const INSTALL_CHOICE_VALUE: &str = "StartWithWindows";' in autostart
     for needle in (
         "no Heffy desktop shortcut was installed",
