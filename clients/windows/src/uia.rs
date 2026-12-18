@@ -315,12 +315,14 @@ pub fn focus_report(
     // reads it, and only then cut: cutting first would let a name padded with
     // zero-width characters shrink to its first word once they are removed.
     let clean = |s: &str| -> String {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+        // Invisible characters go before the spaces are collapsed: padding
+        // made of " " and a zero-width character would otherwise keep its
+        // spaces and push the words after it past the cut.
+        let visible: String = s
             .chars()
-            .filter(|c| !c.is_control() && !freefall_client_core::session::is_format_char(*c))
-            .collect()
+            .filter(|c| c.is_whitespace() || !(c.is_control() || freefall_client_core::session::is_format_char(*c)))
+            .collect();
+        visible.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let clip = |s: &str, n: usize| -> String { clean(s).chars().take(n).collect() };
     let pressable = |t: i32| {
@@ -465,6 +467,21 @@ mod tests {
         let f = focus_report(control::BUTTON, false, &format!("A{}B{}", "\u{200b}".repeat(10), "y".repeat(200)), "", &[]);
         assert_eq!(f.named_by, Some("cut"));
         assert_eq!(focus_report(control::BUTTON, false, "Send", "", &[]).named_by, None);
+    }
+
+    #[test]
+    fn padding_of_spaces_and_zero_width_characters_cannot_push_the_warning_out_of_the_cut() {
+        // G2: " \u{200b}" repeated keeps its spaces when the invisible
+        // character is removed after the spaces were collapsed.
+        let pad = " \u{200b}".repeat(294);
+        let warning = format!("Notice{pad} This will erase everything on the drive.");
+        let dialog = FocusAncestor { control_type: control::WINDOW, name: String::new(), texts: vec![warning], dialog: true };
+        let f = focus_report(control::BUTTON, false, "Continue", "", &[dialog]);
+        let context = f.context.unwrap_or_default();
+        assert!(context.contains("erase everything"), "{context:?}");
+        let name = format!("Save{} Delete", " \u{200b}".repeat(116));
+        let f = focus_report(control::BUTTON, false, &name, "", &[]);
+        assert_eq!(f.title, "Save Delete");
     }
 
     #[test]

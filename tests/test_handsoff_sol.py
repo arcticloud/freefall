@@ -455,3 +455,21 @@ def test_a_named_run_button_keeps_the_run_a_program_warning_when_the_risk_check_
             assert "do you want to run this file?" in q, asked
 
     run(go())
+
+
+# ---------------------------------------------------------------- G2
+def test_a_pixel_click_on_a_control_whose_name_was_cut_asks_even_when_the_checker_sees_the_screen(monkeypatch):
+    """G2: the client cut the name it reported (`named_by` "cut"): the brain
+    cannot say what the click presses, so it asks, whatever else is true."""
+    from test_pointer_target import act
+
+    Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            s.user_pointed = True
+            cut = {"role": "button", "title": "Save", "named_by": "cut"}
+            sent, asked, _ = await act(ws, s, "click 4 6", cut)
+            assert len(asked) == 1, (sent, asked)
+
+    run(go())

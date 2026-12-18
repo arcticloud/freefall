@@ -358,13 +358,14 @@ impl Numbers {
 
 /// A control's name as kept: one line, at most [`MAX_NAME_CHARS`].
 pub fn clean_name(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    // Invisible characters go before the spaces are collapsed (a " " plus a
+    // zero-width character repeated would keep its spaces and push the words
+    // after it past the cut).
+    let visible: String = s
         .chars()
-        .filter(|c| !c.is_control() && !crate::session::is_format_char(*c))
-        .take(MAX_NAME_CHARS)
-        .collect()
+        .filter(|c| c.is_whitespace() || !(c.is_control() || crate::session::is_format_char(*c)))
+        .collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME_CHARS).collect()
 }
 
 #[cfg(test)]
@@ -612,6 +613,9 @@ mod tests {
     #[test]
     fn names_are_kept_on_one_short_line() {
         assert_eq!(clean_name("  Send\n now\u{202e} "), "Send now");
+        // G2: padding of " " and a zero-width character keeps no spaces.
+        let padded = format!("Search{} Delete", " \u{200b}".repeat(200));
+        assert_eq!(clean_name(&padded), "Search Delete");
         assert_eq!(clean_name(&"a".repeat(500)).chars().count(), MAX_NAME_CHARS);
     }
 }

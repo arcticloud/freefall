@@ -625,6 +625,10 @@ class WireGate(SafetyGate):
                 return replace(v, action="confirm", reason=floor)
             if names_control(report):
                 return v
+            if _clean_text(report.get("named_by")) == "cut":
+                # The client cut the name it reports: it cannot say what a
+                # click here presses, whatever else is true.
+                return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + " (its name is too long to read in full)")
         if seen == "pointed" or self.sees_screen(v):
             return v
         return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
