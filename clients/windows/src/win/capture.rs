@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -41,6 +43,73 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// How long to wait for another frame once a change already waited for one.
+const AFTER_CHANGE_WAIT: Duration = Duration::from_millis(50);
+
+/// Current QPC time in 100 ns units, the unit and clock of WGC's
+/// `Direct3D11CaptureFrame::SystemRelativeTime` (the moment the compositor
+/// rendered a frame).
+fn qpc_100ns() -> Option<i64> {
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
+    }
+    let (mut ticks, mut freq) = (0i64, 0i64);
+    // SAFETY: both calls write one i64 into valid, distinct locals.
+    unsafe {
+        if QueryPerformanceCounter(&mut ticks) != 0 && QueryPerformanceFrequency(&mut freq) != 0 && freq > 0 {
+            return i64::try_from(i128::from(ticks) * 10_000_000 / i128::from(freq)).ok();
+        }
+    }
+    None
+}
+
+/// Whether a frame rendered at `at` is proven to be composed after `after`.
+/// An unknown timestamp (None) is not proof when a moment is required.
+fn fresh(at: Option<i64>, after: Option<i64>) -> bool {
+    match after {
+        None => true,
+        Some(t) => at.is_some_and(|a| a > t),
+    }
+}
+
+/// Keeps an older frame only when it is already fresh after `after`; an
+/// empty buffer or a failed read must never leave a pre-change frame usable.
+fn keep_if_fresh(last: &mut Option<Bgra>, last_at: &mut Option<i64>, after: Option<i64>) -> bool {
+    let keep = last.is_some() && fresh(*last_at, after);
+    if !keep {
+        *last = None;
+        *last_at = None;
+    }
+    keep
+}
+
+/// Maps wall-clock `Instant`s (the app's visibility changes) to the
+/// compositor's QPC 100 ns clock. Anchored once, like the QPC itself.
+#[derive(Clone, Copy)]
+struct Clock {
+    at: Instant,
+    qpc: i64,
+}
+
+impl Clock {
+    fn new() -> Option<Clock> {
+        // Sample the Instant first: sampling QPC after it makes a mapped
+        // later moment a hair conservative (never earlier than the real QPC).
+        let at = Instant::now();
+        let qpc = qpc_100ns()?;
+        Some(Clock { at, qpc })
+    }
+
+    fn at(&self, instant: Instant) -> Option<i64> {
+        let ns = if instant >= self.at {
+            i128::try_from(instant.duration_since(self.at).as_nanos()).ok()?
+        } else {
+            -i128::try_from(self.at.duration_since(instant).as_nanos()).ok()?
+        };
+        i64::try_from(i128::from(self.qpc) + ns * 10_000_000 / 1_000_000_000).ok()
+    }
+}
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
@@ -133,6 +202,10 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// Compositor SystemRelativeTime of `last` (100 ns QPC), None unknown.
+    last_at: Option<i64>,
+    /// Whether this stream ever produced a readable frame.
+    ever: bool,
 }
 
 impl Stream {
@@ -147,22 +220,30 @@ impl Stream {
             session,
             size,
             last: None,
+            last_at: None,
+            ever: false,
         })
     }
 
-    /// Takes whatever Windows queued, keeping the newest as `last`, without
-    /// waiting for another frame. True when a frame was taken.
-    fn catch_up(&mut self, d3d: &D3d) -> Result<bool, String> {
-        let mut newest = None;
-        while let Ok(f) = self.pool.TryGetNextFrame() {
-            if let Some(old) = newest.replace(f) {
-                let _ = old.Close();
-            }
-        }
-        let Some(f) = newest else { return Ok(false) };
+    /// Whether the current frame is proven to be composed after `after`.
+    fn is_fresh(&self, after: Option<i64>) -> bool {
+        self.last.is_some() && fresh(self.last_at, after)
+    }
+
+    /// Reads one frame into `last`, with its compositor timestamp. An empty
+    /// buffer or a read error never leaves a frame older than the change as
+    /// current: if the kept frame is not already fresh after `after`, it is
+    /// dropped (S8/S11c).
+    fn take_frame(&mut self, d3d: &D3d, f: Direct3D11CaptureFrame, after: Option<i64>) -> Result<bool, String> {
         let content = f.ContentSize().map_err(err("content size"))?;
+        let at = f.SystemRelativeTime().ok().map(|t| t.Duration);
         if !frame::has_pixels(content.Width, content.Height) {
+            // A minimized or mid-resize window sends an empty frame: skip it
+            // (Recreate would fail with E_INVALIDARG). It is newer than
+            // `last`; if `last` was not already fresh after the change, it
+            // cannot stand for what is on screen now.
             let _ = f.Close();
+            keep_if_fresh(&mut self.last, &mut self.last_at, after);
             return Ok(false);
         }
         let surface = f.Surface().map_err(err("surface"))?;
@@ -172,22 +253,53 @@ impl Stream {
         let img = d3d.read(&texture, content);
         let _ = f.Close();
         if content.Width != self.size.Width || content.Height != self.size.Height {
+            // The window or monitor changed size: new buffers for the next frames.
             self.pool
                 .Recreate(&d3d.winrt, FORMAT, 2, content)
                 .map_err(err("recreate"))?;
             self.size = content;
         }
-        self.last = Some(img?);
-        Ok(true)
+        match img {
+            Ok(img) => {
+                self.last = Some(img);
+                self.last_at = at;
+                self.ever = true;
+                Ok(true)
+            }
+            Err(e) => {
+                // The newest frame could not be read: an older frame can
+                // stand only if it is already fresh after the change.
+                keep_if_fresh(&mut self.last, &mut self.last_at, after);
+                Err(e)
+            }
+        }
     }
 
-    /// The newest frame: drain what Windows queued, keep the last, read it
-    /// back. Waits for the first frame; later, an unchanged screen reuses the
-    /// previous one.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+    /// Takes whatever Windows queued, keeping the newest as `last`, without
+    /// waiting for another frame. True when a frame was taken.
+    fn catch_up(&mut self, d3d: &D3d, after: Option<i64>) -> Result<bool, String> {
+        let mut newest = None;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(f) {
+                let _ = old.Close();
+            }
+        }
+        let Some(f) = newest else { return Ok(false) };
+        self.take_frame(d3d, f, after)
+    }
+
+    /// The newest frame and whether it is proven fresh after `after`: drain
+    /// what Windows queued, keep the last, read it back. Waits for the first
+    /// frame; later, an unchanged screen reuses the previous one only when it
+    /// is fresh (or no freshness is required).
+    fn latest(&mut self, d3d: &D3d, after: Option<i64>) -> Result<(&Bgra, bool), String> {
         let deadline = Instant::now()
-            + if self.last.is_none() {
+            + if self.last.is_some() {
+                Duration::ZERO
+            } else if !self.ever {
                 FIRST_FRAME_WAIT
+            } else if after.is_some() {
+                AFTER_CHANGE_WAIT
             } else {
                 Duration::ZERO
             };
@@ -199,37 +311,19 @@ impl Stream {
                 }
             }
             if let Some(f) = newest {
-                let content = f.ContentSize().map_err(err("content size"))?;
-                if !frame::has_pixels(content.Width, content.Height) {
-                    // A minimized or mid-resize window sends an empty frame:
-                    // skip it (Recreate would fail with E_INVALIDARG) and keep
-                    // the last frame, as for an unchanged screen.
-                    let _ = f.Close();
-                } else {
-                    let surface = f.Surface().map_err(err("surface"))?;
-                    let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
-                    // SAFETY: the surface wraps a D3D11 texture on our device.
-                    let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
-                    let img = d3d.read(&texture, content);
-                    let _ = f.Close();
-                    if content.Width != self.size.Width || content.Height != self.size.Height {
-                        // The window or monitor changed size: new buffers for the next frames.
-                        self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
-                            .map_err(err("recreate"))?;
-                        self.size = content;
-                    }
-                    self.last = Some(img?);
-                }
+                self.take_frame(d3d, f, after)?;
             }
-            if self.last.is_some() || Instant::now() >= deadline {
+            if self.is_fresh(after) || Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.last
+        let fresh = self.is_fresh(after);
+        let img = self
+            .last
             .as_ref()
-            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
+            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
+        Ok((img, fresh))
     }
 }
 
@@ -286,6 +380,15 @@ pub struct WinCapture {
     target: Option<TargetBinding>,
     /// Password fields blacked out of every frame (M3).
     mask: SecureMask,
+    /// Frames must be composed after this compositor time (QPC 100 ns) to
+    /// count as fresh; set when a window visibility or capture state changed.
+    /// None: no freshness requirement (Private mode, first frames).
+    fresh_after: Option<i64>,
+    /// Maps the app's `Instant`s to the compositor's QPC 100 ns clock.
+    clock: Option<Clock>,
+    /// Whether the frame of the last grab is proven fresh after the last
+    /// change (S8/S11c). Guarded holds the frame as HELD when false.
+    last_fresh: bool,
 }
 
 impl WinCapture {
@@ -304,6 +407,9 @@ impl WinCapture {
             streams: HashMap::new(),
             target,
             mask: SecureMask::new(),
+            fresh_after: None,
+            clock: Clock::new(),
+            last_fresh: true,
         })
     }
 
@@ -329,7 +435,7 @@ impl WinCapture {
         self.monitors = fresh;
     }
 
-    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
+    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4], bool), String> {
         self.refresh_layout();
         let m = *self
             .monitors
@@ -346,9 +452,10 @@ impl WinCapture {
                 unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
             self.streams.insert(key, Stream::open(&self.d3d, item)?);
         }
+        let after = self.fresh_after;
         let d3d = &self.d3d;
-        let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
-        Ok((img, m.rect))
+        let (img, fresh) = self.streams.get_mut(&key).unwrap().latest(d3d, after)?;
+        Ok((img, m.rect, fresh))
     }
 
     fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
@@ -358,8 +465,9 @@ impl WinCapture {
                 unsafe { Self::interop()?.CreateForWindow(probe::hwnd(hwnd)) }.map_err(err("window item"))?;
             self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
         }
+        let after = self.fresh_after;
         let d3d = &self.d3d;
-        self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+        self.streams.get_mut(&hwnd).unwrap().latest(d3d, after).map(|(img, _)| img)
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -389,38 +497,51 @@ impl Capture for WinCapture {
     fn before_affinity_change(&mut self) {
         // Heffy is about to hide its windows for this grab. Keep the newest
         // frame queued before that, so a grab with no on-screen window to
-        // hide still has a current picture.
+        // hide still has a current picture. Whether it is fresh enough after
+        // the change is decided by its compositor timestamp in `latest`.
         let d3d = &self.d3d;
+        let after = self.fresh_after;
         for s in self.streams.values_mut() {
-            if let Err(e) = s.catch_up(d3d) {
+            if let Err(e) = s.catch_up(d3d, after) {
                 eprintln!("capture: {e}");
             }
         }
     }
 
-    fn after_affinity_change(&mut self) {
+    fn after_affinity_change(&mut self, since: Instant) {
         // In Private mode only the bound app's windows are captured, so
         // Heffy's own display affinity does not change the frame.
         if self.target.is_some() {
             return;
         }
-        // Heffy's windows just disappeared from (or appeared in) capture.
-        // Wait a moment for a frame Windows composes after that change and
-        // keep it as the newest. If nothing arrives (only transparent overlay
-        // surfaces changed), the caught-up frame has no Heffy content either.
+        // Heffy's windows just disappeared from (or appeared in) capture, or
+        // a window changed on screen at `since`. Every frame returned from
+        // now on must be composed after that moment: a frame from before can
+        // still show Heffy, which the password checks then skip. If the clock
+        // or the frame timestamp is unknown, no frame counts as fresh (HELD).
+        let after = Some(self.clock.and_then(|c| c.at(since)).unwrap_or(i64::MAX));
+        self.fresh_after = after;
         let d3d = &self.d3d;
         let deadline = Instant::now() + Duration::from_millis(30);
         loop {
             for s in self.streams.values_mut() {
-                if let Err(e) = s.catch_up(d3d) {
+                if let Err(e) = s.catch_up(d3d, after) {
                     eprintln!("capture: {e}");
                 }
             }
             if Instant::now() >= deadline {
                 break;
             }
+            // Every open stream already has a fresh frame: no need to wait.
+            if !self.streams.is_empty() && self.streams.values().all(|s| s.is_fresh(after)) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn frame_fresh(&self) -> bool {
+        self.last_fresh
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
@@ -500,7 +621,8 @@ impl Capture for WinCapture {
         let initial = super::secure::frame_windows(scope, plan.region)?;
         self.mask.settle(&initial);
         let before = self.mask.focus(scope);
-        let (mut img, owner) = self.pixels(display, plan)?;
+        let (mut img, owner, fresh) = self.pixels(display, plan)?;
+        self.last_fresh = fresh;
         let after = self.mask.focus(scope);
         // Every window the frame shows is scanned where it is now, or
         // blacked out where it is visible (S9, N5).
@@ -514,13 +636,14 @@ impl Capture for WinCapture {
 
 impl WinCapture {
     /// The frame's pixels, one per global pixel of `plan.region`, before
-    /// any mask; and whose they are (Private mode).
-    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>), String> {
+    /// any mask; whose they are (Private mode); and whether the pixels are
+    /// proven to be composed after the last visibility/affinity change.
+    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>, bool), String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
+            let (img, rect, fresh) = self.monitor_stream(display)?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return Ok((img, None));
+            return Ok((img, None, fresh));
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -571,6 +694,69 @@ impl WinCapture {
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        Ok((img, Some(target)))
+        // Private mode captures only the bound app's windows: Heffy's own
+        // display affinity never changes those frames.
+        Ok((img, Some(target), true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S8/S11c: after an affinity change only a frame the compositor rendered
+    /// strictly after that moment is fresh; an unknown timestamp is not proof.
+    #[test]
+    fn a_frame_is_fresh_only_after_the_affinity_change() {
+        assert!(fresh(None, None), "no change: any frame");
+        assert!(fresh(Some(100), None));
+        assert!(fresh(Some(101), Some(100)), "composed after the change");
+        assert!(!fresh(Some(100), Some(100)), "same tick is not proven after");
+        assert!(!fresh(Some(99), Some(100)), "composed before the change");
+        assert!(!fresh(None, Some(100)), "unknown timestamp fails closed");
+    }
+
+    /// S8/S11c: an empty buffer or a read error drops the cached frame unless
+    /// it was already composed after the change. No new frame therefore means
+    /// HELD, never an old frame that could still show Heffy.
+    #[test]
+    fn empty_buffers_and_read_errors_never_keep_a_stale_frame() {
+        let mut last = Some(Bgra::black(2, 2));
+        let mut at = Some(50);
+        // No change: the last frame stays across an empty buffer/read error.
+        assert!(keep_if_fresh(&mut last, &mut at, None));
+        assert!(last.is_some());
+        // The frame predates the change: it is dropped.
+        assert!(!keep_if_fresh(&mut last, &mut at, Some(100)));
+        assert!(last.is_none(), "stale frame dropped");
+        // A frame composed after the change may stay.
+        let mut last = Some(Bgra::black(2, 2));
+        let mut at = Some(150);
+        assert!(keep_if_fresh(&mut last, &mut at, Some(100)));
+        assert!(last.is_some(), "fresh frame is kept");
+        // The same frame at the exact change tick is not proven fresh.
+        assert!(!keep_if_fresh(&mut last, &mut at, Some(150)));
+        assert!(last.is_none());
+        // Unknown timestamp with a required change is dropped too.
+        let mut last = Some(Bgra::black(2, 2));
+        let mut at = None;
+        assert!(!keep_if_fresh(&mut last, &mut at, Some(1)));
+        assert!(last.is_none());
+    }
+
+    /// The compositor timestamp clock is QPC in 100 ns units; mapping an
+    /// Instant to it must not go backwards and must track wall time.
+    #[test]
+    fn the_compositor_clock_maps_instants_forward() {
+        let clock = Clock::new().expect("QueryPerformanceCounter");
+        let now = Instant::now();
+        let a = clock.at(now).expect("QPC now");
+        let b = clock.at(now + Duration::from_millis(25)).expect("QPC later");
+        assert!(b > a, "{a} < {b}");
+        let d = b - a;
+        assert!((240_000..=260_000).contains(&d), "25 ms in 100 ns ticks: {d}");
+        // A moment before the anchor maps before it (signed delta).
+        let earlier = clock.at(now - Duration::from_millis(10)).expect("QPC earlier");
+        assert!(earlier < a, "{earlier} < {a}");
     }
 }

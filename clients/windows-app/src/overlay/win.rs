@@ -294,6 +294,7 @@ impl Overlay {
             };
             if self.shown {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                crate::ui::shield::note_changed();
             }
             let _ = SetWindowPos(
                 hwnd,

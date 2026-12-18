@@ -1,6 +1,8 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::time::Instant;
+
 use crate::open::{self, OpenOutcome, OpenRequest};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -39,9 +41,20 @@ pub trait Capture {
     /// capture may show (Windows hides them for the grab). Backends that keep
     /// queued frames should take what they already have now.
     fn before_affinity_change(&mut self) {}
-    /// The app's own windows just changed for capture. Backends that cache
-    /// frames must drop them, so the next grab is composed after the change.
-    fn after_affinity_change(&mut self) {}
+    /// The app's own windows (or their visibility) just changed for capture
+    /// at `since`. Backends that cache frames must only return a frame the
+    /// compositor rendered after `since`; when they cannot prove that (no new
+    /// frame, an empty frame, a read error, an unknown timestamp) the frame
+    /// is not fresh and `Guarded` holds it as `HELD` (S8/S11c).
+    fn after_affinity_change(&mut self, since: Instant) {
+        let _ = since;
+    }
+    /// Whether the last `grab` returned a frame composed after the last
+    /// `after_affinity_change`. Backends that keep no cached frames are fresh
+    /// by default; a backend whose frame could be stale returns false.
+    fn frame_fresh(&self) -> bool {
+        true
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.

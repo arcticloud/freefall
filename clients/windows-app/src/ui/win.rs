@@ -834,6 +834,8 @@ impl Shell {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
+        // A frame queued before this hide may still show the panel.
+        super::shield::note_changed();
         if let Some(c) = &self.hosts[0].controller {
             unsafe {
                 let _ = c.SetIsVisible(false);
@@ -1641,6 +1643,11 @@ impl Shell {
                 let _ = c.SetIsVisible(true);
             }
             let _ = ShowWindow(hwnd, SW_SHOW);
+            if !was {
+                // The panel appeared between frames: a frame from before it
+                // is not a picture of what the user sees now.
+                super::shield::note_changed();
+            }
             let _ = SetForegroundWindow(hwnd);
             if let Some(c) = &self.hosts[0].controller {
                 let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1756,7 +1763,13 @@ impl Shell {
     fn reveal(&mut self, i: usize) {
         let hwnd = self.hosts[i].hwnd;
         unsafe {
+            let was_visible = IsWindowVisible(hwnd).as_bool();
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            if !was_visible {
+                // The window appeared between frames: do not send a frame
+                // composed before it appeared as the current picture.
+                super::shield::note_changed();
+            }
             // A controller made in a hidden window starts occluded: wake it.
             if let Some(c) = &self.hosts[i].controller {
                 let _ = c.SetBounds(client_rect(hwnd));
@@ -1795,8 +1808,14 @@ impl Shell {
         let key = host.hwnd.0 as isize;
         super::shield::forget(key);
         MIN_SIZE.with(|m| m.borrow_mut().retain(|(h, _)| *h != key));
+        let was_visible = unsafe { IsWindowVisible(host.hwnd).as_bool() };
         unsafe {
             let _ = DestroyWindow(host.hwnd);
+        }
+        if was_visible {
+            // The window disappeared between frames: a frame from before
+            // the close may still show it.
+            super::shield::note_changed();
         }
     }
 

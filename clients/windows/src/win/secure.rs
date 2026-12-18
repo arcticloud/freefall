@@ -149,6 +149,12 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
 /// are scanned, since "let the model see Heffy" puts them in frames, but
 /// never cover anything: kept out of capture otherwise, what lies under them
 /// is in the frame (AUDIT-R1 N9).
+///
+/// Trusting `excluded_from_capture` here is only safe when the pixels are
+/// fresh: `WinCapture` checks the frame's compositor timestamp after every
+/// affinity or visibility change, and `Guarded` holds a frame that cannot be
+/// proven composed after that change (S8/S11c). A stale frame that still
+/// shows an excluded Heffy window is then never sent (HELD).
 fn candidate(w: &winlist::RawWindow, own: u32) -> Option<Candidate> {
     let ours = w.pid == own;
     (w.on_screen() && !winlist::is_overlay(&w.class, w.pid) && !(ours && w.excluded_from_capture)).then(|| Candidate {

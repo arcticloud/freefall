@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
@@ -63,6 +64,13 @@ pub struct Shield {
     hidden: HashSet<isize>,
     /// Grabs in progress (normally 0 or 1).
     grabbing: usize,
+    /// The last moment a Heffy window was shown, hidden or destroyed, as
+    /// the app told us (`note_changed`): frames composed before it may still
+    /// show Heffy.
+    changed_at: Option<Instant>,
+    /// Screen visibility seen at the last grab, to catch a window that went
+    /// from visible to hidden between two grabs.
+    seen_visible: HashMap<isize, bool>,
 }
 
 impl Shield {
@@ -81,6 +89,9 @@ impl Shield {
     /// may not see Heffy).
     pub fn track(&mut self, hwnd: isize, visible_to_model: bool) -> bool {
         self.windows.insert(hwnd, visible_to_model);
+        // A new window (or a reused handle) has no known screen visibility
+        // yet; its first change is stamped by note_changed or begin_grab.
+        self.seen_visible.remove(&hwnd);
         self.should_hide(visible_to_model)
     }
 
@@ -90,6 +101,46 @@ impl Shield {
         self.windows.remove(&hwnd);
         self.hidden.remove(&hwnd);
         self.open.remove(&hwnd);
+        self.seen_visible.remove(&hwnd);
+    }
+
+    /// Records that one of Heffy's windows changed on screen at `at` (shown,
+    /// hidden or destroyed). The next grab must use a frame the compositor
+    /// rendered after this moment, or hold it (S8/S11c).
+    pub fn note_changed_at(&mut self, at: Instant) {
+        self.changed_at = Some(self.changed_at.map_or(at, |t| t.max(at)));
+    }
+
+    /// A grab is starting: hide `hide`, and say at which moment the screen
+    /// for capture changed (None: nothing visible changed). `visible` is
+    /// screen visibility, `apply` sets affinity, `now` stamps a change we
+    /// only notice now (a window already hidden before this grab).
+    fn begin(
+        &mut self,
+        hide: Vec<isize>,
+        mut visible: impl FnMut(isize) -> bool,
+        mut apply: impl FnMut(&mut Shield, isize),
+        mut now: impl FnMut() -> Instant,
+    ) -> Option<Instant> {
+        let mut changed_at = self.changed_at.take();
+        for h in hide {
+            let was_visible = visible(h);
+            let already_hidden = self.hidden.contains(&h);
+            let seen = self.seen_visible.insert(h, was_visible);
+            apply(self, h);
+            // Visible to hidden between two grabs, with no affinity change
+            // (`changed` used to be false): a frame from before the hide may
+            // still show Heffy. Keep the exact moment the app told us when
+            // it did; otherwise stamp it now (conservative, holds more).
+            if seen == Some(true) && !was_visible && changed_at.is_none() {
+                changed_at = Some(now());
+            }
+            if was_visible && !already_hidden {
+                let at = now();
+                changed_at = Some(changed_at.map_or(at, |t| t.max(at)));
+            }
+        }
+        changed_at
     }
 
     fn should_hide(&self, visible_to_model: bool) -> bool {
@@ -210,25 +261,31 @@ pub fn forget(hwnd: isize) {
 /// Restores every Heffy window to ordinary visibility when it drops.
 pub struct Grab(());
 
+/// Tells the shield that one of Heffy's own windows appeared, disappeared or
+/// was hidden on screen. The next grab then takes a frame composed after
+/// this moment (or holds it) instead of an old frame that may still show it.
+pub fn note_changed() {
+    lock().note_changed_at(Instant::now());
+}
+
 /// Starts hiding Heffy's own windows from screen capture for one grab. The
-/// bool says whether a window on screen actually changed, so the capture
-/// backend takes a frame composed after the change. Dropping the guard makes
-/// the windows visible to capture again.
-pub fn begin_grab() -> (Grab, bool) {
+/// moment says when the screen for capture changed (None: nothing visible
+/// changed), so the capture backend takes a frame composed after it.
+/// Dropping the guard makes the windows visible to capture again.
+pub fn begin_grab() -> (Grab, Option<Instant>) {
     let mut s = lock();
     let hide = s.start_grab();
-    let mut changed = false;
-    for h in hide {
-        let was_visible = visible(h);
-        let already_hidden = s.hidden.contains(&h);
-        if let Err(e) = apply(h, true, &mut s) {
-            eprintln!("heffy: {e}");
-        }
-        if was_visible && !already_hidden {
-            changed = true;
-        }
-    }
-    (Grab(()), changed)
+    let changed_at = s.begin(
+        hide,
+        visible,
+        |s, h| {
+            if let Err(e) = apply(h, true, s) {
+                eprintln!("heffy: {e}");
+            }
+        },
+        Instant::now,
+    );
+    (Grab(()), changed_at)
 }
 
 impl Drop for Grab {
@@ -294,9 +351,9 @@ impl Capture for Guarded {
         // for this grab only. If a window on screen changed, let the backend
         // take a frame composed after it.
         self.inner.before_affinity_change();
-        let (_grab, changed) = begin_grab();
-        if changed {
-            self.inner.after_affinity_change();
+        let (_grab, changed_at) = begin_grab();
+        if let Some(since) = changed_at {
+            self.inner.after_affinity_change(since);
         }
         if let Some(why) = (self.held)() {
             return Err(why.into());
@@ -304,6 +361,12 @@ impl Capture for Guarded {
         let frame = self.inner.grab(display, plan)?;
         if let Some(why) = (self.held)() {
             return Err(why.into());
+        }
+        // A backend that cannot prove the frame was composed after the
+        // affinity change withholds it: a stale frame could still show Heffy
+        // (S8/S11c). Backends that keep no cached frames default to fresh.
+        if !self.inner.frame_fresh() {
+            return Err(HELD.into());
         }
         if lock().menus.snapshot()? != before {
             return Err("Heffy's tray menu was visible during screen capture.".into());
@@ -422,6 +485,112 @@ mod tests {
         s.track(99, true);
         assert!(s.start_grab().contains(&7));
         s.end_grab();
+    }
+
+    /// S8/S11c: a Heffy window that went from visible on screen to hidden
+    /// between two grabs changes the picture even when its display affinity
+    /// is applied while it is hidden (the old `changed=false` path). The grab
+    /// must demand a frame composed after that change.
+    #[test]
+    fn a_window_hidden_between_grabs_changes_the_grab_even_without_affinity_change() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        let t1 = Instant::now();
+        // First grab: the window is visible, so hiding it changes capture.
+        assert_eq!(
+            s.begin(vec![7], |_| true, |s, h| s.report(h, true, true), || t1),
+            Some(t1)
+        );
+        // The grab ends and Windows restores ordinary affinity.
+        s.report(7, false, true);
+        s.hidden.remove(&7);
+        s.end_grab();
+        // Between grabs the window is hidden. Applying affinity to a hidden
+        // window changes nothing visible, but a cached frame may still show it.
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(
+            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t2),
+            Some(t2),
+            "visible -> hidden between grabs must demand a fresh frame"
+        );
+    }
+
+    /// S8/S11c: when the app knows the exact moment a window was hidden, the
+    /// grab uses that moment, so the frame the compositor made after the hide
+    /// is accepted instead of being held until the next screen change.
+    #[test]
+    fn a_hide_note_marks_the_grab_with_the_exact_hide_time() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        let t1 = Instant::now();
+        assert_eq!(
+            s.begin(vec![7], |_| true, |s, h| s.report(h, true, true), || t1),
+            Some(t1)
+        );
+        s.report(7, false, true);
+        s.hidden.remove(&7);
+        s.end_grab();
+        let t_hide = t1 + Duration::from_millis(200);
+        s.note_changed_at(t_hide);
+        let t_grab = t_hide + Duration::from_millis(100);
+        assert_eq!(
+            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t_grab),
+            Some(t_hide),
+            "the hide moment, not the later grab, is the freshness baseline"
+        );
+        assert_eq!(
+            s.begin(Vec::new(), |_| false, |_, _| {}, || t_grab),
+            None,
+            "the note is consumed by one grab"
+        );
+    }
+
+    /// Nothing changed on screen: no freshness requirement, so a cached frame
+    /// of an unchanged screen still flows.
+    #[test]
+    fn a_grab_with_no_visible_change_demands_no_new_frame() {
+        let t = Instant::now();
+        let mut s = Shield::default();
+        s.track(7, false);
+        assert_eq!(
+            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t),
+            None
+        );
+    }
+
+    /// S8/S11c through the guard: a frame the backend cannot prove was made
+    /// after the change is withheld as HELD, never sent to the model.
+    #[test]
+    fn the_guard_holds_a_frame_the_backend_cannot_prove_fresh() {
+        struct Stale(Box<dyn Capture>, Rc<Cell<bool>>);
+        impl Capture for Stale {
+            fn displays(&self) -> Vec<DisplayInfo> {
+                self.0.displays()
+            }
+            fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+                self.0.display_bounds(display)
+            }
+            fn windows(&self) -> Vec<WindowInfo> {
+                self.0.windows()
+            }
+            fn frame_fresh(&self) -> bool {
+                self.1.get()
+            }
+            fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+                self.0.grab(display, plan)
+            }
+        }
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let fresh = Rc::new(Cell::new(false));
+        let mut g = Guarded::new(
+            Box::new(Stale(b.capture, fresh.clone())),
+            Box::new(|| None),
+        );
+        let d = g.displays()[0].id;
+        let plan = CapturePlan { region: g.display_bounds(d).unwrap(), keep: None, windows: None };
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        fresh.set(true);
+        assert!(g.grab(d, &plan).is_ok());
     }
 
     /// N5 through the guard: the backend's note on the last grab (which
