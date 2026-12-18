@@ -14,9 +14,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumChildWindows, EnumWindows,
-    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WindowFromPoint,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -189,6 +189,10 @@ fn raw_window(h: HWND) -> RawWindow {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let class = class_name(h);
         let pid = pid_of(h);
+        let mut affinity = 0u32;
+        let excluded_from_capture = pid == std::process::id()
+            && GetWindowDisplayAffinity(h, &mut affinity).is_ok()
+            && affinity == WDA_EXCLUDEFROMCAPTURE.0;
         RawWindow {
             hwnd: h.0 as isize,
             pid,
@@ -205,6 +209,7 @@ fn raw_window(h: HWND) -> RawWindow {
             shaped,
             exact,
             bounds: [r.left, r.top, r.right, r.bottom],
+            excluded_from_capture,
         }
     }
 }

@@ -642,7 +642,15 @@ class WakeListening:
                 return "unknown"
         return self.wake_sound or "unknown"
 
-    async def wake_heard_request(self, text: str) -> None:
+    async def _start_with_title(self, text: str, title: str | None, **kw):
+        """Start a wake task with its full heard wording as the task title."""
+        self._task_title = title or text
+        try:
+            return await self.start(text, **kw)
+        finally:
+            self._task_title = None
+
+    async def wake_heard_request(self, text: str, *, title: str | None = None) -> None:
         """A request transcribed after the name (not a stop): hands-free only
         when nothing played, else asked first. Busy: refused like any other
         request (ValueError, the caller reports it)."""
@@ -653,12 +661,12 @@ class WakeListening:
         await self.withdraw_wake_question()
         if sound == "silent":
             log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
-            await self.start(text, origin="wake")
+            await self._start_with_title(text, title, origin="wake")
             return
         log_wake(f"request heard while sound was {sound}: asked first ({len(text)} characters)")
-        self.wake_question = asyncio.create_task(self.wake_ask(text, sound))
+        self.wake_question = asyncio.create_task(self.wake_ask(text, sound, title=title))
 
-    async def wake_ask(self, text: str, sound: str, *, user: bool = False) -> None:
+    async def wake_ask(self, text: str, sound: str, *, user: bool = False, title: str | None = None) -> None:
         """Show "Heard: <request>" with Yes / No; only a yes starts it."""
         key = uuid.uuid4().hex
         self._wake_question_key = key
@@ -685,9 +693,9 @@ class WakeListening:
                 log_wake(f"heard request approved by the person (sound was {sound})")
                 started = True
                 if user:
-                    await self.start(text, user=True)
+                    await self._start_with_title(text, title, user=True)
                 else:
-                    await self.start(text, origin="wake")
+                    await self._start_with_title(text, title, origin="wake")
             else:
                 log_wake("heard request not started: " + ("no" if approved is False else "no answer"))
         except asyncio.CancelledError:

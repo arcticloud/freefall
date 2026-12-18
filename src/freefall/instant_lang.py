@@ -408,4 +408,7 @@ def open_name(code: str, arg: str) -> OpenName | None:
         tasky = any(w in lang.tasky for w in s.split(" "))
     else:
         tasky = any(t in s for t in lang.tasky)
-    return OpenName(lang.names.get(s), name, tasky)
+    # A comma said in an app name (Edge, Microsoft) is part of the name,
+    # not a list: try it as spaces too before treating the words as unknown.
+    known = lang.names.get(s) or lang.names.get(" ".join(s.replace(",", " ").split()))
+    return OpenName(known, name, tasky)

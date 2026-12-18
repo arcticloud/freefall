@@ -144,6 +144,10 @@ pub struct RawWindow {
     /// `bounds` are DWMWA_EXTENDED_FRAME_BOUNDS, not GetWindowRect's (which
     /// takes in the invisible resize borders).
     pub exact: bool,
+    /// This process's window has WDA_EXCLUDEFROMCAPTURE: clean screenshots
+    /// show it, but Heffy's own frames do not, so it need not be scanned nor
+    /// hold a frame when it opens or closes between checks.
+    pub excluded_from_capture: bool,
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to

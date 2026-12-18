@@ -1122,7 +1122,6 @@
     const cNo = confirmBtn('No', false, 'no');
     const cYes = confirmBtn('Yes', true, 'primary yes');
     const cActions = h('div', { class: 'c-actions' }, cNo, cYes);
-<<<<<<< HEAD
     function backgroundHint(kind, makeButton) {
       const text = h('span');
       const choice = (label, enable, style) => makeButton(label, style, () => {
@@ -1156,12 +1155,6 @@
     const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
       h('div', { class: 'who' }, cRing, h('span', { class: 'c-head' }, 'Heffy asks first')),
       cSummary, cDetail, cMore, cActions, cNote, confirmModeHint.row);
-=======
-    const cNote = h('div', { class: 'c-note' }, 'No answer counts as No.');
-    const confirmCard = h('div', { class: 'p-confirm', role: 'alertdialog', 'aria-label': 'Heffy asks first' },
-      h('div', { class: 'who' }, cRing, h('span', { class: 'c-head' }, 'Heffy asks first')),
-      cSummary, cDetail, cMore, cActions, cNote);
->>>>>>> origin/arcticloud/024-b2-voice
     function drawRead() {
       const scrolls = cDetail.scrollHeight > cDetail.clientHeight + 2;
       cDetail.classList.toggle('scrolls', scrolls);
