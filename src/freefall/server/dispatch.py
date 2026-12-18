@@ -416,6 +416,9 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+# Why a line asks again: the same one just answered "it may have acted".
+MAY_HAVE_ACTED = "the same step may already have happened (it timed out before and may have gone through)"
+
 # The lines a session's `ask_first` question stops (session.control_lines).
 POINTER_ASKS = frozenset({"click", "double"})
 # Names this long are cut by the client (MAX_NAME_CHARS, FOCUS_NAME_CHARS):
@@ -500,7 +503,7 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        if verdict.reason.startswith((UNKNOWN_UNDER_POINTER, *URL_REASONS)) or verdict.terminal:
+        if verdict.reason.startswith((UNKNOWN_UNDER_POINTER, MAY_HAVE_ACTED, *URL_REASONS)) or verdict.terminal:
             # S16: a URL question leads with the host and what it carries.
             target = verdict.reason
         if not target and (el := element_text(cmd)):
@@ -697,9 +700,28 @@ class WireGate(SafetyGate):
                 return replace(v, action="confirm", reason=reason, asks=reason, terminal=runs[0], runs=reason)
         return replace(v, action="confirm", reason=reason, asks=reason)
 
+    def repeats_uncertain(self, cmd) -> bool:
+        """Is this the line (or the click at the point) that last stopped with
+        `ax_uncertain`? Any other mutating line forgets it."""
+        s = self.s
+        if cmd.verb not in MUTATING:
+            return False
+        before, s.may_have_acted = getattr(s, "may_have_acted", None), None
+        if before is None:
+            return False
+        verb, raw, point = before
+        here = pointer_point(cmd)
+        return cmd.raw == raw or (
+            verb == cmd.verb and point is not None and here is not None and abs(point[0] - here[0]) <= 3 and abs(point[1] - here[1]) <= 3
+        )
+
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
+        if self.repeats_uncertain(cmd) and v.action != "deny":
+            # An uncertain step is never repeated unasked, whatever it was.
+            reason = f"{MAY_HAVE_ACTED}; {v.runs}" if v.runs else MAY_HAVE_ACTED
+            v = replace(v, action="confirm", reason=reason, asks=reason, runs=reason if v.runs else "")
         ask = getattr(s, "ask_first", None)
         if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:
             v = await self.ask_about(cmd, v, ask)
@@ -1153,9 +1175,16 @@ class SessionBrain(Brain):
                 # before the step may have acted, shows nothing about it), and
                 # the planner hears it may have acted.
                 failed_t, failed_client_t = getattr(s, "last_failure", (s.clock.now(), None))
-                if not await s.ring.wait_for(
-                    lambda f: f.seq > frame.seq and shows_after(f, failed_t, failed_client_t), FRESH_FRAME_WAIT_S
-                ):
+                # A frame counts once its metadata says when it was captured
+                # (the JPEG comes first): a late old one has no other tell.
+                def after_answer(f):
+                    known = failed_client_t is None or "captured" in f.meta or f.meta.get("meta_received")
+                    return f.seq > frame.seq and bool(known) and shows_after(f, failed_t, failed_client_t)
+
+                if kind == "ax_uncertain":
+                    # It may have gone through: the same line asks again first.
+                    s.may_have_acted = (cmd.verb, cmd.raw, pointer_point(cmd))
+                if not await s.ring.wait_for(after_answer, FRESH_FRAME_WAIT_S):
                     self.killswitch.trigger("no fresh frame")
                 elif self._recoveries < MAX_RECOVERIES:
                     self._recoveries += 1

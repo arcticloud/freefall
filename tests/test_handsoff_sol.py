@@ -216,43 +216,60 @@ def test_the_same_whole_name_still_matches(monkeypatch):
 
 
 # ---------------------------------------------------------------- SOL-9
-async def uncertain_click(ws, s, *, frames_before, frames_after):
+async def uncertain_click(ws, s, *, frames_before, frames_after, retry=False):
     """`click` answered `ax_uncertain` at client time 5.0. `frames_before`
     arrive before the answer, `frames_after` after it; each is (seq, captured
-    on the client's clock). Returns the brain after it ran the line."""
+    on the client's clock) or (seq, captured, False) for a frame whose
+    metadata never comes. With `retry`, the same line is sent again once the
+    brain went on; the questions it asked are in `brain.asked`. Returns the
+    brain after it ran the line."""
     from io import BytesIO
 
     from PIL import Image
     from test_server import HEADER
 
-    async def push(seq, captured):
+    async def push(seq, captured, meta=True):
         buf = BytesIO()
         Image.new("RGB", (128, 96), "white").save(buf, "JPEG")
         await ws.send(HEADER.pack(1, captured, seq) + buf.getvalue())  # sent when it was captured
-        await send(ws, "media.frame.meta", seq=seq, display=7, captured=captured)
+        if meta:
+            await send(ws, "media.frame.meta", seq=seq, display=7, captured=captured)
 
     for seq, captured in frames_before:
         await push(seq, captured)
     await s.fresh()
     brain = s.brain()
-    work = asyncio.create_task(brain.raw(["click 4 6"]))
-    async with asyncio.timeout(6):
-        while not work.done():
-            try:
-                async with asyncio.timeout(0.1):
-                    e = json.loads(await ws.recv())
-            except TimeoutError:
-                continue
-            d = e["data"]
-            if e["type"] == "ax.query" and "at" in d:
-                await send(ws, "ax.result", query_id=d["query_id"], app=None, elements=[], at=DOCS)
-            elif e["type"] == "computer.commands":
-                cmd = d["cmds"][0]
-                r = dict(cmd_id=cmd["cmd_id"], at=5.0, ok=False, error="ax_uncertain: Invoke timed out")
-                await send(ws, "computer.command.results", results=[r])
-                for seq, captured in frames_after:
-                    await push(seq, captured)
-    await work
+    brain.asked = []
+
+    async def pump(work, fails):
+        async with asyncio.timeout(6):
+            while not work.done():
+                try:
+                    async with asyncio.timeout(0.1):
+                        e = json.loads(await ws.recv())
+                except TimeoutError:
+                    continue
+                d = e["data"]
+                if e["type"] == "ax.query" and "at" in d:
+                    await send(ws, "ax.result", query_id=d["query_id"], app=None, elements=[], at=DOCS)
+                elif e["type"] == "confirm.request":
+                    brain.asked.append(d["summary"])
+                    await send(ws, "confirm.reply", confirm_id=d["confirm_id"], approved=False)
+                elif e["type"] == "computer.commands":
+                    cmd = d["cmds"][0]
+                    r = dict(cmd_id=cmd["cmd_id"], at=5.0, ok=not fails)
+                    if fails:
+                        r["error"] = "ax_uncertain: Invoke timed out"
+                    await send(ws, "computer.command.results", results=[r])
+                    for seq, captured, *meta in frames_after if fails else ():
+                        await push(seq, captured, *meta)
+        await work
+
+    await pump(asyncio.create_task(brain.raw(["click 4 6"])), True)
+    if retry:
+        brain.interrupted.clear()  # the next turn of the planner
+        brain._refused_turn = False
+        await pump(asyncio.create_task(brain.raw(["click 4 6"])), False)
     return brain
 
 
@@ -278,6 +295,36 @@ def test_a_look_again_goes_on_with_a_frame_captured_after_the_answer(monkeypatch
             brain = await uncertain_click(ws, s, frames_before=[(18, 1.0)], frames_after=[(19, 9.0)])
             assert not brain.killswitch.stopped, brain.killswitch.reason
             assert any("ax_uncertain" in f and "do not repeat" in f for f in brain.feedback), brain.feedback
+
+    run(go())
+
+
+def test_a_look_again_waits_for_the_metadata_of_a_frame_before_it_takes_it(monkeypatch):
+    """SOL2-7: a JPEG that arrives after the answer says nothing about when
+    its pixels were captured until its metadata comes; it may be an older
+    frame that was late. With no metadata the run stops as with no frame."""
+    monkeypatch.setattr("freefall.server.dispatch.FRESH_FRAME_WAIT_S", 0.5)
+
+    async def go():
+        async with drive() as (ws, s):
+            brain = await uncertain_click(ws, s, frames_before=[(18, 1.0)], frames_after=[(19, 9.0, False)])
+            assert brain.killswitch.stopped, "a frame with no metadata was taken for a new look"
+
+    run(go())
+
+
+def test_the_same_step_after_an_uncertain_one_asks_again_before_it_is_repeated(monkeypatch):
+    """SOL2-7: the click that timed out may have gone through. Sending the
+    same line again asks the person first, and says why."""
+    monkeypatch.setattr("freefall.server.dispatch.FRESH_FRAME_WAIT_S", 2)
+
+    async def go():
+        async with drive() as (ws, s):
+            brain = await uncertain_click(
+                ws, s, frames_before=[(18, 1.0)], frames_after=[(19, 9.0)], retry=True
+            )
+            assert len(brain.asked) == 1, brain.asked
+            assert "may already" in brain.asked[0], brain.asked
 
     run(go())
 
