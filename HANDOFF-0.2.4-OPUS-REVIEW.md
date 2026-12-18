@@ -1,10 +1,28 @@
 # Инструкция для Opus в Orca: проверка и сборка Heffy 0.2.4
 
-Ты — проверяющий Opus в Orca. Ветка со всей работой: `arcticloud/heffy-024` (всё сведено из
-`arcticloud/024-integration`, голова интеграции `4e1a758`, плюс коммит с версией 0.2.4 и этой инструкцией).
+Ты — проверяющий Opus в Orca. Ветка со всей работой: `arcticloud/heffy-024`, итоговая голова
+`fcc8e75` (поверх интеграции `4e1a758`, версии 0.2.4 и пяти раундов фиксов безопасности).
 Рабочая папка владельца: `C:\Users\User\orca\workspaces\freefall\heffy-024`.
 Сборки/таргеты — `E:\ft-build\heffy-024\final\` (`CARGO_TARGET_DIR=E:\ft-build\heffy-024\final\target`).
 Отчёт положить в `C:\ft-app\REPORT-0.2.4-OPUS-REVIEW.md` с вердиктом `PASS / REVISE / BLOCKER`.
+
+**Ревью безопасности:** Codex `gpt-6.2-sol` провёл 5 раундов (`C:\ft-app\REPORT-0.2.4-security.md`,
+разделы «Повторная проверка» … «Пятый раунд»); на `fcc8e75` — **итоговый PASS** по всем пунктам.
+Найденные и исправленные в 0.2.4 дефекты (проверь, что фиксы на месте и не ослаблены):
+- захват S8/S11c: удержание кадра при любом изменении окна/поколения во время grab, `closing`-состояние
+  для закрывающегося окна (`forget` после `DestroyWindow`, `Option<bool>` — живое скрытое окно после
+  неудачного `DestroyWindow` остаётся на учёте с отказом WDA до подтверждённого исчезновения);
+- голос B2: подтверждение только если `silent`-интервал с реальными метками покрывает весь записанный PCM
+  ответа; `CapturedAudio`/`CaptureClock` переводят 100-нс метки WASAPI через `QueryPerformanceFrequency`
+  (любая частота QPC), `TIMESTAMP_ERROR`/ненадёжные метки fail-closed; `Verdict.voice_ok`, `tainted`,
+  ожидание до 1 с, старые клиенты без покрытия — только клик; опасные `confirm_risky` — только клик;
+- установщик: `SetProperty Id` = имя каждого deferred action, 4 нормализатора `0`/`1` для пустых чекбоксов,
+  один `After`/`Before` у действий; выбор пишется атомарно `SaveMachineChoice` в
+  `HKLM\Software\Heffy\Installer\Users\[UserSID]` = `v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]`
+  (SYSTEM, `Impersonate=no`), `CHOICECONFIRMED=1` только по `Next` на OptionsDlg; при `/passive`/`/silent`
+  major upgrade `Run` не меняется и запечатанный `launch_at_login` не перезаписывается; потреблённый штамп
+  хранится в Credential Manager;
+- P2: `open.launch.direct`, проверка приватности существующей `~/.heffy` по ACL.
 
 ## Сначала подтяни ветку
 
@@ -42,11 +60,13 @@ git pull --rebase origin arcticloud/heffy-024
    S8/S11c (если окно не спрятать — кадр держится) сохранены.
 4. **D — модели** (`024-models`): списки моделей у провайдеров, у Codex живой `model/list` + запасной default;
    `Model.recommended`, dropdown с `Other…`; онбординг и Настройки → Модели.
-5. **E — установщик** (`024-installer`): страница опций (автозапуск, ярлык на рабочем столе, ярлык в Пуске,
-   «Открыть Heffy после установки») по умолчанию вкл.; выбор в `HKCU\Software\Heffy\Installer` переживает
-   обновление; `Run\Heffy` от пользователя (deferred/impersonated); запуск после установки —
-   `WixUnelevatedShellExec` (не от админа); `autostart.rs` синхронизирует выбор; `Settings::new_install()`
-   включает `launch_at_login`.
+5. **E — установщик** (`024-installer` + фиксы `024-fix-msi`/`024-fix-p2`): страница опций (автозапуск,
+   ярлык на рабочем столе, ярлык в Пуске, «Открыть Heffy после установки») по умолчанию вкл.; выбор в
+   `HKCU\Software\Heffy\Installer` для страницы/обновления, а доверенный выбор — атомарно в
+   `HKLM\Software\Heffy\Installer\Users\[UserSID]` (см. блок безопасности выше); `Run\Heffy` от
+   пользователя (deferred/impersonated), при неподтверждённом `/passive` major upgrade не трогается; запуск
+   после установки — `WixUnelevatedShellExec` (не от админа); `autostart.rs` синхронизирует выбор;
+   `Settings::new_install()` включает `launch_at_login`.
 6. **UX** (`024-ux-onboarding`, `024-ux-panel`, `024-ux-pill`, `024-ux-errors`, `024-ux-confirm`, `024-ux-settings`,
    `024-ux-tray`): онбординг 4 шага (`agent/share/voice/ready`, проба голоса, Advanced); панель сама открывается
    на confirm/ошибку, Show me / Do it + More modes; верхняя пилюля статуса + Stop; карточка ошибки
@@ -104,6 +124,17 @@ git pull --rebase origin arcticloud/heffy-024
    После сборки: `check-msi.ps1` (проверяет self-test, ярлык на рабочем столе, `Run\Heffy`, сохранённые опции).
 6. Живые проверки (если владелец разрешит; иначе отметить «не проверено»): Win+Shift+S/OBS видят окна Heffy;
    запуск после установки не от админа; голосовое «да/нет» с микрофона; реальные скриншоты панели/пилюли.
+
+## Что уже проверено агентами (на 18.12.2026)
+
+- Python в облаке на финальной голове: 724 теста безопасности/целевых + ранее 1500+ (полный прогон на Linux
+  блокируют `test_install_ps1.py`/`python -I`-особенности и 3 падения `test_brand_texts.py`, проходящие на Windows).
+- Python на Windows владельца: 203 целевых (ACL, branding, wake/B4, open.launch, MSI source, протокол) — passed.
+- Rust на Windows владельца: 591 тест в раунде 5 (и 822 в раунде 3): `freefall-protocol`/`freefall-client-core`,
+  `freefall-windows`, `freefall-app` — passed, кроме известных пре-существующих флейков ниже.
+- Реальная сборка MSI, `/passive` upgrade/uninstall, живой WGC/микрофон/динамики, UAC-починка ACL, WebView2/GUI,
+  Credential Manager и старый клиент 0.2.3 на живом профиле **не проверялись** — это задача Opus/владельца.
+- `REPORT-0.2.4-fix-cap.md`, `-fix-voice.md`, `-fix-msi.md`, `-fix-p2.md`, `-security.md` — подробности фиксов.
 
 ## Критерий приёмки
 
