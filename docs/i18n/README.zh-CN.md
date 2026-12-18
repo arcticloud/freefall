@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [العربية](README.ar.md)
 
-> 本文译自提交 c90b07e 时的英文 README，两者不一致时以英文版为准。
+> 本文译自提交 4f0ff43 时的英文 README，两者不一致时以英文版为准。
 
 Heffy 是一款 Windows 上的语音和屏幕助手。按住 Ctrl+Space，说出你想做的事，Heffy 就会在你的屏幕上替你完成：找到按钮、点击它、输入文字、滚动页面。在执行任何无法撤回的操作之前，比如发送消息、删除文件或付款，它会先停下来问你。
 

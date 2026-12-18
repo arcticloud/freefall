@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](README.ru.md) · **Español** · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [العربية](README.ar.md)
 
-> Esta es una traducción del README en inglés tal como estaba en el commit c90b07e. Si no coinciden, vale la versión en inglés.
+> Esta es una traducción del README en inglés tal como estaba en el commit 4f0ff43. Si no coinciden, vale la versión en inglés.
 
 Heffy es un asistente de voz y pantalla para Windows. Mantienes pulsado Ctrl+Space, dices lo que quieres hacer y Heffy lo hace en tu pantalla: encuentra el botón, hace clic, escribe el texto y desplaza la página. Antes de hacer algo que no se pueda deshacer, como enviar un mensaje, borrar un archivo o pagar, se detiene y te pregunta primero.
 

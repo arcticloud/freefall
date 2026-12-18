@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · **العربية**
 
-> هذه ترجمة لملف README الإنجليزي كما كان عند الـ commit c90b07e، وإذا اختلف النصّان فالنسخة الإنجليزية هي الصحيحة.
+> هذه ترجمة لملف README الإنجليزي كما كان عند الـ commit 4f0ff43، وإذا اختلف النصّان فالنسخة الإنجليزية هي الصحيحة.
 
 <div dir="rtl">
 

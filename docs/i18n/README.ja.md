@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [हिन्दी](README.hi.md) · [العربية](README.ar.md)
 
-> これはコミット c90b07e 時点の英語版 README の翻訳で、内容が異なる場合は英語版が正しいものとします。
+> これはコミット 4f0ff43 時点の英語版 README の翻訳で、内容が異なる場合は英語版が正しいものとします。
 
 Heffy は Windows 向けの音声・画面アシスタントです。Ctrl+Space を押したまま、やってほしいことを話すと、Heffy があなたの画面上でそれを実行します。ボタンを見つけてクリックし、文字を入力し、ページをスクロールします。メッセージの送信、ファイルの削除、支払いのように取り消せない操作の前には、いったん止まってまずあなたに確認します。
 
