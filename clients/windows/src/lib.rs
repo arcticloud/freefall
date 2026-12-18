@@ -20,6 +20,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod agent;
 pub mod background;
 pub mod brain;
 pub mod datadir;
@@ -78,8 +79,22 @@ pub fn main() -> i32 {
         return 1;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `mcp` and `doctor`: Heffy for coding agents (agent.rs).
+    if let Some(command) = agent::parse(&args) {
+        return match command {
+            Ok(command) => agent::run(command, &std::env::current_exe().unwrap_or_default()),
+            Err(e) => {
+                eprintln!("{e}\nusage: {}", agent::USAGE.trim_start());
+                2
+            }
+        };
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
+        Err(e) if e.starts_with("usage:") || e.contains("\nusage:") => {
+            eprintln!("{e}\n{}", agent::USAGE);
+            return 2;
+        }
         Err(e) => {
             eprintln!("{e}");
             return 2;

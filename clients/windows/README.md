@@ -29,6 +29,23 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+Three more commands are for coding agents (`src/agent.rs`, walkthrough in
+`skills/heffy/SKILL.md`):
+
+```
+heffy-cli mcp [--http 127.0.0.1:8766]        # Heffy's MCP server, on stdio by default
+heffy-cli mcp --print-config [--client claude|codex|cursor|opencode]
+heffy-cli doctor [--json] [--port N]         # is the running app's brain ready
+```
+
+`mcp` and `doctor` run the installed brain's own commands with its Python
+(`brain\python\python.exe -I -B -m freefall.cli ...`), after the same checks
+the client makes before it starts that brain. A copy of the program without
+the brain next to it says so and exits 1. `--print-config` only prints the
+entry, with this program's absolute path, and starts nothing. `doctor` exits
+0 when Heffy is ready and 1 when it is not; `--json` prints schema 1, which
+SKILL.md documents.
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths

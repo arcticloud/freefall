@@ -49,14 +49,19 @@ def check(ok: bool, status: str, detail: str, fix: str | None = None, *, require
 
 
 async def _request(path: Path, payload: dict, timeout: float = 5.0) -> dict | None:
-    """One control request; None when nothing answers at `path`."""
-    from .mcp import Bridge
-
+    """One control request; None when nothing answers at `path`. Reads the
+    Windows endpoint file as freefall.mcp.Bridge does, without importing the
+    MCP server (seconds of start-up for a check)."""
     if sys.platform == "win32":
-        conn = await Bridge._open_windows(path)
-        if conn is None:
+        try:
+            endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
+            port, token = int(endpoint["port"]), endpoint["token"]
+            if not isinstance(token, str):
+                return None
+            async with asyncio.timeout(timeout):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=1 << 20)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
-        reader, writer, token = conn
         payload = {**payload, "token": token}
     else:
         try:
@@ -310,7 +315,7 @@ def safety_check(health: dict | None) -> dict:
     """status: confirmations_on | confirmations_off | unknown. Information
     only: an agent cannot change these, only the person in the app can."""
     if health is None:
-        return check(True, "unknown", "Shown when the app is connected.", required=False)
+        return check(False, "unknown", "The safety settings are unknown until the app is connected.", required=False)
     on = bool(health.get("confirmations"))
     drive = "allowed" if health.get("drive_consent") else "not allowed"
     words = "Heffy asks you" if on else "Confirmations are off in the app, so Heffy does not ask"

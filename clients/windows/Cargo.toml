@@ -20,6 +20,9 @@ path = "src/bin/fixture.rs"
 
 [dependencies]
 freefall-client-core.workspace = true
+# `heffy-cli mcp --print-config` and `doctor --json` (agent.rs); already in
+# the lock as a dev-dependency and through freefall-client-core.
+serde_json.workspace = true
 
 # Microsoft's own projection of the Windows API, pinned exactly (Cargo.lock
 # holds every transitive crate with its checksum). Only the features used.

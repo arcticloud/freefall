@@ -169,3 +169,23 @@ def test_health_reports_the_apps_safety_settings_and_never_a_key(monkeypatch):
             assert (await raw(endpoint, {"op": "health"}))["value"]["provider_key"] == "missing"
 
     asyncio.run(run())
+
+
+def test_doctor_json_reads_the_running_apps_brain(monkeypatch):
+    from freefall import doctor_report
+
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            monkeypatch.setattr(server, "socket_path", mcp.socket_path)
+            answer = await asyncio.to_thread(doctor_report.ask_brain, 8765)
+            assert answer["value"]["confirmations"] is True
+            report = await asyncio.to_thread(
+                doctor_report.report, s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False
+            )
+            assert report["ok"] is True, report
+            assert report["checks"]["app"]["status"] == "connected"
+            assert report["checks"]["model"]["detail"] == "Heffy plans with fake."
+            assert report["checks"]["safety"]["status"] == "confirmations_on"
+            unchanged(s, asyncio.get_running_loop().create_future())
+
+    asyncio.run(run())
