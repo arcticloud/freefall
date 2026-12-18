@@ -645,6 +645,9 @@ def verify(current_version: str, from_dir: str | Path, platform: str | None = No
                 digest.update(chunk)
     except FileNotFoundError:
         raise UpdateError("The downloaded installer is missing, so it was not installed.") from None
+    except OSError:
+        # A folder, a locked file or no right to read it: not an installer.
+        raise UpdateError("The downloaded installer cannot be read, so it was not installed.") from None
     if got != a.size or digest.hexdigest() != a.sha256:
         raise UpdateError(bad)
     found = Found(m, a, feed.download_base + f"/{feed.repo}/releases/tag/{m.tag}")

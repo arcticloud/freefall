@@ -387,3 +387,14 @@ def test_r1_5_verify_never_follows_a_link_to_a_file_or_a_share(gh, feed_dir, key
     assert code == 1 and out["status"] == "error" and "link" in out["error"], out
     assert time.monotonic() - started < 5, "nothing waited for a network share"
     assert len(gh.requests) == before
+
+
+# G4: an installer that cannot be opened as a file (a folder in its place) is a
+# JSON error from verify, never a traceback.
+def test_g4_verify_names_an_installer_it_cannot_open(gh, feed_dir, key, tmp_path):
+    to, keys = downloaded(gh, feed_dir, key, tmp_path)
+    (to / NAME).unlink()
+    (to / NAME).mkdir()
+    code, out, err = brain(gh, keys, "verify", at=to)
+    assert code == 1 and out["status"] == "error", (out, err)
+    assert "Traceback" not in err
