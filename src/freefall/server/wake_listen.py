@@ -284,14 +284,14 @@ class WakeListening:
             return
         self.idle()
         await self.withdraw_wake_question()
-        if sound == "silent":
+        if sound == "silent" and not self.launch_request(text):
             log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
             await self.start(text, origin="wake")
             return
         log_wake(f"request heard while sound was {sound}: asked first ({len(text)} characters)")
         self.wake_question = asyncio.create_task(self.wake_ask(text, sound))
 
-    async def wake_ask(self, text: str, sound: str) -> None:
+    async def wake_ask(self, text: str, sound: str, *, user: bool = False) -> None:
         """Show "Heard: <request>" with Yes / No; only a yes starts it."""
         key = uuid.uuid4().hex
         self._wake_question_key = key
@@ -314,7 +314,10 @@ class WakeListening:
             if approved is True and not self.turn_busy() and not self.guard_tripped():
                 log_wake(f"heard request approved by the person (sound was {sound})")
                 started = True
-                await self.start(text, origin="wake")
+                if user:
+                    await self.start(text, user=True)
+                else:
+                    await self.start(text, origin="wake")
             else:
                 log_wake("heard request not started: " + ("no" if approved is False else "no answer"))
         except asyncio.CancelledError:

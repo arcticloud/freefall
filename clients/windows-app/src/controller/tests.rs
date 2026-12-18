@@ -3458,6 +3458,18 @@ fn real_click(task_id: &str) -> UiAction {
     UiAction::RunForReal { task_id: task_id.into(), injected: false }
 }
 
+#[test]
+fn the_rerun_names_the_request_and_requires_an_explicit_origin() {
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 1, "open Microsoft Edge", Some("user"));
+    // The last-result row ages out independently of the result button.
+    assert!(h.ctl.view().dry_run.as_ref().unwrap().line.contains("open Microsoft Edge"));
+    dry_task(&mut h, 2, "delete old files", None);
+    assert!(h.ctl.view().dry_run.is_none());
+    h.act(real_click("s1/2"));
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+}
+
 /// The owner asked to open Edge in Dry-run and nothing happened. Now the
 /// result says so, and "Do it for real" runs the same request in Background
 /// on the person's click, with risky steps still asking.
@@ -3466,7 +3478,8 @@ fn a_dry_run_result_says_nothing_was_clicked_and_do_it_for_real_reruns_it() {
     let mut h = Harness::connected(with_app());
     dry_task(&mut h, 1, "open Microsoft Edge", Some("user"));
     let d = h.ctl.view().dry_run.clone().expect("the Dry-run line");
-    assert_eq!((d.task_id.as_str(), d.title.as_str(), d.line.as_str()), ("s1/1", "open Microsoft Edge", DRY_RUN_LINE));
+    assert_eq!((d.task_id.as_str(), d.title.as_str()), ("s1/1", "open Microsoft Edge"));
+    assert_eq!(d.line, format!("{DRY_RUN_LINE}\nRequest: open Microsoft Edge"));
     assert!(!d.needs_app);
     let shown = h.overlay();
     assert!(shown.contains(&OverlayCmd::State { state: BuddyState::Done, text: Some(DRY_RUN_PILL.into()) }), "the pill says it short");
@@ -3631,6 +3644,44 @@ fn a_talk_cut_by_the_connection_still_closes_in_the_driver_on_release() {
     assert!(h.rec.borrow().drivers.iter().all(|d| !d.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. }))));
 }
 
+#[test]
+fn a_lost_request_never_sends_its_final_audio_on_the_next_connection() {
+    for live in [false, true] {
+        let mut h = Harness::connected(accepted());
+        if live {
+            h.ctl.set_live(true);
+        } else {
+            h.act(UiAction::TalkDown);
+        }
+        h.sent();
+        h.event(SessionEvent::Disconnected { reason: "socket closed".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
+        if !live {
+            h.act(UiAction::TalkUp);
+        }
+        h.sent();
+        h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+        assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Audio(_))), "lost audio was sent after reconnect");
+    }
+    // A child exit or a closed driver can precede Disconnected. Its Live
+    // recording must end and its tail must never become a talk-key request.
+    for child_exited in [false, true] {
+        let mut h = Harness::connected(accepted());
+        h.ctl.set_live(true);
+        h.sent();
+        if child_exited {
+            h.internal.send(Internal::BrainExited("child exited".into())).unwrap();
+            h.ctl.tick();
+        } else {
+            h.event(SessionEvent::Closed);
+        }
+        assert!(!h.ctl.view().live_on, "Live remained on after losing the brain");
+        h.ctl.connect();
+        h.brain_ready();
+        h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+        assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Audio(_))));
+    }
+}
+
 // ------------------------------------------- how a task was done (planned_by)
 
 /// The owner asked "open Microsoft Edge": it ran as a built-in command and no
@@ -3759,8 +3810,8 @@ fn the_launch_step_says_what_it_opened_and_offers_to_work_inside_it() {
     h.overlay();
     launched(&mut h, 1, "open Microsoft Edge", "open \"Microsoft Edge\"", Some(opened_app("Microsoft Edge", Some("msedge"))));
     let o = h.ctl.view().opened.clone().expect("the opened line");
-    assert_eq!(o.line, "Opened Microsoft Edge. To let me work inside it, press Work in Microsoft Edge.");
-    assert_eq!(o.button.as_deref(), Some("Work in Microsoft Edge"));
+    assert_eq!(o.line, "Opened Microsoft Edge. To let me work inside it, press Work in Microsoft Edge (msedge.exe).");
+    assert_eq!(o.button.as_deref(), Some("Work in Microsoft Edge (msedge.exe)"));
     assert_eq!(h.ctl.view().dry_run, None, "it was not a plan: nothing says nothing was clicked");
     let shown = h.overlay();
     assert!(shown.contains(&OverlayCmd::State { state: BuddyState::Done, text: Some("Opened Microsoft Edge".into()) }), "{shown:?}");
@@ -3831,6 +3882,20 @@ fn only_a_real_click_on_the_line_on_screen_picks_the_app() {
     h.event(task(3, "active", "x"));
     h.event(task(3, "done", "x"));
     assert_eq!(h.ctl.view().opened, None);
+}
+
+#[test]
+fn work_in_names_the_executable_that_it_will_pick() {
+    let mut h = Harness::connected(background_no_app());
+    // File descriptions are writable metadata and can claim another app's name.
+    launched(&mut h, 1, "open Edge", "open \"Edge\"", Some(opened_app("Microsoft Edge", Some("different"))));
+    let button = h.ctl.view().opened.as_ref().unwrap().button.as_ref().unwrap().clone();
+    assert!(button.contains("different.exe"), "{button}");
+    // The panel is horizontally clipped. Long program names must wrap inside
+    // the button, including the executable that the click will select.
+    let css = include_str!("../../ui/style.css");
+    let outcome = css.split(".p-outcome .btn {").nth(1).unwrap().split('}').next().unwrap();
+    assert!(outcome.contains("white-space: normal") && outcome.contains("overflow-wrap: anywhere") && outcome.contains("height: auto"));
 }
 
 /// "Only show me", then "Do it for real" on an `open`: with no app picked

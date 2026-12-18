@@ -201,11 +201,13 @@ def launchable(text: str) -> bool:
         return False
     if SCHEME.match(t):
         return t.partition(":")[0].lower() in ("http", "https") and link_error(t) is None
+    device = t.split(".", 1)[0].rstrip().lower()
     return (
         len(t) <= MAX_OPEN_CHARS
         and _OPEN_NAME.match(t) is not None
         and not any(c in t for c in "/\\~:")
-        and not t.startswith(("-", "."))
+        and not t.startswith(("-", ".")) and not t.endswith(".")
+        and re.fullmatch(r"(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])", device) is None
         and _LAUNCH_SUFFIX.search(t) is None
     )
 

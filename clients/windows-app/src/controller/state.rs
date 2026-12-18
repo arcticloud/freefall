@@ -49,10 +49,10 @@ pub const DRY_RUN_PILL: &str = "Dry run: nothing was clicked";
 
 /// What the launch step says once it opened something (TASK-OPEN-APP), and
 /// the pill's short form ("Opened Microsoft Edge").
-pub fn opened_line(kind: OpenKind, name: &str, can_pick: bool) -> String {
+pub fn opened_line(kind: OpenKind, name: &str, button: Option<&str>) -> String {
     match kind {
-        OpenKind::App if can_pick => {
-            format!("Opened {name}. To let me work inside it, press Work in {name}.")
+        OpenKind::App if button.is_some() => {
+            format!("Opened {name}. To let me work inside it, press {}.", button.unwrap())
         }
         OpenKind::App => format!(
             "Opened {name}. To let me work inside it, pick it in Settings \u{2192} General: set Share to Private: one app."
@@ -64,8 +64,7 @@ pub fn opened_line(kind: OpenKind, name: &str, can_pick: bool) -> String {
 
 /// The name a launch line shows: one line, no control characters, short.
 fn shown_name(name: &str) -> String {
-    let one: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    cap(one.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), 48)
+    cap(&freefall_client_core::safety::shown_text(name), 48)
 }
 
 /// "Do it for real" with no app picked for Background.
@@ -1057,11 +1056,17 @@ impl Controller {
             log(&format!("dropped {} waiting requests: {why}", self.pending.len()));
         }
         self.pending.clear();
-        lock(&self.route).buffer.clear();
         let short = self.cant_think().map_or_else(|| why.to_string(), |c| c.short);
-        if self.end_waiting(&short) || waiting {
+        let live = self.live_on;
+        if live {
+            self.end_live(false);
+        }
+        if self.end_waiting(&short) || waiting || live {
             self.show_error(&short);
         }
+        // stop_mic delivers its last chunk before returning. Discard it
+        // together with any audio buffered before the connection failed.
+        lock(&self.route).buffer.clear();
     }
 
     /// A request that was being said or waited for has no brain any more:
@@ -1263,6 +1268,8 @@ impl Controller {
         }
         // Its tasks, commands and insert ended with it.
         self.active_task = None;
+        self.open_tasks.clear();
+        self.launches.clear();
         self.view.brain_unverified = false;
         self.in_flight.clear();
         self.act_seen = None;
@@ -1338,9 +1345,9 @@ impl Controller {
             state: BrainState::Failed,
             detail: Some(why.clone()),
         };
+        let live = self.live_on;
         self.fail_pending(&why);
-        if self.live_on {
-            self.end_live(false);
+        if live {
             self.show_error("No brain to talk to: Live is off");
         }
     }
@@ -1453,8 +1460,8 @@ impl Controller {
         cfg.extra_capabilities = capabilities(&s);
         // The launch step: Background picked, no app yet (effective_mode
         // runs it in Dry-run); the person's own `open` opens for real.
-        cfg.open_launch =
-            mode == Mode::DryRun && Mode::parse(s.mode.trim()) == Some(Mode::Background) && private_app(&s).is_none();
+        cfg.open_launch = self.brain_owned && mode == Mode::DryRun
+            && Mode::parse(s.mode.trim()) == Some(Mode::Background) && private_app(&s).is_none();
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
                 display: t.display,
@@ -2038,6 +2045,9 @@ impl Controller {
             self.trace("work_in:stale".into());
             return;
         };
+        if !self.view.opened.as_ref().is_some_and(|o| o.task_id == task_id && o.button.is_some()) {
+            return;
+        }
         if self.busy() {
             self.refuse("what Heffy shares");
             return;
@@ -2895,11 +2905,13 @@ impl Controller {
                 }
                 // A request being said or thought about ended with the
                 // socket: the screen says so now, not "thinking" (N1, S8).
-                self.end_waiting(LOST_BRAIN);
+                self.fail_pending(LOST_BRAIN);
                 // The brain's side of an asked confirmation, and its task,
                 // ended with the socket.
                 self.drop_confirm();
                 self.active_task = None;
+                self.open_tasks.clear();
+                self.launches.clear();
                 if self.brain_owned {
                     self.ports.brain.send(BrainReq::Check);
                 }
@@ -2908,7 +2920,7 @@ impl Controller {
                 self.trace("closed".into());
                 if self.session.is_some() {
                     self.close_session();
-                    self.end_waiting(LOST_BRAIN);
+                    self.fail_pending(LOST_BRAIN);
                 }
             }
             SessionEvent::Label(l) => {
@@ -3233,14 +3245,15 @@ impl Controller {
         // request the person made (typed, the talk key, or the wake word),
         // never for one the model added.
         let origin = rec.origin.clone();
-        let ours = matches!(origin.as_deref(), None | Some("user") | Some("wake"));
+        let ours = matches!(origin.as_deref(), Some("user" | "wake"));
         // The launch step opened it for real: that is what it says instead.
         let launched = if finished { self.launches.remove(&key) } else { None };
         let opens = self.open_tasks.contains(&key) && rec.planned_by.as_deref() == Some("builtin");
-        let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()).then(|| DryRunDone {
+        let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()
+            && !rec.title.trim().is_empty() && rec.title.chars().count() <= freefall_client_core::safety::MAX_DETAIL_CHARS).then(|| DryRunDone {
             task_id: key.clone(),
             title: rec.title.clone(),
-            line: DRY_RUN_LINE.into(),
+            line: format!("{DRY_RUN_LINE}\nRequest: {}", freefall_client_core::safety::detail_text(&rec.title)),
             needs_app: false,
             opens,
         });
@@ -3280,11 +3293,11 @@ impl Controller {
         }
         let mut pill = None;
         if let Some((kind, name, exe)) = launched.filter(|_| t.state == "done") {
-            let button = exe.as_ref().filter(|_| kind == OpenKind::App).map(|_| format!("Work in {name}"));
+            let button = exe.as_ref().filter(|_| kind == OpenKind::App).map(|e| format!("Work in {name} ({e}.exe)"));
             self.work_in = exe.filter(|_| button.is_some()).map(|e| (key.clone(), e));
             self.view.opened = Some(OpenedDone {
                 task_id: key.clone(),
-                line: opened_line(kind, &name, button.is_some()),
+                line: opened_line(kind, &name, button.as_deref()),
                 name: name.clone(),
                 button,
             });
