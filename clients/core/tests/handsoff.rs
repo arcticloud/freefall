@@ -303,6 +303,34 @@ fn a_press_with_no_point_checks_where_the_real_pointer_is_after_any_step() {
     }
 }
 
+#[test]
+fn a_button_held_when_the_pointer_drifts_is_let_go_with_the_refusal() {
+    // G7: hold, the pointer drifts, release: the refusal must not leave the
+    // button down.
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    let (_, r) = run(&mut brain, &mut c, json!([cmd("c1", "move 50 60")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    let judged = h.cursor.borrow().unwrap();
+    let (_, r) = run(&mut brain, &mut c, json!([cmd("c2", "hold mouse")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    assert!(!h.held.borrow().is_empty(), "the button is held");
+    *h.cursor.borrow_mut() = Some([judged[0] + 30.0, judged[1]]);
+    let (_, r) = run(&mut brain, &mut c, json!([cmd("c3", "release mouse")]));
+    assert!(r[0]["error"].as_str().unwrap_or_default().starts_with("pointer_not_there"), "{r:?}");
+    assert!(h.held.borrow().is_empty(), "the held button was let go: {:?}", h.held.borrow());
+}
+
+#[test]
+fn a_backend_that_cannot_read_the_pointer_is_not_refused_every_press() {
+    // G7: `pointer_position` is None on a backend without it.
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    let (_, r) = run(&mut brain, &mut c, json!([cmd("c1", "move 50 60")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    *h.blind.borrow_mut() = true;
+    let (_, r) = run(&mut brain, &mut c, json!([cmd("c2", "hold mouse")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+}
+
 fn controls() -> Vec<Control> {
     let c = |role: &str, name: &str, r: [f64; 4]| Control {
         role: role.into(),

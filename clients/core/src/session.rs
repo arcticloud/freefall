@@ -1722,9 +1722,13 @@ impl<T: Transport> Client<T> {
             // it must be at the point the gate judged.
             let there = match (self.judged_point.flatten(), self.b.input.pointer_position()) {
                 (Some(j), Some(p)) => (j[0] - p[0]).abs() <= POINTER_SLACK && (j[1] - p[1]).abs() <= POINTER_SLACK,
+                // A backend that cannot read the pointer at all: nothing to compare.
+                _ if !self.b.input.reads_pointer() => true,
                 _ => false,
             };
             if !there {
+                // A button the agent still holds must not stay down with the refusal.
+                let _ = self.release_input();
                 return Err(format!(
                     "{}: your pointer is not where this press was checked, so nothing was pressed; move to the point first",
                     crate::backend::POINTER_NOT_THERE

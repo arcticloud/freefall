@@ -214,6 +214,8 @@ pub struct FakeInput {
     /// Where the person's pointer is after the real input posted so far:
     /// None until a real move. A step done through UI Automation leaves it.
     pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
+    /// A backend that cannot read the pointer at all (see `Input::reads_pointer`).
+    pub blind: Rc<RefCell<bool>>,
     require: bool,
 }
 
@@ -229,7 +231,10 @@ impl Input for FakeInput {
         self.can_hands_off(events, mode)
     }
     fn pointer_position(&self) -> Option<[f64; 2]> {
-        *self.cursor.borrow()
+        (!*self.blind.borrow()).then(|| *self.cursor.borrow()).flatten()
+    }
+    fn reads_pointer(&self) -> bool {
+        !*self.blind.borrow()
     }
     fn require_hands_off(&mut self, on: bool) {
         if on {
@@ -360,6 +365,7 @@ pub struct FakeHandles {
     pub hands_off_required: Rc<RefCell<Vec<bool>>>,
     /// Where the person's pointer is (see `FakeInput::cursor`).
     pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
+    pub blind: Rc<RefCell<bool>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -407,6 +413,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         hands_off_gone: input.hands_off_gone.clone(),
         hands_off_required: input.hands_off_required.clone(),
         cursor: input.cursor.clone(),
+        blind: input.blind.clone(),
     };
     (
         Backends {

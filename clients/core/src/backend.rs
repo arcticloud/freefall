@@ -226,6 +226,11 @@ pub trait Input {
     fn pointer_position(&self) -> Option<[f64; 2]> {
         None
     }
+    /// Whether this backend can read the real pointer at all. One that
+    /// cannot (the default) is never refused a press for not matching it.
+    fn reads_pointer(&self) -> bool {
+        false
+    }
     /// Whether [`Input::open`] works: the session then advertises the
     /// `open` capability and the brain plans `open "Name"` lines.
     fn can_open(&self) -> bool {

@@ -342,6 +342,10 @@ impl Input for WinInput {
         self.require = on;
     }
 
+    fn reads_pointer(&self) -> bool {
+        true
+    }
+
     fn pointer_position(&self) -> Option<[f64; 2]> {
         let mut p = POINT::default();
         // SAFETY: a valid out pointer.
