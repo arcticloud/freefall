@@ -13,6 +13,7 @@
 //! a default change or a disconnect reopens the new default; a chosen device
 //! that disappears ends capture with `MicEvent::Failed`.
 
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -25,6 +26,7 @@ use windows::Win32::Media::Audio::{
     IMMDevice, IMMDeviceEnumerator, WAVEFORMATEX, eCapture,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
 use super::chunk::Chunker;
@@ -34,7 +36,7 @@ use super::convert::{
 };
 use super::level::LevelMeter;
 use super::watch::{AudioWatch, Verdict};
-use crate::contracts::{AUDIO_RATE, MicSource};
+use crate::contracts::{AUDIO_RATE, CapturedAudio, MicSource};
 
 /// What happens to the microphone besides PCM and levels.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,7 +119,7 @@ impl MicSource for WasapiMic {
     fn start(
         &mut self,
         device: Option<&str>,
-        on_chunk: Box<dyn FnMut(Vec<u8>) + Send>,
+        on_chunk: Box<dyn FnMut(CapturedAudio) + Send>,
         on_level: Box<dyn FnMut(f32) + Send>,
     ) -> Result<(), String> {
         let _ = self.stop();
@@ -171,7 +173,7 @@ struct Ctx {
     want: Option<String>,
     stop: Arc<Event>,
     events: Arc<Mutex<Option<EventFn>>>,
-    on_chunk: Box<dyn FnMut(Vec<u8>) + Send>,
+    on_chunk: Box<dyn FnMut(CapturedAudio) + Send>,
     on_level: Box<dyn FnMut(f32) + Send>,
 }
 
@@ -186,19 +188,138 @@ impl Ctx {
 }
 
 /// Chunks and levels across device sessions (a device switch keeps the
-/// chunk boundary going).
+/// chunk boundary going). Every 24 kHz sample carries the wall-clock time
+/// at which it was captured; a chunk reports the first sample's capture
+/// time and the end boundary of the last sample, never the later time it
+/// happens to leave a queue.
 struct Pipeline {
     chunker: Chunker,
     meter: LevelMeter,
     samples: Vec<i16>,
+    /// Capture time of each sample in `samples`.
+    times: VecDeque<Instant>,
+    /// Capture time of each sample already waiting in `chunker`.
+    pending: VecDeque<Instant>,
 }
 
 impl Pipeline {
     fn feed(&mut self, ctx: &mut Ctx) {
-        self.chunker.push(&self.samples, &mut ctx.on_chunk);
+        if self.samples.is_empty() {
+            return;
+        }
+        {
+            let Pipeline { chunker, samples, times, pending, .. } = self;
+            pending.extend(times.drain(..));
+            chunker.push(samples.as_slice(), |bytes| {
+                let chunk = timed_chunk(pending, bytes);
+                (ctx.on_chunk)(chunk);
+            });
+        }
         self.meter.push(&self.samples, &mut ctx.on_level);
         self.samples.clear();
     }
+
+    fn finish(&mut self, ctx: &mut Ctx) {
+        if let Some(bytes) = self.chunker.flush() {
+            let chunk = timed_chunk(&mut self.pending, bytes);
+            (ctx.on_chunk)(chunk);
+        }
+        self.pending.clear();
+    }
+}
+
+fn sample_dur() -> Duration {
+    Duration::from_secs_f64(1.0 / AUDIO_RATE as f64)
+}
+
+/// Bounds a newly emitted chunk from the capture times of its samples: the
+/// first sample's time and the end of the last sample's period. Missing
+/// samples from the clock fall back to the previous time so a gap never
+/// shrinks the claimed interval.
+fn timed_chunk(pending: &mut VecDeque<Instant>, bytes: Vec<u8>) -> CapturedAudio {
+    let n = (bytes.len() / 2).max(1);
+    let mut last = pending.pop_front().unwrap_or_else(Instant::now);
+    let from = last;
+    for _ in 1..n {
+        if let Some(t) = pending.pop_front() {
+            last = t;
+        }
+    }
+    let to = last.checked_add(sample_dur()).unwrap_or(last);
+    CapturedAudio::new(bytes, from, to)
+}
+
+/// Maps WASAPI packet QPC timestamps onto the same `Instant` clock the
+/// output meter and confirmation reports use. On Windows `Instant` is QPC,
+/// so a pair sampled around `Instant::now()` is an exact translation.
+struct CaptureClock {
+    base_qpc: i64,
+    base: Instant,
+    freq: i64,
+}
+
+impl CaptureClock {
+    fn new() -> Self {
+        let mut freq = 0i64;
+        let mut q1 = 0i64;
+        let mut q2 = 0i64;
+        let _ = unsafe { QueryPerformanceFrequency(&mut freq) };
+        let _ = unsafe { QueryPerformanceCounter(&mut q1) };
+        let base = Instant::now();
+        let _ = unsafe { QueryPerformanceCounter(&mut q2) };
+        Self {
+            base_qpc: q1 / 2 + q2 / 2,
+            base,
+            freq,
+        }
+    }
+
+    fn instant_at(&self, qpc: i64) -> Instant {
+        if self.freq <= 0 || qpc <= 0 {
+            return Instant::now();
+        }
+        let delta = qpc as i128 - self.base_qpc as i128;
+        if delta >= 0 {
+            let ns = (delta * 1_000_000_000i128 / self.freq as i128) as u64;
+            self.base + Duration::from_nanos(ns)
+        } else {
+            let ns = ((-delta) * 1_000_000_000i128 / self.freq as i128) as u64;
+            self.base.checked_sub(Duration::from_nanos(ns)).unwrap_or(self.base)
+        }
+    }
+}
+
+fn shift(base: Instant, secs: f64) -> Instant {
+    if secs >= 0.0 {
+        base + Duration::from_secs_f64(secs)
+    } else {
+        base.checked_sub(Duration::from_secs_f64(-secs)).unwrap_or(base)
+    }
+}
+
+/// Stamps `produced` new output samples of a packet on the shared clock.
+/// `out_before` and `in_before` are sample counts before this packet; wasapi
+/// reports the device QPC position of the first input frame it records.
+fn stamp_packet(
+    input: &Format,
+    out_before: u64,
+    in_before: u64,
+    produced: usize,
+    times: &mut VecDeque<Instant>,
+    clock: &CaptureClock,
+    qpc: u64,
+) -> Option<Instant> {
+    if produced == 0 {
+        return None;
+    }
+    let in_rate = f64::from(input.rate);
+    let qinst = clock.instant_at(qpc as i64);
+    let offset = out_before as f64 / f64::from(AUDIO_RATE) - in_before as f64 / in_rate;
+    let t0 = shift(qinst, offset);
+    for i in 0..produced {
+        times.push_back(t0 + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE)));
+    }
+    Some(t0)
 }
 
 struct Session {
@@ -212,6 +333,14 @@ struct Session {
     format: String,
     bluetooth: bool,
     muted: bool,
+    /// Device input frames read in this session, and 24 kHz output samples
+    /// produced by the converter. The resampler places output sample `k` at
+    /// input time `k / rate`, which lets each packet's QPC bound its samples.
+    in_samples: u64,
+    out_samples: u64,
+    /// End boundary of the last output sample already stamped (for the
+    /// converter look-ahead flushed at stop/device change).
+    next_time: Option<Instant>,
 }
 
 impl Drop for Session {
@@ -231,7 +360,14 @@ impl Session {
     }
 
     /// Reads every packet waiting in the endpoint buffer. Returns frames read.
-    fn drain(&mut self, out: &mut Vec<i16>) -> windows::core::Result<usize> {
+    /// Each produced 24 kHz sample gets its capture time from the packet's
+    /// WASAPI QPC position (first frame recorded), converted to `Instant`.
+    fn drain(
+        &mut self,
+        out: &mut Vec<i16>,
+        times: &mut VecDeque<Instant>,
+        clock: &CaptureClock,
+    ) -> windows::core::Result<usize> {
         let mut total = 0;
         loop {
             let n = unsafe { self.capture.GetNextPacketSize()? };
@@ -241,8 +377,10 @@ impl Session {
             let mut data = std::ptr::null_mut();
             let mut frames = 0u32;
             let mut flags = 0u32;
-            unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)? };
+            let mut qpc = 0u64;
+            unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))? };
             let frames_us = frames as usize;
+            let before = out.len();
             if frames_us > 0 {
                 if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
                     self.conv.push_silence(frames_us, out);
@@ -250,10 +388,43 @@ impl Session {
                     let bytes = unsafe { std::slice::from_raw_parts(data, frames_us * self.block) };
                     self.conv.push(bytes, out);
                 }
+                let produced = out.len() - before;
+                self.stamp(produced, times, clock, qpc);
             }
+            self.in_samples += frames_us as u64;
             unsafe { self.capture.ReleaseBuffer(frames)? };
             total += frames_us;
         }
+    }
+
+    /// Gives `produced` new output samples the capture times of the packet
+    /// that produced them. Output sample `k` sits at input time `k/out_rate`
+    /// (no resampler group delay), so the packet's QPC position fixes the
+    /// whole stream on the shared clock.
+    fn stamp(&mut self, produced: usize, times: &mut VecDeque<Instant>, clock: &CaptureClock, qpc: u64) {
+        let fmt = self.conv.format();
+        let t0 = stamp_packet(&fmt, self.out_samples, self.in_samples, produced, times, clock, qpc);
+        if let Some(t0) = t0 {
+            self.out_samples += produced as u64;
+            self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
+        }
+    }
+
+    /// Flushes the converter look-ahead at stop or device change, giving the
+    /// samples it still owes the times that follow the last stamped sample.
+    fn flush_converter(&mut self, out: &mut Vec<i16>, times: &mut VecDeque<Instant>) {
+        let before = out.len();
+        self.conv.finish(out);
+        let produced = out.len() - before;
+        if produced == 0 {
+            return;
+        }
+        let t0 = self.next_time.unwrap_or_else(Instant::now);
+        for i in 0..produced {
+            times.push_back(t0 + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE)));
+        }
+        self.out_samples += produced as u64;
+        self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
     }
 }
 
@@ -347,6 +518,9 @@ fn open_session(dev: &IMMDevice) -> Result<Session, String> {
         format,
         bluetooth: com::is_bluetooth(dev),
         muted: com::volume(dev).is_some_and(|(_, m)| m),
+        in_samples: 0,
+        out_samples: 0,
+        next_time: None,
     })
 }
 
@@ -415,7 +589,10 @@ fn capture_thread(mut ctx: Ctx, init: mpsc::SyncSender<Result<(), String>>) {
         chunker: Chunker::new(),
         meter: LevelMeter::default(),
         samples: Vec::with_capacity(4096),
+        times: VecDeque::new(),
+        pending: VecDeque::new(),
     };
+    let capture_clock = CaptureClock::new();
     let clock = Instant::now();
     let mut watch = AudioWatch::default();
     watch.start(0.0);
@@ -428,6 +605,7 @@ fn capture_thread(mut ctx: Ctx, init: mpsc::SyncSender<Result<(), String>>) {
             &mut pipe,
             &mut watch,
             &clock,
+            &capture_clock,
             &en,
             follow_default,
             &mut last_default_check,
@@ -443,8 +621,10 @@ fn capture_thread(mut ctx: Ctx, init: mpsc::SyncSender<Result<(), String>>) {
             Exit::Reopen => {
                 // Keep what the old device gave us, then move on.
                 let mut out = std::mem::take(&mut pipe.samples);
-                session.conv.finish(&mut out);
+                let mut times = std::mem::take(&mut pipe.times);
+                session.flush_converter(&mut out, &mut times);
                 pipe.samples = out;
+                pipe.times = times;
                 pipe.feed(&mut ctx);
                 let old = session.id.clone();
                 drop(session);
@@ -475,18 +655,18 @@ fn capture_thread(mut ctx: Ctx, init: mpsc::SyncSender<Result<(), String>>) {
     }
     // Stop: take what is still in the endpoint buffer (the last syllable).
     let mut out = std::mem::take(&mut pipe.samples);
-    let _ = session.drain(&mut out);
-    session.conv.finish(&mut out);
+    let mut times = std::mem::take(&mut pipe.times);
+    let _ = session.drain(&mut out, &mut times, &capture_clock);
+    session.flush_converter(&mut out, &mut times);
     pipe.samples = out;
+    pipe.times = times;
     pipe.feed(&mut ctx);
     drop(session);
     finish(&mut ctx, &mut pipe);
 }
 
 fn finish(ctx: &mut Ctx, pipe: &mut Pipeline) {
-    if let Some(tail) = pipe.chunker.flush() {
-        (ctx.on_chunk)(tail);
-    }
+    pipe.finish(ctx);
 }
 
 /// A disconnect makes Windows pick the next default within a moment; try for
@@ -520,6 +700,7 @@ fn run(
     pipe: &mut Pipeline,
     watch: &mut AudioWatch,
     clock: &Instant,
+    capture_clock: &CaptureClock,
     en: &IMMDeviceEnumerator,
     follow_default: bool,
     last_default_check: &mut Instant,
@@ -542,7 +723,7 @@ fn run(
             return Exit::Stopped;
         }
         if r == WAIT_OBJECT_0 || r == WAIT_TIMEOUT {
-            match s.drain(&mut pipe.samples) {
+            match s.drain(&mut pipe.samples, &mut pipe.times, &capture_clock) {
                 Ok(frames) => {
                     if frames > 0 && watch.pcm(clock.elapsed().as_secs_f64()) {
                         ctx.emit(MicEvent::Recovered);
@@ -579,6 +760,31 @@ mod tests {
     use super::*;
     use crate::contracts::CHUNK_BYTES;
 
+    #[test]
+    fn capture_times_are_sample_bounds_not_send_time() {
+        let t0 = Instant::now();
+        let mut clock = CaptureClock {
+            base: t0,
+            base_qpc: 1_000_000,
+            freq: 1_000_000, // 1 tick per microsecond
+        };
+        clock.base = t0;
+        let qinst = clock.instant_at(1_100_000);
+        assert_eq!(qinst, t0 + Duration::from_millis(100));
+        // Two 960-sample chunks from a 48 kHz packet whose first frame is at
+        // qinst: output samples sit at 24 kHz on the same clock.
+        let fmt = Format { rate: 48_000, channels: 1, kind: super::super::convert::SampleKind::I16, block_align: 2 };
+        let mut times = VecDeque::new();
+        stamp_packet(&fmt, 0, 0, 960, &mut times, &clock, 1_100_000);
+        let mut pending = times.clone();
+        let a = timed_chunk(&mut pending, vec![0u8; 1920]);
+        let b = timed_chunk(&mut pending, vec![0u8; 1920]);
+        assert_eq!(b.from, a.from + Duration::from_millis(40));
+        assert_eq!(a.to, a.from + Duration::from_millis(40));
+        assert_eq!(b.to, b.from + Duration::from_millis(40));
+        assert!(a.from >= t0 + Duration::from_millis(100));
+    }
+
     /// Real microphone: `FREEFALL_AUDIO_E2E=1 cargo test -p freefall-app e2e`.
     #[test]
     fn e2e_three_seconds_from_default_mic() {
@@ -592,7 +798,7 @@ mod tests {
         let l2 = levels.clone();
         mic.start(
             None,
-            Box::new(move |c| s2.lock().unwrap().push(c.len())),
+            Box::new(move |c| s2.lock().unwrap().push(c.pcm.len())),
             Box::new(move |_| *l2.lock().unwrap() += 1),
         )
         .expect("default microphone opens");
@@ -647,7 +853,7 @@ mod tests {
         let r = mic.start(
             None,
             Box::new(move |c| {
-                if c.len() == CHUNK_BYTES {
+                if c.pcm.len() == CHUNK_BYTES {
                     *c2.lock().unwrap() += 1
                 }
             }),

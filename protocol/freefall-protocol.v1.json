@@ -14,6 +14,7 @@
     "header_bytes": 13,
     "header_fields": ["kind:uint8", "ts:float64", "seq:uint32"],
     "byte_order": "header big endian, PCM16 samples little endian",
+    "ts_semantics": "For audio_in (kind 2), ts is the client-clock capture time of the first PCM sample in the chunk (not the later send time); the end of the last sample follows from the payload length at 24 kHz mono PCM16 (payload bytes / 2 / 24000). For screen_frame (kind 1), ts is the capture time of the frame. For voice_out (kind 3), ts is the brain clock time.",
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
@@ -333,14 +334,14 @@
     },
     "ConfirmVoice": {
       "x-events": ["confirm.voice"], "x-direction": "client-to-brain", "x-swift": "ConfirmVoice",
-      "description": "Sent by a client that can answer a confirmation by voice (only while its wake stream is open and Heffy's own question has finished playing). ready true: the client is listening and the brain may take a spoken yes or no for this confirm_id within a few seconds. ready false: the current output level changed; sound is the latest real peak-meter verdict for this computer (silent, playing, unknown). sound_from and sound_to are the client-clock interval (same clock as media ts) over which that verdict was measured; both or neither are sent, and the brain takes a spoken yes only after a report whose silent interval covers the answer audio's media timestamps. A spoken yes counts only while sound is silent, and only if the question was sent with voice true. A client that never sends confirm.voice (older, or voice off) answers by click only.",
+      "description": "Sent by a client that can answer a confirmation by voice (only while its wake stream is open and Heffy's own question has finished playing). ready true: the client is listening and the brain may take a spoken yes or no for this confirm_id within a few seconds. ready false: the current output level changed; sound is the latest real peak-meter verdict for this computer (silent, playing, unknown). sound_from and sound_to are the client-clock interval (same clock as media ts) over which that verdict was measured: sound_from is the start of the measured silent spell and sound_to is the time of the last actual peak-meter reading that supports the verdict (never later than that reading plus the meter's MAX_GAP allowance); both or neither are sent. The brain takes a spoken yes only after a report whose silent interval covers the captured audio of the answer, from its first sample's media ts through the end of its last sample, and a silent report from before the answer audio or a client without coverage leaves the question click-only. A spoken yes counts only while sound is silent, and only if the question was sent with voice true. A client that never sends confirm.voice (older, or voice off) answers by click only.",
       "type": "object", "required": ["confirm_id", "ready", "sound"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "ready": {"type": "boolean"},
         "sound": {"enum": ["silent", "playing", "unknown"]},
         "sound_from": {"type": "number", "minimum": 0, "description": "Optional: start of the client-clock interval the peak-meter verdict covers."},
-        "sound_to": {"type": "number", "minimum": 0, "description": "Optional: end of the client-clock interval the peak-meter verdict covers; not before sound_from."}
+        "sound_to": {"type": "number", "minimum": 0, "description": "Optional: end of the client-clock interval the peak-meter verdict covers, at the last actual meter reading (not later than it plus MAX_GAP); not before sound_from."}
       },
       "examples": [{"confirm_id": "0004", "ready": true, "sound": "silent", "sound_from": 1.2, "sound_to": 1.7},
                    {"confirm_id": "0004", "ready": false, "sound": "playing"}]

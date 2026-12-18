@@ -330,7 +330,7 @@ fn push_to_talk_through_the_driver_starts_a_task() {
         .collect();
     for chunk in samples.chunks(960) {
         let pcm: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
-        assert!(h.send(Inbound::Audio(pcm)));
+        assert!(h.send(Inbound::Audio(pcm.into())));
     }
     h.send(Inbound::AudioEnd {
         pointer: Some(Point { x: 640.0, y: 400.0 }),

@@ -55,9 +55,9 @@ use super::applog::{self, log};
 use super::ports::*;
 use super::state::{Conn, Controller, Effect};
 use super::{Silent, Store, parse_options, platform, ports_in, session};
-use crate::contracts::{CHUNK_BYTES, KEY_ENVS, KeyStatus, MicSource, Settings, UiAction};
+use crate::contracts::{CHUNK_BYTES, CapturedAudio, KEY_ENVS, KeyStatus, MicSource, Settings, UiAction};
 
-type ChunkFn = Box<dyn FnMut(Vec<u8>) + Send>;
+type ChunkFn = Box<dyn FnMut(CapturedAudio) + Send>;
 type LevelFn = Box<dyn FnMut(f32) + Send>;
 
 /// The output meter as the script sets it: a steady peak, or no readings.
@@ -118,7 +118,10 @@ impl ScriptMic {
             .map(|p| i16::from_le_bytes([p[0], p[1]]))
             .collect();
         on_level(crate::audio::level::level(&samples));
-        on_chunk(chunk.to_vec());
+        let now = Instant::now();
+        let dur = Duration::from_secs_f64((chunk.len() / 2) as f64 / crate::contracts::AUDIO_RATE as f64);
+        let from = now.checked_sub(dur).unwrap_or(now);
+        on_chunk(CapturedAudio::new(chunk.to_vec(), from, now));
         true
     }
 }

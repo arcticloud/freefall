@@ -415,7 +415,7 @@ def test_a_stale_silent_before_the_answer_audio_does_not_approve_it(monkeypatch)
         # A fresh report covering the answer audio confirms silence and lets
         # the yes through.
         await say(
-            ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"}, cover=(0.0, 1.1)
+            ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"}, cover=(0.0, 1.2)
         )
         await asyncio.wait_for(task, 2)
         assert started == [("open the browser", {"origin": "wake"})]
@@ -501,6 +501,42 @@ def test_sound_playing_while_waiting_for_coverage_taints_the_yes(monkeypatch):
         )
         await asyncio.wait_for(task, 2)
         assert started == []
+
+    asyncio.run(run())
+
+
+def test_answer_audio_coverage_must_include_the_whole_captured_chunk(monkeypatch):
+    monkeypatch.setattr(wake_listen, "VOICE_COVER_WAIT_S", 0.15)
+
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await start_wake(s)
+        stub_stt(monkeypatch, "да")
+        started = []
+
+        async def start(text, **kw):
+            started.append((text, kw))
+
+        monkeypatch.setattr(s, "start", start)
+        task = asyncio.create_task(s.wake_ask("open the browser", "playing"))
+        await settle()
+        (q,) = asks(ws.events)
+        # Media ts is the capture time of the chunk's first sample; the last
+        # sample ends 8000 bytes / 2 / 24000 = 0.1667 s later. A report ending
+        # at the first sample's timestamp therefore does not cover the audio.
+        await say(
+            ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"}, cover=(0.0, 1.0)
+        )
+        await answer_audio(s, ts=1.0)
+        await asyncio.sleep(0.03)
+        assert not done(ws.events) and not started, "coverage ending at the first sample is not enough"
+        # A fresh report covering the end of the last sample lets it through.
+        await say(
+            ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"}, cover=(0.0, 1.17)
+        )
+        await asyncio.wait_for(task, 2)
+        assert started == [("open the browser", {"origin": "wake"})]
+        assert done(ws.events) == [{"confirm_id": q["confirm_id"], "approved": True}]
 
     asyncio.run(run())
 

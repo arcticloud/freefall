@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
-use crate::media::{self, MediaKind};
+use crate::media::{self, CapturedAudio, MediaKind};
 use crate::open;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
@@ -815,7 +815,14 @@ impl<T: Transport> Client<T> {
     /// sequence. An odd trailing byte is dropped (the brain refuses odd PCM16
     /// and would throw the whole recording away).
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        let pcm = &pcm[..pcm.len() & !1];
+        self.send_audio_at(&CapturedAudio::from_pcm_now(pcm.to_vec()))
+    }
+
+    /// B2: send captured PCM with the media `ts` set to the capture time of
+    /// its first sample (not the later send time), so silence coverage proves
+    /// the audio itself and not when it happened to leave the queue.
+    pub fn send_audio_at(&mut self, audio: &CapturedAudio) -> Result<(), String> {
+        let pcm = &audio.pcm[..audio.pcm.len() & !1];
         if pcm.is_empty() {
             return Ok(());
         }
@@ -824,7 +831,7 @@ impl<T: Transport> Client<T> {
             self.talk_audio = true;
         }
         self.audio_seq = self.audio_seq.wrapping_add(1);
-        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        let frame = media::encode(MediaKind::AudioIn, self.timestamp_at(audio.from), self.audio_seq, pcm);
         self.send_binary(frame)
     }
 
@@ -877,8 +884,12 @@ impl<T: Transport> Client<T> {
     /// Live input: it goes out only while this connection's brain listens for
     /// the name or tests it, and never while Live is on.
     pub fn send_wake_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.send_wake_audio_at(&CapturedAudio::from_pcm_now(pcm.to_vec()))
+    }
+
+    pub fn send_wake_audio_at(&mut self, audio: &CapturedAudio) -> Result<(), String> {
         if (self.wake_listen || self.wake_test_on) && !self.live_on() {
-            self.send_audio(pcm)?;
+            self.send_audio_at(audio)?;
         }
         Ok(())
     }

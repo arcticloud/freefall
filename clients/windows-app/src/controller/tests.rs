@@ -88,6 +88,9 @@ struct Recorder {
     chimes: usize,
     /// The output meter's steady peak (S17); None: it cannot read.
     sound_peak: Option<f32>,
+    /// How old the meter's latest reading is (the real meter polls every
+    /// 25 ms and can be up to MAX_GAP behind `now`).
+    sound_age: std::time::Duration,
     sound_starts: usize,
     sound_stops: usize,
     /// Windows is locked, disconnected or on the secure desktop (S21).
@@ -115,6 +118,7 @@ impl Default for Recorder {
             speaking: false,
             chimes: 0,
             sound_peak: None,
+            sound_age: std::time::Duration::ZERO,
             sound_starts: 0,
             sound_stops: 0,
             away: false,
@@ -145,7 +149,7 @@ impl BrainPort for FakeBrain {
     }
 }
 
-type ChunkFn = Box<dyn FnMut(Vec<u8>) + Send>;
+type ChunkFn = Box<dyn FnMut(CapturedAudio) + Send>;
 
 #[derive(Clone)]
 struct FakeMic(Shared, Arc<Mutex<Option<ChunkFn>>>);
@@ -164,7 +168,7 @@ impl MicSource for FakeMic {
         self.0.borrow_mut().mic_stops += 1;
         // The tail chunk arrives before stop returns.
         if let Some(f) = lock(&self.1).as_mut() {
-            f(vec![9; 10]);
+            f(vec![9; 10].into());
         }
         *lock(&self.1) = None;
         Ok(())
@@ -212,15 +216,21 @@ impl super::wakesound::SoundMeter for FakeSound {
         self.0.borrow_mut().sound_stops += 1;
     }
     fn readings(&self, since: std::time::Instant) -> Option<Vec<(std::time::Instant, f32)>> {
-        let peak = self.0.borrow().sound_peak?;
+        let (peak, age) = {
+            let r = self.0.borrow();
+            (r.sound_peak?, r.sound_age)
+        };
         let now = std::time::Instant::now();
+        let to = now.checked_sub(age).unwrap_or(now);
         let mut out = Vec::new();
         let mut t = since;
-        while t < now {
+        while t <= to {
             out.push((t, peak));
             t += std::time::Duration::from_millis(25);
         }
-        out.push((now, peak));
+        if out.last().is_none_or(|(t, _)| *t < to) {
+            out.push((to, peak));
+        }
         Some(out)
     }
 }
@@ -631,14 +641,14 @@ fn hold_to_talk_streams_audio_then_ends_with_the_pointer() {
         state: BuddyState::Listening,
         text: None
     }));
-    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 1920]);
+    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 1920].into());
     h.act(UiAction::TalkUp);
     assert_eq!(h.rec.borrow().mic_stops, 1);
     assert_eq!(
         h.sent(),
         vec![
-            Inbound::Audio(vec![1; 1920]),
-            Inbound::Audio(vec![9; 10]),
+            Inbound::Audio(vec![1; 1920].into()),
+            Inbound::Audio(vec![9; 10].into()),
             Inbound::AudioEnd {
                 pointer: Some(Point { x: 10.0, y: 20.0 })
             }
@@ -657,7 +667,7 @@ fn audio_before_the_connection_is_buffered_and_flushed_in_order() {
     let mut h = harness_with(accepted());
     h.ctl.start();
     h.act(UiAction::TalkDown);
-    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 4]);
+    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 4].into());
     h.act(UiAction::TalkUp);
     h.brain_ready();
     h.event(SessionEvent::Connected(created()));
@@ -2245,7 +2255,11 @@ impl Harness {
     }
 
     fn chunk(&self, b: u8) {
-        (lock(&self.mic.1).as_mut().unwrap())(vec![b; 4]);
+        self.push_audio(vec![b; 4].into());
+    }
+
+    fn push_audio(&self, audio: CapturedAudio) {
+        (lock(&self.mic.1).as_mut().unwrap())(audio);
     }
 
     /// The open microphone reports a failure.
@@ -2277,13 +2291,13 @@ fn listening_for_the_name_shows_and_the_talk_key_takes_the_microphone() {
     assert!(h.overlay().contains(&OverlayCmd::Wake { on: true }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Idle, "the companion rests while it waits for its name");
     h.chunk(1);
-    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4])]);
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4].into())]);
 
     // Ctrl+Space: the wake stream ends first, then push to talk as before.
     h.act(UiAction::TalkDown);
     assert_eq!(
         h.sent(),
-        vec![Inbound::WakeAudio(vec![9; 10]), Inbound::WakeStop, Inbound::Resume],
+        vec![Inbound::WakeAudio(vec![9; 10].into()), Inbound::WakeStop, Inbound::Resume],
         "wake.stop before the talk key's audio"
     );
     assert_eq!(h.rec.borrow().mic_starts, 2);
@@ -2344,7 +2358,7 @@ fn a_reply_being_spoken_pauses_listening_for_the_name() {
     std::thread::sleep(std::time::Duration::from_millis(450));
     h.ctl.tick();
     h.chunk(3);
-    assert_eq!(audio(&h), vec![Inbound::WakeAudio(vec![3; 4])], "after the voice and its short tail");
+    assert_eq!(audio(&h), vec![Inbound::WakeAudio(vec![3; 4].into())], "after the voice and its short tail");
 }
 
 #[test]
@@ -2353,7 +2367,7 @@ fn a_new_name_applies_live_and_a_refusal_is_not_repeated() {
     let mut s = h.ctl.settings().clone();
     s.wake_word = "Jarvis".into();
     h.act(UiAction::SaveSettings { settings: s.clone() });
-    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![9; 10]), Inbound::WakeStop, wake_start("Jarvis")]);
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![9; 10].into()), Inbound::WakeStop, wake_start("Jarvis")]);
     assert_eq!(h.rec.borrow().mic_starts, 1);
     assert!(!h.ctl.view().wake.listening, "waiting for the replacement detector");
 
@@ -2606,7 +2620,7 @@ fn heffys_voice_is_muted_while_a_request_is_said_too() {
     h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
     h.sent();
     h.chunk(1);
-    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4])], "the request is heard");
+    assert_eq!(h.sent(), vec![Inbound::WakeAudio(vec![1; 4].into())], "the request is heard");
 
     h.event(SessionEvent::Say("Opening the page".into()));
     assert!(h.rec.borrow().spoken.is_empty(), "not spoken over the request");
@@ -2625,7 +2639,7 @@ fn heffys_voice_is_muted_while_a_request_is_said_too() {
     h.ctl.tick();
     h.chunk(4);
     let audio: Vec<Inbound> = h.sent().into_iter().filter(|m| matches!(m, Inbound::WakeAudio(_))).collect();
-    assert_eq!(audio, vec![Inbound::WakeAudio(vec![4; 4])]);
+    assert_eq!(audio, vec![Inbound::WakeAudio(vec![4; 4].into())]);
 }
 
 // ------------------------------------------------------------------ S22: where the audio after the name goes
@@ -2955,6 +2969,68 @@ fn silence_coverage_keeps_reaching_later_audio_until_the_question_ends() {
     assert!(ready && sound == Sound::Silent);
     assert!(from.is_some() && to.is_some());
     assert!(to.unwrap() > from.unwrap(), "the interval covers real time");
+}
+
+/// B2 third review: the reported coverage must stop at the last actual meter
+/// reading, not at `now` while the meter could be up to MAX_GAP behind.
+#[test]
+fn voice_coverage_ends_at_the_last_actual_meter_reading() {
+    use freefall_client_core::protocol::Sound;
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.rec.borrow_mut().sound_age = std::time::Duration::from_millis(250);
+    h.rec.borrow_mut().speaking = true;
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c2".into(),
+        cmd_id: None,
+        summary: "Click the blue button".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: true,
+        detail: None,
+    }));
+    h.rec.borrow_mut().speaking = false;
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    h.ctl.tick();
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let tick_at = std::time::Instant::now();
+    h.ctl.tick();
+    let reports = voice_reports(&h.sent());
+    let (_, ready, sound, from, to) = reports
+        .into_iter()
+        .find(|(id, _, _, _, _)| id == "c2")
+        .expect("a voice report");
+    assert!(ready && sound == Sound::Silent);
+    let from = from.expect("sound_from");
+    let to = to.expect("sound_to");
+    assert!(to > from);
+    let lag = tick_at.saturating_duration_since(to);
+    assert!(
+        lag >= std::time::Duration::from_millis(200) && lag <= std::time::Duration::from_millis(350),
+        "sound_to must be the last meter reading, not now: lag {lag:?}"
+    );
+}
+
+/// B2 third review: the capture times of a microphone chunk (first and last
+/// captured sample) travel unchanged to the session driver; only the driver
+/// turns them into the media timestamp.
+#[test]
+fn captured_audio_bounds_reach_the_session_unchanged() {
+    let h = Harness::listening_for_name(wake_on());
+    let from = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_millis(120))
+        .unwrap();
+    let to = from + std::time::Duration::from_millis(40);
+    h.push_audio(CapturedAudio::new(vec![7; 4], from, to));
+    let sent = h.sent();
+    let Inbound::WakeAudio(audio) = &sent[0] else {
+        panic!("expected wake audio, got {sent:?}");
+    };
+    assert_eq!(audio.from, from);
+    assert_eq!(audio.to, to);
+    assert_eq!(audio.pcm, vec![7; 4]);
 }
 
 /// B2: the dangerous ones (send, delete, pay, password) are askable by
@@ -5027,7 +5103,7 @@ fn only_the_persons_own_click_starts_the_name_test() {
     h.testing(10.0);
     h.chunk(5);
     let sent = h.sent();
-    assert!(sent.contains(&Inbound::WakeAudio(vec![5; 4])), "{sent:?}");
+    assert!(sent.contains(&Inbound::WakeAudio(vec![5; 4].into())), "{sent:?}");
     assert!(!sent.iter().any(|m| matches!(m, Inbound::Audio(_))), "never talk-key audio");
     h.event(SessionEvent::WakeTestLevel(WakeTestLevel { db: -31.0, open: true }));
     let v = h.ctl.view().wake_test.clone();

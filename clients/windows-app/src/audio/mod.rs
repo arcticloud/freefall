@@ -44,7 +44,7 @@ pub use render::VoicePlayer;
 #[allow(unused_imports)]
 pub use tts::Speaker;
 
-use crate::contracts::{MicSource, VoiceSink};
+use crate::contracts::{CapturedAudio, MicSource, VoiceSink};
 
 /// The microphone, following the Windows default input unless `start` gets
 /// an endpoint id. Events are dropped; use [`mic_with_events`] to see them.
@@ -83,7 +83,7 @@ pub fn mic() -> Box<dyn MicSource> {
         fn start(
             &mut self,
             _: Option<&str>,
-            _: Box<dyn FnMut(Vec<u8>) + Send>,
+            _: Box<dyn FnMut(CapturedAudio) + Send>,
             _: Box<dyn FnMut(f32) + Send>,
         ) -> Result<(), String> {
             Err("microphone capture is only available on Windows".into())

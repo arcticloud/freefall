@@ -548,12 +548,17 @@ class WakeListening:
             return True  # still transcribing this short answer: ignore the tail
         if not payload or len(payload) > MAX_WAKE_CHUNK:
             return True
-        # Remember the client-clock span of the actual answer audio. A later
-        # silent report must cover it, not merely be the latest state.
+        # Remember the client-clock span of the actual captured PCM. Media
+        # `ts` is when the chunk's first sample was captured (the client's
+        # media header no longer carries its later send time); the payload
+        # length gives the end of its last sample at 24 kHz mono PCM16. A
+        # later silent report must cover that whole span, not merely be the
+        # latest state.
+        end = ts + (len(payload) // 2) / RATE
         if q.audio_from is None or ts < q.audio_from:
             q.audio_from = ts
-        if q.audio_to is None or ts > q.audio_to:
-            q.audio_to = ts
+        if q.audio_to is None or end > q.audio_to:
+            q.audio_to = end
         try:
             events = q.vad.feed(payload, emit_speech=False)
         except Exception as exc:
