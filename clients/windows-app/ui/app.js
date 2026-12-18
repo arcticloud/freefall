@@ -1666,11 +1666,13 @@
     on(() => {
       const o = PCV();
       const act = pcAction(o);
-      // In use and whole; when the files are gone or damaged the button is Repair.
-      const inUse = o.active && !['missing', 'downloading', 'testing', 'removing'].includes(o.state);
-      const repair = o.active && !inUse;
-      setText(pcT, repair ? 'The model on this PC needs repair' : o.active ? 'Everything stays on this PC' : 'Keep it on this PC');
-      setText(pcD, repair
+      // In use and whole: only when the plan says ready. When the files are
+      // gone or damaged the button is Repair; when this PC cannot run it, the reason.
+      const inUse = o.active && o.state === 'ready';
+      const stuck = o.active && o.state === 'unavailable';
+      const repair = o.active && !inUse && !stuck;
+      setText(pcT, repair ? 'The model on this PC needs repair' : stuck ? 'The model on this PC cannot run' : o.active ? 'Everything stays on this PC' : 'Keep it on this PC');
+      setText(pcD, stuck ? (o.error || 'Heffy cannot run the model on this PC.') : repair
         ? 'Some of the model\u2019s files are missing or were changed, so Heffy cannot use it. Repair downloads what is missing, checks it and starts it again.'
         : o.active
         ? 'Heffy reads your screen, hears you and checks risky steps right here. Nothing leaves this computer, so Live mode and cloud speech are off.'

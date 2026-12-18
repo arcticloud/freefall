@@ -249,13 +249,13 @@ def test_an_installed_brain_finds_the_runner_next_to_its_python_and_nowhere_else
 def test_with_the_runner_from_the_installer_only_the_models_are_downloaded(program_files, catalogue):
     put_runner(program_files)
     total = lv.RUNNER.archive.size + 8000
-    assert lv.to_download("test") == (8000, total)
+    assert lv.to_download("test") == (8000, 8000), "[G2] the program that is already here is not part of the sum"
     seen = []
     lv.install("test", lambda done, t: seen.append(done), client=client(catalogue))
     assert lv.installed("test")
     assert all(not str(r.url).endswith("runner.zip") for r in catalogue.requests), "no program was downloaded"
     assert not (lv.models_root() / lv.RUNNER.folder).exists()
-    assert seen[-1] == total
+    assert seen[-1] == 8000
     lv.remove("test")
     assert (program_files / "runner" / "llama-server.exe").is_file(), "the installer's runner stays"
     assert not lv.model_installed("test")
@@ -1626,3 +1626,80 @@ def test_g9_a_stop_right_after_the_spawn_does_not_crash_the_output_reader(tmp_pa
             proc.stdout.close()
         srv.stop()
     assert spawned and errors == []
+
+
+def test_f7_the_plan_hashes_what_is_here_so_a_same_size_change_is_not_ready(installed, monkeypatch, capsys):
+    """[F7] `installed` looks at sizes only (it runs at every request); the
+    plan, and so Settings, hashes: a file of the right size that is not the
+    pinned one means Repair, not In use."""
+    from freefall.audio import local_speech
+
+    monkeypatch.setattr(lv, "DEFAULT", "test")
+    monkeypatch.setattr(local_speech, "installed", lambda spec: True)
+    total = lv.RUNNER.archive.size + 8000
+    assert lv.to_download("test", verify=True) == (0, total) and lv.whole("test")
+    assert cli.main(["offline", "plan"]) == 0
+    assert "ready" in capsys.readouterr().out.splitlines()
+    gguf = lv.model_dir("test") / "m.gguf"
+    gguf.write_bytes(b"n" * 5000)  # the same size, another file
+    assert lv.installed("test"), "the quick check is size only"
+    assert lv.to_download("test", verify=True) == (5000, total) and not lv.whole("test")
+    assert cli.main(["offline", "plan"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "ready" not in out and next(x for x in out if x.startswith("need ")).split()[1] == "5000"
+    # Repair brings it back.
+    lv.install("test", client=client(installed))
+    assert lv.whole("test")
+    # A runner file changed in place, same size.
+    (lv.runner_dir() / "ggml-base.dll").write_bytes(b"DLX")
+    assert lv.runner_installed() and not lv.whole("test")
+    left, _ = lv.to_download("test", verify=True)
+    assert left == lv.RUNNER.archive.size
+    assert cli.main(["offline", "plan"]) == 0
+    assert "ready" not in capsys.readouterr().out.splitlines()
+
+
+def test_f7_a_damaged_runner_from_the_installer_is_unavailable_not_in_use(program_files, catalogue, monkeypatch, capsys):
+    runner = put_runner(program_files)
+    lv.install("test", client=client(catalogue))
+    monkeypatch.setattr(lv, "DEFAULT", "test")
+    assert lv.plan_problem("test") is None
+    (runner / "ggml-base.dll").write_bytes(b"dlx")
+    assert "Reinstall Heffy" in lv.plan_problem("test")
+    assert cli.main(["offline", "plan"]) == 0
+    assert capsys.readouterr().out.startswith("unavailable ")
+
+
+def test_g6_the_plan_says_at_once_what_the_download_would_find_out_at_the_end(program_files, catalogue, monkeypatch, tmp_path, capsys):
+    """[G6] Not after 2.2 GB: no runner in the installation, or a folder
+    name the program cannot read and no short name for it."""
+    monkeypatch.setattr(lv, "DEFAULT", "test")
+    assert lv.plan_problem("test") == lv.NO_RUNNER  # an installed brain without its runner
+    assert cli.main(["offline", "plan"]) == 0
+    assert capsys.readouterr().out.startswith("unavailable This copy of Heffy came without")
+    put_runner(program_files)
+    assert lv.plan_problem("test") is None
+    odd = tmp_path / "\u041f\u0440\u0438\u0432\u0435\u0442"
+    odd.mkdir()
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(odd / "models"))  # not made yet: the folder above is looked at
+
+    def no_short_name(path):
+        if not str(path).isascii():
+            raise lv.LocalVisionError(lv._NO_ASCII)
+        return str(path)
+
+    monkeypatch.setattr(lv, "_ascii_path", no_short_name)
+    why = lv.plan_problem("test")
+    assert why and "FREEFALL_MODELS_DIR" not in why, "a variable the app removes is not advice"
+    assert cli.main(["offline", "plan"]) == 0
+    assert capsys.readouterr().out.startswith("unavailable ")
+    with pytest.raises(lv.LocalVisionError):
+        lv.install("test", client=client(catalogue))
+    assert catalogue.requests == [], "nothing is downloaded for a model that cannot start"
+
+
+def test_g6_settings_calls_it_in_use_only_when_the_plan_says_ready():
+    js = (Path(__file__).resolve().parents[1] / "clients" / "windows-app" / "ui" / "app.js").read_text(encoding="utf-8")
+    group = js[js.index("function PcGroup"):]
+    group = group[: group.index("\n  }")]
+    assert "o.active && o.state === 'ready'" in group, group

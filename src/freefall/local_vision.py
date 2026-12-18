@@ -264,31 +264,82 @@ def _part(target: Path) -> Path:
     return target.with_name(target.name + ".part")
 
 
-def _have(target: Path, size: int) -> int:
-    """Bytes of `target` already here, finished or partial."""
+def _have(target: Path, size: int, sha: str | None = None) -> int:
+    """Bytes of `target` already here, finished or partial. With `sha`, a
+    finished file counts only when it is the pinned one."""
     for p in (target, _part(target)):
         try:
             n = p.stat().st_size
         except OSError:
             continue
         if p == target and n == size:
+            if sha is not None and _sha256(p) != sha:
+                continue  # the right size, another file: `fetch` will replace it
             return size
         if p != target:
             return min(n, size)
     return 0
 
 
-def to_download(spec: str = DEFAULT) -> tuple[int, int]:
-    """(bytes still to fetch, total bytes) of the runner and the model."""
-    total = RUNNER.archive.size + sum(f.size for f in MODELS[spec].files)
-    have = (
-        RUNNER.archive.size
-        if bundled_runner() or runner_installed()
-        else _have(models_root() / RUNNER.archive.name, RUNNER.archive.size)
-    )
+def to_download(spec: str = DEFAULT, *, verify: bool = False) -> tuple[int, int]:
+    """(bytes still to fetch, total bytes) of the runner and the model. The
+    runner of the installer is not downloaded, so it is not in the sum.
+    `verify`: hash what is here (seconds for the model) instead of trusting
+    its size: a file of the right size that is not the pinned one is still
+    to be fetched."""
+    bundled = bundled_runner() is not None
+    total = (0 if bundled else RUNNER.archive.size) + sum(f.size for f in MODELS[spec].files)
+    if bundled:
+        have = 0
+    elif _runner_whole() if verify else runner_installed():
+        have = RUNNER.archive.size
+    else:
+        have = _have(models_root() / RUNNER.archive.name, RUNNER.archive.size)
     d = model_dir(spec)
-    have += sum(_have(d / f.name, f.size) for f in MODELS[spec].files)
+    have += sum(_have(d / f.name, f.size, f.sha256 if verify else None) for f in MODELS[spec].files)
     return total - have, total
+
+
+def whole(spec: str = DEFAULT) -> bool:
+    """Everything is here and is the pinned file, hashes included."""
+    return supported() and _runner_whole() and to_download(spec, verify=True)[0] == 0
+
+
+DAMAGED_RUNNER = "The program that came with Heffy for the model on this PC is damaged. Reinstall Heffy."
+_NO_ASCII = (
+    "Heffy cannot give the model to its program: the name of the folder the models would go in has letters "
+    "the program cannot read, and this drive keeps no short names for it. Pick another model in Settings."
+)
+
+
+def ascii_problem(spec: str = DEFAULT) -> str | None:
+    """Why the runner of the installer could not be given the model's path
+    (a profile with non-Latin letters on a drive with no short names), asked
+    before anything is downloaded."""
+    if bundled_runner() is None or not supported():
+        return None
+    p = Path(os.path.abspath(model_dir(spec)))
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    try:
+        _ascii_path(p)
+    except LocalVisionError as exc:
+        return str(exc)
+    return None
+
+
+def plan_problem(spec: str = DEFAULT) -> str | None:
+    """What `offline plan` reports at once: this PC (or this copy of Heffy)
+    cannot run the model, however much is downloaded."""
+    if not supported():
+        return WINDOWS_ONLY
+    if installed_brain():
+        if bundled_runner() is None:
+            return NO_RUNNER
+        if not _runner_whole():
+            return DAMAGED_RUNNER
+        return ascii_problem(spec)
+    return None
 
 
 def problem(spec: str = DEFAULT) -> str | None:
@@ -536,9 +587,11 @@ def install(
     if not supported():
         raise LocalVisionError(WINDOWS_ONLY)
     m = MODELS[spec]
-    total = RUNNER.archive.size + sum(f.size for f in m.files)
+    total = (0 if bundled_runner() is not None else RUNNER.archive.size) + sum(f.size for f in m.files)
     if installed_brain() and bundled_runner() is None:
         raise LocalVisionError(NO_RUNNER)
+    if why := ascii_problem(spec):
+        raise LocalVisionError(why)
     http = client or download_client()
     root = models_root()
     try:
@@ -552,10 +605,7 @@ def install(
         base = 0
         if bundled_runner() is not None:
             if not _runner_whole():
-                raise LocalVisionError(
-                    "The program that came with Heffy for the model on this PC is damaged. Reinstall Heffy."
-                )
-            progress(RUNNER.archive.size, total)
+                raise LocalVisionError(DAMAGED_RUNNER)
         elif installed_brain():
             raise LocalVisionError(NO_RUNNER)
         elif _runner_whole():
@@ -565,7 +615,7 @@ def install(
             fetch(http, RUNNER.archive, z, lambda n: progress(n, total))
             _extract(z, runner_dir())
             z.unlink(missing_ok=True)
-        base = RUNNER.archive.size
+        base = 0 if bundled_runner() is not None else RUNNER.archive.size
         d = model_dir(spec)
         d.mkdir(parents=True, exist_ok=True)
         _guard_dir(d)
@@ -925,10 +975,7 @@ def _ascii_path(path: Path) -> str:
     k = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
     n = k.GetShortPathNameW(text, buf, len(buf)) if k else 0
     if not n or n >= len(buf) or not buf.value.isascii():
-        raise LocalVisionError(
-            "Heffy cannot give the model to its program: the folder name has letters the program cannot read. "
-            "Keep the models in a folder with a plain Latin name (the FREEFALL_MODELS_DIR setting)."
-        )
+        raise LocalVisionError(_NO_ASCII)
     return buf.value
 
 

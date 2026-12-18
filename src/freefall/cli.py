@@ -1948,6 +1948,9 @@ def cmd_offline(args):
     if not lv.supported():
         print(f"unavailable {lv.WINDOWS_ONLY}", flush=True)
         return 0 if args.action == "plan" else 1
+    if args.action == "plan" and (why := lv.plan_problem(vision)):
+        print(f"unavailable {why}", flush=True)
+        return 0
     if args.action == "remove":
         try:
             lv.remove(vision)
@@ -1967,14 +1970,16 @@ def cmd_offline(args):
         return sum(size for _, size, _ in local_speech.MODELS[speech].files.values())
 
     if args.action == "plan":
-        left, total = lv.to_download(vision)
+        # Hashed, not just measured: a file of the right size that is not the
+        # pinned one is still to be downloaded, and is not "ready".
+        left, total = lv.to_download(vision, verify=True)
         s_total = sum(size for _, size, _ in local_speech.MODELS[speech].files.values())
         print(f"vision {vision}", flush=True)
         print(f"speech {speech}", flush=True)
         print(f"need {left + speech_left()} {total + s_total}", flush=True)
         fast, card = lv.speed(vision)
         print(f"device {'fast' if fast else 'slow'} {card}".rstrip(), flush=True)
-        if lv.installed(vision) and local_speech.installed(speech):
+        if left == 0 and local_speech.installed(speech):
             print("ready", flush=True)
         return 0
     if args.action == "test":
