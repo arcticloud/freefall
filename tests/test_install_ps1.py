@@ -6,6 +6,11 @@ The harness loads the script's functions (everything but its last line,
 with a tripwire, and runs Install-Heffy against the fake release. It runs in
 every PowerShell found here: Windows PowerShell 5.1 (what `irm | iex` gets on
 a fresh Windows) and PowerShell 7.
+
+The recorder tries what another program could do while Windows Installer
+runs: write, delete or rename the checked installer, rename its folder, and
+read who may open that folder. The fake release can answer with redirects,
+as GitHub does, to check that each hop stays on GitHub (Sol review 2, 3).
 """
 
 from __future__ import annotations
@@ -40,14 +45,27 @@ function Start-Process { throw 'the test must never start a real program' }
 $script:calls = @()
 function Invoke-HeffyMsi {
     param([string] $Msi)
-    $locked = $false
-    try { $f = [IO.File]::Open($Msi, 'Open', 'ReadWrite', 'ReadWrite'); $f.Dispose() } catch { $locked = $true }
+    $stage = [IO.Path]::GetDirectoryName($Msi)
+    $writable = $true
+    try { $f = [IO.File]::Open($Msi, 'Open', 'Write', 'ReadWrite'); $f.Dispose() } catch { $writable = $false }
     $deletable = $true
     try { [IO.File]::Delete($Msi) } catch { $deletable = $false }
+    $renamable = $true
+    try { [IO.File]::Move($Msi, "$Msi.swap"); [IO.File]::Move("$Msi.swap", $Msi) } catch { $renamable = $false }
+    $folderRenamable = $true
+    try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $folderRenamable = $false }
+    $ext = 'System.IO.FileSystemAclExtensions' -as [type]
+    if ($ext) { $acl = $ext::GetAccessControl([IO.DirectoryInfo]::new($stage)) } else { $acl = [IO.Directory]::GetAccessControl($stage) }
+    $sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    $files = @([IO.Directory]::GetFiles($stage) | ForEach-Object { [IO.Path]::GetFileName($_) })
     $sha = [Security.Cryptography.SHA256]::Create()
     $f = [IO.File]::Open($Msi, 'Open', 'Read', 'ReadWrite')
     try { $hex = -join ($sha.ComputeHash($f) | ForEach-Object { $_.ToString('x2') }) } finally { $f.Dispose() }
-    $script:calls += @{ msi = $Msi; locked = $locked; deletable = $deletable; sha = $hex }
+    $script:calls += @{
+        msi = $Msi; sha = $hex; writable = $writable; deletable = $deletable; renamable = $renamable
+        folderRenamable = $folderRenamable; protected = $acl.AreAccessRulesProtected; sids = $sids; files = $files
+        me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    }
     return $MsiExit
 }
 $result = @{ error = $null; output = '' }
@@ -61,22 +79,62 @@ $result.calls = @($script:calls)
 """
 
 
-class Quiet(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+class Release:
+    """A fake GitHub release on 127.0.0.1: files in `folder`, and paths in
+    `redirects` answered with 302 to their target. `seen` lists every path
+    asked for."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.redirects: dict[str, str] = {}
+        self.seen: list[str] = []
+        release = self
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(folder), **kwargs)
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                release.seen.append(self.path)
+                target = release.redirects.get(self.path)
+                if target is None:
+                    return super().do_GET()
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 @pytest.fixture
 def release(tmp_path):
-    """(folder served as a release, its base URL); stopped after the test."""
+    """The fake release the installer downloads from; stopped after the test."""
     folder = tmp_path / "release"
     folder.mkdir()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(folder)))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield folder, f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    r = Release(folder)
+    yield r
+    r.close()
+
+
+@pytest.fixture
+def elsewhere(tmp_path):
+    """Another server, on another port, that a redirect must never reach."""
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    r = Release(folder)
+    yield r
+    r.close()
 
 
 def publish(folder: Path, msi: bytes, sums: str | None = None) -> str:
@@ -113,13 +171,11 @@ def install(shell, tmp_path, base, msi_exit=0):
 
 @pytest.mark.parametrize("shell", SHELLS)
 def test_a_checked_installer_is_run_locked_and_the_next_step_printed(shell, tmp_path, release):
-    folder, base = release
-    digest = publish(folder, os.urandom(4096))
-    r = install(shell, tmp_path, base)
+    digest = publish(release.folder, os.urandom(4096))
+    r = install(shell, tmp_path, release.base)
     assert r["error"] is None, r
     (call,) = r["calls"]
     assert call["sha"].lower() == digest
-    assert call["locked"] and not call["deletable"], "nothing may change the file between the check and the install"
     assert Path(call["msi"]).name == ASSET
     assert "matches SHA256SUMS" in r["output"]
     assert "heffy-cli.exe`\" doctor" not in r["output"] and 'heffy-cli.exe" doctor' in r["output"]
@@ -127,10 +183,26 @@ def test_a_checked_installer_is_run_locked_and_the_next_step_printed(shell, tmp_
 
 
 @pytest.mark.parametrize("shell", SHELLS)
+def test_nothing_can_swap_the_checked_installer(shell, tmp_path, release):
+    """From the moment the installer is written until Windows Installer has
+    finished, it cannot be written, deleted or renamed, its folder cannot be
+    renamed, and only this user, SYSTEM and Administrators may open the folder.
+    SHA256SUMS is kept in memory, never in a file."""
+    publish(release.folder, os.urandom(4096))
+    r = install(shell, tmp_path, release.base)
+    assert r["error"] is None, r
+    (call,) = r["calls"]
+    assert not call["writable"] and not call["deletable"] and not call["renamable"], call
+    assert not call["folderRenamable"], call
+    assert call["protected"] is True, "the folder does not inherit the TEMP folder's permissions"
+    assert sorted(call["sids"]) == sorted([call["me"], "S-1-5-18", "S-1-5-32-544"]), call
+    assert call["files"] == [ASSET] or call["files"] == ASSET, call
+
+
+@pytest.mark.parametrize("shell", SHELLS)
 def test_a_wrong_hash_installs_nothing(shell, tmp_path, release):
-    folder, base = release
-    publish(folder, b"the real installer", sums=f"{'a' * 64}  {ASSET}\n")
-    r = install(shell, tmp_path, base)
+    publish(release.folder, b"the real installer", sums=f"{'a' * 64}  {ASSET}\n")
+    r = install(shell, tmp_path, release.base)
     assert r["calls"] == []
     assert "does not match SHA256SUMS" in r["error"] and "nothing was installed" in r["error"]
 
@@ -145,30 +217,26 @@ def test_a_wrong_hash_installs_nothing(shell, tmp_path, release):
     ],
 )
 def test_sha256sums_must_list_the_installer_exactly_once(tmp_path, release, sums):
-    folder, base = release
-    publish(folder, b"msi", sums=sums)
-    r = install(SHELLS[0], tmp_path, base)
+    publish(release.folder, b"msi", sums=sums)
+    r = install(SHELLS[0], tmp_path, release.base)
     assert r["calls"] == [] and "exactly once" in r["error"], r
 
 
 def test_star_lines_and_crlf_are_read(tmp_path, release):
-    folder, base = release
-    publish(folder, b"msi bytes", sums="{digest} *" + ASSET + "\r\n")
-    r = install(SHELLS[0], tmp_path, base)
+    publish(release.folder, b"msi bytes", sums="{digest} *" + ASSET + "\r\n")
+    r = install(SHELLS[0], tmp_path, release.base)
     assert r["error"] is None and len(r["calls"]) == 1, r
 
 
 def test_no_release_yet_says_so(tmp_path, release):
-    _, base = release
-    r = install(SHELLS[0], tmp_path, base)
+    r = install(SHELLS[0], tmp_path, release.base)
     assert r["calls"] == [] and "no published Heffy release" in r["error"], r
 
 
 @pytest.mark.parametrize("code, words", [(1602, "cancelled"), (1223, "Administrator rights"), (1603, "code 1603")])
 def test_a_failed_or_cancelled_install_is_reported(tmp_path, release, code, words):
-    folder, base = release
-    publish(folder, b"msi")
-    r = install(SHELLS[0], tmp_path, base, msi_exit=code)
+    publish(release.folder, b"msi")
+    r = install(SHELLS[0], tmp_path, release.base, msi_exit=code)
     assert len(r["calls"]) == 1 and words in r["error"], r
 
 
@@ -176,6 +244,77 @@ def test_only_github_or_this_computer_is_a_source(tmp_path):
     for base in ("http://github.com/arcticloud/heffy", "https://example.com/x", "http://localhost:1", "file:///C:/x"):
         r = install(SHELLS[0], tmp_path, base)
         assert r["calls"] == [] and "Refusing to download" in r["error"], (base, r)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("which", [ASSET, "SHA256SUMS"])
+@pytest.mark.parametrize("where", ["other port", "other address", "https elsewhere", "lookalike"])
+def test_a_redirect_off_github_installs_nothing(shell, tmp_path, release, elsewhere, which, where):
+    """Every hop is checked before it is followed: a redirect to any host
+    that is not GitHub (here: not the test release itself) stops the install,
+    and the other host is never asked."""
+    publish(release.folder, b"msi")
+    publish(elsewhere.folder, b"msi")
+    target = {
+        "other port": f"{elsewhere.base}/{which}",
+        "other address": f"http://127.0.0.2:{elsewhere.port}/{which}",
+        "https elsewhere": f"https://example.com/{which}",
+        "lookalike": f"https://github.com.example.com/{which}",
+    }[where]
+    release.redirects[f"/{which}"] = target
+    r = install(shell, tmp_path, release.base)
+    assert r["calls"] == [], r
+    assert "Refusing to follow" in r["error"] and "nothing was installed" in r["error"].lower(), r
+    assert elsewhere.seen == []
+
+
+def test_a_redirect_on_the_same_release_is_followed(tmp_path, release):
+    (release.folder / "assets").mkdir()
+    digest = publish(release.folder / "assets", os.urandom(2048))
+    shutil.copy(release.folder / "assets" / "SHA256SUMS", release.folder / "SHA256SUMS")
+    release.redirects[f"/{ASSET}"] = f"/assets/{ASSET}"  # relative, as servers may send
+    r = install(SHELLS[0], tmp_path, release.base)
+    assert r["error"] is None, r
+    assert r["calls"][0]["sha"].lower() == digest
+    assert f"/assets/{ASSET}" in release.seen
+
+
+def test_endless_redirects_stop(tmp_path, release):
+    publish(release.folder, b"msi")
+    for i in range(10):
+        release.redirects[f"/hop{i}"] = f"/hop{i + 1}"
+    release.redirects[f"/{ASSET}"] = "/hop0"
+    r = install(SHELLS[0], tmp_path, release.base)
+    assert r["calls"] == [] and "too many redirects" in r["error"], r
+
+
+def test_a_huge_sha256sums_is_refused(tmp_path, release):
+    digest = publish(release.folder, b"msi")
+    (release.folder / "SHA256SUMS").write_text(("0" * 64 + "  x\n") * 2000 + f"{digest}  {ASSET}\n", encoding="ascii")
+    r = install(SHELLS[0], tmp_path, release.base)
+    assert r["calls"] == [] and "too large" in r["error"], r
+
+
+def test_the_github_hosts_allow_list():
+    gh = "https://github.com/arcticloud/heffy/releases/latest/download"
+    hops = [
+        "https://github.com/arcticloud/heffy/releases/download/v0.2.0/" + ASSET,
+        "https://objects.githubusercontent.com/github-production-release-asset/1/2",
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
+        "https://github.com.evil.example/x",
+        "https://evilgithub.com/x",
+        "http://objects.githubusercontent.com/x",
+        "https://user@github.com/x",
+        "https://github.com:8443/x",
+        "https://raw.githubusercontent.com/x",
+        "http://127.0.0.1:8000/x",
+        "file:///C:/x",
+    ]
+    code = "".join(f"try {{ Test-HeffyHop '{h}' '{gh}'; 'yes' }} catch {{ 'no' }};" for h in hops)
+    code += "try { Test-HeffyHop 'http://127.0.0.1:8000/a' 'http://127.0.0.1:8000'; 'yes' } catch { 'no' };"
+    code += "try { Test-HeffyHop 'http://127.0.0.1:8001/a' 'http://127.0.0.1:8000'; 'yes' } catch { 'no' };"
+    out = run_ps(code)
+    assert out.stdout.split() == ["yes", "yes", "yes"] + ["no"] * 8 + ["yes", "no"], out.stderr
 
 
 def run_ps(code: str) -> subprocess.CompletedProcess:
@@ -216,6 +355,10 @@ def test_the_script_runs_no_other_code_and_changes_no_network_setting():
         r"DownloadString",
         r"ExecutionPolicy",
         r"\[scriptblock\]",
+        r"Invoke-WebRequest",  # follows redirects to any host by itself
+        r"Invoke-RestMethod",
+        r"-OutFile",
+        r"WebClient",
     ):
         assert not re.search(banned, code, re.IGNORECASE), banned
     assert text.isascii()
