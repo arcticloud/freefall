@@ -105,6 +105,10 @@ cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefa
 
 How the app is put together is in [`clients/windows-app/README.md`](clients/windows-app/README.md), and how the installer is built is in [`clients/windows/README.md`](clients/windows/README.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) before you send a pull request.
 
+## Sponsors and partners
+
+Heffy is free and open source. If it is useful to you, you can sponsor its development on GitHub Sponsors: https://github.com/sponsors/arcticloud. Heffy is open to sponsors and partners: write to nikpopovai@proton.me.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The licences of everything the installer ships are in [THIRD-PARTY-NOTICES.txt](clients/windows/packaging/THIRD-PARTY-NOTICES.txt), and the app opens the same file from About > Open-source licences.
