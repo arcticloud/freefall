@@ -27,7 +27,7 @@ Heffy installs for all users in `Program Files\Heffy` and adds **Heffy** to the 
 
 An upgrade or uninstall tries to close the installed Heffy in the installer's Windows session. If Heffy is still running, Windows may ask you to close it.
 
-Heffy does not check for updates by itself yet. New versions appear on the releases page, and installing one over the old version keeps your settings and keys.
+Heffy checks GitHub for a new version when you press Check now in Settings > About or Check for updates in the tray menu, and once a day if you leave that on. It downloads only a version signed with Heffy's own update key, and installs it when you quit Heffy or press Restart, so it never restarts by itself. You can also install a new version from the releases page over the old one, and your settings and keys stay.
 
 ## What it can do
 
