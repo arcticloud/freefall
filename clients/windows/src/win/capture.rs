@@ -150,6 +150,37 @@ impl Stream {
         })
     }
 
+    /// Takes whatever Windows queued, keeping the newest as `last`, without
+    /// waiting for another frame. True when a frame was taken.
+    fn catch_up(&mut self, d3d: &D3d) -> Result<bool, String> {
+        let mut newest = None;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(f) {
+                let _ = old.Close();
+            }
+        }
+        let Some(f) = newest else { return Ok(false) };
+        let content = f.ContentSize().map_err(err("content size"))?;
+        if !frame::has_pixels(content.Width, content.Height) {
+            let _ = f.Close();
+            return Ok(false);
+        }
+        let surface = f.Surface().map_err(err("surface"))?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
+        // SAFETY: the surface wraps a D3D11 texture on our device.
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
+        let img = d3d.read(&texture, content);
+        let _ = f.Close();
+        if content.Width != self.size.Width || content.Height != self.size.Height {
+            self.pool
+                .Recreate(&d3d.winrt, FORMAT, 2, content)
+                .map_err(err("recreate"))?;
+            self.size = content;
+        }
+        self.last = Some(img?);
+        Ok(true)
+    }
+
     /// The newest frame: drain what Windows queued, keep the last, read it
     /// back. Waits for the first frame; later, an unchanged screen reuses the
     /// previous one.
@@ -353,6 +384,43 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 impl Capture for WinCapture {
     fn refresh(&mut self) {
         self.refresh_layout();
+    }
+
+    fn before_affinity_change(&mut self) {
+        // Heffy is about to hide its windows for this grab. Keep the newest
+        // frame queued before that, so a grab with no on-screen window to
+        // hide still has a current picture.
+        let d3d = &self.d3d;
+        for s in self.streams.values_mut() {
+            if let Err(e) = s.catch_up(d3d) {
+                eprintln!("capture: {e}");
+            }
+        }
+    }
+
+    fn after_affinity_change(&mut self) {
+        // In Private mode only the bound app's windows are captured, so
+        // Heffy's own display affinity does not change the frame.
+        if self.target.is_some() {
+            return;
+        }
+        // Heffy's windows just disappeared from (or appeared in) capture.
+        // Wait a moment for a frame Windows composes after that change and
+        // keep it as the newest. If nothing arrives (only transparent overlay
+        // surfaces changed), the caught-up frame has no Heffy content either.
+        let d3d = &self.d3d;
+        let deadline = Instant::now() + Duration::from_millis(30);
+        loop {
+            for s in self.streams.values_mut() {
+                if let Err(e) = s.catch_up(d3d) {
+                    eprintln!("capture: {e}");
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {

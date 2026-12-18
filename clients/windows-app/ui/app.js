@@ -1712,7 +1712,7 @@
       row('Share', 'Whole screen sends every window on the display you use. Private mode sends one app.',
         segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m })), { icon: 'monitor' }),
       appRow,
-      toggleRow('Let the model see Heffy', 'Off: the companion, pills and panel are hidden from what the model sees.', 'see_heffy', null, 'eye'),
+      toggleRow('Let the model see Heffy', 'When this is on, the companion, pills and panel show in the screenshots the model sees. When it is off, Heffy hides them only while it takes a screenshot for the model; your own screenshots still show Heffy.', 'see_heffy', null, 'eye'),
       sendLine);
 
     const cd = h('span');

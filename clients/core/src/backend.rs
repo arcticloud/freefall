@@ -35,6 +35,13 @@ pub trait Capture {
     }
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// A grab is about to change which of the app's own windows screen
+    /// capture may show (Windows hides them for the grab). Backends that keep
+    /// queued frames should take what they already have now.
+    fn before_affinity_change(&mut self) {}
+    /// The app's own windows just changed for capture. Backends that cache
+    /// frames must drop them, so the next grab is composed after the change.
+    fn after_affinity_change(&mut self) {}
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
