@@ -482,7 +482,7 @@
 
   const MODES = [
     { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. Nothing is clicked.' },
-    { v: 'background', t: 'Background', note: 'Acts in your apps while you keep working. Your pointer stays put.' },
+    { v: 'background', t: 'Background', note: 'Acts in the one app you share, while you keep working. Your pointer stays put.' },
     { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
@@ -602,6 +602,45 @@
     const vendor = i < 0 ? spec : spec.slice(0, i);
     return { vendor, model: i < 0 ? '' : spec.slice(i + 1), preset: PROVIDERS.find((p) => p.v === vendor) || null };
   };
+  // The mode a task really runs in, as the shell decides it
+  // (`effective_mode` in src/controller/state.rs): Background acts only in
+  // the one app shared in Private mode, Drive needs its consent, and the
+  // Demo model is a scripted example (the brain's `scripted_ok`). `why`
+  // says what keeps the person's mode from running as they picked it.
+  const sharedApp = (s) => (s.capture_mode === 'private' && String(s.private_app || '').trim()) || '';
+  function runsAs(s) {
+    const m = s.mode || 'dry-run';
+    if (m === 'background' && !sharedApp(s)) return { mode: 'dry-run', why: 'Background acts in one app you share in Private mode. Until you pick it in Settings, I only show what I would do.' };
+    if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run', why: 'Drive needs your consent in Settings. Until then, I only show what I would do.' };
+    if (m !== 'dry-run' && m !== 'guide' && providerOf(s.provider || '').vendor === 'fake') return { mode: m, why: 'The Demo model is a scripted example, not a real model. Pick a real model before you ask me to do things.' };
+    return { mode: m, why: '' };
+  }
+  // The "All set" example, true to the mode the first task will run in.
+  function readyLine(s, talk) {
+    const name = s.wake_word || 'Heffy';
+    const r = runsAs(s);
+    const app = sharedApp(s);
+    if (r.mode === 'dry-run') {
+      const ask = s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d ' : 'Hold ' + talk + ' and ask for something. ';
+      return ask + 'I will show what I would do. ' + (app ? 'Switch to Background in the panel when you want me to do it.'
+        : s.mode === 'background' ? 'When you want me to do it, pick the app I work in, in Settings.'
+        : 'When you want me to do it, pick the app I work in, in Settings, and switch to Background in the panel.');
+    }
+    if (r.mode === 'background') return 'In ' + app + ', ' + (s.wake_on ? 'say \u201c' + name + ', scroll down.\u201d Or hold ' + talk + ' and tell me what to do there.' : 'hold ' + talk + ' and tell me what to do there.');
+    if (r.mode === 'guide') return (s.wake_on ? 'Say \u201c' + name + ', where is the search box?\u201d' : 'Hold ' + talk + ' and ask where something is.') + ' I will point, and you click.';
+    return s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
+  }
+  const modeLine = (s) => runsAs(s).why || (MODES.find((m) => m.v === s.mode) || { note: '' }).note;
+  // Live mode streams to its own model, with its own key.
+  const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };
+  function liveState(s) {
+    const spec = s.live_provider || '';
+    const name = (LIVE.find((x) => x[0] === spec) || [spec, spec])[1];
+    const need = LIVE_KEY[providerOf(spec).vendor];
+    if (!spec) return { ready: false, name, text: 'Not set up: pick a Live model' };
+    if (need && !keySaved(need[0])) return { ready: false, name, vendor: need[1], text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key' };
+    return { ready: true, name, text: 'Ready: ' + name };
+  }
   function speechName(spec) {
     const m = ((V && V.speech_models) || []).find((x) => x.spec === spec);
     if (m && m.name) return m.name;
@@ -912,11 +951,26 @@
     const notices = h('div');
 
     // Live: one small switch next to the mode's line.
-    const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on }) },
-      h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
+    // Without its key Live would start into nothing: the switch says what
+    // is missing instead, with the way to API keys.
+    const liveNeedText = h('span');
+    const liveNeedKey = link('Add the key', () => { show(liveNeed, false); send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor] || ['', ''])[0] }); });
+    const liveNeed = h('div', { class: 'p-line p-notice p-live-need hidden' }, icon('info'), liveNeedText, liveNeedKey);
+    const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => {
+      const ls = liveState(V.settings);
+      if (!V.live_on && !ls.ready) {
+        setText(liveNeedText, ls.vendor ? 'Live is not set up yet. It needs ' + (/^[AEIOU]/.test(ls.vendor) ? 'an ' : 'a ') + ls.vendor + ' key.' : 'Live is not set up yet. Pick its model in Settings, Models.');
+        show(liveNeedKey, !!ls.vendor);
+        show(liveNeed, true);
+        return;
+      }
+      show(liveNeed, false);
+      send({ type: 'live', on: !V.live_on });
+    } }, h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
+    window.addEventListener('ff-shown', () => show(liveNeed, false));
     const modeSeg = segments('Mode', MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
     const modeNote = h('div', { class: 'p-mode-note' });
-    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live));
+    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live), liveNeed);
 
     // A confirmation the brain waits for, as on the overlay's pill.
     const RING = 2 * Math.PI * 12;
@@ -1012,7 +1066,59 @@
       const r = !v.task && (v.recent || [])[0];
       return r && r.status !== 'working' && r.status !== 'active' && nowS() - (r.started_at + (r.seconds || 0)) < LAST_FOR ? r : null;
     };
+    // A task that ran in Dry-run says so, with "Do it for real": the shell
+    // switches to Background and runs the same request again. Like Yes on a
+    // question, only a real click from the mouse presses it, and not before
+    // the line has been on screen for a moment.
+    let dryGen = 0, dryAt = Infinity;
+    function settleDry() {
+      const g = ++dryGen;
+      dryAt = Infinity;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (g === dryGen && !document.hidden) dryAt = performance.now() + 600;
+      }));
+    }
+    window.addEventListener('ff-shown', settleDry);
+    document.addEventListener('visibilitychange', settleDry);
+    const dryFor = (v) => {
+      const r = lastFresh(v);
+      return r && r.mode === 'dry-run' && r.status === 'done' && (r.steps || []).length ? r : null;
+    };
+    const dryReal = answerButtons(() => dryGen, (e) => e.timeStamp >= dryAt)('Do it for real', 'primary small', () => {
+      const r = dryFor(V);
+      return r ? { type: 'rerun_for_real', task_id: r.id } : null;
+    });
+    const dryWhy = h('span');
+    const dryFix = link('', () => {});
+    const dryNext = h('div', { class: 'p-dry-next' }, dryWhy, dryFix);
+    const dry = h('div', { class: 'p-dry', role: 'status' },
+      h('div', { class: 'p-dry-line' }, icon('eye'), h('span', null, 'I only showed what I would do. Nothing was clicked.')),
+      h('div', { class: 'p-dry-act' }, dryReal, dryNext));
+    function drawDry(v) {
+      const r = dryFor(v);
+      show(dry, !!r);
+      if (!r) { dry.dataset.sig = ''; return; }
+      // What stops a real run, when something does: the Demo model, or no
+      // app to act in (Background acts in the one app shared in Private mode).
+      const s = v.settings;
+      const fake = providerOf(s.provider || '').vendor === 'fake';
+      const app = sharedApp(s);
+      const why = fake ? ['The Demo model only shows. Pick a real model to do it for real.', 'Change model', () => send({ type: 'open_connect' })]
+        : !app ? ['To do it for real, I need one app to work in.', 'Pick the app', () => send({ type: 'open_settings_at', tab: 'general' })]
+        : null;
+      show(dryReal, !why);
+      show(dryNext, !!why);
+      if (why) {
+        setText(dryWhy, why[0] + ' ');
+        setText(dryFix, why[1]);
+        dryFix.onclick = why[2];
+      }
+      dryReal.title = app ? 'Switches to Background and does it in ' + app : '';
+      const sig = r.id + '|' + (why ? why[1] : app);
+      if (dry.dataset.sig !== sig) { dry.dataset.sig = sig; settleDry(); }
+    }
     function drawLast(v) {
+      drawDry(v);
       const r = lastFresh(v);
       show(last, !!r);
       if (!r) return;
@@ -1023,7 +1129,7 @@
       setText(lastTitle, r.title);
       setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
     }
-    const actInner = h('div', null, now, answer, last);
+    const actInner = h('div', null, now, answer, last, dry);
     const activity = h('div', { class: 'p-activity' }, actInner);
     // The foot: one grey line that says where things go, opening the whole
     // sentence, and History and Quit as icons. Settings is the gear above.
@@ -1158,7 +1264,10 @@
       show(modeBox, ready && !asking && !busy);
       show(live, ready && !asking && !busy);
       live.setAttribute('aria-checked', String(!!v.live_on));
-      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : 'Live: talk while it watches and acts';
+      const ls = liveState(v.settings);
+      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : ls.ready ? 'Live: talk while it watches and acts' : 'Live is ' + ls.text.charAt(0).toLowerCase() + ls.text.slice(1);
+      live.classList.toggle('unset', !v.live_on && !ls.ready);
+      if (ls.ready || v.live_on || asking || busy) show(liveNeed, false);
       show(goes, ready);
       if (ready) {
         setText(goesLine, goesText(v));
@@ -1188,9 +1297,7 @@
         link(l, () => send({ type: 'open_settings' })))));
       show(notices, !asking);
 
-      const fake = providerOf(v.settings.provider).vendor === 'fake';
-      setText(modeNote, fake && v.mode !== 'guide' ? 'The Demo model always runs as a dry run (or Guide): it plans and clicks nothing.'
-        : (MODES.find((m) => m.v === v.mode) || { note: '' }).note);
+      setText(modeNote, modeLine(Object.assign({}, v.settings, { mode: v.mode })));
 
       show(activity, !asking);
       show(foot, !asking);
@@ -1360,7 +1467,7 @@
 
   function General() {
     const modeNote = h('div', { class: 'd' });
-    on((v) => setText(modeNote, (MODES.find((m) => m.v === v.mode) || { note: '' }).note));
+    on((v) => setText(modeNote, modeLine(Object.assign({}, S(), { mode: v.mode }))));
     const behaviour = group('Behaviour',
       h('div', { class: 'r stack' },
         h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Mode'), modeNote),
@@ -1414,6 +1521,9 @@
     // The brain: what it thinks with now, and the model step to change it.
     const brainVal = h('span', { class: 'val' });
     const provVal = h('span', { class: 'state-ok' });
+    // "I think with Claude Haiku 5.5 (Anthropic)": the brain in words, so it
+    // is not mixed up with the Live model below.
+    const brainSays = h('span');
     on((v) => {
       const s = S();
       const p = providerOf(s.provider || '');
@@ -1421,14 +1531,15 @@
       // without the maker's prefix ("google/").
       const m = modelInUse(s);
       const nm = m && m.name ? m.name.replace(/^[^:]+:\s*/, '') : String(p.model || '').split('/').pop();
-      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : (nm || 'Codex’s default model'));
+      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : (modelName(s, m, nm) || 'Codex’s default model'));
       brainVal.title = p.model || '';
       const st = v.brain.state;
       const ok = isConnected(v) && !v.brain_unverified;
       provVal.replaceChildren(h('span', { class: 'dot', style: { background: ok ? 'var(--ok-dot)' : st === 'starting' ? '#e8a800' : 'var(--bad)' } }),
         !s.provider ? 'Not connected' : vendorName(p.vendor));
+      setText(brainSays, thinksWith(s, m, nm));
     });
-    const brainRow = row('Brain', 'Plans every step. It must read images, because Heffy shows it your screen.',
+    const brainRow = row('Brain', h('span', null, brainSays, ' It plans every step, and it must read images, because it sees your screen.'),
       [brainVal, button('Change', 'small', () => send({ type: 'open_connect' }))], { icon: 'cpu' });
     const provDesc = h('span');
     on((v) => {
@@ -1471,17 +1582,35 @@
       if (!opts.some((o) => o[0] === S().decider)) opts.push([S().decider, S().decider]);
       return opts;
     }, () => S().decider, (d) => save({ decider: d }));
+    // Live mode: its own block, apart from the brain. Its state in words
+    // first; the model's id only as small text under the picker.
     const liveSel = selectEl('Live model', () => {
       const opts = LIVE.slice();
       if (!opts.some((o) => o[0] === S().live_provider)) opts.push([S().live_provider, S().live_provider]);
       return opts;
     }, () => S().live_provider, (d) => save({ live_provider: d }));
-    const more = expander('Safety check, Live and the brain', 'The models that judge risky steps and stream your voice, and where the brain runs', 'sliders',
+    const liveSays = h('span');
+    const liveKey = button('Add the key', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'keys:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
+    const liveId = h('span', { class: 'mono live-id sel' });
+    on(() => {
+      const ls = liveState(S());
+      setText(liveSays, ls.text);
+      liveSays.className = ls.ready ? 'state-ok' : 'live-unset';
+      show(liveKey, !ls.ready && !!ls.vendor);
+      setText(liveId, S().live_provider || '');
+    });
+    const live = h('div', { class: 'group live-group' }, h('h3', null, 'Live mode'), h('div', { class: 'rows' },
+      row(liveSays, 'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.', liveKey, { icon: 'mic', cls: 'live-state' }),
+      row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel)));
+    // For developers: where the brain runs. Folded inside "More".
+    const dev = expander('For developers', 'Where the app finds its brain', 'command',
+      row('Brain URL', 'The address the app talks to its brain at. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
+      toggleRow('Start the brain automatically', 'When nothing answers at a local address, Heffy starts one with your model and keys.', 'auto_start_brain'));
+    dev.classList.add('dev-fold');
+    const more = expander('Safety check and the brain', 'The model that judges risky steps, and where the brain runs', 'sliders',
       row('Safety decider', 'Decides whether a step is risky and must ask you first.', deciderSel),
-      row('Live model', 'Streams your voice and screen while Live is on.', liveSel),
-      row('Brain URL', 'Where the app talks to its brain. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
-      toggleRow('Start the brain automatically', 'When nothing answers at a local URL, Heffy starts one with your model and keys.', 'auto_start_brain'));
-    return h('div', null, main, h('div', { class: 'group' }, h('h3', null, 'More'), more));
+      dev);
+    return h('div', null, main, live, h('div', { class: 'group' }, h('h3', null, 'More'), more));
   }
 
   // A card whose first row opens the rest.
@@ -1524,11 +1653,12 @@
       const desc = h('div', { class: 'd' }, h('div', { class: 'mono' }, env));
       const sv = !p && STT_SERVICES.find((x) => x.key === env);
       const vendor = p ? p.v : sv ? sv.v : null;
-      // Open by itself only for a key Heffy needs now and does not have.
-      const needed = () => !keySet(env) && (providerOf(S().provider || '').vendor === vendor || (!S().voice_local && sttVendor(S().stt) === vendor));
+      // Open by itself only for a key Heffy needs now and does not have, or
+      // the one a button sent the person here for ("keys:GEMINI_API_KEY").
+      const needed = () => !keySet(env) && (wantKey === env || providerOf(S().provider || '').vendor === vendor || (!S().voice_local && sttVendor(S().stt) === vendor));
       const help = vendor ? keyHelp(vendor, { fold: true, short: true, open: needed }) : null;
       if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
-      const el = h('div', { class: 'r key-r' }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc, help), ctl);
+      const el = h('div', { class: 'r key-r', 'data-anchor': env }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc, help), ctl);
       return {
         el,
         update(k) {
@@ -1538,6 +1668,11 @@
         },
       };
     }
+    let wantKey = null;
+    window.addEventListener('ff-nav', (e) => {
+      const [tab, env] = String(e.detail).split(':');
+      if (tab === 'keys' && env) { wantKey = env; render(); }
+    });
     on((v) => {
       for (const k of v.keys || []) {
         if (!made[k.env]) { made[k.env] = keyRow(k.env); rowsBox.append(made[k.env].el); }
@@ -2128,6 +2263,29 @@
     return !!(v && v.brain && v.brain.state === 'ready' && !c.needed && !v.brain_unverified);
   }
   // The model in use as its provider's list describes it, if the list has it.
+  // The brain in one plain line: "I think with Claude Haiku 5.5 (Anthropic)".
+  // `m` the model as its provider lists it, `nm` the name shown beside it.
+  function modelName(s, m, nm) {
+    if (m && m.name) return nm;
+    // Claude's ids read as names ("claude-haiku-5-5" is Claude Haiku 5.5)
+    // before the provider's list has come.
+    const cm = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(providerOf(s.provider || '').model);
+    return cm ? 'Claude ' + cm[1].charAt(0).toUpperCase() + cm[1].slice(1) + ' ' + cm[2] + '.' + cm[3] : nm;
+  }
+  function thinksWith(s, m, nm) {
+    const p = providerOf(s.provider || '');
+    if (!s.provider) return 'No brain is connected yet.';
+    if (p.vendor === 'fake') return 'I think with the Demo model, a scripted example.';
+    const name = modelName(s, m, nm);
+    const maker = m && m.name && /^([^:]+):/.test(m.name) ? m.name.split(':')[0].trim() : '';
+    let who;
+    if (p.vendor === 'chatgpt' || p.vendor === 'codex') who = 'your ChatGPT plan, through Codex';
+    else if (LOCAL_GROUP.includes(p.vendor)) who = vendorName(p.vendor) + ', on this PC';
+    else if (p.vendor === 'openrouter') who = maker && maker !== 'OpenRouter' ? maker + ', through OpenRouter' : 'through OpenRouter';
+    else if (p.vendor === CUSTOM) who = (customOf(s.provider_base_url) || {}).name || 'your own server';
+    else who = (p.preset && p.preset.co) || vendorName(p.vendor);
+    return 'I think with ' + (name || 'Codex\u2019s default model') + ' (' + who + ').';
+  }
   function modelInUse(s) {
     const p = providerOf(s.provider || '');
     const c = CX();
@@ -2369,7 +2527,7 @@
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
     const TABS = ['Brain', 'Permissions', 'Voice', 'Companion'];
     // Every turn of the talk and the step it belongs to, in order.
-    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
+    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', actapp: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
     const FIRST = { agent: 'welcome', share: 'share', permissions: 'perm', voice: 'wake', companion: 'companion', practice: 'practice' };
     let turn = 'welcome';
     let trail = [];
@@ -2851,7 +3009,59 @@
           say: () => 'I need to hear, see and act.',
           lede: () => 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.',
           mood: () => 'idle',
-          foot: () => ({ primary: { t: 'Continue', run: () => go('wake', 'Continue') } }),
+          foot: () => ({ primary: { t: 'Continue', run: () => go('act', 'Continue') } }),
+        };
+      })(),
+      // One decision: act, or only show. Nothing is picked for the person;
+      // "Do it for me" is the recommended one. It is Background, which acts
+      // in the one app shared in Private mode, so without that app the next
+      // turn asks which one. Asking before risky steps is not touched here.
+      act: (() => {
+        const toApp = () => !sharedApp(S());
+        const doIt = tile('hand', 'Do it for me', '', () => {
+          if (toApp()) { go('actapp', 'Do it for me'); return; }
+          send({ type: 'set_mode', mode: 'background' });
+          go('wake', 'Do it for me');
+        }, h('span', { class: 'note' }, 'Recommended'));
+        const showMe = tile('eye', 'Only show me', 'I show what I would do. Nothing is clicked.', () => {
+          send({ type: 'set_mode', mode: 'dry-run' });
+          go('wake', 'Only show me');
+        });
+        const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. Pick a real model before you ask me to do things.');
+        on(() => {
+          const app = sharedApp(S());
+          setText(doIt.querySelector('.d'), 'I work in ' + (app || 'one app you pick') + ' without taking your mouse' + (S().confirm_risky ? ', and I still ask before anything risky.' : '.'));
+          show(demo, providerOf(S().provider || '').vendor === 'fake');
+        });
+        return {
+          body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Mode' }, doIt, showMe), demo),
+          say: () => 'Should I do things for you, or only show what I would do?',
+          lede: () => 'You can switch any time in the panel.',
+          mood: () => 'idle',
+          foot: () => ({ primary: null }),
+        };
+      })(),
+      // Background acts in one app, the one shared in Private mode: which?
+      actapp: (() => {
+        let pick = '';
+        const appSel = selectEl('App I work in', () => {
+          const apps = ((V && V.ui && V.ui.apps) || []).slice();
+          if (pick && !apps.includes(pick)) apps.unshift(pick);
+          return [['', 'Pick an app']].concat(apps.map((a) => [a, a]));
+        }, () => pick, (a) => { pick = a; render(); });
+        const appRow = h('div', { class: 'inline' }, appSel, link('Refresh', () => send({ type: 'ui_apps' }), 'quiet'));
+        return {
+          body: h('div', null, h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'The app I work in'), appRow,
+            h('div', { class: 'ob-hint', style: { 'margin-top': '12px' } }, 'I see only this app, and everything else is blacked out. You can pick another one in Settings, or switch to Drive there to let me use your mouse in any app.')),
+          say: () => 'Which app should I work in?',
+          lede: () => 'In Background I act in one app at a time, without taking your mouse.',
+          mood: () => 'idle',
+          enter: () => { pick = S().private_app || ''; send({ type: 'ui_apps' }); },
+          foot: () => ({ primary: { t: 'Continue', off: !pick, run: () => {
+            save({ capture_mode: 'private', private_app: pick });
+            send({ type: 'set_mode', mode: 'background' });
+            go('wake', pick);
+          } }, note: pick ? '' : 'Pick an app to continue' }),
         };
       })(),
       wake: (() => {
@@ -2996,11 +3206,9 @@
       })(),
       practice: (() => {
         const runBtn = button([icon('play'), 'Show me'], 'small', () => { practice.run(); runBtn.lastChild.textContent = 'Run again'; });
-        const modeSeg = segments('Mode', [{ v: 'background', t: 'Background: acts for you' }, { v: 'guide', t: 'Guide: points, you click' }], () => V.mode, (m) => send({ type: 'set_mode', mode: m }));
         return {
           body: h('div', null, h('div', { class: 'practice-box' }, practice.hero),
-            h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption),
-            h('div', { class: 'ob-label', style: { 'margin-top': '22px', 'margin-bottom': '8px' } }, 'How should I help?'), h('div', { style: { width: '440px', 'max-width': '100%' } }, modeSeg)),
+            h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption)),
           say: () => 'Want to see me work first?',
           lede: () => 'Optional. A practice app, right here; nothing on your PC is touched.',
           mood: () => 'idle',
@@ -3027,10 +3235,7 @@
             sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
             sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')),
           say: () => 'All set. Try me now.',
-          lede: () => {
-            const talk = (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut);
-            return S().wake_on ? 'Say “' + (S().wake_word || 'Heffy') + ', open Notepad.” Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
-          },
+          lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
           mood: () => 'done',
           pose: () => 'celebrate',
           foot: () => ({ primary: { t: 'Finish', run: finish }, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' }),

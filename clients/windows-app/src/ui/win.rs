@@ -1368,6 +1368,10 @@ impl Shell {
                 self.hide_panel();
                 self.show_settings();
             }
+            UiAction::OpenSettingsAt { tab } => {
+                self.hide_panel();
+                self.show_page(PageKind::Settings, Some(tab.as_str()));
+            }
             UiAction::OpenHistory => {
                 self.hide_panel();
                 self.show_history();

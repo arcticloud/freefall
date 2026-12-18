@@ -1313,7 +1313,7 @@ impl Controller {
             // The real shell opens and hides its pages itself and forwards
             // the action; headless and tests get the effect from here.
             UiAction::OpenPanel => self.page(Effect::ShowPanel),
-            UiAction::OpenSettings => {
+            UiAction::OpenSettings | UiAction::OpenSettingsAt { .. } => {
                 self.view.microphones = (self.ports.microphones)();
                 self.check_models();
                 self.probe_model_step();

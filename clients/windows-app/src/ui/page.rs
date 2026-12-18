@@ -876,7 +876,7 @@ mod tests {
         assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
         // History, Quit, Live and the last result are still on the panel.
         assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
-        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on })"));
+        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => {") && panel.contains("send({ type: 'live', on: !V.live_on });"));
         assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
         // And idle carries nothing else: no Recent list, no rows of text.
         for gone in ["'Recent'", "'See all'", "p-wakemic", "p-sending", "p-heard", "'Talk while it watches and acts'", "modelLink"] {
@@ -1062,5 +1062,98 @@ mod tests {
             assert!(allowed_url(url), "{url}");
         }
         assert!(!js.contains("Check for updates once a day"), "no promise of an update check that does not exist");
+    }
+
+    /// The JS between `from` and the next `to` after it.
+    fn js_part<'a>(from: &str, to: &str) -> &'a str {
+        let a = JS.find(from).unwrap_or_else(|| panic!("{from}"));
+        let b = a + JS[a..].find(to).unwrap_or_else(|| panic!("{to} after {from}"));
+        &JS[a..b]
+    }
+
+    /// First run, part 2 (A): setup asks once whether to act or only show,
+    /// with nothing picked for the person; "Do it for me" is Background, so
+    /// it needs the one app Private mode shares, as the shell's
+    /// `effective_mode` does; "All set" says what the mode will do; a task
+    /// that ran in Dry-run says so, and its "Do it for real" goes only from
+    /// a real mouse click, like Yes on a question.
+    #[test]
+    fn the_person_picks_the_mode_and_a_dry_run_says_so() {
+        assert!(JS.contains("perm: 'permissions', act: 'permissions', actapp: 'permissions'"));
+        let perm = js_part("      perm: (() => {", "      act: (() => {");
+        assert!(perm.contains("go('act', 'Continue')") && !perm.contains("go('wake'"));
+        let act = js_part("      act: (() => {", "      actapp: (() => {");
+        assert!(act.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
+        assert!(act.contains("tile('hand', 'Do it for me'") && act.contains("h('span', { class: 'note' }, 'Recommended')"));
+        assert!(act.contains("tile('eye', 'Only show me', 'I show what I would do. Nothing is clicked.'"));
+        assert!(act.contains("without taking your mouse") && act.contains("S().confirm_risky ? ', and I still ask before anything risky.'"));
+        // Nothing is picked before the person picks, and the safety setting is
+        // only read here.
+        assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("aria-checked") && !act.contains("save("));
+        assert_eq!(act.matches("send({ type: 'set_mode', mode: 'background' })").count(), 1);
+        assert_eq!(act.matches("send({ type: 'set_mode', mode: 'dry-run' })").count(), 1);
+        assert!(act.contains("if (toApp()) { go('actapp', 'Do it for me'); return; }"));
+        let app = js_part("      actapp: (() => {", "      wake: (() => {");
+        assert!(app.contains("save({ capture_mode: 'private', private_app: pick })") && app.contains("off: !pick"));
+        assert!(!app.contains("confirm_risky") && !app.contains("drive_consent"));
+        // The practice screen no longer sets a mode on the side.
+        let practice = js_part("      practice: (() => {", "      ready: (() => {");
+        assert!(!practice.contains("set_mode") && !practice.contains("How should I help?"));
+        // The rule the page mirrors is the shell's.
+        let state = include_str!("../controller/state.rs");
+        assert!(state.contains("Some(Mode::Background) if private_app(s).is_none() => (") && state.contains("Some(Mode::Drive) if !s.drive_consent => ("));
+        assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'dry-run'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
+        assert!(JS.contains("note: 'Acts in the one app you share, while you keep working. Your pointer stays put.'"));
+        assert!(JS.contains("note: 'Shows what it would do. Nothing is clicked.'"));
+        // "All set" per mode.
+        let ready = js_part("  function readyLine(s, talk) {", "\n  }\n");
+        assert!(ready.contains("'I will show what I would do. ' + (app ? 'Switch to Background in the panel when you want me to do it.'"));
+        assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
+        assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
+        // The panel after a Dry-run task: the line, and the button only from a
+        // real click once the line has been seen.
+        let dry = js_part("    let dryGen = 0, dryAt = Infinity;", "    function drawLast(v) {");
+        assert!(dry.contains("'I only showed what I would do. Nothing was clicked.'"));
+        assert!(dry.contains("r && r.mode === 'dry-run' && r.status === 'done' && (r.steps || []).length ? r : null"));
+        assert!(dry.contains("const dryReal = answerButtons(() => dryGen, (e) => e.timeStamp >= dryAt)('Do it for real', 'primary small', () => {"));
+        assert!(dry.contains("return r ? { type: 'rerun_for_real', task_id: r.id } : null;"));
+        assert_eq!(JS.matches("rerun_for_real").count(), 1, "sent from that button only");
+        assert!(dry.contains("window.addEventListener('ff-shown', settleDry);") && dry.contains("dryAt = performance.now() + 600;"));
+        // No button where it could not do it for real.
+        assert!(dry.contains("show(dryReal, !why);") && dry.contains("const fake = providerOf(s.provider || '').vendor === 'fake';") && dry.contains("!app ? ['To do it for real, I need one app to work in.'"));
+        assert!(JS.contains("const actInner = h('div', null, now, answer, last, dry);"));
+    }
+
+    /// First run, part 2 (B): Live is its own block in Models, named and in
+    /// words, apart from the brain, which says what it thinks with; the
+    /// panel's Live switch without its key says what is missing.
+    #[test]
+    fn live_is_explained_apart_from_the_brain() {
+        let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
+        assert!(models.contains("h('h3', null, 'Live mode')"));
+        assert!(models.contains("'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.'"));
+        assert!(models.contains("row(liveSays, ") && models.contains("button('Add the key', 'small'"));
+        assert!(models.contains("h('span', { class: 'mono live-id sel' })"), "the id only as small text");
+        assert!(JS.contains("text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key'") && JS.contains("text: 'Ready: ' + name"));
+        assert!(JS.contains("const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };"));
+        // The brain in words.
+        assert!(models.contains("h('span', null, brainSays, ' It plans every step") && JS.contains("return 'I think with ' + (name || "));
+        // Advanced: the Live model is gone from it, each field says what it is
+        // for, and where the brain runs is folded for developers.
+        let more = js_part("    const dev = expander('For developers'", "    return h('div', null, main, live,");
+        assert!(more.contains("row('Brain URL', 'The address the app talks to its brain at. Local by default.'") && more.contains("'auto_start_brain'"));
+        assert!(more.contains("expander('Safety check and the brain'") && more.contains("row('Safety decider', 'Decides whether a step is risky and must ask you first.'"));
+        assert!(!more.contains("Live"));
+        // The panel's switch: not set up, it does not start Live.
+        let chip = js_part("    const live = h('button', { class: 'p-livechip'", "window.addEventListener('ff-shown', () => show(liveNeed, false));");
+        let gate = chip.find("if (!V.live_on && !ls.ready) {").expect("the check");
+        assert!(gate < chip.find("send({ type: 'live', on: !V.live_on });").expect("the switch"));
+        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor]"));
+        assert_eq!(
+            parse_message(r#"{"type":"open_settings_at","tab":"keys:GEMINI_API_KEY"}"#),
+            PageMsg::Action(UiAction::OpenSettingsAt { tab: "keys:GEMINI_API_KEY".into() })
+        );
+        // API keys opens the key a button sent the person for.
+        assert!(JS.contains("const el = h('div', { class: 'r key-r', 'data-anchor': env }") && JS.contains("wantKey === env ||"));
     }
 }

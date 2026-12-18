@@ -383,6 +383,19 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-livechip .ldot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
 .p-livechip[aria-checked="true"] { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
 .p-livechip[aria-checked="true"] .ldot { background: var(--rec); }
+/* Not set up: a hollow dot, and a click says what is missing. */
+.p-livechip.unset .ldot { background: transparent; box-shadow: inset 0 0 0 1px var(--ink-3); }
+.p-live-need { margin-top: 10px; padding: 0 2px; }
+.p-live-need .icon { color: var(--ink-2); }
+.p-live-need > span { flex: 1 1 auto; min-width: 0; }
+.p-live-need .link { white-space: nowrap; }
+/* A task that ran in Dry-run: what happened, and "Do it for real". */
+.p-dry { margin-top: 8px; padding: 10px 12px 12px; border-radius: 10px; border: 1px solid var(--stroke); background: var(--pill); }
+.p-dry-line { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 18px; color: var(--ink); }
+.p-dry-line .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; color: var(--ink-2); }
+.p-dry-act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; padding-left: 22px; }
+.p-dry-next { font-size: 12px; line-height: 17px; color: var(--ink-2); }
+.p-dry-next .link { font-size: 12px; white-space: nowrap; }
 
 /* Not connected, starting, not verified. */
 .p-problem { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 10px; }
@@ -869,3 +882,6 @@ input[type="range"]:disabled { opacity: 0.4; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001s !important; animation-iteration-count: 1 !important; transition-duration: 0.001s !important; }
 }
+/* Settings, Models: the Live model's id, small, for those who look for it. */
+.live-id { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
+.live-unset { color: var(--ink); }
