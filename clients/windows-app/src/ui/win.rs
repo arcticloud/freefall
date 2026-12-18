@@ -587,18 +587,18 @@ impl Shell {
         }
         force_dark_menus();
         let black = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
-        register_class(w!("FreefallShellMsg"), None);
-        register_class(w!("FreefallPanel"), Some(black));
-        register_class(w!("FreefallWindow"), Some(black));
+        register_class(w!("HeffyShellMsg"), None);
+        register_class(w!("HeffyPanel"), Some(black));
+        register_class(w!("HeffyWindow"), Some(black));
         TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
 
         let make = |class: PCWSTR, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>| unsafe {
             CreateWindowExW(ex, class, w!("Heffy"), style, 0, 0, 0, 0, parent, None, instance(), None)
                 .map_err(|e| format!("could not create a window: {e}"))
         };
-        let msg_hwnd = make(w!("FreefallShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
+        let msg_hwnd = make(w!("HeffyShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
         set_role(msg_hwnd, ROLE_MSG);
-        let tray_hwnd = make(w!("FreefallShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
+        let tray_hwnd = make(w!("HeffyShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
         set_role(tray_hwnd, ROLE_TRAY);
         // S21: lock, unlock, disconnect and connect of this session, so the
         // wake word stops listening at once (desk.rs also checks the input
@@ -611,7 +611,7 @@ impl Shell {
         } {
             eprintln!("heffy: no session notifications: {e}");
         }
-        let panel = make(w!("FreefallPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
+        let panel = make(w!("HeffyPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
         set_role(panel, ROLE_PANEL);
         set_capture_affinity(panel, false);
 
@@ -1579,7 +1579,7 @@ impl Shell {
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("FreefallWindow"),
+                w!("HeffyWindow"),
                 &title,
                 style | WS_CLIPCHILDREN,
                 x,

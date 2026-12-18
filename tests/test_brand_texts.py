@@ -335,19 +335,9 @@ RUST_ALLOW = [
     ("*", r"freefall-[a-z-]+", "a thread name, seen only in a debugger"),
     ("*", r"freefall\.cli", "the brain's Python module in its command line (Task Manager's command line column)"),
     (
-        "clients/windows-app/src/overlay/win.rs",
-        r"FreefallOverlay",
-        "a window class: UI Automation's ClassName, not read out by Narrator; winlist.rs looks it up (rename plan in REPORT-BRAND2)",
-    ),
-    (
-        "clients/windows-app/src/ui/win.rs",
-        r"Freefall(?:ShellMsg|Panel|Window)",
-        "window classes: UI Automation's ClassName, not read out by Narrator (rename plan in REPORT-BRAND2)",
-    ),
-    (
         "clients/windows/src/winlist.rs",
-        r"FreefallOverlay|freefall-app|freefall-brain",
-        "the app's own windows and older builds' programs, recognised so they are never captured or acted on",
+        r"freefall-app|freefall-brain",
+        "older builds' programs, recognised so they are never captured or acted on",
     ),
     (
         "clients/windows/src/datadir.rs",
@@ -453,7 +443,7 @@ def test_no_rust_literal_of_the_windows_app_names_freefall_outside_the_allowlist
 
 
 def test_the_windows_names_a_person_sees_say_heffy():
-    """Window titles (read out by a screen reader), the tray tooltip and
+    """Window titles (read out by a screen reader), window classes, the tray tooltip and
     menu, the error box, the startup entry, the mutex and the credential
     target: Heffy everywhere."""
     win = (ROOT / "clients/windows-app/src/ui/win.rs").read_text(encoding="utf-8")
@@ -461,7 +451,14 @@ def test_the_windows_names_a_person_sees_say_heffy():
     assert 'CreateWindowExW(ex, class, w!("Heffy")' in win
     for item in ('w!("Open Heffy")', 'w!("Quit Heffy")', 'w!("Heffy"), MB_ICONERROR'):
         assert item in win, item
-    assert 'w!("Heffy overlay")' in (ROOT / "clients/windows-app/src/overlay/win.rs").read_text(encoding="utf-8")
+    overlay = (ROOT / "clients/windows-app/src/overlay/win.rs").read_text(encoding="utf-8")
+    assert 'w!("Heffy overlay")' in overlay
+    # The window classes UI Automation reports (merge 6: renamed from Freefall*).
+    for name in ("HeffyShellMsg", "HeffyPanel", "HeffyWindow"):
+        assert f'w!("{name}")' in win, name
+    assert 'CLASS: PCWSTR = w!("HeffyOverlay")' in overlay
+    winlist = (ROOT / "clients/windows/src/winlist.rs").read_text(encoding="utf-8")
+    assert 'OVERLAY_CLASS: &str = "HeffyOverlay"' in winlist
     assert 'VALUE_NAME: &str = "Heffy"' in (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
     platform = (ROOT / "clients/windows-app/src/controller/platform.rs").read_text(encoding="utf-8")
     assert 'w!("Local\\\\HeffyApp")' in platform and 'w!("HeffyAppInstance")' in platform

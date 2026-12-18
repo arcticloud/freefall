@@ -2,7 +2,7 @@
 //! drawings and the confirmation pill. Work package D.
 //!
 //! One thread owns one click-through, top-most, capture-excluded window per
-//! monitor (class `FreefallOverlay`) and draws with Direct2D into
+//! monitor (class `HeffyOverlay`) and draws with Direct2D into
 //! DirectComposition swap chains. Commands arrive on a channel; the sender
 //! wakes the thread with a posted thread message. The user's answer to a
 //! confirmation comes back as `UiAction::ConfirmReply` (`injected: true` when
