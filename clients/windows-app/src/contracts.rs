@@ -151,9 +151,14 @@ pub struct Settings {
     pub open_shortcut: Shortcut,
     pub microphone_id: Option<String>,
     pub memory_enabled: bool,
-    /// Kept for old settings files; nothing checks for updates yet (S4d),
-    /// so the panel no longer offers it.
+    /// Kept for old settings files (an older build's daily check, which
+    /// never ran); [`Settings::update_auto`] is the setting now.
     pub update_daily_check: bool,
+    /// Settings > About > Updates: once a day Heffy asks GitHub for a signed
+    /// newer release, downloads it and installs it when you quit. None: not
+    /// decided yet, so the panel shows the first-check notice and nothing is
+    /// checked until it has been on screen; Some(false): off.
+    pub update_auto: Option<bool>,
     pub disclosure_accepted: bool,
     pub onboarded: bool,
     pub launch_at_login: bool,
@@ -243,6 +248,7 @@ impl Default for Settings {
             microphone_id: None,
             memory_enabled: true,
             update_daily_check: false,
+            update_auto: None,
             disclosure_accepted: false,
             onboarded: false,
             launch_at_login: false,
@@ -480,6 +486,16 @@ pub enum UiAction {
     },
     /// Forget a custom endpoint and its key.
     RemoveCustom { base_url: String },
+    /// "Check for updates" (Settings > About, the tray menu): ask GitHub now,
+    /// and download a verified newer release.
+    CheckUpdates,
+    /// "Restart" on a downloaded update: install it now and open Heffy again.
+    RestartToUpdate,
+    /// The panel showed the first-check notice (sent by the shell while the
+    /// panel is visible): automatic updates start unless turned off.
+    UpdateNoticeShown,
+    /// The notice's buttons: keep automatic updates, or turn them off.
+    UpdateNotice { keep: bool },
     /// The panel lost focus / Esc in the panel.
     HidePanel,
     Quit,
@@ -721,7 +737,37 @@ pub struct AppView {
     pub settings: Settings,
     /// Short notices (shortcut taken, update ready, mic blocked).
     pub notices: Vec<String>,
+    /// Built-in updates.
+    #[serde(default)]
+    pub update: UpdateView,
     pub version: String,
+}
+
+/// Built-in updates as the panel, Settings and the tray show them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateView {
+    /// `idle`, `checking`, `downloading`, `ready` or `installing`.
+    pub phase: String,
+    /// The newer version being downloaded or ready.
+    pub version: String,
+    /// Its installer's size in bytes.
+    pub size: u64,
+    /// 0..1 while downloading.
+    pub progress: Option<f64>,
+    /// What the last check found, for the person ("Heffy is up to date.").
+    pub message: String,
+    /// The last check or download failed.
+    pub error: bool,
+    /// When the last check finished (Unix seconds), 0 for never.
+    pub last_check: f64,
+    pub notes_url: String,
+    pub releases_url: String,
+    /// The first-check notice shows in the panel.
+    pub notice: bool,
+    /// This copy was installed by the Heffy installer (Program Files), so it
+    /// can install an update. A developer build only says one exists.
+    pub can_install: bool,
 }
 
 /// What the overlay draws. The overlay owns one click-through, top-most,

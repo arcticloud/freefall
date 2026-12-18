@@ -100,6 +100,36 @@ pub fn only_trusted_can_write(path: &Path) -> bool {
     }
 }
 
+/// [`only_trusted_can_write`], keeping the checked object open: the handle
+/// reads the data and lets others read too, but nobody may write, rename or
+/// delete it while it is held (no write or delete sharing), and a reparse
+/// point (a link or junction) is refused. None when it cannot tell, and off
+/// Windows. Built-in updates hold their folder and installer this way from
+/// the hash check until `msiexec` has started.
+pub fn hold_trusted(path: &Path) -> Option<std::fs::File> {
+    #[cfg(windows)]
+    {
+        win::open(path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// This process's user SID (`S-1-5-21-...`), for a DACL that names it.
+pub fn current_user_sid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::current_user_sid()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Only absolute drive paths without parent traversal. Skip UNC entries
 /// before testing whether a PATH candidate exists.
 #[cfg(windows)]

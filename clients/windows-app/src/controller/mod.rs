@@ -197,6 +197,7 @@ pub fn ports_in(
     let host = crate::brainhost::BrainHost::new().with_log_path(store.brain_log);
     let brain = brain::BrainWorker::spawn(host, internal.clone(), wake.clone())?;
     let speech_models = speech::SpeechWorker::spawn(internal.clone(), wake.clone())?;
+    let updates = crate::update::UpdateWorker::spawn(internal.clone(), wake.clone())?;
     let connect = connect::ConnectWorker::spawn(internal, wake.clone())?;
     let fake = opts.fake;
     Ok(Ports {
@@ -212,6 +213,7 @@ pub fn ports_in(
         microphones: Box::new(crate::audio::list_inputs),
         speech_models: Box::new(speech_models),
         connect: Box::new(connect),
+        updates: Box::new(updates),
         data_dir: store.data_dir,
         local_dir: store.local_dir,
     })

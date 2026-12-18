@@ -19,6 +19,7 @@ mod protect;
 mod seal;
 mod settings;
 mod ui;
+mod update;
 
 /// Before anything else runs: DLLs load only from System32 (never the
 /// current folder, PATH or the app's own folder), the current folder is
@@ -81,6 +82,9 @@ fn main() {
         // Developer tools: debug builds only (U3-1).
         Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test" | "--companion-sheet")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
         // Cycles every overlay state on every monitor; Esc twice or 30 s ends it.
+        // The copy of heffy.exe in the updates folder that installs a verified
+        // update after the app quit (update::launch). Release builds too.
+        Some(update::FINISH_FLAG) => update::finish(args.get(1..).unwrap_or(&[])),
         Some("--overlay-demo") => overlay::demo(),
         Some("--companion-sheet") => overlay::sheet(args.get(1..).unwrap_or(&[])),
         // The panel with a canned AppView, no brain.

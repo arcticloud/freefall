@@ -14,7 +14,7 @@
   // The model step: picking the ChatGPT plan, signing in, forgetting a
   // server, and a check that carries a key or switches the model.
   const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
-    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt']);
+    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice']);
   const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
@@ -783,6 +783,48 @@
     row.classList.toggle('stack', clipped);
   }
 
+  // ---------------------------------------------------------------- Updates
+  // Built-in updates (src/update.rs). The panel shows one card: the notice
+  // before the first automatic check, or a downloaded update with Restart.
+  // Settings > About > Updates has the rest.
+  const UP = () => (V && V.update) || {};
+  const mb = (bytes) => Math.max(1, Math.round((bytes || 0) / 1048576)) + ' MB';
+  function lastChecked(t) {
+    if (!t) return 'Heffy has not checked for updates yet.';
+    const d = dayOf(t);
+    return 'Last checked ' + (d === 'Today' || d === 'Yesterday' ? d.toLowerCase() + ' at ' + clock(t) : 'on ' + d.replace(/\.$/, '')) + '.';
+  }
+  function UpdateCard() {
+    // "Later" folds the ready card into one line for this version.
+    let later = '';
+    const nTitle = h('div', { class: 'u-title' }, 'Heffy keeps itself up to date');
+    const nText = h('div', { class: 'u-text' }, 'Once a day it checks GitHub for a new version and downloads it. The update installs when you quit Heffy, after Windows asks you. GitHub only sees your internet address, never what you say or do in Heffy.');
+    const nActions = h('div', { class: 'u-actions' },
+      button('Turn off', '', () => send({ type: 'update_notice', keep: false })),
+      button('Keep on', 'primary', () => send({ type: 'update_notice', keep: true })));
+    const notice = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Updates' }, h('div', { class: 'u-head' }, icon('download'), nTitle), nText, nActions);
+    const rTitle = h('div', { class: 'u-title' });
+    const rText = h('div', { class: 'u-text' }, 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');
+    const rActions = h('div', { class: 'u-actions' },
+      button('Later', '', () => { later = UP().version; render(); }),
+      button('Restart', 'primary', () => send({ type: 'restart_to_update' })));
+    const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
+    const lineText = h('span');
+    const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, link('Restart now', () => send({ type: 'restart_to_update' })));
+    const el = h('div', null, notice, ready, line);
+    on((v) => {
+      const u = v.update || {};
+      const asking = !!(v.confirm || v.settings_ask);
+      const isReady = u.phase === 'ready' && !!u.version;
+      setText(rTitle, 'Heffy ' + (u.version || '') + ' is ready to install');
+      setText(lineText, 'Heffy ' + (u.version || '') + ' installs when you quit.');
+      show(ready, !asking && isReady && later !== u.version);
+      show(line, !asking && isReady && later === u.version);
+      show(notice, !asking && !isReady && !!u.notice);
+    });
+    return el;
+  }
+
   function Panel() {
     // The state in the header. S20: while the microphone is open (the wake
     // word, or the talk key) the header says so with the red dot, whatever
@@ -901,7 +943,7 @@
       h('div', { class: 'c-sum' }, 'Keep the settings from your settings file?'), aReason,
       h('div', { class: 'a-why' }, 'Until you choose, Heffy uses the safer values on the right. Keep them only if you set these values yourself.'), aList, aActions);
 
-    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox);
+    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox);
 
     // Activity: the task, the answer, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -1925,14 +1967,58 @@
   function About() {
     const ver = h('div', { class: 'callout' });
     on((v) => setText(ver, 'Version ' + (v.version || '') + '. A voice and screen assistant for Windows.'));
+    const updates = UpdatesGroup();
+    updates.dataset.anchor = 'updates';
     return h('div', null,
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, mark(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver)))),
-      group('Updates',
-        h('div', { class: 'r note' }, 'Heffy does not check for updates by itself yet. New versions, with their SHA256SUMS, are on the releases page.'),
-        row('Releases', null, button('Open releases', '', () => openUrl('https://github.com/arcticloud/heffy/releases')))),
+      updates,
       group('Open source',
         row('Source code', 'Heffy is free and open source under the MIT licence.', button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/heffy'))),
         row('Open-source licences', 'The licences of Heffy and of the software it includes.', button('Show licences', '', () => send({ type: 'ui_open_licences' })))));
+  }
+
+  // Settings > About > Updates: where things stand, Check now, Restart, and
+  // the daily check.
+  function UpdatesGroup() {
+    const state = h('div', { class: 'd' });
+    const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i'));
+    const said = h('div', { class: 'd u-said', role: 'status' });
+    const check = button('Check now', '', () => send({ type: 'check_updates' }));
+    const restart = button('Restart', 'primary', () => send({ type: 'restart_to_update' }));
+    const title = h('div', { class: 't' });
+    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, check));
+    const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
+      switchEl('Update automatically', () => S().update_auto === true || (S().update_auto == null && !!UP().can_install), (on) => save({ update_auto: on })));
+    const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
+    on((v) => {
+      const u = v.update || {};
+      setText(title, 'Heffy ' + (v.version || ''));
+      const busy = u.phase === 'checking' || u.phase === 'downloading' || u.phase === 'installing';
+      let line;
+      if (u.phase === 'checking') line = 'Checking GitHub for a new version…';
+      else if (u.phase === 'downloading') line = 'Downloading Heffy ' + u.version + ' (' + mb(u.size) + '). You can keep working.';
+      else if (u.phase === 'ready') line = 'Heffy ' + u.version + ' is downloaded and checked. It installs when you quit Heffy.';
+      else if (u.phase === 'installing') line = 'Installing Heffy ' + u.version + '.';
+      else line = lastChecked(u.last_check);
+      setText(state, line);
+      const pct = Math.round((u.progress || 0) * 100);
+      show(bar, u.phase === 'downloading');
+      bar.setAttribute('aria-valuenow', String(pct));
+      bar.firstChild.style.width = pct + '%';
+      const msg = u.phase === 'idle' || !u.phase ? (u.message || '') : '';
+      setText(said, msg);
+      show(said, !!msg);
+      said.classList.toggle('bad', !!u.error);
+      check.disabled = busy;
+      setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
+      show(check, u.phase !== 'ready');
+      show(restart, u.phase === 'ready');
+      show(auto, !!u.can_install);
+      show(manual, !u.can_install);
+    });
+    return group('Updates', status, auto, manual,
+      h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
+      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl('https://github.com/arcticloud/heffy/releases'))));
   }
 
   // ---------------------------------------------------------------- History

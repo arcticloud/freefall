@@ -130,6 +130,7 @@ pub fn base_view() -> AppView {
         connect: Default::default(),
         settings,
         notices: Vec::new(),
+        update: UpdateView::default(),
         version: "0.2.0".into(),
     }
 }
