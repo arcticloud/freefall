@@ -318,6 +318,12 @@ pub struct Scene<'a> {
     /// Laid out relative to `home`, not to the companion (S14a).
     pub confirm: Option<ConfirmPill>,
     pub home: ConfirmHome,
+    /// The compact top status pill, its monitor and scale (UX-3b).
+    pub top: Option<TopPill>,
+    pub top_mon: Rect,
+    pub top_s: f64,
+    pub top_alpha: f32,
+    pub top_hover: Option<TopButton>,
     pub bubble: Option<BubbleLayout>,
     pub hover: Option<ConfirmButton>,
     pub pointer: Vec2,
