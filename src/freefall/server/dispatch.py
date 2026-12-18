@@ -661,7 +661,15 @@ class WireGate(SafetyGate):
         shown = v.action == "confirm" and (
             v.terminal or v.reason.startswith(("target is ", "runs ", UNKNOWN_UNDER_POINTER, *URL_REASONS))
         )
-        reason = f"{v.reason}, {tag}" if shown else f"target is {ask['what']}, {tag}"
+        if shown:
+            reason = f"{v.reason}, {tag}"
+        else:
+            # The control was read here, whatever the risk check said first
+            # (a score that asks on its own skips `check_pointer`): its
+            # dialog's text and its link's address belong in the question.
+            runs = self.runs_rule(cmd, [el])
+            floor = runs[1] if runs is not None else self.floor(cmd, "", [el])
+            reason = f"{floor}, {tag}" if floor else f"target is {ask['what']}, {tag}"
         return replace(v, action="confirm", reason=reason, asks=reason)
 
     async def finalize(self, cmd, v):

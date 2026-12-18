@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from test_pointer_target import DOCS, client
-from test_instant_controls import Model, found, say
+from test_instant_controls import Model, found, picks, say
 from test_server import send
 
 from brain_host import as_brain_host
@@ -148,5 +148,24 @@ def test_a_spoken_click_by_name_on_the_right_control_still_runs_unasked(monkeypa
                 ws, "click Search", controls=lambda q: {"found": found("Search")}, at=at, start=spoken(s)
             )
             assert sent == ["click 55 16"] and asked == [] and model.calls == 0
+
+    run(go())
+
+
+# ---------------------------------------------------------------- SOL-4
+def test_a_numbered_ok_asks_with_the_dialog_text_also_when_the_risk_check_already_asked(monkeypatch):
+    """SOL-4: a risk check that scores the line high asks on its own, and
+    `check_pointer` then never reads the control. The question about number 2
+    still has to say what the dialog says."""
+    Model(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 4}')
+
+    async def go():
+        async with client(decider="fake", capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "OK", "context": "Delete 3 files permanently?"}
+            sent, asked, _, _ = await say(ws, "click 2", controls=picks({"found": found("OK", n=2)}), at=el)
+            assert len(asked) == 1, asked
+            assert "Delete 3 files permanently?" in asked[0] and "number 2" in asked[0], asked
+            assert sent == ["click 55 16"]
 
     run(go())
