@@ -2933,3 +2933,78 @@ fn your_speech_servers_key_does_not_follow_it_to_a_new_address() {
     assert!(!h.ctl.view().keys.iter().any(|k| k.env == "CUSTOM_STT_API_KEY" && k.set));
     assert!(h.ctl.view().notices.iter().any(|n| n.contains("old key was removed")));
 }
+
+
+/// Merge 4 seam: the quiet panel's header says the microphone is open from
+/// `view.wake.listening` (the talk key from `view.listening`). It stays true
+/// while the wake microphone is open, during a task and during a question
+/// too (S20), and is false while Live has the microphone, because Live and
+/// wake listening take turns (S17).
+#[test]
+fn the_panel_header_has_the_open_microphone_in_every_state() {
+    let mut h = Harness::listening_for_name(wake_on());
+    assert!(h.ctl.view().wake.listening, "idle");
+    let stops = h.rec.borrow().mic_stops;
+    h.event(task(1, "active", "read the page"));
+    assert!(h.ctl.view().task.is_some());
+    assert!(h.ctl.view().wake.listening, "during a task");
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Send the email".into(),
+        seconds: 8.0,
+        wake: false,
+        detail: None,
+    }));
+    assert!(h.ctl.view().confirm.is_some());
+    assert!(h.ctl.view().wake.listening, "during a question");
+    assert_eq!(h.rec.borrow().mic_stops, stops, "the microphone stayed open");
+    h.event(task(1, "done", "read the page"));
+    h.act(UiAction::Live { on: true });
+    assert!(h.ctl.view().live_on);
+    assert!(!h.ctl.view().wake.listening, "Live has the microphone, so the header does not say it listens for the name");
+    h.act(UiAction::Live { on: false });
+    h.brain_listens("Heffy");
+    assert!(h.ctl.view().wake.listening, "back to listening for the name");
+}
+
+/// Merge 4 seam: the question in the panel and on the question pill. At
+/// every text size and font the controller gives the pill the very summary
+/// the panel shows, and tells it when the panel shows more (then the pill
+/// shows none of it and hands over; the overlay's own tests measure that the
+/// pill draws a question whole or not at all).
+#[test]
+fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
+    use crate::overlay::theme::{FontChoice, TextSize};
+    for size in TextSize::ALL {
+        for font in FontChoice::ALL {
+            let settings = Settings { text_size: size.key().into(), font: font.key().into(), ..accepted() };
+            let mut h = Harness::connected(settings);
+            h.overlay();
+            for (id, summary, detail) in [
+                ("c1", "Send this email to Maria?", None),
+                ("c2", "Type and send the reply in Mail", Some("Hi Maria, the invoice is attached. Thanks!")),
+            ] {
+                h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+                    confirm_id: id.into(),
+                    cmd_id: None,
+                    summary: summary.into(),
+                    seconds: 8.0,
+                    wake: false,
+                    detail: detail.map(str::to_string),
+                }));
+                let at = format!("{size:?} {font:?} {id}");
+                let panel = h.ctl.view().confirm.clone().unwrap_or_else(|| panic!("{at}: the panel shows it"));
+                let pill = h.overlay().into_iter().find_map(|c| match c {
+                    OverlayCmd::Confirm { id, summary, more, .. } => Some((id, summary, more)),
+                    _ => None,
+                });
+                let (pid, psummary, more) = pill.unwrap_or_else(|| panic!("{at}: the pill shows it"));
+                assert_eq!((pid.as_str(), psummary.as_str()), (panel.id.as_str(), panel.summary.as_str()), "{at}");
+                assert_eq!(more, panel.detail.is_some(), "{at}: the pill knows the panel shows more");
+                assert_eq!(h.ctl.settings().text_size, size.key(), "{at}");
+                assert_eq!(h.ctl.settings().font, font.key(), "{at}");
+            }
+        }
+    }
+}
