@@ -978,6 +978,110 @@ def test_the_real_start_holds_the_files_and_lets_them_go_when_it_stops(installed
         pass
 
 
+def test_a_stop_that_lands_while_the_runner_is_being_spawned_waits_for_it_and_then_ends_it(installed, monkeypatch):
+    """[R1-9] The files are still held when the process is created, and the
+    process that was created is ended, not left running unprotected."""
+    import subprocess
+
+    started, seen, stopper = [], {}, []
+    real_popen = subprocess.Popen
+
+    class Spawn(lv.Server):
+        def args(self):
+            return [PYTHON, str(FAKE), "--port", str(self.port)]
+
+    s = Spawn("test")
+
+    def popen(*a, **k):
+        # A stop arrives from another thread right before the process exists.
+        t = threading.Thread(target=s.stop)
+        stopper.append(t)
+        t.start()
+        t.join(0.5)
+        seen["stop_waited"] = t.is_alive()
+        try:
+            with (lv.runner_dir() / "llama-server.exe").open("r+b"):
+                seen["files_open_to_writers"] = True
+        except PermissionError:
+            seen["files_open_to_writers"] = False
+        proc = real_popen(*a, **k)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(lv.LocalVisionError):
+        s.start(timeout=30)
+    stopper[0].join(30)
+    assert seen == {"stop_waited": True, "files_open_to_writers": False}
+    assert started and started[0].poll() is not None, "the process that was spawned is ended"
+    assert s._held is None
+    with (lv.runner_dir() / "llama-server.exe").open("r+b"):
+        pass  # and the files are let go
+
+
+def test_the_runner_is_created_suspended_and_only_runs_once_it_is_in_the_job(installed, monkeypatch):
+    """[R1-9] No instruction of the runner runs before the kill-on-close job has it."""
+    import subprocess
+
+    order, flags = [], []
+    real_popen, real_job, real_resume = subprocess.Popen, lv._into_job, lv._resume
+
+    def popen(*a, **k):
+        flags.append(k.get("creationflags", 0))
+        return real_popen(*a, **k)
+
+    def job(proc):
+        order.append("job")
+        real_job(proc)
+
+    def resume(proc):
+        order.append("resume")
+        real_resume(proc)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(lv, "_into_job", job)
+    monkeypatch.setattr(lv, "_resume", resume)
+
+    class Spawn(lv.Server):
+        def args(self):
+            return [PYTHON, str(FAKE), "--port", str(self.port)]
+
+    s = Spawn("test")
+    s.start(timeout=30)
+    try:
+        assert flags and flags[0] & lv.CREATE_SUSPENDED
+        assert order == ["job", "resume"]
+        assert s.running()
+    finally:
+        s.stop()
+
+
+def test_a_job_that_cannot_take_the_runner_ends_it_instead_of_letting_it_run(installed, monkeypatch):
+    import subprocess
+
+    procs = []
+    real_popen = subprocess.Popen
+
+    def popen(*a, **k):
+        procs.append(real_popen(*a, **k))
+        return procs[-1]
+
+    def refuse(proc):
+        raise lv.LocalVisionError("Heffy could not tie the local model to itself, so it did not start it.")
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(lv, "_into_job", refuse)
+
+    class Spawn(lv.Server):
+        def args(self):
+            return [PYTHON, str(FAKE), "--port", str(self.port)]
+
+    s = Spawn("test")
+    with pytest.raises(lv.LocalVisionError, match="tie the local model"):
+        s.start(timeout=30)
+    assert procs and procs[0].poll() is not None
+
+
 def screen():
     return Frame(b"\xff\xd8screen", 1280, 720, 0.0, label="screen")
 

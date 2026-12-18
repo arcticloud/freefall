@@ -59,6 +59,7 @@ from . import net
 
 CHUNK = 1 << 20
 CREATE_NO_WINDOW = 0x08000000
+CREATE_SUSPENDED = 0x00000004
 START_TIMEOUT_S = 300.0  # a cold start reads 1.9 GB from disk
 WINDOWS_ONLY = "Heffy runs its own model on Windows only. On this computer, connect Ollama or LM Studio instead."
 
@@ -830,6 +831,19 @@ def _into_job(proc: subprocess.Popen) -> None:
         raise LocalVisionError("Heffy could not tie the local model to itself, so it did not start it.")
 
 
+def _resume(proc: subprocess.Popen) -> None:
+    """Let a runner created suspended start running (all its threads)."""
+    if sys.platform != "win32":
+        return
+    from ctypes import wintypes
+
+    nt = ctypes.WinDLL("ntdll")
+    nt.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    nt.NtResumeProcess.restype = ctypes.c_long
+    if nt.NtResumeProcess(int(proc._handle)) != 0:  # type: ignore[attr-defined]
+        raise LocalVisionError("Heffy could not start the local model.")
+
+
 # --- the runner process ------------------------------------------------------
 
 
@@ -872,6 +886,10 @@ class Server:
         self._client_loop: asyncio.AbstractEventLoop | None = None
         self._held: Held | None = None
         self._closed = False  # stop() was called: never start again
+        # Spawning and stopping never overlap: a stop waits until the process
+        # that is being created is in its job, and a spawn that comes after
+        # a stop does not happen. Held only for the spawn, never for a wait.
+        self._life = threading.Lock()
 
     @property
     def url(self) -> str:
@@ -920,29 +938,29 @@ class Server:
             raise
 
     def _start(self, timeout: float) -> None:
+        stopped = "The local model was stopped while it started."
         if self._command is None:
             if why := problem(self.spec):
                 raise LocalVisionError(why)
             if self._held is None:
-                self._held = hold(self.spec)
+                held = hold(self.spec)
+                with self._life:
+                    if self._closed:
+                        held.close()
+                        raise LocalVisionError(stopped)
+                    self._held = held
         last = ""
         for _ in range(3):
-            if self._closed:
-                raise LocalVisionError("The local model was stopped while it started.")
             self.port = _free_port()
             self.key = secrets.token_urlsafe(24)
             t0 = time.perf_counter()
             self.output.clear()
-            self.proc = subprocess.Popen(
-                self.args(),
-                cwd=str(self.cwd()),
-                env=_child_env(self.key),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-            _into_job(self.proc)
+            with self._life:
+                if self._closed:
+                    raise LocalVisionError(stopped)
+                if self._command is None and self._held is None:
+                    raise LocalVisionError("The local model's files are not held, so it was not started.")
+                self.proc = self._spawn()
             threading.Thread(target=self._read, args=(self.proc,), name="local-model-output", daemon=True).start()
             state = self._wait(timeout)
             if state == "up":
@@ -960,6 +978,28 @@ class Server:
         raise LocalVisionError(
             "The local model could not start." + (f" It said: {_last_line(last)}" if last.strip() else "")
         )
+
+    def _spawn(self) -> subprocess.Popen:
+        """The process, created suspended and let run only once the brain's
+        job has it: no instruction of the runner runs outside the job."""
+        flags = (CREATE_NO_WINDOW | CREATE_SUSPENDED) if sys.platform == "win32" else 0
+        proc = subprocess.Popen(
+            self.args(),
+            cwd=str(self.cwd()),
+            env=_child_env(self.key),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+        try:
+            _into_job(proc)
+            _resume(proc)
+        except BaseException:
+            proc.kill()
+            proc.wait(30)
+            raise
+        return proc
 
     def _read(self, proc: subprocess.Popen) -> None:
         assert proc.stdout is not None
@@ -1004,7 +1044,8 @@ class Server:
 
     def stop(self) -> None:
         """End it, also while it is still starting, and let its files go."""
-        self._closed = True
+        with self._life:
+            self._closed = True
         self._kill()
         self._release()
 
