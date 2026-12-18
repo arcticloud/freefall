@@ -1643,6 +1643,8 @@
     const live = h('div', { class: 'group live-group' }, h('h3', null, 'Live mode'), h('div', { class: 'rows' },
       row(liveSays, 'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.', liveKey, { icon: 'mic', cls: 'live-state' }),
       row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel)));
+    // On this PC Live is off (the Offline group says why): no Live model to pick.
+    on(() => show(live, !onPc()));
     // For developers: where the brain runs. Folded inside "More".
     const dev = expander('For developers', 'Where the app finds its brain', 'command',
       row('Brain URL', 'The address the app talks to its brain at. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
@@ -1651,7 +1653,7 @@
     const more = expander('Safety check and the brain', 'The model that judges risky steps, and where the brain runs', 'sliders',
       row('Safety decider', 'Decides whether a step is risky and must ask you first.', deciderSel),
       dev);
-    return h('div', null, main, PcGroup(), live, h('div', { class: 'group' }, h('h3', null, 'More'), more));
+    return h('div', null, main, live, PcGroup(), h('div', { class: 'group' }, h('h3', null, 'More'), more));
   }
 
   // Settings > Models: "Keep it on this PC", with what it promises in plain words.
