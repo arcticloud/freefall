@@ -1342,15 +1342,17 @@ mod tests {
         // Finishing the task lingers ~2 s, then it disappears.
         m.apply(OverlayCmd::State { state: BuddyState::Done, text: Some("Done".into()) }, 4.0, p, 1.0);
         assert!(m.top_visible(4.0) && m.top_visible(5.9));
-        assert!((m.top_alpha(4.0) - 0.0).abs() < 1e-9, "fades in");
-        assert!(m.top_alpha(4.1) > 0.0);
+        assert!(m.top_alpha(4.0) > 0.0);
+        assert!(m.top_alpha(5.95) < 1.0, "fades out before it goes");
         m.advance(p, 1.0, 5.99);
         assert!(m.top_visible(5.99), "not yet at 2 s");
         m.advance(p, 1.0, 6.0);
         assert!(!m.top_visible(6.0), "gone after 2 s");
         assert!(m.top.hide_at.is_none());
-        // An idle finish shows Done for the short linger instead of a blank.
+        // A fresh activity fades in. An idle finish shows Done for the short
+        // linger instead of a blank.
         m.apply(OverlayCmd::State { state: BuddyState::Working, text: None }, 7.0, p, 1.0);
+        assert!((m.top_alpha(7.0) - 0.0).abs() < 1e-9 && m.top_alpha(7.1) > 0.0);
         m.apply(OverlayCmd::State { state: BuddyState::Idle, text: None }, 8.0, p, 1.0);
         assert!(m.top_visible(8.5));
         assert_eq!(m.top_shown_label(), "Done");
