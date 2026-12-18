@@ -432,7 +432,7 @@
     },
     "WakeTestResult": {
       "x-events": ["wake.test.result"], "x-direction": "brain-to-client",
-      "description": "The test ended: on detection, after 10 s of audio, or 15 s after it started. message: the headline to show (\"Heard you.\" or \"Did not hear the name.\"); hint_text: one line under it, absent when heard. hint: none; quiet (the loudest moment stayed under -45 dBFS or never opened the gate); close or close_high (a match reached half the threshold; close suggests the higher sensitivity); higher (heard speech but nothing close: try the higher sensitivity); say (the same at high); no_audio (under a second of audio arrived). level_db: the loudest moment in dBFS.",
+      "description": "The test ended: on detection, after 10 s of audio, or 15 s after it started. message: the headline to show (\"Heard you.\" or \"Did not hear the name.\"); hint_text: one line under it, absent when heard. hint: none; quiet (the loudest moment stayed under -45 dBFS or never opened the gate); close or close_high (a match reached half the threshold; close asks for the name slower and on its own, with High only as the last resort); higher (heard speech but nothing close: the name on its own, then High as the last resort); say (the same at high); no_audio (under a second of audio arrived). level_db: the loudest moment in dBFS.",
       "type": "object", "required": ["heard", "hint", "message", "level_db"], "additionalProperties": false,
       "properties": {
         "heard": {"type": "boolean"},
@@ -441,7 +441,7 @@
         "hint_text": {"type": "string"},
         "level_db": {"type": "number"}
       },
-      "examples": [{"heard": true, "hint": "none", "message": "Heard you.", "level_db": -24}, {"heard": false, "hint": "close", "message": "Did not hear the name.", "hint_text": "The name was close but under the threshold. Try the higher sensitivity.", "level_db": -30}]
+      "examples": [{"heard": true, "hint": "none", "message": "Heard you.", "level_db": -24}, {"heard": false, "hint": "close", "message": "Did not hear the name.", "hint_text": "The name was close but under the threshold. Say it a little slower, on its own. Only if that does not help, try the High sensitivity.", "level_db": -30}]
     },
     "LiveStart": {
       "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",

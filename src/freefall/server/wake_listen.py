@@ -64,9 +64,9 @@ TEST_TAIL_S = 2.0  # after the result, the stream is dropped this long (or until
 QUIET_DB = -45.0  # a test whose loudest moment stays under this: too quiet
 TEST_HINTS = {
     "quiet": "The microphone hears you very quietly. Move closer to it or turn its level up in Windows sound settings.",
-    "close": "The name was close but under the threshold. Try the higher sensitivity.",
+    "close": "The name was close but under the threshold. Say it a little slower, on its own. Only if that does not help, try the High sensitivity.",
     "close_high": "The name was close but under the threshold. Say it once more, a little slower.",
-    "higher": "Try the higher sensitivity, and say the name on its own.",
+    "higher": "Say the name on its own, stressing its first syllable. Only if that does not help, try the High sensitivity.",
     "say": "Say the name on its own, stressing its first syllable.",
     "no_audio": "No sound came from the microphone. Check the microphone in Settings > Voice.",
 }

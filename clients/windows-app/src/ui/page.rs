@@ -320,6 +320,15 @@ mod tests {
     use super::*;
     use crate::contracts::{Settings, Shortcut};
 
+    /// A source as the repository stores it, with LF line ends, whatever a
+    /// checkout gave it (Git for Windows with core.autocrlf writes CRLF), so
+    /// the checks below that quote several lines hold on every checkout.
+    fn lf(s: &'static str) -> &'static str {
+        if s.contains('\r') { Box::leak(s.replace("\r\n", "\n").into_boxed_str()) } else { s }
+    }
+    static JS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| lf(super::JS));
+    static CSS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| lf(super::CSS));
+
     #[test]
     fn every_page_is_self_contained_under_a_strict_csp() {
         for k in PageKind::ALL {
@@ -394,7 +403,7 @@ mod tests {
             (x.max(y) + 0.05) / (x.min(y) + 0.05)
         };
         let mut colours = Vec::new();
-        for src in [CSS, JS] {
+        for src in [*CSS, *JS] {
             for (i, _) in src.match_indices('#') {
                 let hex: String = src[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
                 if hex.len() == 6 {
@@ -985,7 +994,7 @@ mod tests {
         assert!(v["confirm"].get("detail").is_none());
         assert!(JS.contains("setText(cDetail, c.detail"), "the detail is set as text, never as markup");
         assert!(!JS.contains("cDetail.innerHTML"));
-        let css = include_str!("../../ui/style.css");
+        let css = lf(include_str!("../../ui/style.css"));
         let rule = css.split(".p-confirm .c-detail").nth(1).expect("a style for the box").split('}').next().unwrap();
         for want in ["overflow-y: auto", "white-space: pre-wrap", "max-height"] {
             assert!(rule.contains(want), "{want} in {rule}");
@@ -1057,7 +1066,7 @@ mod tests {
         assert!(!allowed_url("https://groq.com.evil.net/pricing"));
         assert!(!allowed_url("https://assemblyai.com.evil.net/"));
         // The pages link only where this list lets them.
-        let js = include_str!("../../ui/app.js");
+        let js = lf(include_str!("../../ui/app.js"));
         for url in js.split('\'').filter(|s| s.starts_with("https://")) {
             assert!(allowed_url(url), "{url}");
         }
@@ -1097,9 +1106,9 @@ mod tests {
         assert!(act.contains("const chosen = s.start_mode_chosen ? s.mode : '';"));
         assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
         assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("save(") && !act.contains("set_mode"));
-        let contracts = include_str!("../contracts.rs");
+        let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
-        let state = include_str!("../controller/state.rs");
+        let state = lf(include_str!("../controller/state.rs"));
         assert!(state.contains("if !matches!(mode, \"background\" | \"dry-run\") {"));
         // The practice screen no longer sets a mode on the side.
         let practice = js_part("      practice: (() => {", "      ready: (() => {");
@@ -1133,7 +1142,7 @@ mod tests {
         assert!(out.contains("show(realBtn, !!d && !why);") && out.contains("show(workBtn, !!(o && o.button));"));
         assert!(JS.contains("const actInner = h('div', null, now, answer, last, lastHow, outcome);"));
         // A long app name wraps between words, never inside one.
-        let css = include_str!("../../ui/style.css");
+        let css = lf(include_str!("../../ui/style.css"));
         assert!(css.contains(".p-out-act { display: flex; align-items: flex-end; justify-content: flex-end;"));
         assert!(css.contains("white-space: normal; overflow-wrap: normal; word-break: normal; text-wrap: balance;"));
         // The cant-think card says "I can't think right now" once, then the cause.
@@ -1152,18 +1161,18 @@ mod tests {
         assert!(wt.contains("answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));"));
         assert_eq!(JS.matches("type: 'wake_test_start'").count(), 1, "sent from that button only");
         assert!(wt.contains("button('Cancel', 'small', () => send({ type: 'wake_test_stop' }))"));
-        let contracts = include_str!("../contracts.rs");
+        let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("WakeTestStart {\n        #[serde(default = \"synthetic\")]\n        injected: bool,") && contracts.contains("    WakeTestStop,"));
         for f in ["pub available: bool,", "pub starting: bool,", "pub on: bool,", "pub word: Option<String>,", "pub seconds_left: Option<u32>,", "pub level_db: Option<f64>,", "pub gate_open: bool,", "pub hint_text: Option<String>,", "pub error: Option<String>,"] {
             assert!(contracts.contains(f), "{f}");
         }
-        let win = include_str!("win.rs");
+        let win = lf(include_str!("win.rs"));
         assert!(win.contains("if let UiAction::WakeTestStart { injected } = &mut a {"));
         assert!(wt.contains("'Not sure I hear you? Say the name and I will tell you what I hear.'"));
         assert!(wt.contains("show(testRow, !!(t.available || t.on || t.starting || t.error));"));
         assert!(wt.contains("setText(wtMsg, t.error || r.message || '');") && wt.contains("setText(wtHint, (!t.error && r.hint_text) || '');"));
         assert!(wt.contains("((wtShown + 60) / 60 * 100)") && wt.contains("wtMeter.classList.toggle('open', !!t.gate_open);"));
-        assert!(JS.contains("row('Sensitivity', 'Normal is right for most rooms. High adds little.',"));
+        assert!(JS.contains("row('Sensitivity', 'Normal is right for most rooms.',"));
     }
 
     /// First run, part 2 (B): Live is its own block in Models, named and in

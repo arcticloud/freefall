@@ -2089,7 +2089,7 @@
       { v: 'high', t: 'High', note: 'Answers a quiet or quick name. More false starts.' },
     ];
     const wakeOff = () => !S().wake_on;
-    const sensRow = row('Sensitivity', 'Normal is right for most rooms. High adds little.',
+    const sensRow = row('Sensitivity', 'Normal is right for most rooms.',
       segments('Sensitivity', SENS, () => S().wake_sensitivity || 'normal', (x) => save({ wake_sensitivity: x })));
     const chimeRow = toggleRow('Sound when it hears the name', 'A short soft sound, then say your request.', 'wake_chime', wakeOff);
     const wakeModelRow = h('div', { class: 'rows' });

@@ -505,3 +505,19 @@ def test_a_name_heard_while_cooling_down_is_logged_as_ignored(monkeypatch):
         assert s.wake_request is None and not [k for k, _ in ws.kinds() if k == "wake.detected"]
 
     asyncio.run(run())
+
+
+def test_the_hints_and_the_page_agree_that_high_is_the_last_resort():
+    """The bench found High adds almost nothing over Normal (REPORT-WAKE-HEAR),
+    so no hint sends a person to High first, and the Sensitivity line on the
+    page does not argue with the hints (merge 6)."""
+    from pathlib import Path
+
+    for code in ("close", "higher"):
+        text = wake_listen.TEST_HINTS[code]
+        assert "on its own" in text and "Only if that does not help, try the High sensitivity." in text, text
+        assert text.index("on its own") < text.index("High"), text
+    assert "slower" in wake_listen.TEST_HINTS["close"]
+    js = (Path(__file__).resolve().parents[1] / "clients/windows-app/ui/app.js").read_text(encoding="utf-8")
+    assert "row('Sensitivity', 'Normal is right for most rooms.'," in js
+    assert "High adds little" not in js

@@ -3910,7 +3910,7 @@ fn test_result(heard: bool) -> SessionEvent {
             heard: false,
             hint: "higher".into(),
             message: "Did not hear the name.".into(),
-            hint_text: Some("Try the higher sensitivity, and say the name on its own.".into()),
+            hint_text: Some("Say the name on its own, stressing its first syllable. Only if that does not help, try the High sensitivity.".into()),
             level_db: -38.0,
         }
     })
@@ -4117,7 +4117,7 @@ fn a_name_test_with_the_wake_word_off_leaves_it_off() {
     let r = h.ctl.view().wake_test.result.clone().expect("the result");
     assert_eq!(r.message, "Did not hear the name.");
     assert_eq!(r.hint, "higher");
-    assert_eq!(r.hint_text.as_deref(), Some("Try the higher sensitivity, and say the name on its own."));
+    assert_eq!(r.hint_text.as_deref(), Some("Say the name on its own, stressing its first syllable. Only if that does not help, try the High sensitivity."));
 }
 
 /// The test's sound never becomes a request: a result heard starts
