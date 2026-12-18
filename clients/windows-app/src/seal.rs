@@ -602,7 +602,12 @@ mod tests {
     fn only_a_new_install_starts_with_the_wake_word_on() {
         let Start::Use { settings, write: true, .. } = start(&Settings::default(), false, Stored::Missing) else { panic!() };
         assert!(settings.wake_on);
-        assert_eq!(Settings { wake_on: false, ..settings.clone() }, Settings::default(), "only the wake word differs");
+        assert!(settings.launch_at_login, "the installer's sign-in option is on by default");
+        assert_eq!(
+            Settings { wake_on: false, launch_at_login: false, ..settings.clone() },
+            Settings::default(),
+            "only the new install defaults differ"
+        );
         // An install from before (a file, no copy yet, or a copy without
         // the wake word) keeps it off.
         let Start::Use { settings, .. } = start(&Settings::default(), true, Stored::Missing) else { panic!() };
@@ -614,8 +619,9 @@ mod tests {
         // A copy with it off stays off.
         let off = Settings { wake_on: false, ..mine() };
         assert_eq!(start(&off, true, found(&off)), Start::Use { settings: off.clone(), write: false, notice: None });
-        // The default the code builds with is still off: only a new profile gets it on.
+        // The default the code builds with is still off: only a new profile gets them on.
         assert!(!Settings::default().wake_on);
+        assert!(!Settings::default().launch_at_login);
     }
 
     /// The custom speech server is where the voice goes: protected, named

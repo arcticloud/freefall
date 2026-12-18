@@ -268,14 +268,16 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// What a brand new install starts with: the defaults, and the wake
-    /// word on. Only `seal::start` uses it, for a profile with no settings
-    /// file and no protected copy, so an update never changes the choice of
-    /// an existing install. Nothing listens before the onboarding's voice
-    /// step, where the person can still uncheck it (the controller's
+    /// What a brand new install starts with: the defaults, the wake word
+    /// on, and "Open Heffy when I sign in" on (the installer's default; the
+    /// installer's own choice replaces it when one was stored). Only
+    /// `seal::start` uses it, for a profile with no settings file and no
+    /// protected copy, so an update never changes the choice of an existing
+    /// install. Nothing listens before the onboarding's voice step, where
+    /// the person can still uncheck the wake word (the controller's
     /// `wake_armed`).
     pub fn new_install() -> Settings {
-        Settings { wake_on: true, ..Settings::default() }
+        Settings { wake_on: true, launch_at_login: true, ..Settings::default() }
     }
 }
 

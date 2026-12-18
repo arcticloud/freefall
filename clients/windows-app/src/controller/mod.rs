@@ -274,9 +274,15 @@ fn first_run_talk_key() -> Option<String> {
         return None;
     }
     let (talk, notice) = crate::hotkeys::platform_default_talk();
+    // The installer's page asks whether Heffy should start with Windows
+    // (on by default); use that answer for a new profile, not the app's
+    // off default that would undo it on the first start.
+    let launch_at_login = crate::autostart::installed_choice()
+        .unwrap_or_else(|| Settings::new_install().launch_at_login);
     let s = Settings {
         talk_shortcut: talk,
-        ..Settings::default()
+        launch_at_login,
+        ..Settings::new_install()
     };
     // The protected copy first (U3-2), so the first start asks nothing;
     // never over one that is there (the file alone was removed).
