@@ -446,3 +446,34 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+@pytest.mark.parametrize("error", ["ax_uncertain", "not_hands_off"])
+def test_a_hands_off_step_that_stopped_makes_the_planner_look_again(monkeypatch, error):
+    """A step the client stopped instead of repeating it with the real
+    pointer (clients/windows/src/handsoff.rs `step`): it may have acted, so
+    the brain waits for a fresh screenshot and tells the planner, in every
+    mode, and never sends the line again on its own."""
+    from test_server import frame
+
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["click 10 10"], ['done "checked"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="press the Send button")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, f"{error}: Invoke timed out")
+            await ws.send(frame(18))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "checked"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    assert f"click 10 10 stopped ({error})" in seen[1][1]

@@ -417,6 +417,18 @@ def _reported_name(name: str) -> str:
 
 # The lines a session's `ask_first` question stops (session.control_lines).
 POINTER_ASKS = frozenset({"click", "double"})
+# Names this long are cut by the client (MAX_NAME_CHARS, FOCUS_NAME_CHARS):
+# past it, one name may be the start of the other.
+CUT_NAME_CHARS = 100
+
+
+def same_control(el: dict, ask: dict) -> bool:
+    """Does the control `ax.at` names under the point (`reported_element`)
+    have the role and name of the one the person was shown or named?"""
+    a = " ".join(_clean_text(el.get("title")).split()).casefold()
+    b = " ".join(_clean_text(ask.get("title")).split()).casefold()
+    same_name = a == b or (min(len(a), len(b)) >= CUT_NAME_CHARS and (a.startswith(b) or b.startswith(a)))
+    return bool(a) and el.get("role") == ask.get("role") and same_name
 
 
 class WireGate(SafetyGate):
@@ -581,6 +593,7 @@ class WireGate(SafetyGate):
         report = None if point is None else await s.ax_at(point[0], point[1], frame_seq)
         if point is not None:
             s.pointer_seen = (s.cmd_id, _report_key(report))  # read again after a Yes (N7)
+            s.pointer_report = (s.cmd_id, report)
         el = reported_element(report)
         if el is not None:
             runs = self.runs_rule(cmd, [el])
@@ -603,15 +616,58 @@ class WireGate(SafetyGate):
             return v
         return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
 
+    async def report_here(self, cmd):
+        """What `ax.at` names under this line's point: the report
+        `check_pointer` read for it, else one read now."""
+        s = self.s
+        seen = getattr(s, "pointer_report", None)
+        if seen and seen[0] == s.cmd_id:
+            return seen[1]
+        point = pointer_point(cmd)
+        if point is None:
+            return None
+        pointing = getattr(s, "pointing", None)
+        newest = s.ring.newest()
+        frame_seq = (
+            pointing[2] if pointing and pointing[0] == s.cmd_id else (newest.seq if newest is not None else None)
+        )
+        report = await s.ax_at(point[0], point[1], frame_seq)
+        s.pointer_seen = (s.cmd_id, _report_key(report))  # read again after a Yes (N7)
+        s.pointer_report = (s.cmd_id, report)
+        return report
+
+    async def ask_about(self, cmd, v, ask):
+        """A numbered pick (`click 3`) or a control inside a page or a
+        message (session.control_lines): the person sees which control it is
+        before anything is pressed, with confirmations off too. The control
+        the client names under the point must be that one, else nothing is
+        pressed. The question keeps what the gate learned there (a dialog's
+        text, a link's address) and adds the number. Deny rules still hold."""
+        n = ask.get("n")
+        report = await self.report_here(cmd)
+        el = reported_element(report)
+        if el is None or not same_control(el, ask):
+            now = describe_focus(_report_key(report)) if el is not None else "nothing Heffy can name"
+            lead = f"number {n}" if n is not None else "the name you said"
+            return replace(
+                v,
+                action="deny",
+                reason=f"{lead} no longer points at {ask['what']}: Heffy now reads {now} there",
+                asks="",
+            )
+        tag = f"number {n}" if n is not None else "on a page or in a message"
+        shown = v.action == "confirm" and (
+            v.terminal or v.reason.startswith(("target is ", "runs ", UNKNOWN_UNDER_POINTER, *URL_REASONS))
+        )
+        reason = f"{v.reason}, {tag}" if shown else f"target is {ask['what']}, {tag}"
+        return replace(v, action="confirm", reason=reason, asks=reason)
+
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
         ask = getattr(s, "ask_first", None)
         if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:
-            # A numbered pick (`click 3`): the person sees which control the
-            # number names before anything is pressed, with confirmations
-            # off too. Deny rules still hold.
-            v = replace(v, action="confirm", reason=ask, asks=ask)
+            v = await self.ask_about(cmd, v, ask)
         # S14a: computer.safety.started goes out once the gate decided, and
         # names where the line will act only when the gate lets it through
         # unasked. A line that asks shows no point before the person answered
@@ -841,6 +897,14 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Client errors after which the brain looks again in every mode
+# (clients/core/src/backend.rs AX_UNCERTAIN, NOT_HANDS_OFF).
+LOOK_AGAIN = {
+    "ax_uncertain": "the app did not answer in time, so it may have acted; check the new screenshot before trying again",
+    "not_hands_off": "nothing was pressed because the control changed; find it again on the new screenshot",
+}
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
@@ -1022,9 +1086,21 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            kind = error.split(":")[0].strip() if error else ""
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif kind in LOOK_AGAIN:
+                # A step without the pointer the client stopped instead of
+                # repeating it for real: in every mode, a fresh screenshot,
+                # and the planner hears it may have acted.
+                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                    self.killswitch.trigger("no fresh frame")
+                elif self._recoveries < MAX_RECOVERIES:
+                    self._recoveries += 1
+                    self.feedback.append(f"{cmd.raw} stopped ({kind}): {LOOK_AGAIN[kind]}")
+                else:
+                    self.killswitch.trigger("command failed or denied")
             elif error and error.startswith(FRAME_TOO_OLD):
                 # Waited FRAME_WAIT_S already: the run stops and says why.
                 self.print(f"  NOT SENT {cmd.raw}: the newest screenshot is too old")

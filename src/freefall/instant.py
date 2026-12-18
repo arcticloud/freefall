@@ -523,11 +523,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
 
 def named_lines(intent: Intent, found: dict) -> list[str]:
     """The line for a control the client found (`ax.result.found`, frame
-    px): a click at its centre, or a point there labelled with its name."""
+    px): a click at its centre, or a point there labelled with the name the
+    person said (never the screen's text: an app names its controls)."""
     x = int(found["x"]) + int(found["w"]) // 2
     y = int(found["y"]) + int(found["h"]) // 2
     if intent.kind == "named" and intent.point:
-        return [f"point {x} {y} {quote(str(found.get('title') or intent.text)[:MAX_NAME_CHARS])}"]
+        return [f"point {x} {y} {quote(intent.text[:MAX_NAME_CHARS])}"]
     return [f"click {x} {y}"]
 
 

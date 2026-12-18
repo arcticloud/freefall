@@ -293,6 +293,7 @@ class Session(WakeListening):
         self.preview_shown = None
         self.pointing = None
         self.pointer_seen = None  # (cmd_id, what ax.at named under it), WireGate.check_pointer
+        self.pointer_report = None  # (cmd_id, the ax.at report itself), WireGate.ask_about
         self.focus_log = None  # ax_focus of each client.state while a question is open (WireGate.ask)
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -1366,6 +1367,10 @@ class Session(WakeListening):
         "frame_too_old": "the app has not sent the screen for a while; try again",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
+        # A step without the pointer that the client stopped instead of
+        # repeating it for real (clients/windows/src/handsoff.rs `step`).
+        "ax_uncertain": "the app did not answer in time, so it may or may not have pressed it; look and try again",
+        "not_hands_off": "the control changed before Heffy pressed it, so nothing was pressed; try again",
     }
     # Why the client could not number or find a control (`ax.result.why`,
     # clients/core/src/controls.rs), for the person.
@@ -1408,6 +1413,7 @@ class Session(WakeListening):
         b = None
         status = "stopped"
         to_model = False
+        picked = False
         ask = None
         lines = []
         try:
@@ -1424,7 +1430,9 @@ class Session(WakeListening):
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
                 if intent.kind in ("numbers", "pick", "named"):
-                    step = await self.control_lines(intent)
+                    user = t.id in self.user_tasks
+                    picked = intent.kind == "pick" and user
+                    step = await self.control_lines(intent, user=user)
                     if step is None:
                         to_model = True
                         lines = []
@@ -1448,13 +1456,14 @@ class Session(WakeListening):
                 pass
             elif failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
+                denied = next((c.split(" (denied: ", 1)[1][:-1] for c in b.confirmed if " (denied: " in c), "")
                 why = (
                     failed[0].extra.get("error")
                     if failed and failed[0].extra.get("error")
                     else (
                         "guide_mode"
                         if failed and b.cfg.guide
-                        else "blocked by the safety gate"
+                        else (denied or "blocked by the safety gate")
                         if failed
                         else "stopped"
                     )
@@ -1486,6 +1495,10 @@ class Session(WakeListening):
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if picked:
+            # Whatever came of it (pressed, a No, refused): the picked
+            # number's ring never waits next to another question.
+            await self.hide_numbers()
         if to_model:
             # Several controls or none by that name: the model plans the
             # request as it did before there was a local check.
@@ -1518,15 +1531,22 @@ class Session(WakeListening):
             return
         await self.plan(b, t)
 
-    async def control_lines(self, intent):
+    async def control_lines(self, intent, user=True):
         """Ask the client about the window in front (`ax.query` find,
         numbers or pick, clients/core/src/controls.rs): the lines to run, the
-        frame their pixels belong to and a question the gate must ask (a
-        numbered pick), or None to hand the request to the model.
+        frame their pixels belong to and the control the gate must ask about
+        (a numbered pick, a control inside a page or a message), or None to
+        hand the request to the model.
 
         Control names stay on the client except the one control a request
         names: the brain gets its role, name and place, never sends them to
-        a model, and the gate reads them like the name `ax.at` reports."""
+        a model, and the gate reads them like the name `ax.at` reports.
+        Only for the person's own request: an MCP client's or Live's goes to
+        the model as before."""
+        if not user:
+            if intent.kind == "named":
+                return None
+            raise instant.InstantError("Numbers work only for your own requests, typed or spoken.")
         if "ax.find" not in self.capabilities or self.local:
             if intent.kind == "named":
                 return None
@@ -1561,13 +1581,30 @@ class Session(WakeListening):
                 return None
             raise instant.InstantError(self.control_error("gone"))
         ask = None
-        if intent.kind == "pick":
+        content = found.get("content") is True
+        if intent.kind == "pick" or (content and not intent.point):
             # A number is a guess at what the person meant: always asked,
             # also with confirmations off (Opensky asks before every
-            # numbered selection).
+            # numbered selection). So is a control inside a web page or a
+            # message: its name is whatever the page's author wrote. The
+            # gate checks the control under the point is still this one.
             role = str(found.get("role") or "control")[:20]
-            ask = f"target is {role} {quote(str(found.get('title') or '')[:80])}, number {intent.count}"
+            title = str(found.get("title") or "")
+            ask = {
+                "n": intent.count if intent.kind == "pick" else None,
+                "role": role,
+                "title": title,
+                "what": f"{role} {quote(title[:80])}",
+            }
         return instant.named_lines(intent, found), frame, ask
+
+    async def hide_numbers(self):
+        """Take the numbers and a picked number's ring off the screen."""
+        if "ax.find" not in self.capabilities or self.local:
+            return
+        key = "find_" + uuid.uuid4().hex
+        with suppress(Exception):
+            await self.request(key, "ax.query", AX_FIND_S, query_id=key, numbers="hide")
 
     def control_error(self, why):
         return self.CONTROL_ERRORS.get(why, "Heffy couldn't read the window in front.")
