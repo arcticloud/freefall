@@ -32,11 +32,16 @@ def free_port() -> int:
 
 def test_heffy_cli_mcp_speaks_mcp_over_stdio(tmp_path):
     async def run():
-        params = StdioServerParameters(command=BRAIN[0], args=[*BRAIN[1:], "mcp"], env=private_env(tmp_path))
+        params = StdioServerParameters(
+            command=BRAIN[0], args=[*BRAIN[1:], "mcp", "--require-app"], env=private_env(tmp_path)
+        )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as c:
             init = await asyncio.wait_for(c.initialize(), 60)
             assert init.serverInfo.name == "heffy"
             names = {t.name for t in (await c.list_tools()).tools}
+            # No app running in this home folder: nothing is captured, the tool says why.
+            observed = await c.call_tool("heffy_observe", {})
+            assert observed.isError and "Heffy is not running" in observed.content[0].text
         assert names == {
             "heffy_observe",
             "heffy_run_task",

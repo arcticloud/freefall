@@ -189,3 +189,68 @@ def test_doctor_json_reads_the_running_apps_brain(monkeypatch):
             unchanged(s, asyncio.get_running_loop().create_future())
 
     asyncio.run(run())
+
+
+NO_APP = "Heffy is not running"
+
+
+def test_the_installed_mcp_never_captures_the_screen_without_the_app(monkeypatch, tmp_path):
+    """`heffy-cli mcp` runs `freefall mcp --require-app`: with no brain, or a
+    brain no app is connected to, every tool fails and no local session (which
+    would capture the whole monitor itself) is ever made."""
+
+    def no_local_session(*_a, **_k):
+        raise AssertionError("a local session would capture the screen on its own")
+
+    monkeypatch.setattr(mcp, "Session", no_local_session)
+
+    async def run():
+        # No brain at all.
+        monkeypatch.setattr(mcp, "socket_path", lambda _port: tmp_path / "missing.json")
+        bridge = mcp.Bridge(require_app=True)
+        for op in ("observe", "run_task", "act", "decide", "tasks"):
+            with pytest.raises(ValueError, match=NO_APP):
+                await bridge.call(op)
+        assert bridge.local is None
+        # A brain is running, but no app is connected to it.
+        hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
+        path = tmp_path / "control-8765.json"
+        control = await server._start_windows_control(hub, path)
+        async with control:
+            if sys.platform == "win32":
+                monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
+                with pytest.raises(ValueError, match=NO_APP):
+                    await bridge.call("observe")
+        assert bridge.local is None
+
+    asyncio.run(run())
+
+
+def test_the_installed_mcp_stops_when_the_app_disconnects(monkeypatch):
+    monkeypatch.setattr(mcp, "Session", lambda *_a, **_k: pytest.fail("no local session"))
+
+    async def run():
+        bridge = mcp.Bridge(require_app=True)
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            assert await bridge.call("tasks") == []
+            await ws.close()  # the person quits Heffy
+            for _ in range(100):
+                if await raw(endpoint, {"op": "tasks"}) == {"offline": True}:
+                    break
+                await asyncio.sleep(0.05)
+            with pytest.raises(ValueError, match=NO_APP):
+                await bridge.call("observe")
+        assert bridge.local is None
+
+    asyncio.run(run())
+
+
+def test_mcp_require_app_flag_reaches_the_bridge(monkeypatch):
+    from freefall import cli
+
+    seen = {}
+    monkeypatch.setattr(mcp, "run", lambda http, require_app=False: seen.update(http=http, require_app=require_app))
+    cli.main(["mcp", "--require-app"])
+    assert seen == {"http": None, "require_app": True}
+    cli.main(["mcp"])
+    assert seen == {"http": None, "require_app": False}

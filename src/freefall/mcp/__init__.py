@@ -53,9 +53,20 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+# `heffy-cli mcp` (the installed app) runs with require_app: the app decides
+# what may be shown (full screen or one app, Private mode, its own windows
+# left out), so MCP works only through the app's own session and never
+# captures the screen by itself, before the app connects or after it quits.
+NO_APP = (
+    "Heffy is not running, or no app is connected to its brain, so nothing can be shown or done. "
+    "Start Heffy from the Start menu and try again."
+)
+
+
 class Bridge:
-    def __init__(self):
+    def __init__(self, require_app=False):
         self.local = None
+        self.require_app = require_app
 
     async def close(self):
         if self.local:
@@ -106,6 +117,9 @@ class Bridge:
             if "value" in response:
                 await self.close()
                 return response["value"]
+        if self.require_app:
+            await self.close()
+            raise ValueError(NO_APP)
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)
@@ -195,16 +209,16 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def run(http, require_app=False):
     if not http:
-        return build().run()
+        return build(Bridge(require_app)).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
+        bridge = Bridge(require_app)
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:

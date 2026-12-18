@@ -1,7 +1,8 @@
 //! Heffy for coding agents (skills/heffy/SKILL.md).
 //!
 //! - `heffy-cli mcp`: the MCP server on stdin/stdout (or `--http ADDR` with
-//!   `FREEFALL_MCP_TOKEN`). It is the bundled brain's `mcp` command, started
+//!   `FREEFALL_MCP_TOKEN`), only through the running app: it never captures
+//!   the screen on its own. It is the bundled brain's `mcp --require-app`, started
 //!   the way the brain itself is: the installed Python only, isolated (`-I`),
 //!   held open while it starts, in a job that ends with this program.
 //! - `heffy-cli mcp --print-config [--client claude|codex|cursor|opencode]`:
@@ -74,9 +75,10 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
         if rest.iter().any(|a| a == "--client") {
             return Err("--client goes with --print-config".into());
         }
-        return Ok(Agent::Mcp(
-            std::iter::once("mcp".to_string()).chain(rest.iter().cloned()).collect(),
-        ));
+        // `--require-app`: the MCP server works only through the connected
+        // app's session and never captures the screen on its own (mcp/__init__.py).
+        let args = ["mcp", "--require-app"].into_iter().map(String::from);
+        return Ok(Agent::Mcp(args.chain(rest.iter().cloned()).collect()));
     }
     let mut client = Client::Claude;
     let mut it = rest.iter();
@@ -351,10 +353,11 @@ mod tests {
     fn the_agent_commands_are_parsed_and_the_session_flags_left_alone() {
         assert_eq!(parse(&s(&["--fake"])), None);
         assert_eq!(parse(&s(&[])), None);
-        assert_eq!(parse(&s(&["mcp"])), Some(Ok(Agent::Mcp(s(&["mcp"])))));
+        // The installed MCP server works only through the connected app.
+        assert_eq!(parse(&s(&["mcp"])), Some(Ok(Agent::Mcp(s(&["mcp", "--require-app"])))));
         assert_eq!(
             parse(&s(&["mcp", "--http", "127.0.0.1:8766"])),
-            Some(Ok(Agent::Mcp(s(&["mcp", "--http", "127.0.0.1:8766"]))))
+            Some(Ok(Agent::Mcp(s(&["mcp", "--require-app", "--http", "127.0.0.1:8766"]))))
         );
         assert_eq!(
             parse(&s(&["mcp", "--print-config"])),
