@@ -831,6 +831,9 @@ class Session(WakeListening):
             case "computer.command.results":
                 for r in d["results"]:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
+                        # When it arrived, not when the brain gets to read it:
+                        # a screenshot that arrived in between is older.
+                        r["arrived"] = self.clock.now()
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):

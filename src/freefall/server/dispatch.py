@@ -13,6 +13,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..capture.ring import shows_after
 from ..clock import ActionTiming
 from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
@@ -852,6 +853,14 @@ class WireSink(Executor):
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
+            failed_at = (reply or {}).get("at")
+            arrived = (reply or {}).get("arrived")
+            s.last_failure = (
+                arrived if isinstance(arrived, float) else s.clock.now(),
+                float(failed_at)
+                if isinstance(failed_at, (int, float)) and not isinstance(failed_at, bool) and math.isfinite(failed_at)
+                else None,
+            )
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -904,6 +913,7 @@ RECOVERY_HINTS = {
     "and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+FRESH_FRAME_WAIT_S = 5  # how long a look-again step waits for a screenshot taken after it
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 
@@ -917,7 +927,8 @@ def _cmd_serial(cmd_id) -> int:
 # Client errors after which the brain looks again in every mode
 # (clients/core/src/backend.rs AX_UNCERTAIN, NOT_HANDS_OFF).
 LOOK_AGAIN = {
-    "ax_uncertain": "the app did not answer in time, so it may have acted; check the new screenshot before trying again",
+    "ax_uncertain": "the app did not answer in time, so it may have acted; check the new screenshot and do not "
+    "repeat the step unless it shows the step did not happen",
     "not_hands_off": "nothing was pressed because the control changed; find it again on the new screenshot",
     "pointer_not_there": "the last click did not move the person's pointer, so a mouse press with no point of its "
     "own would land somewhere else; use move X Y first, or click again",
@@ -1111,9 +1122,14 @@ class SessionBrain(Brain):
                     self.killswitch.trigger("no fresh frame")
             elif kind in LOOK_AGAIN:
                 # A step without the pointer the client stopped instead of
-                # repeating it for real: in every mode, a fresh screenshot,
-                # and the planner hears it may have acted.
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                # repeating it for real: in every mode, a screenshot taken
+                # after the client answered (one already on its way, taken
+                # before the step may have acted, shows nothing about it), and
+                # the planner hears it may have acted.
+                failed_t, failed_client_t = getattr(s, "last_failure", (s.clock.now(), None))
+                if not await s.ring.wait_for(
+                    lambda f: f.seq > frame.seq and shows_after(f, failed_t, failed_client_t), FRESH_FRAME_WAIT_S
+                ):
                     self.killswitch.trigger("no fresh frame")
                 elif self._recoveries < MAX_RECOVERIES:
                     self._recoveries += 1
