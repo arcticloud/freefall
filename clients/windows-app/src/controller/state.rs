@@ -2945,10 +2945,17 @@ impl Controller {
         let now = Instant::now();
         if mute {
             self.wake_word.muted.push((now, None));
+            // The brain's log says when wake audio stops and comes back; this
+            // line says why, so the two logs tell one story (merge 6).
+            log("wake: the name's audio is held while Heffy speaks");
         } else if let Some(last) = self.wake_word.muted.last_mut()
             && last.1.is_none()
         {
             last.1 = Some(now);
+            log(&format!(
+                "wake: the name's audio flows again after {:.1} s",
+                now.saturating_duration_since(last.0).as_secs_f64()
+            ));
         }
         // Spans that ended long ago no longer matter.
         self.wake_word

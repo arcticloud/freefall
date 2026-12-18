@@ -4316,3 +4316,63 @@ fn the_shell_lets_only_a_real_click_start_the_name_test() {
     assert!(close.contains("self.actions.send(UiAction::WakeTestStop)"), "{close}");
     assert!(win.contains("let mic_for_name = self.view.wake.listening || self.view.wake_test.on;"));
 }
+
+/// Merge 6 seam (S20 against the moved port): the brain Heffy started and
+/// moved to another port this run still gets the wake word and opens the
+/// microphone only on its own answer; a brain on the saved port that Heffy
+/// did not start never does. The header says why while it does not listen.
+#[test]
+fn the_wake_word_goes_with_our_brain_to_its_moved_port_and_nowhere_else() {
+    let mut h = harness_with(wake_on());
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    let line = crate::brainhost::moved_line(8765, Some("python.exe"), 50123);
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: Some(line.clone()) },
+            done: Some(BrainDone {
+                owned: true,
+                target: Ok(None),
+                url: Some("ws://127.0.0.1:50123/v1/session".into()),
+                moved: Some(line),
+                held_by: None,
+            }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.rec.borrow().drivers[0].url, "ws://127.0.0.1:50123/v1/session");
+    assert!(h.rec.borrow().drivers[0].owner);
+    h.event(SessionEvent::Connected(created()));
+    h.sent();
+    h.internal.send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None })).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")]);
+    assert_eq!(h.rec.borrow().mic_starts, 0, "closed until our brain answers (S20)");
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    assert!(h.ctl.view().wake.listening && h.ctl.view().wake.off.is_none());
+
+    // A brain on the saved port that Heffy did not start: no wake.start,
+    // no microphone, and the header says why.
+    let mut h = harness_with(Settings { auto_start_brain: false, ..wake_on() });
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: None },
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: None }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.rec.borrow().drivers[0].url, "ws://127.0.0.1:8765/v1/session");
+    h.event(SessionEvent::Connected(created()));
+    h.internal.send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None })).unwrap();
+    h.ctl.tick();
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::WakeStart { .. })));
+    h.brain_listens("Heffy");
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    assert!(!h.ctl.view().wake.listening);
+    assert_eq!(h.ctl.view().wake.off.as_deref(), Some("Wake word off: this brain cannot"));
+}
