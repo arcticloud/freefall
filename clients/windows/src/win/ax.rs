@@ -165,12 +165,15 @@ fn front_root(last: &mut Option<isize>) -> Option<HWND> {
     let root = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
     let front = (!root.0.is_null()).then_some(root.0 as isize);
     let own = front.is_some() && probe::is_own_pid(probe::pid_of(root));
+    if let (Some(w), false) = (front, own) {
+        super::monitor::note_polled(w);
+    }
     // SAFETY: plain window queries.
     let alive = |w: isize| unsafe {
         let h = HWND(w as *mut _);
         IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
     };
-    crate::handsoff::front_of(front, own, last, alive).map(|w| HWND(w as *mut _))
+    crate::handsoff::front_of(front, own, last, super::monitor::last_other_front(), alive).map(|w| HWND(w as *mut _))
 }
 
 impl WinAx {

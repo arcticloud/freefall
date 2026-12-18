@@ -203,17 +203,30 @@ pub fn list(root: &Listed, pids: &[u32]) -> Vec<Control> {
 
 /// The window the controls and numbers are about, from the root window in
 /// front (`front`), whether that is one of Heffy's own (`own`, judged by
-/// process only: cheap enough for every pump) and the last other window
-/// in front (`last`, kept here). While Heffy's panel is in front (the
-/// person typed the request there) it is still that last window, as long
-/// as it is `alive`.
-pub fn front_of(front: Option<isize>, own: bool, last: &mut Option<isize>, alive: impl Fn(isize) -> bool) -> Option<isize> {
+/// process only: cheap enough for every pump), the last other window
+/// in front that a poll saw (`last`, kept here) and the newest other window
+/// the system said came to the front (`event`, from the foreground event: a
+/// window that was in front between two polls is still known). While
+/// Heffy's panel is in front (the person typed the request there) it is the
+/// window the person came from, as long as it is `alive`.
+pub fn front_of(
+    front: Option<isize>,
+    own: bool,
+    last: &mut Option<isize>,
+    event: Option<isize>,
+    alive: impl Fn(isize) -> bool,
+) -> Option<isize> {
     match front {
         Some(w) if !own => {
             *last = Some(w);
             Some(w)
         }
-        Some(_) => last.filter(|w| alive(*w)),
+        Some(_) => {
+            if event.is_some() {
+                *last = event;
+            }
+            last.filter(|w| alive(*w))
+        }
         None => None,
     }
 }
@@ -662,15 +675,26 @@ mod tests {
     fn typing_the_request_in_the_panel_keeps_the_window_it_is_about() {
         // Review 9: the panel comes to the front when the request is typed.
         let mut last = None;
-        assert_eq!(front_of(Some(10), false, &mut last, |_| true), Some(10));
-        assert_eq!(front_of(Some(99), true, &mut last, |_| true), Some(10));
+        assert_eq!(front_of(Some(10), false, &mut last, None, |_| true), Some(10));
+        assert_eq!(front_of(Some(99), true, &mut last, None, |_| true), Some(10));
         // Closed meanwhile: nothing.
-        assert_eq!(front_of(Some(99), true, &mut last, |_| false), None);
+        assert_eq!(front_of(Some(99), true, &mut last, None, |_| false), None);
         // Another app in front: that one.
-        assert_eq!(front_of(Some(20), false, &mut last, |_| true), Some(20));
-        assert_eq!(front_of(None, false, &mut last, |_| true), None);
+        assert_eq!(front_of(Some(20), false, &mut last, None, |_| true), Some(20));
+        assert_eq!(front_of(None, false, &mut last, None, |_| true), None);
         // The panel first, before any other window: nothing.
-        assert_eq!(front_of(Some(99), true, &mut None, |_| true), None);
+        assert_eq!(front_of(Some(99), true, &mut None, None, |_| true), None);
+    }
+
+    #[test]
+    fn a_window_that_was_in_front_between_two_polls_is_the_one_the_panel_request_is_about() {
+        // SOL2-8: A is read, the person switches to B and opens the panel
+        // before the next poll: only the foreground event knows B.
+        let mut last = None;
+        assert_eq!(front_of(Some(10), false, &mut last, None, |_| true), Some(10));
+        assert_eq!(front_of(Some(99), true, &mut last, Some(20), |_| true), Some(20));
+        // B closed before the request is read: nothing, never A.
+        assert_eq!(front_of(Some(99), true, &mut last, Some(20), |w| w != 20), None);
     }
 
     #[test]

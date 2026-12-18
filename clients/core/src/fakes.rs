@@ -110,6 +110,9 @@ pub struct FakeAccessibility {
     /// the last other window it saw in front, and has none before it saw one.
     /// None: `front` is the answer.
     pub raw_front: Rc<RefCell<Option<(u64, bool)>>>,
+    /// The other windows the system said came to the front, in order,
+    /// whether or not a look saw them (the foreground event of Windows).
+    pub front_events: Rc<RefCell<Vec<u64>>>,
     last_other: Option<u64>,
 }
 
@@ -121,7 +124,12 @@ impl FakeAccessibility {
                 self.last_other = Some(w);
                 Some(w)
             }
-            Some((_, true)) => self.last_other,
+            Some((_, true)) => {
+                if let Some(w) = self.front_events.borrow().last() {
+                    self.last_other = Some(*w);
+                }
+                self.last_other
+            }
         }
     }
 }
@@ -342,6 +350,7 @@ pub struct FakeHandles {
     pub front: Rc<RefCell<Option<u64>>>,
     pub control_forgets: Rc<RefCell<u32>>,
     pub raw_front: Rc<RefCell<Option<(u64, bool)>>>,
+    pub front_events: Rc<RefCell<Vec<u64>>>,
     pub hands_off: Rc<RefCell<bool>>,
     pub hands_off_asks: Rc<RefCell<u32>>,
     /// The control changed between the session's question and the post:
@@ -392,6 +401,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         front: ax.front.clone(),
         control_forgets: ax.control_forgets.clone(),
         raw_front: ax.raw_front.clone(),
+        front_events: ax.front_events.clone(),
         hands_off: input.hands_off.clone(),
         hands_off_asks: input.hands_off_asks.clone(),
         hands_off_gone: input.hands_off_gone.clone(),

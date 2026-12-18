@@ -428,6 +428,27 @@ fn the_first_request_typed_in_the_panel_is_about_the_window_that_was_in_front_be
 }
 
 #[test]
+fn a_window_in_front_only_between_two_looks_is_the_one_a_panel_request_is_about() {
+    // SOL2-8: the browser (7) is seen, the person switches to the editor (8)
+    // and opens the panel before the next look. Only the system's foreground
+    // event knows 8: the numbers and a pick are about it, never about 7.
+    let (mut c, mut brain, h, events, _) = session(Mode::Drive, false, Some(controls()));
+    *h.raw_front.borrow_mut() = Some((7, false));
+    std::thread::sleep(Duration::from_millis(150));
+    c.pump(Duration::from_millis(5)).unwrap();
+    *h.front_events.borrow_mut() = vec![8]; // seen by the hook, not by a look
+    *h.raw_front.borrow_mut() = Some((99, true)); // the panel
+    *h.controls.borrow_mut() = Some(Ok(ActiveControls { window: 8, controls: controls(), scale: 1.0 }));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    assert_eq!(r["count"], 5, "{r}");
+    std::thread::sleep(Duration::from_millis(150));
+    c.pump(Duration::from_millis(5)).unwrap();
+    assert!(!events.borrow().contains(&SessionEvent::NumbersGone), "the numbers were taken for another window's");
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p1", "pick": 2}));
+    assert_eq!(r["found"]["n"], 2, "{r}");
+}
+
+#[test]
 fn without_another_window_before_it_the_panel_alone_is_still_refused() {
     let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, Some(controls()));
     *h.raw_front.borrow_mut() = Some((99, true));

@@ -3,7 +3,7 @@
 //! goes to the session through a channel, via [`crate::hooks`]. Esc twice
 //! stops everything; other user input while the agent works takes over.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,11 +12,13 @@ use freefall_client_core::safety::UserEvent;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetForegroundWindow, WINEVENT_OUTOFCONTEXT, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
+use super::probe;
 use crate::hooks::{self, Pumped};
 
 static SINK: OnceLock<Mutex<Slot>> = OnceLock::new();
@@ -48,6 +50,48 @@ impl Slot {
         self.current.as_ref().map(|(_, tx)| tx)
     }
 }
+/// The newest top-level window that came to the front and is not Heffy's
+/// own, from the system's foreground event (0: none yet). A window the
+/// person passed through between two polls is still here when the panel
+/// opens (`ax::front_root`).
+static LAST_OTHER_FRONT: AtomicIsize = AtomicIsize::new(0);
+
+/// The window of `LAST_OTHER_FRONT`, if any.
+pub fn last_other_front() -> Option<isize> {
+    match LAST_OTHER_FRONT.load(Ordering::SeqCst) {
+        0 => None,
+        w => Some(w),
+    }
+}
+
+/// A poll saw this other window in front: as good as an event (a poll newer
+/// than the last event wins, and without the hook only polls count).
+pub fn note_polled(root: isize) {
+    LAST_OTHER_FRONT.store(root, Ordering::SeqCst);
+}
+
+/// Remember `hwnd`'s root window if it is not one of Heffy's own.
+fn note_front(hwnd: windows::Win32::Foundation::HWND) {
+    // SAFETY: plain window queries.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if !root.0.is_null() && !probe::is_own_pid(probe::pid_of(root)) {
+        LAST_OTHER_FRONT.store(root.0 as isize, Ordering::SeqCst);
+    }
+}
+
+/// The foreground event: delivered on the hook thread's message loop.
+unsafe extern "system" fn foreground(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    note_front(hwnd);
+}
+
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -141,6 +185,18 @@ impl Monitor {
                             return;
                         }
                     };
+                    // The window in front now, and every change after it. A
+                    // failure only leaves the polling as it was.
+                    note_front(GetForegroundWindow());
+                    let front = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(foreground),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    );
                     let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     let mut msg = MSG::default();
                     loop {
@@ -159,6 +215,9 @@ impl Monitor {
                     }
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
+                    if !front.is_invalid() {
+                        let _ = UnhookWinEvent(front);
+                    }
                 }
             })
             .map_err(|e| format!("monitor: {e}"))?;
