@@ -221,10 +221,13 @@ whether a request reached a model. It carries no token count or price.
 
 The launch step of "Do it for me" (capability `open.launch`): a Windows
 client whose person picked Background but no app yet runs the session in
-dry-run and offers `open.launch`. The person's own instant `open` (typed,
-push to talk, or heard after the name) then goes out with
+dry-run and offers `open.launch` only with its owner-verified brain. The
+person's own instant `open` (typed, push to talk with a confirmed transcript,
+or heard after the name with a confirmed transcript even in silence) goes out with
 `computer.commands` `launch: true`, and the client opens it for real: an
-app from its installed apps, a home folder, or an http or https link.
+app from its installed apps, a home folder, or an http or https link. The
+client independently matches the target to the request and consumes its
+permission on the first real open.
 Nothing else acts in that session, and the brain never sets `launch` on a
 line a model wrote, on a model-added task or on an MCP client's or Live's
 request. The gate checks that line as one that acts (it asks rather than

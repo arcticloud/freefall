@@ -97,7 +97,7 @@ pub fn launch_name(text: &str) -> bool {
         "msp", "scr", "pif", "cpl", "lnk", "url", "reg", "appref-ms",
     ];
     let t = text.trim();
-    if t.is_empty() || t.chars().count() > MAX_LAUNCH_NAME || t.starts_with(['-', '.']) {
+    if t.is_empty() || t.chars().count() > MAX_LAUNCH_NAME || t.starts_with(['-', '.']) || t.ends_with('.') || !printable(t) {
         return false;
     }
     if t.chars().any(|c| {
@@ -106,7 +106,82 @@ pub fn launch_name(text: &str) -> bool {
         return false;
     }
     let lower = t.to_lowercase();
+    let first = lower.split('.').next().unwrap_or_default().trim_end();
+    if matches!(first, "con" | "prn" | "aux" | "nul") ||
+        ["com", "lpt"].iter().any(|prefix| first.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))) {
+        return false;
+    }
     !SUFFIXES.iter().any(|s| lower.ends_with(&format!(".{s}")))
+}
+
+/// Same root-zone list and bare-domain exclusions as freefall/open_links.py.
+/// An app name must not be turned into an address by the brain.
+fn bare_web_name(name: &str) -> bool {
+    let host = name.split(['/', '?', '#']).next().unwrap_or_default();
+    let (domain, port) = host.split_once(':').unwrap_or((host, ""));
+    let domain = domain.to_ascii_lowercase();
+    let Some((_, tld)) = domain.rsplit_once('.') else { return false };
+    if ["com.", "org.", "net.", "io."].iter().any(|p| domain.starts_with(p)) && domain.matches('.').count() >= 2
+        || [".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"].iter().any(|s| domain.ends_with(s))
+        || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let tlds = include_str!("../../../src/freefall/tlds.py").split("\"\"\"").nth(3).unwrap_or_default();
+    tld.bytes().all(|b| b.is_ascii_alphabetic()) && tlds.split_ascii_whitespace().any(|t| t == tld)
+        && domain.split('.').all(|label| !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// Check the actual words the client sent (or showed for a spoken request)
+/// against the one open the brain asks it to run. Never infer a different
+/// site, a second command or a target from the task's metadata.
+pub fn launch_matches(request: &str, target: &str) -> bool {
+    let mut request = request.trim();
+    loop {
+        let lower = request.to_lowercase();
+        let prefix = ["please ", "can you ", "could you ", "hey heffy ", "hey freefall ", "heffy ", "freefall ",
+            "hey heffy,", "hey freefall,", "heffy,", "freefall,"]
+            .iter().find(|p| lower.starts_with(**p));
+        match prefix {
+            Some(p) => request = request[p.len()..].trim_start(),
+            None => break,
+        }
+    }
+    let Some((verb, words)) = request.split_once(char::is_whitespace) else { return false };
+    if !verb.eq_ignore_ascii_case("open") {
+        return false;
+    }
+    let mut words = words.trim();
+    let polite = words.trim_end_matches(['.', '!']);
+    if polite.to_ascii_lowercase().ends_with(" please") {
+        words = polite[..polite.len() - " please".len()].trim_end_matches(',').trim_end();
+    }
+    if let Ok(Some(link)) = link(target) {
+        if link.mailto {
+            return false;
+        }
+        let quoted = [("\"", "\""), ("'", "'"), ("“", "”")].iter()
+            .find_map(|(a, b)| words.strip_prefix(a)?.strip_suffix(b));
+        let name = quoted.unwrap_or(words);
+        return target == name || target.strip_prefix("https://").is_some_and(|host| {
+            bare_web_name(host) && (host == name || (quoted.is_none() && !name.contains(['/', '?', '#']) && name.strip_suffix('.') == Some(host)))
+        });
+    }
+    let mut name = words.trim_end_matches(['.', '!']).trim_end();
+    for prefix in ["the ", "my "] {
+        if name.to_ascii_lowercase().starts_with(prefix) {
+            name = name[prefix.len()..].trim_start();
+            break;
+        }
+    }
+    for suffix in [" app", " application", " folder"] {
+        if name.to_ascii_lowercase().ends_with(suffix) {
+            name = name[..name.len() - suffix.len()].trim_end();
+            break;
+        }
+    }
+    launch_name(target) && name.replace('’', "'").eq_ignore_ascii_case(target)
 }
 
 /// The link `text` names, None for a plain app or folder name, or why it is
@@ -197,7 +272,8 @@ fn printable(s: &str) -> bool {
     s.chars().all(|c| {
         !(c.is_control()
             || (c.is_whitespace() && c != ' ')
-            || matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'))
+            || crate::session::is_format_char(c)
+            || crate::safety::is_blank_char(c))
     })
 }
 
@@ -351,6 +427,10 @@ mod tests {
         for bad in [
             "notepad.exe",
             "NOTEPAD.EXE",
+            "notepad.exe.",
+            "notepad.exe\u{200b}",
+            "NUL",
+            "COM1.txt",
             "setup.lnk",
             "run.bat",
             "x.cmd",
@@ -371,6 +451,28 @@ mod tests {
             &"x".repeat(61),
         ] {
             assert!(!launch_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn launch_matches_preserves_the_actual_request() {
+        for (request, target) in [
+            ("Please open the Downloads folder!", "Downloads"),
+            ("open example.com.", "https://example.com"),
+            ("open \"https://example.com/A?a=B\"", "https://example.com/A?a=B"),
+        ] {
+            assert!(launch_matches(request, target), "{request} {target}");
+        }
+        for (request, target) in [
+            ("open Notepad", "https://Notepad"),
+            ("open notepad.exe", "https://notepad.exe"),
+            ("open Browser\u{061c}", "Browser\u{061c}"),
+            ("open https://example.com/\u{2800}", "https://example.com/\u{2800}"),
+            ("open https://example.com/A", "https://example.com/a"),
+            ("open Edge", "Notepad"),
+            ("search for example.com", "https://example.com"),
+        ] {
+            assert!(!launch_matches(request, target), "{request} {target}");
         }
     }
 }

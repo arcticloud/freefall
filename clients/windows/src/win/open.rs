@@ -339,10 +339,7 @@ fn launch_only(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
         shell_execute(&path, None, true)?;
         return Ok(launched(OpenKind::Folder, None, None));
     }
-    let entry = resolve_app(cfg, &job.text).ok_or(NOT_FOUND)?;
-    if rules::is_freefall(&entry, &is_own_file) {
-        return Err(rules::OWN_APP.into());
-    }
+    let entry = resolve_launch_app(cfg, &job.text)?;
     let (h, pid) = match running_window(&entry) {
         Some(w) if !entry.fresh => w,
         _ => launch(&entry, cfg.window_wait)?,
@@ -361,6 +358,53 @@ fn launch_only(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
     // Private mode picks an app by its program file (winlist::find_target).
     let exe = image.as_deref().filter(|_| h != 0).map(rules::exe_stem);
     Ok(launched(OpenKind::App, opened, exe))
+}
+
+/// Resolve the name before starting anything. A desktop AppsFolder entry
+/// without a known executable can still have a plain Start menu shortcut.
+/// Never hand an unresolved shortcut or a command line to ShellExecute.
+fn resolve_launch_app(cfg: &OpenConfig, text: &str) -> Result<AppEntry, String> {
+    let mut entry = resolve_app(cfg, text).ok_or(NOT_FOUND)?;
+    let builtin = rules::well_known(text, &super::system_dirs()).as_ref() == Some(&entry);
+    if rules::is_freefall(&entry, &is_own_file) {
+        return Err(rules::OWN_APP.into());
+    }
+    if let Launch::AppsFolder(id) = &entry.launch {
+        if entry.package.as_ref() == Some(id) && id.split_once('!').is_some_and(|(family, app)| {
+            !family.is_empty() && !app.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-!".contains(c))
+                && !app.contains('!')
+        }) {
+            return Ok(entry);
+        }
+        if cfg.apps_folder && entry.exe.as_deref().is_none_or(|p| !rules::app_path_value(p)) {
+            let mut without_apps_folder = cfg.clone();
+            without_apps_folder.apps_folder = false;
+            return resolve_launch_app(&without_apps_folder, text);
+        }
+    }
+    // Settings, selected by its built-in name, has a fixed OS activation URI.
+    if matches!(&entry.launch, Launch::Shell(uri) if uri == "ms-settings:") && builtin {
+        return Ok(entry);
+    }
+    let path = match &entry.launch {
+        Launch::Shell(path) if builtin => path.clone(),
+        _ => rules::launch_executable(&entry, &shortcut_details).ok_or(LAUNCH_REFUSED)?,
+    };
+    let real = std::fs::canonicalize(&path).map_err(|_| NOT_FOUND.to_string())?;
+    let real = real.to_str().ok_or(LAUNCH_REFUSED)?;
+    let real = real.strip_prefix(r"\\?\").unwrap_or(real);
+    if !rules::app_path_value(real) || !Path::new(real).is_file() || (!builtin && rules::launch_script_host(real)) {
+        return Err(LAUNCH_REFUSED.into());
+    }
+    if is_own_file(real) {
+        return Err(rules::OWN_APP.into());
+    }
+    if crate::datadir::is_data_path(real) {
+        return Err(crate::datadir::REFUSED.into());
+    }
+    entry.exe = Some(real.to_string());
+    entry.launch = Launch::Shell(real.to_string());
+    Ok(entry)
 }
 
 fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
@@ -525,6 +569,10 @@ fn shortcut_entries(dir: &Path, depth: usize, out: &mut Vec<AppEntry>) {
 
 /// The program a shortcut starts (None for an installer-advertised one).
 fn shortcut_target(lnk: &str) -> Option<String> {
+    shortcut_details(lnk).map(|(target, _)| target)
+}
+
+fn shortcut_details(lnk: &str) -> Option<(String, String)> {
     let wide = wide(lnk);
     // SAFETY: an in-process shell link object, loaded read-only.
     unsafe {
@@ -538,7 +586,10 @@ fn shortcut_target(lnk: &str) -> Option<String> {
             .ok()?;
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         let raw = String::from_utf16_lossy(&buf[..n]);
-        (!raw.is_empty()).then(|| expand_env(&raw))
+        let mut args = [0u16; 32768];
+        link.GetArguments(&mut args).ok()?;
+        let n = args.iter().position(|c| *c == 0).unwrap_or(args.len());
+        (!raw.is_empty()).then(|| (expand_env(&raw), String::from_utf16_lossy(&args[..n])))
     }
 }
 

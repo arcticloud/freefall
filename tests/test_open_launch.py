@@ -72,11 +72,42 @@ def test_the_persons_typed_open_launches_for_real_and_says_no_model(monkeypatch)
     # The gate checks it as a line that acts: it would ask, not just report.
     b = brains[-1]
     assert b.gate.live is True and b.cfg.dry_run is False
+    assert b.gate.origin == "user" and b.gate.request == "open Microsoft Edge"
 
 
 def test_a_web_link_launches_too(monkeypatch):
     sent, _, _ = run_typed(monkeypatch, "open example.com")
     assert [c["line"] for c in sent] == ['open "https://example.com"'] and sent[0]["launch"] is True
+
+
+def test_spoken_launch_confirms_the_transcript_before_start(monkeypatch):
+    from types import SimpleNamespace
+    from test_wake import SPEECH, settle
+
+    async def run():
+        s, ws = await new_session(monkeypatch, capabilities=LAUNCH)
+        s.mode = "dry-run"
+        started = []
+
+        async def transcribe(*_):
+            return "open Notepad"
+
+        async def start(text, **kw):
+            started.append((text, kw))
+
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+        monkeypatch.setattr(s, "start", start)
+        await s.listen(SPEECH * 20)
+        await settle()
+        questions = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
+        assert not started and len(questions) == 1
+        question = questions[0]
+        assert question["summary"] == "Heard: open Notepad" and question["wake"] is True
+        await s.receive(json.dumps({"type": "confirm.reply", "data": {"confirm_id": question["confirm_id"], "approved": True}}))
+        await s.wake_question
+        assert started == [("open Notepad", {"user": True})]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -217,6 +248,15 @@ def test_outside_the_launch_step_a_wake_request_is_never_instant(monkeypatch, wh
 
 def test_do_it_for_real_on_a_wake_result_starts_it_as_wake_again(monkeypatch):
     as_brain_host(monkeypatch, "windows")
+    brains = []
+    real = session_mod.Session.brain
+
+    def record(self, *a, **kw):
+        b = real(self, *a, **kw)
+        brains.append(b)
+        return b
+
+    monkeypatch.setattr(session_mod.Session, "brain", record)
 
     async def run():
         async with client("dry-run", platform="windows", capabilities=LAUNCH) as (ws, s):
@@ -226,6 +266,9 @@ def test_do_it_for_real_on_a_wake_result_starts_it_as_wake_again(monkeypatch):
 
     sent, done = asyncio.run(run())
     assert sent[0]["launch"] is True and done["origin"] == "wake"
+    b = brains[-1]
+    assert b.gate.live and not b.cfg.dry_run and b.gate.mode == "mutating"
+    assert b.gate.confirmations and b.gate.origin == "wake" and b.gate.request == "open Notepad"
 
 
 def test_the_wake_flag_needs_a_replay():
@@ -247,16 +290,25 @@ def test_launchable_names_and_links(text):
     "text",
     [
         "notepad.exe",
+        "notepad.exe. ",
+        "notepad.exe\u200b",
+        "NUL",
+        "COM1.txt",
         "C:\\Windows\\notepad.exe",
         "setup.lnk",
         "run.bat",
         "script.ps1",
+        "payload.url",
+        "payload.scr",
+        "installer.msi",
         "\\\\server\\share",
         "~/Documents",
         "file:///C:/x",
         "ms-settings:",
         "shell:startup",
         "mailto:a@b.co",
+        "https://user:pass@example.com",
+        "https://example.com/" + "a" * 200,
         "javascript:alert(1)",
         "notepad /A secret.txt",
         "-flag",

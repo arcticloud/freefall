@@ -666,7 +666,14 @@ class Session(WakeListening):
                 await self.wake_heard_request(text)
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                if self.launch_request(text):
+                    # The client cannot independently transcribe the audio.
+                    # Let the person approve the words before a real launch.
+                    self.idle()
+                    await self.withdraw_wake_question()
+                    self.wake_question = asyncio.create_task(self.wake_ask(text, "talk key", user=True))
+                else:
+                    await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -989,6 +996,13 @@ class Session(WakeListening):
             and "open" in self.capabilities
             and not self.target_app
         )
+
+    def launch_request(self, text):
+        """Could these spoken words take the real launch step?"""
+        if not self.launch_stage():
+            return False
+        intent = instant.match(text, platform=self.platform)
+        return intent is not None and intent.kind == "open" and instant.launchable(intent.text)
 
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
@@ -1437,8 +1451,8 @@ class Session(WakeListening):
                 intent,
                 decider,
                 pointer if user else None,
-                origin="wake" if wake else "model",
-                request=text if wake else "",
+                origin="wake" if wake else ("user" if launch else "model"),
+                request=text if wake or launch else "",
                 launch=launch,
             )
         )
@@ -1478,7 +1492,10 @@ class Session(WakeListening):
                     raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
                 await self.publish_tasks()
-                await b.raw(lines)
+                if launch:
+                    await b.raw(lines, task=request)
+                else:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
