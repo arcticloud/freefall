@@ -63,7 +63,9 @@ terms for redistributable code.
 The question pill and the panel can use three typefaces besides the Windows
 system font (Settings > Appearance > Font). They are free fonts under the
 SIL Open Font License, Version 1.1. Each one is in the folder fonts\<name>
-with its licence in OFL.txt next to it, and heffy.exe carries the same files.
+with its licence in OFL.txt next to it. heffy.exe carries the same files for
+the question pill, and smaller cuts of them for the panel and Settings pages:
+weights 400 to 700 and only the characters the pages use, saved as WOFF2.
 
 - Atkinson Hyperlegible Next, in fonts\atkinson-hyperlegible.
   Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors
@@ -78,5 +80,5 @@ with its licence in OFL.txt next to it, and heffy.exe carries the same files.
   'Source'. Source is a trademark of Adobe in the United States and/or other
   countries.
 
-The files are the ones Google Fonts publishes (https://github.com/google/fonts),
-unchanged.
+The files in fonts\ are the ones Google Fonts publishes
+(https://github.com/google/fonts), unchanged.

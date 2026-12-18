@@ -24,7 +24,8 @@ How they are used:
   by the SHA-256 above.
 - **The installer** (`clients/windows/packaging/build-msi.ps1`) ships `fonts\<folder>\*.ttf` and `OFL.txt`, and
   `THIRD-PARTY-NOTICES.txt` names the three faces.
-- **The pages** use their own subsets in `<folder>/web/`, inlined into the page.
+- **The pages** use their own subsets in `<folder>/web/`, inlined into the page, with a copy of the family's `OFL.txt`
+  next to them. `THIRD-PARTY-NOTICES.txt` says heffy.exe carries these smaller cuts too.
 
 To update a face, replace the file, put its new SHA-256 into `src/overlay/fonts.rs`, this table and
 `tests/test_overlay_fonts.py`, and run `cargo test -p freefall-app` and `pytest tests/test_overlay_fonts.py`: the fit tests

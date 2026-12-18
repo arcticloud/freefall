@@ -65,3 +65,18 @@ def test_the_installer_ships_the_fonts_and_the_notices_name_them():
         first = text(FONTS / family / "OFL.txt").split("\n", 1)[0]
         year_and_owner = re.match(r"Copyright [0-9-]+ (The [A-Za-z ]+ Authors|Adobe)", first)
         assert year_and_owner and year_and_owner.group(0) in section, first
+
+
+def test_every_font_file_has_its_licence_next_to_it():
+    """The pages' WOFF2 cuts (fonts/<family>/web) are modified versions of the
+    faces: they carry the family's OFL.txt next to them, and the notices say
+    heffy.exe holds these smaller cuts as well as the shipped files."""
+    faces = [p for p in FONTS.rglob("*") if p.suffix.lower() in {".ttf", ".otf", ".woff", ".woff2"}]
+    assert len(faces) == 6, faces
+    for face in faces:
+        licence = face.parent / "OFL.txt"
+        assert licence.is_file(), f"{face.relative_to(FONTS)} has no OFL.txt next to it"
+        family = face.relative_to(FONTS).parts[0]
+        assert text(licence) == text(FONTS / family / "OFL.txt"), f"{licence} is the family's own licence"
+    notices = text(PKG / "THIRD-PARTY-NOTICES.txt").split("\n5. Fonts\n", 1)[1]
+    assert "smaller cuts" in notices and "WOFF2" in notices
