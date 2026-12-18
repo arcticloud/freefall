@@ -420,6 +420,7 @@ fn handsoff(dir: &Path) -> Result<(), String> {
                     name: name.into(),
                     rect: [x * s, y * s, cw * s, ch * s],
                     enabled: true,
+                    content: false,
                 })
                 .collect();
             let badges = controls::number(&list, [0.0, 0.0, w as f64, h as f64], s);
@@ -456,7 +457,8 @@ fn handsoff(dir: &Path) -> Result<(), String> {
                         run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: q, seconds: 60.0, more: false }), 1.6, &mut now);
                     }
                     _ => {
-                        let st = OverlayCmd::State { state: BuddyState::Working, text: Some("Clicking Reply".into()) };
+                        let label = crate::controller::state::HANDS_OFF_LABEL;
+                        let st = OverlayCmd::State { state: BuddyState::Working, text: Some(label.into()) };
                         run(&mut m, Some(st), 0.2, &mut now);
                         let at = (reply.0 + reply.2 / 2.0, reply.1 + reply.3 / 2.0);
                         run(&mut m, Some(OverlayCmd::Point { x: at.0 * s, y: at.1 * s }), 1.4, &mut now);

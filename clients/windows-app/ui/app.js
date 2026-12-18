@@ -483,7 +483,7 @@
   const MODES = [
     { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. Nothing is clicked.' },
     { v: 'background', t: 'Background', note: 'Acts in your apps while you keep working. Your pointer stays put.' },
-    { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
+    { v: 'drive', t: 'Drive', note: 'Uses your mouse and keyboard. Press any key or Esc twice to stop. Moving the mouse stops only steps that use your real pointer.' },
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
   // `model`: the one suggested until the person picks from the provider's list.

@@ -258,6 +258,8 @@ pub struct Controller {
     tasks: HashMap<String, TaskRec>,
     active_task: Option<String>,
     cmd_lines: HashMap<String, String>,
+    /// The step running without the person's pointer (`SessionEvent::HandsOff`).
+    hands_off_step: Option<String>,
     /// Commands sent to the screen and not yet done, by when they came.
     in_flight: HashMap<String, Instant>,
     /// The last command that came outside a task and outside an insert.
@@ -331,6 +333,9 @@ fn now_unix() -> f64 {
 /// freeze it (S15).
 const MAX_NOTICE_CHARS: usize = 500;
 const MAX_LABEL_CHARS: usize = 60;
+/// The companion's word while a step runs without the pointer: moving the
+/// mouse does not stop it then, a key does.
+pub const HANDS_OFF_LABEL: &str = "Working. Press a key to stop";
 const MAX_TRANSCRIPT_CHARS: usize = 1000;
 const MAX_REASON_CHARS: usize = 200;
 
@@ -636,6 +641,7 @@ impl Controller {
             tasks: HashMap::new(),
             active_task: None,
             cmd_lines: HashMap::new(),
+            hands_off_step: None,
             in_flight: HashMap::new(),
             act_seen: None,
             remembered: HashSet::new(),
@@ -2507,8 +2513,16 @@ impl Controller {
                 self.in_flight.insert(cmd.cmd_id.clone(), now);
                 self.cmd_lines.insert(cmd.cmd_id, cmd.line);
             }
+            SessionEvent::HandsOff { cmd_id } => {
+                self.hands_off_step = Some(cmd_id);
+                self.buddy(BuddyState::Working, Some(HANDS_OFF_LABEL.into()));
+            }
             SessionEvent::CommandDone { cmd_id, ok, error } => {
                 self.trace(format!("command_done:{cmd_id}:{ok}"));
+                if self.hands_off_step.as_ref() == Some(&cmd_id) {
+                    self.hands_off_step = None;
+                    self.buddy(self.view.buddy, None);
+                }
                 let line = self.cmd_lines.remove(&cmd_id).unwrap_or_default();
                 self.in_flight.remove(&cmd_id);
                 if book::is_type_line(&line) && self.insert_pending.is_some() {

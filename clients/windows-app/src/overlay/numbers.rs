@@ -15,6 +15,9 @@ use super::anim::{Rect, Vec2};
 pub const LIFE: f64 = 20.0;
 /// The ring stays at most this long (the longest a confirmation waits).
 pub const RING_LIFE: f64 = 90.0;
+/// A ring whose question has not come by then goes: the pick did not get
+/// that far (refused, the control changed, the gate said no).
+pub const RING_WAIT: f64 = 5.0;
 pub const FADE_IN: f64 = 0.18;
 pub const FADE_OUT: f64 = 0.25;
 /// Badge size in points (two digits and their padding).
@@ -26,6 +29,8 @@ pub struct Ring {
     /// The control, global px.
     pub rect: Rect,
     pub start: f64,
+    /// The question this ring marks: the first one asked after the pick.
+    pub asked: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,7 +52,25 @@ impl Marks {
     pub fn pick(&mut self, n: u32, rect: Rect, now: f64) {
         self.badges.clear();
         let sane = [rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) && rect.w > 0.0 && rect.h > 0.0;
-        self.ring = sane.then_some(Ring { n, rect, start: now });
+        self.ring = sane.then_some(Ring {
+            n,
+            rect,
+            start: now,
+            asked: None,
+        });
+    }
+
+    /// A question `id` came up. The first one after a pick is the pick's;
+    /// any other question takes the ring away, so it never sits beside a
+    /// question about another control.
+    pub fn asked(&mut self, id: &str) {
+        if let Some(r) = &mut self.ring {
+            match &r.asked {
+                None => r.asked = Some(id.to_string()),
+                Some(mine) if mine == id => {}
+                Some(_) => self.ring = None,
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -60,7 +83,11 @@ impl Marks {
         if !self.badges.is_empty() && now - self.shown >= LIFE + FADE_OUT {
             self.badges.clear();
         }
-        if self.ring.as_ref().is_some_and(|r| now - r.start >= RING_LIFE) {
+        if self
+            .ring
+            .as_ref()
+            .is_some_and(|r| now - r.start >= RING_LIFE || (r.asked.is_none() && now - r.start >= RING_WAIT))
+        {
             self.ring = None;
         }
     }
@@ -130,6 +157,24 @@ mod tests {
         assert!(!m.any());
         m.pick(3, Rect::new(0.0, 0.0, 0.0, 10.0), 5.0);
         assert!(m.ring.is_none(), "an empty rect draws nothing");
+    }
+
+    #[test]
+    fn the_ring_marks_only_its_own_question() {
+        // Review 7: a pick that never got its question, or a later question
+        // about something else, must not keep the ring around a control.
+        let mut m = Marks::default();
+        m.pick(5, Rect::new(30.0, 0.0, 60.0, 20.0), 0.0);
+        m.advance(RING_WAIT);
+        assert!(m.ring.is_none(), "no question came: the pick stopped earlier");
+        m.pick(5, Rect::new(30.0, 0.0, 60.0, 20.0), 10.0);
+        m.asked("c1");
+        m.advance(10.0 + RING_WAIT + 1.0);
+        assert!(m.ring.is_some(), "its question waits");
+        m.asked("c1");
+        assert!(m.ring.is_some());
+        m.asked("c2");
+        assert!(m.ring.is_none(), "another question: the ring goes");
     }
 
     #[test]

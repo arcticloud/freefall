@@ -940,6 +940,41 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert_eq!(mem.tasks, ["scroll down"]);
 }
 
+/// Review 5: while a step runs without the pointer, the companion says a
+/// key stops it (moving the mouse does not); the word goes after the step.
+#[test]
+fn a_step_without_the_pointer_says_a_key_stops_it() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "archive it"));
+    h.event(SessionEvent::Command {
+        cmd: WireCommand {
+            cmd_id: "k1".into(),
+            line: "click 100 200".into(),
+            seq: None,
+            frame_seq: None,
+            mode: None,
+            target: None,
+            element: None,
+        },
+        at: Some([100.0, 200.0]),
+        mapping: None,
+    });
+    let _ = h.overlay();
+    h.event(SessionEvent::HandsOff { cmd_id: "k1".into() });
+    let said = h.overlay();
+    assert!(
+        said.iter().any(|c| matches!(c, OverlayCmd::State { state: BuddyState::Working, text: Some(t) } if t == HANDS_OFF_LABEL)),
+        "{said:?}"
+    );
+    h.event(SessionEvent::CommandDone {
+        cmd_id: "k1".into(),
+        ok: true,
+        error: None,
+    });
+    let after = h.overlay();
+    assert!(after.iter().any(|c| matches!(c, OverlayCmd::State { text: None, .. })), "{after:?}");
+}
+
 /// S10: a typed line is in History by its length only, on this PC only.
 #[test]
 fn history_keeps_how_much_was_typed_never_the_text() {
@@ -3020,6 +3055,7 @@ fn numbers_from_the_session_reach_the_overlay() {
         name: "Delete".into(),
         rect: [100.0, 50.0, 80.0, 30.0],
         enabled: true,
+        content: false,
     };
     h.event(SessionEvent::Numbers(vec![Badge { n: 1, at: [83.0, 65.0], control }]));
     assert!(h.overlay().contains(&OverlayCmd::Numbers { badges: vec![(1, 83.0, 65.0)] }));

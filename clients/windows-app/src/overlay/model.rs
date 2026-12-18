@@ -357,6 +357,7 @@ impl Model {
                 // A summary cut to fit the overlay is not the whole question:
                 // the pill hands it to the panel (S14b).
                 let more = more || shown.chars().count() > MAX_SUMMARY_CHARS;
+                self.marks.asked(&id);
                 self.confirm = Some(Confirm {
                     id,
                     summary: cap_text(&shown, MAX_SUMMARY_CHARS, false),
