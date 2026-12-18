@@ -166,6 +166,7 @@ def test_an_existing_private_folder_is_accepted_but_a_link_is_refused(monkeypatc
     monkeypatch.setattr(home, "home_dir", lambda: directory)
     monkeypatch.setattr(_win32, "process_elevated", lambda: False)
     monkeypatch.setattr(_win32, "create_private_directory", lambda path: (_ for _ in ()).throw(FileExistsError(17, "exists")))
+    monkeypatch.setattr(_win32, "home_directory_problem", lambda path: None)
     assert home.ensure_home() == directory
 
     monkeypatch.setattr(home.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False)
@@ -249,3 +250,72 @@ def test_an_older_builds_parakeet_still_counts_after_the_move_and_gigaam_goes_wh
     assert local_speech.model_dir(spec) == moved and local_speech.installed(spec)
     assert local_speech.model_dir("gigaam:v4").parent == tmp_path / ".heffy" / "models"
     assert not (tmp_path / ".freefall").exists()
+
+
+def test_private_home_security_accepts_only_trusted_sids_and_inherited_entries():
+    from freefall import _win32
+
+    me = "S-1-5-21-1-2-3-1001"
+    system = "S-1-5-18"
+    admins = "S-1-5-32-544"
+    everyone = "S-1-1-0"
+    users = "S-1-5-32-545"
+    full = 0x1F01FF
+    read = 0x1200A9
+    allow = lambda sid, mask, flags=0, kind=0: (kind, flags, mask, sid)
+    ok = [allow(me, full, 3), allow(system, full, 3), allow(admins, full, 3)]
+    assert _win32.private_home_security(me, ok, me)
+    assert _win32.private_home_security(system, ok, me)
+    assert _win32.private_home_security(admins, ok, me)
+    # An inherited entry counts just like an explicit one.
+    assert not _win32.private_home_security(me, ok + [allow(users, read, 0x10)], me)
+    assert not _win32.private_home_security(me, ok + [allow(everyone, 0x2, 0x10 | 0x08)], me)
+    assert not _win32.private_home_security(me, ok + [allow(everyone, full)], "S-1-5-21-1-2-3-9999")
+    # Traverse/synchronize only for a capability SID is not data access;
+    # OWNER RIGHTS and inherit-only CREATOR OWNER stand for the owner.
+    assert _win32.private_home_security(me, ok + [allow("S-1-15-3-1024-1", 0x20 | 0x100000, 0x10)], me)
+    assert _win32.private_home_security(me, ok + [allow("S-1-3-4", full, 0x10)], me)
+    assert _win32.private_home_security(me, ok + [allow("S-1-3-0", full, 0x08 | 0x10)], me)
+    assert not _win32.private_home_security(me, ok + [allow("S-1-3-0", full, 0)], me)
+    # A deny entry takes rights away, not adds them; a NULL DACL grants all.
+    assert _win32.private_home_security(me, ok + [allow(everyone, full, kind=1)], me)
+    assert not _win32.private_home_security(me, None, me)
+    assert not _win32.private_home_security(me, [allow(None, full)], me)
+    assert not _win32.private_home_security(me, ok, "")
+
+
+def test_an_existing_home_with_a_broad_acl_is_reported_repairable(monkeypatch, tmp_path):
+    from freefall import _win32
+
+    directory = tmp_path / ".heffy"
+    directory.mkdir()
+    monkeypatch.setattr(home, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(home, "home_dir", lambda: directory)
+    monkeypatch.setattr(_win32, "process_elevated", lambda: False)
+    monkeypatch.setattr(_win32, "create_private_directory", lambda path: (_ for _ in ()).throw(FileExistsError(17, "exists")))
+    monkeypatch.setattr(_win32, "home_directory_problem", lambda path: "the folder grants access to S-1-1-0.")
+    with pytest.raises(PermissionError, match="not private|is private") as exc:
+        home.ensure_home()
+    assert "repair" in str(exc.value)
+    with pytest.raises(home.HomeWriteError) as wrapped:
+        home.check_writable()
+    assert wrapped.value.repairable
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows ACLs")
+def test_windows_existing_home_acl_is_checked_and_a_broad_acl_fails(tmp_path):
+    import subprocess
+    from freefall import _win32
+
+    user = _win32.current_user_sid()
+    assert user
+    directory = tmp_path / ".heffy"
+    directory.mkdir()
+    icacls = ["icacls", str(directory)]
+    run = lambda args: subprocess.run(icacls + args, check=True, capture_output=True)
+    run(["/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+         "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/Q"])
+    assert _win32.home_directory_problem(str(directory)) is None
+    run(["/grant", "*S-1-1-0:(OI)(CI)R", "/Q"])
+    problem = _win32.home_directory_problem(str(directory))
+    assert problem and "S-1-1-0" in problem

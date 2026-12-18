@@ -682,7 +682,9 @@ class WakeListening:
             return
         self.idle()
         await self.withdraw_wake_question()
-        if sound == "silent":
+        # Older `open.launch` clients get a question before every spoken
+        # direct open; clients with `open.launch.direct` start it in silence.
+        if sound == "silent" and (self.launch_direct() or not self.launch_request(text)):
             log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
             await self._start_with_title(text, title, origin="wake")
             return

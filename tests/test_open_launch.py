@@ -13,6 +13,9 @@ from test_server import ack, client, send
 from test_wake import new_session
 
 LAUNCH = ["ax.query", "ax.elements", "open", "open.launch"]
+# The 0.2.4 direct-launch contract: silent paired wake opens and talk-key
+# opens start without a confirm card, and wake titles keep the name.
+DIRECT = [*LAUNCH, "open.launch.direct"]
 
 
 async def commands_until_done(ws, title):
@@ -79,7 +82,7 @@ def test_talk_key_launch_starts_without_a_confirm_card(monkeypatch):
     from test_wake import SPEECH, settle
 
     async def run():
-        s, ws = await new_session(monkeypatch, capabilities=LAUNCH)
+        s, ws = await new_session(monkeypatch, capabilities=DIRECT)
         s.mode = "dry-run"
         started = []
 
@@ -96,6 +99,42 @@ def test_talk_key_launch_starts_without_a_confirm_card(monkeypatch):
         questions = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
         assert not questions
         assert started == [("open Notepad", {"user": True, "voice": True})]
+
+    asyncio.run(run())
+
+
+def test_an_older_client_still_confirms_a_talk_key_launch_and_uses_the_spoken_title(monkeypatch):
+    """Only `open.launch` keeps the old contract: a confirmed transcript and
+    that transcript as the exact task title. The new capability is additive."""
+    from types import SimpleNamespace
+    from test_wake import SPEECH, settle
+
+    async def run():
+        s, ws = await new_session(monkeypatch, capabilities=LAUNCH)
+        s.mode = "dry-run"
+        started, titles = [], []
+
+        async def transcribe(*_):
+            return "open Notepad"
+
+        async def start(text, **kw):
+            started.append((text, kw))
+            titles.append(s._task_title)
+
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+        monkeypatch.setattr(s, "start", start)
+        await s.listen(SPEECH * 20)
+        await settle()
+        (question,) = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
+        assert question["summary"] == "Heard: open Notepad" and question["wake"] is True
+        assert not started
+        await s.receive(json.dumps({"type": "confirm.reply", "data": {
+            "confirm_id": question["confirm_id"], "approved": True}}))
+        if s.wake_question is not None:
+            await asyncio.wait_for(s.wake_question, 2)
+        await settle()
+        assert started == [("open Notepad", {"user": True})]
+        assert titles == ["open Notepad"]
 
     asyncio.run(run())
 

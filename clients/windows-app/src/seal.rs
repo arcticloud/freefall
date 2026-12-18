@@ -73,6 +73,9 @@ pub struct Safety {
     /// Older protected records predate this choice. Require a new opt-in.
     #[serde(default)]
     pub launch_at_login: bool,
+    /// The installer run whose sign-in choice was sealed; see Settings.
+    #[serde(default)]
+    pub installer_stamp: Option<String>,
     // S18: the wake word. Turned on, another name or a higher sensitivity,
     // the microphone listens for more; the chime is the sign that it records
     // a request. A record from before the wake word joined it reads these
@@ -135,6 +138,7 @@ impl Safety {
             microphone_id: s.microphone_id.clone(),
             drawing_on: s.drawing_on,
             launch_at_login: s.launch_at_login,
+            installer_stamp: s.installer_stamp.clone(),
             wake_on: s.wake_on,
             wake_word: s.wake_word.clone(),
             wake_sensitivity: s.wake_sensitivity.clone(),
@@ -173,6 +177,7 @@ impl Safety {
             microphone_id: c.microphone_id,
             drawing_on: c.drawing_on,
             launch_at_login: c.launch_at_login,
+            installer_stamp: c.installer_stamp,
             wake_on: c.wake_on,
             wake_word: c.wake_word,
             wake_sensitivity: c.wake_sensitivity,
@@ -236,6 +241,7 @@ pub fn restrictive(s: &Settings) -> Settings {
         microphone_id: None,
         drawing_on: false,
         launch_at_login: false,
+        installer_stamp: s.installer_stamp.clone(),
         wake_on: false,
         wake_word: d.wake_word.clone(),
         wake_sensitivity: d.wake_sensitivity.clone(),

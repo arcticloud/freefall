@@ -731,7 +731,9 @@ impl Controller {
         let mut ports = ports;
         let mut seal_notice = None;
         let mut settings_ask = None;
-        let mut settings = match crate::seal::start(&file_settings, exists, ports.keys.safety_read()) {
+        let stored = ports.keys.safety_read();
+        let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
+        let mut settings = match crate::seal::start(&file_settings, exists, stored) {
             crate::seal::Start::Use { settings, write, notice } => {
                 if write {
                     match ports.keys.safety_write(&settings) {
@@ -758,16 +760,26 @@ impl Controller {
             }
         };
         // The installer's own page asks whether Heffy should start with
-        // Windows; an install or upgrade stores that choice under
-        // HKCU\Software\Heffy\Installer, and the app keeps it in step when
-        // the person changes the setting. Adopt it here so a silent upgrade
-        // or a changed install option takes effect, while a restart with no
-        // installer run changes nothing.
+        // Windows; an install or upgrade stores that choice and a stamp for
+        // that install run under HKCU\Software\Heffy\Installer. The app
+        // seals the stamp it has consumed in its protected copy: the first
+        // setup takes the answer, and later only a new installer stamp is a
+        // one-time transfer. Editing only StartWithWindows after startup
+        // cannot overwrite the sealed choice.
         if settings_ask.is_none() {
-            if let Some(on) = crate::autostart::installed_choice() {
-                if settings.launch_at_login != on {
+            if let Some((on, stamp)) = crate::autostart::installed_transfer() {
+                let fresh = crate::autostart::installer_choice_is_fresh(
+                    had_protected_copy,
+                    settings.installer_stamp.as_deref(),
+                    stamp.as_deref(),
+                );
+                if fresh && (settings.launch_at_login != on || settings.installer_stamp != stamp) {
+                    let changed = settings.launch_at_login != on;
                     settings.launch_at_login = on;
-                    log("settings: the installer's sign-in choice was applied");
+                    settings.installer_stamp = stamp;
+                    if changed {
+                        log("settings: the installer's sign-in choice was applied");
+                    }
                     if let Err(e) = ports.keys.safety_write(&settings) {
                         log(&format!(
                             "settings: the protected copy was not written: {}",

@@ -204,6 +204,12 @@ _QUOTE_PAIRS = {"\u201c": "\u201d", "\xab": "\xbb", "\u201e": "\u201c", "\u300c"
 # picked Background ("Do it for me") but no app yet, so the session runs in
 # Dry-run, and the client opens for real what the person's own `open` asks.
 LAUNCH_CAPABILITY = "open.launch"
+# The 0.2.4 direct launch contract: a silent paired wake request starts a
+# launch without a "Heard" question, the talk key starts a direct open without
+# one, and a wake task title keeps the name as heard. A client that offers
+# only `open.launch` keeps the older contract (confirmed voice launches and
+# the stripped request as the exact task title).
+DIRECT_LAUNCH_CAPABILITY = "open.launch.direct"
 # A file name the shell would run or follow, never an app name.
 _LAUNCH_SUFFIX = re.compile(
     r"\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msc|msp|scr|pif|cpl|lnk|url|reg|appref-ms)$", re.I

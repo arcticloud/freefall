@@ -241,9 +241,14 @@ started: `builtin` for an instant command and `routine` for a saved routine
 (`anthropic:claude-haiku-5-5`). Apps show it in History so a person can see
 whether a request reached a model. It carries no token count or price.
 
-The Windows client offers `open.launch` with its owner-verified brain. An
-explicit open, typed or spoken, can use it in any mode. The client matches
-the target to the request and consumes its permission on the first open.
+The Windows client offers `open.launch` and `open.launch.direct` with its
+owner-verified brain. An explicit open, typed or spoken, can use it in any
+mode. The client matches the target to the request and consumes its
+permission on the first open. `open.launch` alone keeps the older contract:
+a spoken open waits for the person's confirmed transcript, and that transcript
+(stripped of the wake name) is the exact task title. With `open.launch.direct`,
+a silent paired wake open and a talk-key open start without a question, and a
+wake task title keeps the words as heard, name included.
 The launcher accepts installed apps, home folders and HTTP(S) links. Model
 commands, saved routines, History replays, MCP and Live still use the
 session's normal mode and scope. A replay the person explicitly starts from
