@@ -2,6 +2,7 @@
 
 import base64
 import math
+import re
 import unicodedata
 import uuid
 from contextlib import suppress
@@ -22,6 +23,7 @@ from ..commands import (
     GUIDE_VERBS,
     MUTATING,
     Command,
+    element_describe,
     element_text,
     format_command,
     parse_line,
@@ -396,6 +398,14 @@ NAMED_ROLES = frozenset(
 )
 
 
+# Buttons that go on with whatever the text around them says: with no
+# screenshot and no text read around them, a click on one asks (G4).
+PROCEED_NAMES = frozenset(
+    {"continue", "ok", "yes", "next", "confirm", "accept", "apply", "allow", "proceed", "agree", "done", "reset", "install"}
+    | {"продолжить", "далее", "да", "ок", "подтвердить", "принять", "применить", "разрешить", "согласен"}
+)
+
+
 def names_control(report) -> bool:
     """Does a client's `ax.result.at` report name the control itself: a role
     in NAMED_ROLES, a name with a letter in it, and the name its own
@@ -624,6 +634,16 @@ class WireGate(SafetyGate):
             if floor:
                 return replace(v, action="confirm", reason=floor)
             if names_control(report):
+                if (
+                    not self.screenshots
+                    and not el.get("dialog")
+                    and re.sub(r"[^\w ]+", "", el.get("title", "").lower()).strip() in PROCEED_NAMES
+                ):
+                    # Nobody saw the screen and no text around the button was
+                    # read: what it goes on with is unknown.
+                    return replace(
+                        v, action="confirm", reason=f"target is {element_describe(el)}, with no text around it read"
+                    )
                 return v
             if _clean_text(report.get("named_by")) == "cut":
                 # The client cut the name it reports: it cannot say what a
