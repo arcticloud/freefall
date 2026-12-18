@@ -339,3 +339,32 @@ def test_a_report_whose_name_was_cut_never_matches_the_control_found(monkeypatch
             assert sent == [], (sent, asked)
 
     run(go())
+
+
+# ---------------------------------------------------------------- SOL2-4
+class Reading(Watching):
+    """A text-only risk checker that scores a line high when what it is told
+    says everything would be erased."""
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        self.inner.answers["risk"] = 4 if "erase" in text.lower() else 0
+        return await super().decide(questions, text=text, images=images, state=state)
+
+
+def test_a_click_found_locally_is_scored_with_the_control_and_dialog_the_client_names(monkeypatch):
+    """SOL2-4: with no screenshot, the risk checker has only text. The control
+    under the point and the dialog around it are read first and given to it:
+    "Continue" in a dialog that says everything will be erased scores high."""
+    Model(monkeypatch)
+    checker = Reading()
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_a, **_k: checker)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "Continue", "context": "This will erase everything on the drive."}
+            sent, asked, _, _ = await say(ws, "click Continue", controls=lambda q: {"found": found("Continue")}, at=el)
+            assert len(asked) == 1 and sent == ["click 55 16"], (sent, asked)
+            assert all(c["images"] == 0 for c in checker.calls)
+            assert any("Continue" in c["text"] and "erase" in c["text"] for c in checker.calls), checker.calls
+
+    run(go())

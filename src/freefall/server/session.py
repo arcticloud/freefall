@@ -28,7 +28,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
@@ -39,7 +39,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, pointer_point, reported_element, scripted
 from .wake_listen import WakeListening
 from ..audio.wake import strip_name
 from . import routines
@@ -1449,6 +1449,14 @@ class Session(WakeListening):
                         lines, frame, ask = step
                 else:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
+                if lines and intent.kind in ("pick", "named") and not intent.point:
+                    # Read what is under the click before it is scored: with no
+                    # screenshot the risk checker has only text, so the control
+                    # and the dialog around it go into that text.
+                    parsed = parse_line(lines[0])
+                    spot = pointer_point(parsed) if isinstance(parsed, Command) else None
+                    if spot is not None:
+                        b.gate.local_target = reported_element(await self.ax_at(spot[0], spot[1], frame.seq))
                 if lines:
                     await self.publish_tasks()
                     self.ask_first = ask

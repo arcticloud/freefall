@@ -438,6 +438,10 @@ def same_control(el: dict, ask: dict) -> bool:
 
 
 class WireGate(SafetyGate):
+    # The control the client names under a click found by name or number,
+    # read before the line is scored (`session.run_instant`).
+    local_target = None
+
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
@@ -662,7 +666,14 @@ class WireGate(SafetyGate):
                 asks="",
             )
         if ask.get("verify"):
-            return v  # the control is the one found; a click on a name asks nothing more
+            # The control is the one found; a click on a name asks nothing more.
+            if v.action == "confirm" and not v.terminal and not v.reason.startswith(("target is ", "runs ")):
+                # A risk score asked first: the question still names the
+                # control (and what the gate learned there) like any other.
+                runs = self.runs_rule(cmd, [el])
+                floor = runs[1] if runs is not None else self.floor(cmd, "", [el])
+                return replace(v, reason=floor or f"target is {ask['what']}")
+            return v
         tag = f"number {n}" if n is not None else "on a page or in a message"
         shown = v.action == "confirm" and (
             v.terminal or v.reason.startswith(("target is ", "runs ", UNKNOWN_UNDER_POINTER, *URL_REASONS))
@@ -961,6 +972,13 @@ class SessionBrain(Brain):
     # and its click lands where the person pointed. A control the client
     # names there still floors; an unnamed one does not ask (S12).
     user_pointed = False
+
+    def _plan(self, cmd):
+        out = super()._plan(cmd)
+        el = getattr(self.gate, "local_target", None)
+        if el is not None and cmd.verb in POINTER_ASKS and not out["targets"]:
+            out["targets"] = [el]
+        return out
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
