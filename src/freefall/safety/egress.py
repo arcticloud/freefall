@@ -99,7 +99,7 @@ def keep_local(cfg: Config) -> list[str]:
     # "Keep it on this PC" (a planner Heffy runs itself) promises that nothing
     # leaves the computer, so a hosted checker or speech service named
     # somewhere does not count there.
-    strict = split_spec(cfg.provider)[0] == "local"
+    strict = strict_offline(cfg)
     if (strict or "decider" not in cfg.named) and not is_local("decider", cfg.decider, cfg):
         notes.append(
             f"your model {cfg.provider} runs on this computer, so the safety check uses the offline 'local' "
@@ -135,11 +135,35 @@ def configured(kind: str, cfg: Config) -> list[str]:
     return [cfg.provider, *cfg.allowed_providers]
 
 
+def strict_offline(cfg: Config) -> bool:
+    """The planner is the model Heffy runs itself ("Keep it on this PC")."""
+    return split_spec(cfg.provider)[0] == "local"
+
+
+def _heffys_own(kind: str, spec: str) -> bool:
+    """A provider or decider that is Heffy's own code on this computer: the
+    runner it started, the scripted fake, an offline decider. A server of
+    any kind, even one on 127.0.0.1, is not: it may forward what it gets."""
+    vendor, rest = split_spec(spec)
+    if kind == "decider":
+        if vendor == "structured":
+            return bool(rest) and split_spec(rest)[0] in OFFLINE_PROVIDERS
+        return vendor in OFFLINE_DECIDERS
+    return vendor in OFFLINE_PROVIDERS
+
+
 def check(kind: str, spec: object, cfg: Config) -> str:
     """`spec` if the user configured it or it is local, else ValueError."""
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
+    if kind in ("provider", "decider") and strict_offline(cfg) and not _heffys_own(kind, spec):
+        # Not even what the user's lists allow: the promise is that nothing
+        # leaves this PC, and a server can send a screenshot on.
+        raise ValueError(
+            f"{kind} {spec!r} is not allowed while Heffy runs its model on this PC: "
+            "a caller can choose only the model on this PC and the offline checks"
+        )
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
         return spec

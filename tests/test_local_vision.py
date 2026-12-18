@@ -452,6 +452,34 @@ def test_on_this_pc_even_named_cloud_jobs_stay_here_and_live_is_refused():
     assert not voice_stays_local(cfg)
 
 
+@pytest.mark.parametrize(
+    "kind, spec",
+    [
+        ("provider", "openai-compatible:other"),
+        ("provider", "ollama:llama3"),
+        ("provider", "lmstudio:x"),
+        ("decider", "ollama:llama3"),
+        ("decider", "openai-compatible:other"),
+        ("decider", "structured:ollama:llama3"),
+    ],
+)
+def test_on_this_pc_a_caller_cannot_name_a_server_that_could_forward_the_screen(kind, spec):
+    """[R1-4] A loopback server may forward the screenshots to anything, so
+    with the model on this PC an MCP caller may name only Heffy's own
+    runner, the scripted fake and the offline deciders."""
+    cfg = Config(provider="local:qwen3-vl-2b", decider="local")
+    cfg.allowed_providers = ["*"]
+    with pytest.raises(ValueError, match="on this PC"):
+        egress.check(kind, spec, cfg)
+    assert egress.check("provider", "local:qwen3-vl-2b", cfg) == "local:qwen3-vl-2b"
+    assert egress.check("provider", "fake", cfg) == "fake"
+    assert egress.check("decider", "heuristic", cfg) == "heuristic"
+    assert egress.check("decider", "structured:local:qwen3-vl-2b", cfg) == "structured:local:qwen3-vl-2b"
+    # Another planner keeps the old rule: a loopback server is fine.
+    other = Config(provider="ollama:qwen3-vl:2b")
+    assert egress.check("provider", "openai-compatible:other", other) == "openai-compatible:other"
+
+
 def test_a_missing_model_is_a_provider_error_that_says_where_to_get_it(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
     lv.stop()
