@@ -120,9 +120,9 @@ fn foreground() -> Option<isize> {
 
 /// The windows a frame shows, to be scanned (S9b): in Private mode the bound
 /// app's windows; on the whole screen every visible window that meets
-/// `region` ([`secure::screen_windows`]), Freefall's own and its overlays
-/// left out (they are kept out of capture). Err holds the frame: the window
-/// list could not be read.
+/// `region` ([`secure::screen_windows`]), this process's windows that are
+/// kept out of capture and its overlays left out. Err holds the frame: the
+/// window list could not be read.
 pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<Vec<ScanWindow>, String> {
     let raw = probe::try_raw_windows().ok_or(secure::HOLD_SCAN_FAILED)?;
     if let Some(t) = target {
@@ -143,16 +143,19 @@ pub fn frame_windows(target: Option<TargetBinding>, region: [f64; 4]) -> Result<
 }
 
 /// A window of a whole-screen frame, for the scan: every visible window but
-/// this process's overlays (they hold no field). This process's other
-/// windows (the panel, Settings) are scanned, since "let the model see
-/// Heffy" puts them in frames, but never cover anything: kept out of
-/// capture, what lies under them is in the frame (AUDIT-R1 N9).
+/// this process's overlays (they hold no field) and its windows that Windows
+/// keeps out of capture (they are in no frame, so opening or closing them
+/// cannot hold a frame). This process's other windows (the panel, Settings)
+/// are scanned, since "let the model see Heffy" puts them in frames, but
+/// never cover anything: kept out of capture otherwise, what lies under them
+/// is in the frame (AUDIT-R1 N9).
 fn candidate(w: &winlist::RawWindow, own: u32) -> Option<Candidate> {
-    (w.on_screen() && !winlist::is_overlay(&w.class, w.pid)).then(|| Candidate {
+    let ours = w.pid == own;
+    (w.on_screen() && !winlist::is_overlay(&w.class, w.pid) && !(ours && w.excluded_from_capture)).then(|| Candidate {
         hwnd: w.hwnd,
         pid: w.pid,
         rect: w.rect(),
-        covers: w.covers() && w.pid != own,
+        covers: w.covers() && !ours,
     })
 }
 
@@ -560,6 +563,14 @@ mod tests {
         let mut hidden = w(me + 1, "Notepad");
         hidden.visible = false;
         assert_eq!(candidate(&hidden, me), None);
+        // Kept out of capture by WDA_EXCLUDEFROMCAPTURE: not in a frame, so
+        // its closing (the confirmation panel) cannot fail the window check.
+        let mut out = w(me, "HeffyPanel");
+        out.excluded_from_capture = true;
+        assert_eq!(candidate(&out, me), None);
+        let mut seen = w(me, "HeffyPanel");
+        seen.excluded_from_capture = false;
+        assert_eq!(candidate(&seen, me).map(|c| c.hwnd), Some(1));
     }
 
     /// The scan of this desktop's visible windows (read only: IsPassword and

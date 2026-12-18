@@ -264,6 +264,7 @@ class Session(WakeListening):
         # task_ids: the brain's counter, shared by every session (Hub), so an
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
+        self._task_title = None  # a wake request's title keeps the name as heard
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -667,8 +668,10 @@ class Session(WakeListening):
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            title = text
             if text and wake_word:
                 # Heard after the name: "Heffy, open mail" asks to open mail.
+                # The task title keeps what was heard, name included.
                 text = strip_name(text, wake_word)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
@@ -687,7 +690,7 @@ class Session(WakeListening):
             if wake_word:
                 # Not a key the person pressed: origin "wake", asked first
                 # unless this computer was silent (S17, wake_listen.py).
-                await self.wake_heard_request(text)
+                await self.wake_heard_request(text, title=title)
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True, voice=True)
@@ -1263,7 +1266,7 @@ class Session(WakeListening):
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key else self.tasks.add(self._task_title or text, activate=True)
         self.planned_by[t.id] = "routine" if routine else (provider or self.cfg.provider)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1490,7 +1493,7 @@ class Session(WakeListening):
         if wake and (user or intent.kind != "open"):
             raise ValueError("a wake request runs no instant command but open in the launch step")
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
+        t = self.tasks.add(self._task_title or text, activate=True)
         self.planned_by[t.id] = "routine" if intent.kind == "run" else "builtin"
         if user:
             self.user_tasks.add(t.id)

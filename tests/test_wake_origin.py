@@ -307,6 +307,19 @@ def test_a_wake_task_never_takes_the_instant_path_and_keeps_confirmations(monkey
     assert any("wake word" in h for h in seen["hints"])
 
 
+def test_a_wake_task_keeps_the_name_as_heard_in_its_title(monkeypatch):
+    recorded, planned = [], []
+    say_after_name(
+        monkeypatch,
+        "\u0425\u044d\u0444\u0444\u0438 \u044d\u0442\u043e \u0442\u0443\u0442. \u041e\u0442\u043a\u0440\u043e\u0439 \u042d\u0434\u0436, \u041c\u0430\u0439\u043a\u0440\u043e\u0441\u043e\u0444\u0442.",
+        "silent",
+        recorded=recorded,
+        planned=planned,
+    )
+    assert recorded and planned
+    assert recorded[0].tasks.list()[-1].title == "\u0425\u044d\u0444\u0444\u0438 \u044d\u0442\u043e \u0442\u0443\u0442. \u041e\u0442\u043a\u0440\u043e\u0439 \u042d\u0434\u0436, \u041c\u0430\u0439\u043a\u0440\u043e\u0441\u043e\u0444\u0442."
+
+
 def test_a_typed_task_has_origin_user_at_the_gate(monkeypatch):
     seen = {}
 
