@@ -165,14 +165,14 @@ impl Shield {
     fn begin(
         &mut self,
         hide: Vec<isize>,
-        mut visible: impl FnMut(isize) -> bool,
+        mut visible: impl FnMut(isize) -> Option<bool>,
         mut apply: impl FnMut(&mut Shield, isize),
         mut now: impl FnMut() -> Instant,
     ) -> Option<Instant> {
         let mut changed_at = self.changed_at.take();
         for h in hide {
-            let was_visible = visible(h);
-            if self.closing.contains(&h) && !was_visible {
+            let on_screen = visible(h);
+            if self.closing.contains(&h) && on_screen.is_none() {
                 // The closing window is confirmed gone; drop it and its
                 // refusal so a reused handle cannot inherit either.
                 self.bump();
@@ -183,6 +183,9 @@ impl Shield {
                 self.closing.remove(&h);
                 continue;
             }
+            // A live hidden window (`Some(false)`) is not gone: keep tracking
+            // and hiding it, so it cannot return on screen unnoticed.
+            let was_visible = on_screen.unwrap_or(false);
             let already_hidden = self.hidden.contains(&h);
             let seen = self.seen_visible.insert(h, was_visible);
             apply(self, h);
@@ -305,17 +308,17 @@ fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn visible(hwnd: isize) -> bool {
+fn visible(hwnd: isize) -> Option<bool> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
     let h = HWND(hwnd as *mut _);
     // SAFETY: plain reads; a stale handle reads as gone.
-    unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+    unsafe { IsWindow(Some(h)).as_bool().then(|| IsWindowVisible(h).as_bool()) }
 }
 
 #[cfg(not(windows))]
-fn visible(_: isize) -> bool {
-    false
+fn visible(_: isize) -> Option<bool> {
+    None
 }
 
 /// Tracks `hwnd` as one of Heffy's windows. `visible` is `see_freefall`:
@@ -330,7 +333,7 @@ pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result
     let result = apply(key, hide, &mut s);
     // A mid-grab change of `see_freefall` (or a new window tracked) can
     // change what capture may show; the next frame must be composed after it.
-    if hide != was_hidden && visible(key) {
+    if hide != was_hidden && visible(key) == Some(true) {
         s.note_changed_at(Instant::now());
     }
     result
@@ -625,7 +628,7 @@ mod tests {
         let t1 = Instant::now();
         // First grab: the window is visible, so hiding it changes capture.
         assert_eq!(
-            s.begin(vec![7], |_| true, |s, h| s.report(h, true, true), || t1),
+            s.begin(vec![7], |_| Some(true), |s, h| s.report(h, true, true), || t1),
             Some(t1)
         );
         // The grab ends and Windows restores ordinary affinity.
@@ -636,7 +639,7 @@ mod tests {
         // window changes nothing visible, but a cached frame may still show it.
         let t2 = t1 + Duration::from_secs(1);
         assert_eq!(
-            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t2),
+            s.begin(vec![7], |_| Some(false), |s, h| s.report(h, true, true), || t2),
             Some(t2),
             "visible -> hidden between grabs must demand a fresh frame"
         );
@@ -651,7 +654,7 @@ mod tests {
         s.track(7, false);
         let t1 = Instant::now();
         assert_eq!(
-            s.begin(vec![7], |_| true, |s, h| s.report(h, true, true), || t1),
+            s.begin(vec![7], |_| Some(true), |s, h| s.report(h, true, true), || t1),
             Some(t1)
         );
         s.report(7, false, true);
@@ -661,12 +664,12 @@ mod tests {
         s.note_changed_at(t_hide);
         let t_grab = t_hide + Duration::from_millis(100);
         assert_eq!(
-            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t_grab),
+            s.begin(vec![7], |_| Some(false), |s, h| s.report(h, true, true), || t_grab),
             Some(t_hide),
             "the hide moment, not the later grab, is the freshness baseline"
         );
         assert_eq!(
-            s.begin(Vec::new(), |_| false, |_, _| {}, || t_grab),
+            s.begin(Vec::new(), |_| Some(false), |_, _| {}, || t_grab),
             None,
             "the note is consumed by one grab"
         );
@@ -680,7 +683,7 @@ mod tests {
         let mut s = Shield::default();
         s.track(7, false);
         assert_eq!(
-            s.begin(vec![7], |_| false, |s, h| s.report(h, true, true), || t),
+            s.begin(vec![7], |_| Some(false), |s, h| s.report(h, true, true), || t),
             None
         );
     }
@@ -794,7 +797,7 @@ mod tests {
         assert_eq!(hide, vec![7], "a grab during the close still sees the HWND");
         let t = Instant::now();
         assert_eq!(
-            s.begin(hide, |_| true, |s, h| s.report(h, true, false), || t),
+            s.begin(hide, |_| Some(true), |s, h| s.report(h, true, false), || t),
             Some(t),
             "the still visible closing window changes capture"
         );
@@ -821,7 +824,7 @@ mod tests {
         let hide = s.start_grab();
         let t = Instant::now();
         assert_eq!(
-            s.begin(hide, |_| true, |s, h| s.report(h, true, false), || t),
+            s.begin(hide, |_| Some(true), |s, h| s.report(h, true, false), || t),
             Some(t)
         );
         s.forget(7);
@@ -834,6 +837,47 @@ mod tests {
         s.end_grab();
         assert!(s.open.is_empty(), "the end of the grab clears the refusal");
         assert!(s.start_grab().is_empty(), "the confirmed gone handle is gone");
+        s.end_grab();
+    }
+
+    /// S8/S11c: when `DestroyWindow` fails, the HWND stays alive. If it is
+    /// merely hidden at the next grab (`Some(false)`, not `None`), it must
+    /// remain tracked and keep its refusal; it can come back on screen and
+    /// must be hidden again.
+    #[test]
+    fn a_live_hidden_window_survives_a_failed_destroy() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        // DestroyWindow failed: forget sees a live HWND and marks it closing.
+        s.forget(7);
+        let hide = s.start_grab();
+        assert_eq!(hide, vec![7], "the live HWND is still tracked");
+        let t = Instant::now();
+        assert_eq!(
+            s.begin(hide, |_| Some(false), |s, h| s.report(h, true, false), || t),
+            None,
+            "a hidden window changes nothing visible yet"
+        );
+        assert!(s.closing.contains(&7), "a live hidden window is not confirmed gone");
+        assert!(s.windows.contains_key(&7), "and stays tracked");
+        assert!(s.open.contains(&7), "its WDA refusal is kept while it lives");
+        assert_eq!(s.held(|_| Some(false)), None, "hidden: not shown now");
+        s.end_grab();
+        // It was hidden, not gone. When it shows again, the next grab must
+        // still try to hide it and hold a refusal.
+        let hide = s.start_grab();
+        assert_eq!(hide, vec![7], "a live hidden window must not be dropped");
+        let t = Instant::now();
+        assert_eq!(
+            s.begin(hide, |_| Some(true), |s, h| s.report(h, true, false), || t),
+            Some(t),
+            "the returning window changes capture"
+        );
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+        s.end_grab();
+        // Only a confirmed gone HWND (`None`) is removed.
+        assert_eq!(s.held(|_| None), None);
+        assert!(s.start_grab().is_empty(), "a confirmed gone HWND leaves no handle");
         s.end_grab();
     }
 
