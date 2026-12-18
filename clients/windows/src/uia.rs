@@ -311,10 +311,18 @@ pub fn focus_report(
     ancestors: &[FocusAncestor],
 ) -> Focused {
     use control::*;
-    let clip = |s: &str, n: usize| -> String {
-        let one: Vec<&str> = s.split_whitespace().collect();
-        one.join(" ").chars().take(n).collect()
+    // One line without control or invisible format characters, as the brain
+    // reads it, and only then cut: cutting first would let a name padded with
+    // zero-width characters shrink to its first word once they are removed.
+    let clean = |s: &str| -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control() && !freefall_client_core::session::is_format_char(*c))
+            .collect()
     };
+    let clip = |s: &str, n: usize| -> String { clean(s).chars().take(n).collect() };
     let pressable = |t: i32| {
         matches!(
             t,
@@ -342,12 +350,10 @@ pub fn focus_report(
         ),
         None => (control_type, [name, help, ""], ancestors),
     };
-    let mut title = names
-        .into_iter()
-        .find(|s| !s.trim().is_empty())
-        .map(|s| clip(s, FOCUS_NAME_CHARS))
-        .unwrap_or_default();
-    let mut named_by = None;
+    let own = names.into_iter().find(|s| !s.trim().is_empty());
+    let mut title = own.map(|s| clip(s, FOCUS_NAME_CHARS)).unwrap_or_default();
+    // The name was longer than what is sent: it cannot say which control this is.
+    let mut named_by = own.filter(|s| clean(s).chars().count() > FOCUS_NAME_CHARS).map(|_| "cut");
     for a in rest.iter().take(FOCUS_ANCESTORS) {
         if title.is_empty() && a.control_type != WINDOW && !a.name.trim().is_empty() {
             title = clip(&a.name, FOCUS_NAME_CHARS);
@@ -443,6 +449,22 @@ mod tests {
         assert_eq!(program_name("a\u{7}b.exe").as_deref(), Some("ab.exe"));
         // focus_report leaves it to the backend, which knows the process.
         assert_eq!(focus_report(control::TEXT, false, "PowerShell", "", &[]).program, None);
+    }
+
+    #[test]
+    fn a_name_cut_to_fit_says_so_and_invisible_padding_cannot_hide_the_tail() {
+        // SOL2-3: "Search", 114 zero-width spaces, "Delete". Cut at 100
+        // characters first and cleaned after, that read as "Search".
+        let padded = format!("Search{}Delete", "\u{200b}".repeat(114));
+        let f = focus_report(control::BUTTON, false, &padded, "", &[]);
+        assert_eq!((f.title.as_str(), f.named_by), ("SearchDelete", None), "cleaned first: the tail stays");
+        // A name longer than what is sent is marked, so nothing matches it.
+        let long = format!("Move this message to the folder named {}", "x".repeat(120));
+        let f = focus_report(control::BUTTON, false, &long, "", &[]);
+        assert_eq!((f.title.chars().count(), f.named_by), (FOCUS_NAME_CHARS, Some("cut")));
+        let f = focus_report(control::BUTTON, false, &format!("A{}B{}", "\u{200b}".repeat(10), "y".repeat(200)), "", &[]);
+        assert_eq!(f.named_by, Some("cut"));
+        assert_eq!(focus_report(control::BUTTON, false, "Send", "", &[]).named_by, None);
     }
 
     #[test]

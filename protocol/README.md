@@ -89,8 +89,8 @@ on one side and not here fails the tests.
   (button, link, tab, menuitem, checkbox, radio, combobox, field, securefield,
   slider, row, cell) with its own non-empty name names it: a pane (`group`), a
   window, a page (`document`), bare text or an image, another role, an empty
-  name, or a name the client took from an ancestor (`named_by: "ancestor"`)
-  leaves the target unknown. The Windows client reports the text or icon
+  name, a name the client took from an ancestor (`named_by: "ancestor"`) or a
+  name it had to cut (`named_by: "cut"`) leaves the target unknown. The Windows client reports the text or icon
   inside a button, link or menu item as that control. It only ever adds a
   confirmation; a client without the capability is never sent such a query.
 - Accessibility reads only the bound target. Secure text fields and everything

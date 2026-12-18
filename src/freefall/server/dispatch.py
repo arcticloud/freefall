@@ -652,7 +652,7 @@ class WireGate(SafetyGate):
         n = ask.get("n")
         report = await self.report_here(cmd)
         el = reported_element(report)
-        if el is None or not same_control(el, ask):
+        if el is None or not names_control(report) or not same_control(el, ask):
             now = describe_focus(_report_key(report)) if el is not None else "nothing Heffy can name"
             lead = f"number {n}" if n is not None else "the name you said"
             return replace(

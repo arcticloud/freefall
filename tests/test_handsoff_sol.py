@@ -321,3 +321,21 @@ def test_a_click_found_locally_sends_the_risk_checker_no_screenshot_and_a_model_
             assert any(c["images"] == 1 for c in watching.calls[before:]), watching.calls[before:]
 
     run(go())
+
+
+# ---------------------------------------------------------------- SOL2-3
+def test_a_report_whose_name_was_cut_never_matches_the_control_found(monkeypatch):
+    """SOL2-3: the client says when it cut the name it reported (`named_by`
+    "cut"). A button whose name only starts with the word the person said is
+    not that control, whatever the cut left."""
+    Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            cut = {"role": "button", "title": "Search", "named_by": "cut"}
+            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=cut)
+            assert sent == [], (sent, asked)
+            sent, asked, _, _ = await say(ws, "click 2", controls=picks({"found": found("Search", n=2)}), at=cut)
+            assert sent == [], (sent, asked)
+
+    run(go())
