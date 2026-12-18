@@ -164,6 +164,8 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
     let mut cmd = Command::new(&waiter);
     cmd.args([
         "--finish-update",
+        // After Restart: only then the person's environment is read (G6).
+        "--relaunch",
         "--wait-pid",
         &gone.to_string(),
         "--file",
