@@ -2,7 +2,7 @@
 
     python scripts/release-sign-manifest.py keygen --private %USERPROFILE%/heffy-keys/update-key.pem --id 2026-12
     python scripts/release-sign-manifest.py sign --version 0.3.0 --windows Heffy-windows-x64.msi \
-        --publisher "CN=..." --key %USERPROFILE%/heffy-keys/update-key.pem --out signed/
+        --publisher <40-hex certificate thumbprint> --key %USERPROFILE%/heffy-keys/update-key.pem --out signed/
 
 `keygen` runs once. It writes the private key, encrypted with a passphrase
 (scrypt, then AES-256-GCM), to a file outside this repository that only this
@@ -12,8 +12,13 @@ by an older version of this script the same way, keeping the key itself.
 
 `sign` refuses a Windows installer whose own ProductVersion is not --version,
 and one that is not Authenticode-signed with a valid, timestamped signature
-by --publisher (the certificate's subject, its CN or its thumbprint), unless
---allow-unsigned is given (no certificate yet). It hashes the installers of
+by the certificate whose thumbprint --publisher pins (a name is not enough:
+anyone can get a certificate that carries the same name), unless
+--allow-unsigned is given (no certificate yet). It refuses to run unless this
+checkout is the clean tag v<version>, so the installer to sign is the one
+built on this PC from the tagged source and never one taken from the draft
+release. It works on one private copy of each installer that nobody can
+change while it is checked. It hashes the installers of
 one release, writes heffy-update.json and heffy-update.json.sig into --out,
 and reads both back through freefall.update exactly as an installed Heffy
 would before it says done. It refuses a key that update_keys.json does not
@@ -34,6 +39,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +62,7 @@ NAMES = {
     "linux-x86_64": "Freefall-linux-x86_64.AppImage",
 }
 MIN_PASSPHRASE = 16
+THUMBPRINT = re.compile(r"[0-9a-f]{40}")
 # What the first version of this script asked for: an old key keeps opening with it.
 OLD_MIN_PASSPHRASE = 12
 
@@ -480,14 +487,6 @@ def authenticode(path: Path) -> dict:
     }
 
 
-def _cn(subject: str) -> str:
-    for part in subject.split(","):
-        k, _, v = part.strip().partition("=")
-        if k.upper() == "CN":
-            return v.strip().strip('"')
-    return ""
-
-
 def check_windows(path: Path, version: str, publisher: str | None, allow_unsigned: bool) -> str | None:
     """The Windows installer is this version and, unless `allow_unsigned`,
     signed by `publisher`. Returns the publisher to put in the manifest."""
@@ -501,7 +500,15 @@ def check_windows(path: Path, version: str, publisher: str | None, allow_unsigne
             raise Refused("--publisher names a signature, so it cannot go with --allow-unsigned.")
         return None
     if not publisher:
-        raise Refused("Name the publisher the installer is signed by with --publisher, or pass --allow-unsigned.")
+        raise Refused(
+            "Name the certificate the installer is signed with by its thumbprint with --publisher, or pass --allow-unsigned."
+        )
+    pin = publisher.strip().replace(" ", "").lower()
+    if not THUMBPRINT.fullmatch(pin):
+        raise Refused(
+            "--publisher must be the certificate's thumbprint (40 hexadecimal characters), not a name: "
+            "anyone can get a certificate that carries the same name."
+        )
     sig = authenticode(path)
     if sig["status"] != "Valid":
         raise Refused(
@@ -510,9 +517,8 @@ def check_windows(path: Path, version: str, publisher: str | None, allow_unsigne
         )
     if not sig["timestamped"]:
         raise Refused(f"{path.name} is signed without a timestamp, so the signature would expire with the certificate.")
-    names = {sig["subject"].lower(), _cn(sig["subject"]).lower(), sig["thumbprint"].lower()} - {""}
-    if publisher.strip().lower() not in names:
-        raise Refused(f"{path.name} is signed by {sig['subject']}, not by {publisher}.")
+    if sig["thumbprint"].lower() != pin:
+        raise Refused(f"{path.name} is signed by {sig['subject']}, not by the pinned certificate {pin}.")
     return sig["subject"]
 
 
@@ -616,6 +622,27 @@ def build(
     return (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+def check_source(version: str) -> None:
+    """The installer is built from this checkout, and this checkout is the
+    tag `v<version>` with nothing changed: the MSI to sign is the one made on
+    this PC from the tagged source, never one taken from the draft release."""
+    tag = f"v{version}"
+
+    def git(*a: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, encoding="utf-8")
+        except OSError:
+            raise Refused("git is needed to check which source the installer was built from.") from None
+
+    want = git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}")
+    if want.returncode != 0:
+        raise Refused(f"This checkout has no tag {tag}. Check out the release tag, build the installer from it, then sign.")
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise Refused(f"This checkout is not clean, so the installer is not built from the tag {tag}. Commit or undo the changes.")
+    if git("rev-parse", "HEAD").stdout.strip() != want.stdout.strip():
+        raise Refused(f"This checkout is not at the tag {tag}. Run: git checkout {tag}, rebuild the installer and sign that one.")
+
+
 def sign(args) -> list[Path]:
     from cryptography.hazmat.primitives import serialization
 
@@ -626,6 +653,8 @@ def sign(args) -> list[Path]:
     }
     published = args.published or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     raw = build(args.version, files, args.publisher, args.team_id, published, args.allow_unsigned)
+    if not args.allow_other_checkout:
+        check_source(args.version)
     key = load_private(Path(args.key))
     public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     signature = base64.b64encode(key.sign(raw)) + b"\n"
@@ -702,9 +731,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--windows", help="Heffy-windows-x64.msi of this release")
     s.add_argument("--macos", help="Freefall-macOS.dmg of this release")
     s.add_argument("--linux", help="Freefall-linux-x86_64.AppImage of this release")
-    s.add_argument("--publisher", help="who signed the MSI (Authenticode): the subject, its CN or the thumbprint")
+    s.add_argument("--publisher", help="the thumbprint of the certificate that signed the MSI (Authenticode), 40 hex characters")
     s.add_argument(
         "--allow-unsigned", action="store_true", help="the MSI has no Authenticode signature (no certificate yet)"
+    )
+    s.add_argument(
+        "--allow-other-checkout",
+        action="store_true",
+        help="sign although this checkout is not the clean tag of --version (tests only)",
     )
     s.add_argument("--team-id", help="the Apple Team ID the DMG is signed with")
     s.add_argument("--key", required=True, help="the encrypted private key from keygen")

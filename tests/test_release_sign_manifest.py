@@ -83,8 +83,12 @@ def made(tmp_path, secret, capsys):
 
 def sign(private, keys, msi, out, *extra) -> int:
     args = ["sign", "--version", "0.3.0", "--windows", str(msi), "--key", str(private)]
-    args += ["--keys", str(keys), "--out", str(out), "--published", "2026-12-20T10:00:00Z", *extra]
-    return rsm.main(args)
+    args += ["--keys", str(keys), "--out", str(out), "--published", "2026-12-20T10:00:00Z"]
+    if "--no-source-flag" in extra:
+        extra = tuple(a for a in extra if a != "--no-source-flag")
+    else:
+        args.append("--allow-other-checkout")
+    return rsm.main(args + [*extra])
 
 
 def acl(path: Path) -> tuple[bool, list[str]]:
@@ -253,35 +257,40 @@ def test_an_unsigned_installer_is_refused_unless_said_so(made, tmp_path, capsys)
     private, keys, msi, _ = made
     assert sign(private, keys, msi, tmp_path / "o") == 1
     assert "--publisher" in capsys.readouterr().err
-    assert sign(private, keys, msi, tmp_path / "o", "--publisher", "Heffy Example") == 1
+    assert sign(private, keys, msi, tmp_path / "o", "--publisher", "AB" * 20) == 1
     err = capsys.readouterr().err
     assert "no valid Authenticode signature" in err and "NotSigned" in err
-    assert sign(private, keys, msi, tmp_path / "o", "--allow-unsigned", "--publisher", "Heffy Example") == 1
+    assert sign(private, keys, msi, tmp_path / "o", "--allow-unsigned", "--publisher", "AB" * 20) == 1
     assert "cannot go with --allow-unsigned" in capsys.readouterr().err
     assert not (tmp_path / "o").exists()
 
 
 @windows
-def test_the_publisher_must_be_who_signed_it(made, tmp_path, monkeypatch, capsys):
+def test_the_publisher_must_be_the_pinned_certificate(made, tmp_path, monkeypatch, capsys):
     private, keys, msi, _ = made
+    pin = "AB" * 20
     signed = {
         "status": "Valid",
         "subject": "CN=Heffy Example, O=Heffy Example, C=BR",
-        "thumbprint": "AB" * 20,
+        "thumbprint": pin,
         "timestamped": True,
     }
     monkeypatch.setattr(rsm, "authenticode", lambda p: dict(signed))
-    for who in ("Heffy Example", "CN=Heffy Example, O=Heffy Example, C=BR", "ab" * 20):
+    for who in (pin, pin.lower(), f" {pin} "):
         assert sign(private, keys, msi, tmp_path / "o", "--publisher", who) == 0, who
         m = update.parse_manifest((tmp_path / "o" / "heffy-update.json").read_bytes())
         assert m.assets["windows-x64"].publisher == signed["subject"]
-    assert sign(private, keys, msi, tmp_path / "p", "--publisher", "Someone Else") == 1
-    assert "not by Someone Else" in capsys.readouterr().err
+    # R1-3: a name is not a pin; anyone can get a certificate that says "Heffy Example".
+    for name in ("Heffy Example", "CN=Heffy Example, O=Heffy Example, C=BR"):
+        assert sign(private, keys, msi, tmp_path / "p", "--publisher", name) == 1, name
+        assert "thumbprint" in capsys.readouterr().err
+    assert sign(private, keys, msi, tmp_path / "p", "--publisher", "CD" * 20) == 1
+    assert "not by the pinned certificate" in capsys.readouterr().err
     monkeypatch.setattr(rsm, "authenticode", lambda p: {**signed, "timestamped": False})
-    assert sign(private, keys, msi, tmp_path / "p", "--publisher", "Heffy Example") == 1
+    assert sign(private, keys, msi, tmp_path / "p", "--publisher", pin) == 1
     assert "without a timestamp" in capsys.readouterr().err
     monkeypatch.setattr(rsm, "authenticode", lambda p: {**signed, "status": "HashMismatch"})
-    assert sign(private, keys, msi, tmp_path / "p", "--publisher", "Heffy Example") == 1
+    assert sign(private, keys, msi, tmp_path / "p", "--publisher", pin) == 1
     assert "HashMismatch" in capsys.readouterr().err
     assert not (tmp_path / "p").exists()
 
@@ -522,3 +531,44 @@ def test_r1_10_rekey_asks_for_the_old_passphrase_by_the_old_rules(tmp_path, monk
     monkeypatch.setenv(rsm.PASSPHRASE_ENV, "the old one, but 16+ long")
     with pytest.raises(rsm.Refused, match="wrong"):
         rsm.load_private(path)
+
+
+def _git(repo, *a):
+    subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    repo = tmp_path / "src-checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "commit.gpgsign", "false")
+    (repo / "a.txt").write_text("one")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "one")
+    monkeypatch.setattr(rsm, "ROOT", repo)
+    return repo
+
+
+def test_r1_3_signing_needs_the_clean_checkout_of_the_release_tag(made, tmp_path, checkout, capsys):
+    """The MSI is the one built from the tagged source on this PC, not one
+    taken from the draft: the script refuses to sign from any other checkout."""
+    private, keys, msi, _ = made
+    args = ("--no-source-flag", "--allow-unsigned")
+    assert sign(private, keys, msi, tmp_path / "o", *args) == 1
+    assert "no tag v0.3.0" in capsys.readouterr().err
+    _git(checkout, "tag", "v0.3.0")
+    (checkout / "a.txt").write_text("changed after the tag")
+    assert sign(private, keys, msi, tmp_path / "o", *args) == 1
+    assert "not clean" in capsys.readouterr().err
+    _git(checkout, "checkout", "-q", "--", "a.txt")
+    (checkout / "a.txt").write_text("two")
+    _git(checkout, "commit", "-qam", "two")
+    assert sign(private, keys, msi, tmp_path / "o", *args) == 1
+    assert "not at the tag v0.3.0" in capsys.readouterr().err
+    _git(checkout, "checkout", "-q", "v0.3.0")
+    assert not (tmp_path / "o").exists()
+    if sys.platform == "win32":
+        assert sign(private, keys, msi, tmp_path / "o", *args) == 0

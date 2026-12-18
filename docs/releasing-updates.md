@@ -14,12 +14,20 @@ The private key never goes to GitHub, not even as a CI secret. So someone who
 takes over the GitHub account or the release workflow can publish a release,
 but no installed Heffy takes it unless the key holder signs it. That only
 helps if the key holder signs an installer the attacker could not have made.
-The signing script therefore refuses a Windows installer that is not
-Authenticode-signed by the publisher you name, so the protection is as strong
-as that certificate. While there is no certificate yet, `--allow-unsigned`
-signs an unsigned MSI, and then the protection is only as strong as where you
-got the MSI from. In that case build it on your own PC from the release tag
-(below) and never sign the file from the draft.
+So the installer you sign is never one that came from GitHub, not even from
+the draft: you build it yourself, on your own PC, from the release tag, and
+the signing script refuses to run unless this checkout is that tag with
+nothing changed. When there is a certificate, the script also requires the
+installer to carry a valid, timestamped Authenticode signature from that one
+certificate, named by its thumbprint (a name would not do: anyone can get a
+certificate that carries the same name). While there is no certificate yet,
+`--allow-unsigned` signs the unsigned MSI you built yourself, and the
+protection is exactly as strong as your PC and the tag's source.
+
+Before you build, check that the tag is the commit you mean to ship: the same
+commit hash you reviewed in your own clone, or a tag you made and signed
+yourself. A tag someone else pushed to the repository is not a reason to
+trust the source.
 
 The current key is `2026-12`, made in December 2026. A build with no key in
 `update_keys.json` refuses every update.
@@ -56,8 +64,11 @@ minutes.
    this key.
 
 A key made by an earlier version of the script (a PKCS8 file) still works
-after one `rekey`, which keeps the same key and re-encrypts it the current
-way:
+after one `rekey`, which keeps the same key and writes it the current way. It
+asks for the old passphrase under the old rules (12 characters or more) and
+then for a new one, twice, which has to be 16 characters or more. The old
+passphrase can also come from `HEFFY_UPDATE_KEY_PASSPHRASE` and the new one
+from `HEFFY_UPDATE_KEY_NEW_PASSPHRASE`:
 
 ```
 python scripts/release-sign-manifest.py rekey --private F:/heffy-keys/update-key.pem
@@ -78,20 +89,22 @@ and `build-msi.ps1` refuse a tag that is not that version
 Sign after the installer is final, because Authenticode signing changes the
 MSI's bytes and with them its SHA-256.
 
-1. Get an MSI you trust.
+1. Build the MSI yourself, from the tag.
 
-   With a certificate, take the MSI that was signed with it: build it on your
-   PC with the certificate (see the next section), or download the draft's
-   MSI and Authenticode-sign it yourself with `signtool`.
-
-   Without a certificate, build it on your PC from the tag and replace the
-   draft's MSI with yours:
+   Check out the release tag in your own clone and build there. Do not
+   download the draft's MSI to sign it, and do not take a file from CI: if
+   the workflow or the account was taken over, that file is the attacker's.
 
    ```
+   git fetch --tags
    git checkout v0.3.0
    pwsh clients/windows/packaging/build-msi.ps1 -Version 0.3.0
    copy clients/windows/packaging/out/Heffy-0.3.0-x64.msi release-0.3.0/Heffy-windows-x64.msi
    ```
+
+   With a certificate, the build signs the binaries and the MSI itself (see
+   the next section); note its thumbprint. Without one, the MSI stays
+   unsigned.
 
 2. Plug in the key and sign. The passphrase is asked for at the prompt; it
    can also come from `HEFFY_UPDATE_KEY_PASSPHRASE`, but never from an
@@ -99,21 +112,30 @@ MSI's bytes and with them its SHA-256.
 
    ```
    python scripts/release-sign-manifest.py sign --version 0.3.0 \
-       --windows release-0.3.0/Heffy-windows-x64.msi --publisher "<the certificate's CN>" \
+       --windows release-0.3.0/Heffy-windows-x64.msi --publisher <the certificate's thumbprint> \
        --key F:/heffy-keys/update-key.pem --out release-0.3.0/signed
    ```
 
-   The script asks Windows whether the MSI carries a valid, timestamped
-   Authenticode signature by that publisher (`--publisher` takes the
-   certificate's subject, its CN or its thumbprint), and reads the MSI's own
-   ProductVersion, which must be `--version`. Without a certificate, use
-   `--allow-unsigned` instead of `--publisher`. Add `--macos` and
-   `--team-id` for the DMG and `--linux` for the AppImage. The script reads
-   both files back the way an installed Heffy does, and refuses a key that
-   `update_keys.json` does not list, so a release can't go out signed with a
-   key no build trusts.
-3. Unplug the key, upload the two files (and your MSI, if you built it) to
-   the draft, update `SHA256SUMS` for the MSI you uploaded, and publish:
+   The script refuses unless this checkout is the clean tag `v0.3.0`. It
+   copies the MSI into a new folder only your account can open and keeps it
+   open there, so nothing can change it, while it hashes it, reads its own
+   ProductVersion (which must be `--version`) and asks Windows whether it
+   carries a valid, timestamped Authenticode signature from the certificate
+   with the thumbprint you pinned in `--publisher`. When the certificate is
+   renewed, the thumbprint changes: pass the new one. Without a certificate,
+   use `--allow-unsigned` instead of `--publisher`. Add `--macos` and
+   `--team-id` for the DMG and `--linux` for the AppImage.
+
+   The files go into `--out`, a folder only your account can change (the
+   script makes a new one that way and refuses one that others can change).
+   They are written as new files, read back from disk the way an installed
+   Heffy reads them, and only then moved over the final names, so a link
+   that was already there is replaced and never written through. The script
+   also refuses a key that `update_keys.json` does not list, so a release
+   can't go out signed with a key no build trusts.
+3. Unplug the key, upload the two files and your own MSI to the draft
+   (replace the one CI attached), update `SHA256SUMS` for the MSI you
+   uploaded, and publish:
 
    ```
    gh release upload v0.3.0 release-0.3.0/signed/heffy-update.json release-0.3.0/signed/heffy-update.json.sig
