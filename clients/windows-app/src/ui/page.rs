@@ -1142,6 +1142,30 @@ mod tests {
         assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:brain' })") && JS.contains("h('div', { class: 'group', 'data-anchor': 'brain' }"));
     }
 
+    /// Test the name (Settings > Voice): only a real mouse click starts it,
+    /// with the message and field the controller and the shell read; Cancel
+    /// is any click; the result and its hint are the brain's words; no block
+    /// when this brain cannot test; the level bar runs from -60 to 0 dB.
+    #[test]
+    fn test_the_name_starts_only_from_a_real_click_and_shows_the_brains_words() {
+        let wt = js_part("    const testable = () =>", "    const wakeGroup = group('Wake word',");
+        assert!(wt.contains("answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));"));
+        assert_eq!(JS.matches("type: 'wake_test_start'").count(), 1, "sent from that button only");
+        assert!(wt.contains("button('Cancel', 'small', () => send({ type: 'wake_test_stop' }))"));
+        let contracts = include_str!("../contracts.rs");
+        assert!(contracts.contains("WakeTestStart {\n        #[serde(default = \"synthetic\")]\n        injected: bool,") && contracts.contains("    WakeTestStop,"));
+        for f in ["pub available: bool,", "pub starting: bool,", "pub on: bool,", "pub word: Option<String>,", "pub seconds_left: Option<u32>,", "pub level_db: Option<f64>,", "pub gate_open: bool,", "pub hint_text: Option<String>,", "pub error: Option<String>,"] {
+            assert!(contracts.contains(f), "{f}");
+        }
+        let win = include_str!("win.rs");
+        assert!(win.contains("if let UiAction::WakeTestStart { injected } = &mut a {"));
+        assert!(wt.contains("'Not sure I hear you? Say the name and I will tell you what I hear.'"));
+        assert!(wt.contains("show(testRow, !!(t.available || t.on || t.starting || t.error));"));
+        assert!(wt.contains("setText(wtMsg, t.error || r.message || '');") && wt.contains("setText(wtHint, (!t.error && r.hint_text) || '');"));
+        assert!(wt.contains("((wtShown + 60) / 60 * 100)") && wt.contains("wtMeter.classList.toggle('open', !!t.gate_open);"));
+        assert!(JS.contains("row('Sensitivity', 'Normal is right for most rooms. High adds little.',"));
+    }
+
     /// First run, part 2 (B): Live is its own block in Models, named and in
     /// words, apart from the brain, which says what it thinks with; the
     /// panel's Live switch without its key says what is missing.

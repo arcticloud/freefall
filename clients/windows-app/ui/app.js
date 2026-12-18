@@ -2089,7 +2089,7 @@
       { v: 'high', t: 'High', note: 'Answers a quiet or quick name. More false starts.' },
     ];
     const wakeOff = () => !S().wake_on;
-    const sensRow = row('Sensitivity', 'Raise it if Heffy misses its name, lower it if it starts by itself.',
+    const sensRow = row('Sensitivity', 'Normal is right for most rooms. High adds little.',
       segments('Sensitivity', SENS, () => S().wake_sensitivity || 'normal', (x) => save({ wake_sensitivity: x })));
     const chimeRow = toggleRow('Sound when it hears the name', 'A short soft sound, then say your request.', 'wake_chime', wakeOff);
     const wakeModelRow = h('div', { class: 'rows' });
@@ -2141,34 +2141,74 @@
     // "Test the name": the brain's detector listens for a few seconds and
     // says whether it heard the name. It opens the microphone, so only a real
     // mouse click starts it (answerButtons; the shell checks it again);
-    // Cancel is any click. The texts under it are the brain's.
+    // Cancel is any click. The result and its hint are the brain's words,
+    // shown as they came. No block when this brain cannot test the name.
     const testable = () => !!(V && V.wake_test && V.wake_test.available && !V.wake_test.on && !V.wake_test.starting);
-    const testBtn = answerButtons(() => 0, () => testable())('Test the name', 'small', () => testable() && ({ type: 'wake_test_start' }));
+    let wtGen = 0, wtWas = null;
+    const testBtn = answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));
     const testCancel = button('Cancel', 'small', () => send({ type: 'wake_test_stop' }));
-    const testLine = h('div', { class: 'sz sel' });
-    const testHint = h('div', { class: 'sz sel' });
-    const testRow = h('div', { class: 'r' },
-      h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Test the name'), testLine, testHint),
-      h('div', { class: 'ctl row' }, testBtn, testCancel));
+    const wtIdle = h('div', { class: 'wt-idle' }, 'Not sure I hear you? Say the name and I will tell you what I hear.');
+    const wtIcon = h('span', { class: 'wt-ic' });
+    const wtMsg = h('span', { class: 'sel' });
+    const wtHint = h('div', { class: 'wt-hint sel' });
+    const wtOut = h('div', { class: 'wt-out' }, h('div', { class: 'wt-msg' }, wtIcon, wtMsg), wtHint);
+    // While it listens: the name to say, the seconds left, the red dot and
+    // the microphone's level from -60 to 0 dB, lit while the detector's gate
+    // is open (it hears speech, not just noise).
+    const wtSay = h('span', { class: 'wt-say' });
+    const wtSecs = h('span', { class: 'wt-secs' });
+    const wtFill = h('i');
+    const wtMeter = h('div', { class: 'wt-meter', role: 'meter', 'aria-label': 'Microphone level', 'aria-valuemin': '-60', 'aria-valuemax': '0' }, wtFill);
+    const wtMeterNote = h('span', { class: 'wt-meter-note' });
+    const wtLive = h('div', { class: 'wt-live', 'aria-live': 'polite' },
+      h('div', { class: 'wt-head' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), wtSay, wtSecs),
+      wtMeter, h('div', { class: 'wt-meter-row' }, h('span', null, 'Microphone level'), wtMeterNote));
+    const testRow = h('div', { class: 'r wt', 'data-anchor': 'test-name' }, icon('mic', 'ri'),
+      h('div', { class: 'lbl' }, wtIdle, wtLive, wtOut),
+      h('div', { class: 'ctl' }, testBtn, testCancel));
+    // The level moves as fast as it rises and falls back gently, so the bar
+    // does not jump with each reading.
+    let wtShown = -60;
     on((v) => {
       const t = v.wake_test || {};
-      let line = '', hint = '';
-      if (t.starting) line = 'Starting the test\u2026';
-      else if (t.on) {
-        line = 'Say \u201C' + (t.word || S().wake_word || 'Heffy') + '\u201D now.';
-        if (t.seconds_left != null) line += ' ' + t.seconds_left + ' s left.';
-        if (t.level_db != null) line += ' Level ' + Math.round(t.level_db) + ' dBFS' + (t.gate_open ? ', speech.' : '.');
-      } else if (t.error) line = t.error;
-      else if (t.result) { line = t.result.message || ''; hint = t.result.hint_text || ''; }
-      else if (!t.available) line = 'Works when the brain Heffy started is connected and the name detector is on this PC.';
-      else line = 'Listens for the name for 10 seconds and says whether it heard it. Nothing is kept or sent.';
-      setText(testLine, line);
-      setText(testHint, hint);
-      show(testHint, !!hint);
-      testLine.classList.toggle('bad', !!t.error && !t.on && !t.starting);
-      show(testBtn, !t.on && !t.starting);
+      const now = testable();
+      if (now !== wtWas) { wtWas = now; wtGen++; }
+      show(testRow, !!(t.available || t.on || t.starting || t.error));
+      const live = !!(t.on || t.starting);
+      show(wtLive, live);
+      show(testCancel, live);
+      show(testBtn, !live);
       testBtn.disabled = !t.available;
-      show(testCancel, !!(t.on || t.starting));
+      const r = !live && !t.error ? t.result : null;
+      show(wtIdle, !live && !t.error && !r);
+      show(wtOut, !live && !!(t.error || r));
+      if (live) {
+        // The brain spells the name in lower case; the person's own spelling
+        // when it is the same name.
+        const own = S().wake_word || 'Heffy';
+        const said = t.word && t.word.toLowerCase() !== own.toLowerCase() ? t.word : own;
+        setText(wtSay, t.on ? 'Say \u201C' + said + '\u201D' : 'Starting the test\u2026');
+        setText(wtSecs, t.on && t.seconds_left != null ? t.seconds_left + ' s' : '');
+        wtLive.classList.toggle('on', !!t.on);
+        const db = t.on && t.level_db != null ? Math.max(-60, Math.min(0, t.level_db)) : -60;
+        wtShown = db >= wtShown ? db : wtShown + (db - wtShown) * 0.5;
+        wtFill.style.width = ((wtShown + 60) / 60 * 100).toFixed(1) + '%';
+        wtMeter.setAttribute('aria-valuenow', String(Math.round(db)));
+        wtMeter.classList.toggle('open', !!t.gate_open);
+        setText(wtMeterNote, t.on ? (t.gate_open ? 'Hears speech' : Math.round(db) + ' dB') : '');
+      } else {
+        wtShown = -60;
+      }
+      if (!live && (t.error || r)) {
+        const heard = !!(r && r.heard);
+        wtOut.className = 'wt-out ' + (t.error ? 'refused' : heard ? 'heard' : 'missed');
+        wtIcon.replaceChildren(icon(t.error ? 'info' : heard ? 'check' : 'x'));
+        setText(wtMsg, t.error || r.message || '');
+        setText(wtHint, (!t.error && r.hint_text) || '');
+        show(wtHint, !t.error && !!r.hint_text);
+      }
+      setText(testBtn, r && !r.heard ? 'Try again' : r ? 'Test again' : 'Test the name');
+      testRow.classList.toggle('tall', !!t.on || !!(r && r.hint_text && !t.error));
     });
     const wakeGroup = group('Wake word',
       toggleRow('Listen for the name', WAKE_LINE, 'wake_on'),
