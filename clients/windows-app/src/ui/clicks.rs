@@ -360,6 +360,37 @@ mod tests {
         }
     }
 
+    /// G1: the message a real click on Restart or Quit sends passes the
+    /// panel check as not injected; the same message after a posted click
+    /// (or a bare one with no points) does not.
+    #[test]
+    fn a_real_restart_click_passes_and_a_synthetic_one_does_not() {
+        use crate::contracts::UiAction;
+        #[derive(serde::Deserialize)]
+        struct Answer { points: [f64; 4] }
+        let area = [1000, 800, 1400, 1000];
+        // The page's points are fractions of the client area.
+        let real = r#"{"type":"restart_to_update","injected":false,"points":[0.5,0.5,0.5,0.5]}"#;
+        let a: UiAction = serde_json::from_str(real).unwrap();
+        assert_eq!(a, UiAction::RestartToUpdate { injected: false });
+        let points = serde_json::from_str::<Answer>(real).unwrap().points;
+        let mut w = Witness::default();
+        click(&mut w, Button::Left, (false, false), (1200, 900), 10.0);
+        assert!(w.panel(area, points, 10.2), "a real click passes");
+        // A posted press and release with the same point does not.
+        click(&mut w, Button::Left, (true, true), (1200, 900), 20.0);
+        assert!(!w.panel(area, points, 20.2), "a synthetic click does not");
+        // A real click elsewhere than the page says does not.
+        click(&mut w, Button::Left, (false, false), (1100, 850), 30.0);
+        assert!(!w.panel(area, points, 30.2));
+        // A bare message has no points at all, and counts as synthetic.
+        let bare = r#"{"type":"quit"}"#;
+        assert!(serde_json::from_str::<Answer>(bare).is_err());
+        assert_eq!(serde_json::from_str::<UiAction>(bare).unwrap(), UiAction::Quit { injected: true });
+        let q: UiAction = serde_json::from_str(r#"{"type":"quit","injected":false,"points":[0.5,0.5,0.5,0.5]}"#).unwrap();
+        assert_eq!(q, UiAction::Quit { injected: false });
+    }
+
     #[test]
     fn a_real_click_in_the_window_counts_once() {
         let mut w = Witness::default();

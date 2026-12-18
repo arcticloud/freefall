@@ -844,6 +844,25 @@ mod tests {
         assert_eq!((a.size, a.font), (TextSize::default(), FontChoice::default()), "the overlay falls back too");
     }
 
+    /// G1: Restart (the card, the folded line, Settings) and the panel's Quit
+    /// send the proof of a real click (`injected: false` and the two points),
+    /// not a bare message, which the shell takes as made by a program.
+    #[test]
+    fn g1_restart_and_quit_buttons_carry_the_proof_of_a_real_click() {
+        assert!(!JS.contains("send({ type: 'restart_to_update' })"), "a bare restart message is back");
+        assert!(!JS.contains("iconBtn('power'"), "the panel's Quit is a plain icon button again");
+        let restart = JS.split("const restartBtn = ").nth(1).unwrap().lines().next().unwrap();
+        assert!(restart.contains("answerButtons(") && restart.contains("type: 'restart_to_update'"));
+        let quit = &JS[JS.find("const quitBtn = ").unwrap()..];
+        let quit = quit.split(";\n").next().unwrap();
+        assert!(quit.contains("answerButtons(") && quit.contains("() => ({ type: 'quit' })"));
+        // All three Restart places and the panel's Quit use them.
+        assert_eq!(JS.matches("restartBtn('").count(), 3);
+        assert!(JS.contains("h('div', { class: 'p-foot-row' }, goes, iconBtn('clock', 'History', 'open_history'), quitBtn)"));
+        // The proof is what answerButtons adds to the action.
+        assert!(JS.contains("send({ ...reply, injected: false, points: [...press.point, ...release] })"));
+    }
+
     /// N4, round 3: a long question grows the panel up to what fits on a
     /// 1366x768 screen above the taskbar, then its text scrolls in its own
     /// box. Yes waits for the settle time and for the text read to the end,
@@ -884,7 +903,7 @@ mod tests {
         let short = &short[..short.find("\n  }").unwrap()];
         assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
         // History, Quit, Live and the last result are still on the panel.
-        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
+        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("'Quit Heffy'") && panel.contains("quitBtn"));
         assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => {") && panel.contains("send({ type: 'live', on: !V.live_on });"));
         assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
         // And idle carries nothing else: no Recent list, no rows of text.

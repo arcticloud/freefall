@@ -867,9 +867,14 @@
   // mouse answers: a synthetic event is ignored, a key on a focused button
   // does nothing (the buttons take no focus), the shell checks the click was
   // not posted by a program, and nothing answers before `ready()` says so.
+  // `opts.base` is the button's class (default "btn"), `opts.attrs` more
+  // attributes, and `opts.plain` the message a key press on a button that
+  // can take focus sends (the shell takes it as synthetic: it quits, it
+  // never installs).
   function answerButtons(gen, ready) {
-    return (label, cls, action) => {
-      const b = h('button', { class: 'btn ' + cls, type: 'button', tabindex: '-1' }, label);
+    return (label, cls, action, opts) => {
+      const o = opts || {};
+      const b = h('button', Object.assign({ class: (o.base || 'btn') + (cls ? ' ' + cls : ''), type: 'button' }, o.plain ? {} : { tabindex: '-1' }, o.attrs || {}), label);
       let down, up;
       const mouse = e => e.isTrusted && e.isPrimary && e.pointerType === 'mouse' && e.button === 0;
       const point = e => [e.clientX / window.innerWidth, e.clientY / window.innerHeight];
@@ -887,7 +892,10 @@
         const press = down, release = up;
         down = up = null;
         if (!press || !release || press.generation !== gen() || document.hidden ||
-            !e.isTrusted || e.detail !== 1 || e.button !== 0 || e.pointerType !== 'mouse') return;
+            !e.isTrusted || e.detail !== 1 || e.button !== 0 || e.pointerType !== 'mouse') {
+          if (o.plain && e.isTrusted && e.detail === 0) send(o.plain());
+          return;
+        }
         const reply = action();
         if (reply) send({ ...reply, injected: false, points: [...press.point, ...release] });
       });
@@ -902,6 +910,9 @@
   }
 
   // ---------------------------------------------------------------- Updates
+  // Restart installs the downloaded update: like Yes on a question, only a
+  // real click from the mouse presses it, and the shell checks the click.
+  const restartBtn = (label, cls, opts) => answerButtons(() => 0, () => true)(label, cls, () => ({ type: 'restart_to_update' }), opts);
   // Built-in updates (src/update.rs). The panel shows one card: the notice
   // before the first automatic check, or a downloaded update with Restart.
   // Settings > About > Updates has the rest.
@@ -925,10 +936,10 @@
     const rText = h('div', { class: 'u-text' }, 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');
     const rActions = h('div', { class: 'u-actions' },
       button('Later', '', () => { later = UP().version; render(); }),
-      button('Restart', 'primary', () => send({ type: 'restart_to_update' })));
+      restartBtn('Restart', 'primary'));
     const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
     const lineText = h('span');
-    const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, link('Restart now', () => send({ type: 'restart_to_update' })));
+    const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, restartBtn('Restart now', '', { base: 'link' }));
     const el = h('div', null, notice, ready, line);
     on((v) => {
       const u = v.update || {};
@@ -1208,8 +1219,12 @@
       goes.setAttribute('aria-expanded', String(open));
     } }, goesLine, icon('chevdown'));
     const iconBtn = (ic, label, type) => h('button', { class: 'iconbtn', type: 'button', title: label, 'aria-label': label, onclick: () => send({ type }) }, icon(ic));
+    // Quit installs a downloaded update, so a real mouse click on it carries
+    // the proof the shell checks; a key press still quits and installs nothing.
+    const quitBtn = answerButtons(() => 0, () => true)(icon('power'), '', () => ({ type: 'quit' }),
+      { base: 'iconbtn', attrs: { title: 'Quit Heffy', 'aria-label': 'Quit Heffy' }, plain: () => ({ type: 'quit' }) });
     const foot = h('div', { class: 'p-foot' }, goesFull,
-      h('div', { class: 'p-foot-row' }, goes, iconBtn('clock', 'History', 'open_history'), iconBtn('power', 'Quit Heffy', 'quit')));
+      h('div', { class: 'p-foot-row' }, goes, iconBtn('clock', 'History', 'open_history'), quitBtn));
     const panel = h('div', { class: 'panel' }, top, activity, foot);
     root.append(panel);
 
@@ -2330,7 +2345,7 @@
     const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i'));
     const said = h('div', { class: 'd u-said', role: 'status' });
     const check = button('Check now', '', () => send({ type: 'check_updates' }));
-    const restart = button('Restart', 'primary', () => send({ type: 'restart_to_update' }));
+    const restart = restartBtn('Restart', 'primary');
     const title = h('div', { class: 't' });
     const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, check));
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
