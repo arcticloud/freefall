@@ -246,7 +246,7 @@ struct Running {
     addr: SocketAddr,
     /// The port in `brain_url` (Settings; never changed by a move).
     preferred: SocketAddr,
-    /// Why it runs on `addr` and not `preferred`, for Settings > Brain.
+    /// Why it runs on `addr` and not `preferred`, for Settings > Models.
     moved: Option<String>,
     fingerprint: u64,
     token: String,
@@ -344,7 +344,7 @@ impl BrainHost {
                 }
             } else {
                 failed(format!(
-                    "No brain is running at {place}. Start one, or turn on Start the brain automatically in Settings > Brain."
+                    "No brain is running at {place}. Start one, or turn on Start the brain automatically in Settings > Models."
                 ))
             };
         }
@@ -814,7 +814,7 @@ pub fn session_url(addr: SocketAddr) -> String {
     format!("ws://{addr}/v1/session")
 }
 
-/// The log and Settings > Brain line for a brain that runs on another port.
+/// The log and Settings > Models line for a brain that runs on another port.
 pub fn moved_line(port: u16, holder: Option<&str>, now: u16) -> String {
     let who = holder.map_or_else(|| "another program".to_string(), str::to_string);
     format!("Port {port} is used by {who}, so my brain runs on port {now} this time.")
@@ -827,13 +827,13 @@ pub fn wildcard_line(port: u16, pid: u32, name: Option<&str>) -> String {
         None => format!("Process {pid}"),
     };
     format!(
-        "{who} listens on port {port} on every network address, so Heffy will not send your screen to that port. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+        "{who} listens on port {port} on every network address, so Heffy will not send your screen to that port. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Models."
     )
 }
 
 pub fn foreign_line(port: u16) -> String {
     format!(
-        "Another program is using port {port}, so Heffy did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+        "Another program is using port {port}, so Heffy did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Models."
     )
 }
 

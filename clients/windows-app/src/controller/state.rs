@@ -1171,7 +1171,7 @@ impl Controller {
             Some(NoBrain::Port(who)) => say(
                 "Another program has my port",
                 format!(
-                    "another program is using my port. Quit {}, or open Settings \u{2192} Brain.",
+                    "another program is using my port. Quit {}, or open Settings \u{2192} Models.",
                     who.as_deref().unwrap_or("it")
                 ),
                 "brain",

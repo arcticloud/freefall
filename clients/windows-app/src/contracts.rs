@@ -822,7 +822,7 @@ pub struct CantThink {
     /// The card's second line: the cause and what to do.
     pub line: String,
     /// The button that fixes it: `connect` (Connect a brain), `retry`
-    /// (start the brain again) or `brain` (Settings > Brain).
+    /// (start the brain again) or `brain` (Settings > Models).
     pub fix: String,
 }
 
