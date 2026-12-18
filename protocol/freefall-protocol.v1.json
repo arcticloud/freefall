@@ -565,7 +565,8 @@
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
-        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
+        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."},
+        "planned_by": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional. How the task was planned, once it started: builtin (an instant command, no model called), routine (a saved routine replayed, no model called), or the planner's provider spec (anthropic:claude-haiku-5-5). Absent for a task that has not started. For the app's History; never a token count or a price."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },

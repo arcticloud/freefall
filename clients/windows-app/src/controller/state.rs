@@ -3100,10 +3100,14 @@ impl Controller {
             steps: Vec::new(),
             answer: None,
             origin: None,
+            planned_by: None,
         });
         rec.title = t.title.clone();
         if t.origin.is_some() {
             rec.origin = t.origin.clone();
+        }
+        if t.planned_by.is_some() {
+            rec.planned_by = t.planned_by.clone();
         }
         rec.status = t.state.clone();
         if rec.finished() && rec.seconds.is_none() {

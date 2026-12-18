@@ -623,6 +623,11 @@ pub struct HistoryItem {
     /// key (S17). Absent from items saved before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// How it was done, in words: "Done by a built-in command, no model
+    /// used" or "Planned by Claude Haiku 5.5" (`book::how_done`). Absent from
+    /// items saved before and from tasks an older brain ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

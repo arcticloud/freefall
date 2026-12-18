@@ -517,6 +517,11 @@ pub struct TaskUpdated {
     /// `user` or `model`: the app's memory keeps only user tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// How it was planned, once started: `builtin` (an instant command) or
+    /// `routine` (no model called for either), else the planner's provider
+    /// spec. Absent from older brains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_by: Option<String>,
 }
 
 // The informational brain events below are decoded leniently (unknown

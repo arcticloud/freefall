@@ -213,6 +213,12 @@ is open, and not while the stream is muted for its own voice). Then:
   Listening, which a client takes as a denial). A client shows this
   question even after its own stop; its yes clears the stop.
 
+`task.updated {planned_by}` (optional) says how a task was planned once it
+started: `builtin` for an instant command and `routine` for a saved routine
+(no model was called for either), otherwise the planner's provider spec
+(`anthropic:claude-haiku-5-5`). Apps show it in History so a person can see
+whether a request reached a model. It carries no token count or price.
+
 A task with origin `wake` (`task.updated {origin: "wake"}`) never takes an
 instant command or a routine, always runs with confirmations on whatever
 `session.create {confirmations}` says, is not the user's for Memory or the

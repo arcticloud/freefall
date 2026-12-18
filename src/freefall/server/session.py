@@ -375,6 +375,11 @@ class Session(WakeListening):
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        # task id -> how it was planned, for the app's History (task.updated
+        # planned_by): "builtin" (an instant command), "routine" (a saved
+        # routine replayed) or the planner's provider spec. No model was
+        # called for the first two.
+        self.planned_by = {}
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -922,6 +927,7 @@ class Session(WakeListening):
             # memory keeps only these, never a task the model added, nor one
             # heard after the wake word ("wake", S17).
             origin=self.origin_of(t.id),
+            **({"planned_by": self.planned_by[t.id]} if t.id in self.planned_by else {}),
         )
 
     def origin_of(self, task_id):
@@ -941,7 +947,7 @@ class Session(WakeListening):
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, self.origin_of(t.id))
+                version = (t.status, t.id in self.stopped, self.origin_of(t.id), self.planned_by.get(t.id))
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
@@ -1155,6 +1161,7 @@ class Session(WakeListening):
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        self.planned_by[t.id] = "routine" if routine else (provider or self.cfg.provider)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1367,6 +1374,7 @@ class Session(WakeListening):
         `pointer`: where the person pointed with this request (theirs only)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
+        self.planned_by[t.id] = "builtin"
         if user:
             self.user_tasks.add(t.id)
         if self.telemetry:

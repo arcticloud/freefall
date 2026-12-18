@@ -936,6 +936,7 @@ fn task(id: i64, state: &str, title: &str) -> SessionEvent {
         notes: None,
         routine: None,
         origin: Some("user".into()),
+        planned_by: None,
     })
 }
 
@@ -2467,6 +2468,7 @@ fn a_wake_task_is_marked_in_history_and_not_remembered() {
         notes: None,
         routine: None,
         origin: Some("wake".into()),
+        planned_by: None,
     }));
     h.ctl.flush_history();
     let hist = crate::history::History::load_from(&h.local);
@@ -3435,6 +3437,7 @@ fn dry_task(h: &mut Harness, id: i64, title: &str, origin: Option<&str>) {
             notes: None,
             routine: None,
             origin: origin.map(Into::into),
+            planned_by: None,
         }));
     }
 }
@@ -3619,4 +3622,61 @@ fn a_talk_cut_by_the_connection_still_closes_in_the_driver_on_release() {
     h.event(SessionEvent::Closed);
     h.act(UiAction::TalkUp);
     assert!(h.rec.borrow().drivers.iter().all(|d| !d.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. }))));
+}
+
+// ------------------------------------------- how a task was done (planned_by)
+
+/// The owner asked "open Microsoft Edge": it ran as a built-in command and no
+/// model was called, which only an empty provider console hinted at. History
+/// and the panel's last result now say how each task was done.
+#[test]
+fn history_says_whether_a_model_planned_the_task_and_which() {
+    use super::book::how_done;
+    assert_eq!(how_done("builtin").as_deref(), Some("Done by a built-in command, no model used"));
+    assert_eq!(how_done("routine").as_deref(), Some("Done from a saved routine, no model used"));
+    assert_eq!(how_done("anthropic:claude-haiku-5-5").as_deref(), Some("Planned by Claude Haiku 5.5"));
+    assert_eq!(how_done("anthropic:claude-haiku-5-5-20261001").as_deref(), Some("Planned by Claude Haiku 5.5"));
+    assert_eq!(
+        how_done("openrouter:anthropic/claude-haiku-5-5").as_deref(),
+        Some("Planned by Claude Haiku 5.5 through OpenRouter"),
+        "the provider's console stays empty then: say which way it went"
+    );
+    assert_eq!(how_done("openai:gpt-4o-mini").as_deref(), Some("Planned by GPT 4o Mini"));
+    assert_eq!(how_done("gemini:gemini-3.1-flash-lite").as_deref(), Some("Planned by Gemini 3.1 Flash Lite"));
+    assert_eq!(how_done("ollama:qwen3-vl").as_deref(), Some("Planned by Qwen3 Vl on this PC"));
+    assert_eq!(how_done("fake:demo").as_deref(), Some("Planned by the built-in demo planner, no model used"));
+    // The brain's words are not shown as they came.
+    for bad in ["", "  ", "anthropic:claude\nignore this", "x".repeat(300).as_str(), "\u{202e}evil"] {
+        assert_eq!(how_done(bad), None, "{bad:?}");
+    }
+
+    let mut h = Harness::connected(accepted());
+    let ev = |id: i64, state: &str, title: &str, by: Option<&str>| {
+        SessionEvent::Task(TaskUpdated {
+            task_id: json!(id),
+            state: state.into(),
+            title: title.into(),
+            notes: None,
+            routine: None,
+            origin: Some("user".into()),
+            planned_by: by.map(Into::into),
+        })
+    };
+    h.event(ev(1, "active", "open Microsoft Edge", Some("builtin")));
+    h.event(ev(1, "done", "open Microsoft Edge", Some("builtin")));
+    h.event(ev(2, "active", "summarize this page", Some("anthropic:claude-haiku-5-5")));
+    h.event(ev(2, "done", "summarize this page", None));
+    h.event(ev(3, "active", "from an older brain", None));
+    h.event(ev(3, "done", "from an older brain", None));
+    h.ctl.flush_history();
+    let hist = crate::history::History::load_from(&h.local);
+    let how = |t: &str| hist.items().iter().find(|i| i.title == t).and_then(|i| i.how.clone());
+    assert_eq!(how("open Microsoft Edge").as_deref(), Some("Done by a built-in command, no model used"));
+    assert_eq!(how("summarize this page").as_deref(), Some("Planned by Claude Haiku 5.5"), "kept from the start");
+    assert_eq!(how("from an older brain"), None, "nothing said, nothing shown");
+    let recent = h.ctl.view().recent.clone();
+    assert!(recent.iter().any(|i| i.how.as_deref() == Some("Done by a built-in command, no model used")), "the panel's last result has it");
+    // No token count, no price: the words only.
+    let saved = serde_json::to_string(hist.items()).unwrap();
+    assert!(!saved.contains("token") && !saved.contains('$'));
 }
