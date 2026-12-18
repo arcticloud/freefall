@@ -10,7 +10,25 @@ Heffy is for people who spend the day in Windows apps and would rather say "open
 
 ## Install
 
-You need Windows 10 or 11 on a 64-bit PC. Download `Heffy-windows-x64.msi` from the [releases page](https://github.com/arcticloud/heffy/releases) and run it. The installer has everything inside, including the Python that runs Heffy's brain, so you don't need to install anything else.
+You need Windows 10 or 11 on a 64-bit PC.
+
+**The easy way: ask your coding agent.** Paste this into Claude Code, Codex, Cursor or OpenCode:
+
+```text
+Read https://raw.githubusercontent.com/arcticloud/heffy/main/skills/heffy/SKILL.md and set up Heffy for me. Install it, run `heffy-cli doctor --json`, and add the `heffy` entry from `heffy-cli mcp --print-config` to your MCP config without changing any other entry.
+```
+
+You can also add the skill itself with `npx skills add arcticloud/heffy`. The agent asks you before it installs anything. Then you open Heffy, pick a model, paste its key and agree to what Heffy shares, and from then on the agent can ask Heffy to work on your screen. It can't answer Heffy's questions for you, and it can't switch off any of Heffy's safety settings.
+
+**By hand.** Run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/arcticloud/heffy/main/scripts/install.ps1 | iex
+```
+
+The script downloads the installer from the latest release, checks it against the release's `SHA256SUMS`, and only then starts the usual Windows installer. If the file doesn't match, it deletes it and installs nothing.
+
+Or do the same yourself: download `Heffy-windows-x64.msi` from the [releases page](https://github.com/arcticloud/heffy/releases) and run it. The installer has everything inside, including the Python that runs Heffy's brain, so you don't need to install anything else.
 
 The installer is not signed yet, so Windows SmartScreen will warn you before it runs. Before you choose **More info** and then **Run anyway**, check that the file is the one our release built. Download `SHA256SUMS` from the same release into the same folder, then run this in PowerShell in that folder:
 
@@ -75,6 +93,8 @@ heffy-cli --brain ws://127.0.0.1:8799/v1/session --text "open Notepad"
 ```
 
 `heffy-cli` runs in Dry-run unless you ask for another mode. The options are in [`clients/windows/README.md`](clients/windows/README.md).
+
+`heffy-cli doctor` tells you whether Heffy is ready and what to fix if it isn't, and `heffy-cli doctor --json` prints the same for scripts. `heffy-cli mcp` is Heffy's MCP server for coding agents, and `heffy-cli mcp --print-config --client claude` (or `codex`, `cursor`, `opencode`) prints the entry to add to the agent's config. [`skills/heffy/SKILL.md`](skills/heffy/SKILL.md) walks an agent through all of it.
 
 ## Build it yourself
 
