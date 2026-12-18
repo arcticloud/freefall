@@ -417,7 +417,7 @@ def _reported_name(name: str) -> str:
 
 
 # Why a line asks again: the same one just answered "it may have acted".
-MAY_HAVE_ACTED = "the same step may already have happened (it timed out before and may have gone through)"
+MAY_HAVE_ACTED = "the step before this one may already have happened (it timed out and may have gone through)"
 
 # The lines a session's `ask_first` question stops (session.control_lines).
 POINTER_ASKS = frozenset({"click", "double"})
@@ -674,7 +674,7 @@ class WireGate(SafetyGate):
             )
         if ask.get("verify"):
             # The control is the one found; a click on a name asks nothing more.
-            if v.action == "confirm" and not v.terminal and not v.reason.startswith(("target is ", "runs ")):
+            if v.action == "confirm" and not v.terminal and not v.reason.startswith(("target is ", "runs ", MAY_HAVE_ACTED)):
                 # A risk score asked first: the question still names the
                 # control (and what the gate learned there) like any other.
                 runs = self.runs_rule(cmd, [el])
@@ -685,7 +685,7 @@ class WireGate(SafetyGate):
             return v
         tag = f"number {n}" if n is not None else "on a page or in a message"
         shown = v.action == "confirm" and (
-            v.terminal or v.reason.startswith(("target is ", "runs ", UNKNOWN_UNDER_POINTER, *URL_REASONS))
+            v.terminal or v.reason.startswith(("target is ", "runs ", MAY_HAVE_ACTED, UNKNOWN_UNDER_POINTER, *URL_REASONS))
         )
         if shown:
             reason = f"{v.reason}, {tag}"
@@ -707,26 +707,26 @@ class WireGate(SafetyGate):
         return replace(v, action="confirm", reason=reason, asks=reason)
 
     def repeats_uncertain(self, cmd) -> bool:
-        """Is this the line (or the click at the point) that last stopped with
-        `ax_uncertain`? Any other mutating line forgets it."""
+        """Is this the first step that acts after one that stopped with
+        `ax_uncertain`? It may be the same step again or the same control a
+        few pixels off, so any acting line asks first, once. A `move` acts on
+        nothing and leaves it for the line after it."""
         s = self.s
-        if cmd.verb not in MUTATING:
+        if cmd.verb not in MUTATING or cmd.verb == "move":
             return False
         before, s.may_have_acted = getattr(s, "may_have_acted", None), None
-        if before is None:
-            return False
-        verb, raw, point = before
-        here = pointer_point(cmd)
-        return cmd.raw == raw or (
-            verb == cmd.verb and point is not None and here is not None and abs(point[0] - here[0]) <= 3 and abs(point[1] - here[1]) <= 3
-        )
+        return before is not None
 
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
         if self.repeats_uncertain(cmd) and v.action != "deny":
             # An uncertain step is never repeated unasked, whatever it was.
-            reason = f"{MAY_HAVE_ACTED}; {v.runs}" if v.runs else MAY_HAVE_ACTED
+            # What the gate learned about the target stays in the question.
+            kept = v.runs or (
+                v.reason if v.action == "confirm" and v.reason.startswith(("target is ", UNKNOWN_UNDER_POINTER)) else ""
+            )
+            reason = f"{MAY_HAVE_ACTED}; {kept}" if kept else MAY_HAVE_ACTED
             v = replace(v, action="confirm", reason=reason, asks=reason, runs=reason if v.runs else "")
         ask = getattr(s, "ask_first", None)
         if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:

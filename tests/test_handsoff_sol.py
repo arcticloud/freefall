@@ -269,7 +269,8 @@ async def uncertain_click(ws, s, *, frames_before, frames_after, retry=False, er
     if retry:
         brain.interrupted.clear()  # the next turn of the planner
         brain._refused_turn = False
-        await pump(asyncio.create_task(brain.raw(["click 4 6"])), False)
+        again = retry if isinstance(retry, str) else "click 4 6"
+        await pump(asyncio.create_task(brain.raw([again])), False)
     return brain
 
 
@@ -491,5 +492,21 @@ def test_a_step_stopped_by_the_persons_input_ends_the_run_instead_of_looking_aga
                 error="ax_uncertain: interrupted: user input while Heffy was pressing; it may have acted",
             )
             assert brain.killswitch.stopped, "the run went on after the person took over"
+
+    run(go())
+
+
+# ---------------------------------------------------------------- G6
+def test_a_retry_a_few_pixels_off_after_an_uncertain_step_also_asks(monkeypatch):
+    """G6: the retry is not told apart by its coordinates: the first acting
+    line after an uncertain step asks, a `move` before it changes nothing."""
+    monkeypatch.setattr("freefall.server.dispatch.FRESH_FRAME_WAIT_S", 2)
+
+    async def go():
+        async with drive() as (ws, s):
+            brain = await uncertain_click(
+                ws, s, frames_before=[(18, 1.0)], frames_after=[(19, 9.0)], retry="click 40 6"
+            )
+            assert len(brain.asked) == 1 and "may already" in brain.asked[0], brain.asked
 
     run(go())
