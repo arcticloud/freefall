@@ -42,7 +42,8 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 // What another program of the same user could do: turn a folder in place into
-// a junction (FSCTL_SET_REPARSE_POINT), with no rename and no delete.
+// a junction (FSCTL_SET_REPARSE_POINT), with no rename and no delete. It asks
+// only for FILE_WRITE_ATTRIBUTES, which Windows lets past every sharing rule.
 public static class TestJunction
 {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -53,7 +54,7 @@ public static class TestJunction
     // 0 when it worked, else the Windows error that stopped it.
     public static int Convert(string dir, string target)
     {
-        SafeFileHandle h = CreateFileW(dir, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        SafeFileHandle h = CreateFileW(dir, 0x00000100, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (h.IsInvalid) return Marshal.GetLastWin32Error();
         using (h)
         {
@@ -76,12 +77,15 @@ public static class TestJunction
 """
 
 HARNESS = r"""
-param([string] $Script, [string] $Base, [string] $Log, [int] $MsiExit)
+param([string] $Script, [string] $Base, [string] $Log, [int] $MsiExit, [switch] $RealElevation)
 $ErrorActionPreference = 'Stop'
 $lines = [IO.File]::ReadAllText($Script).TrimEnd() -split "`r?`n"
 if ($lines[-1] -ne 'Install-Heffy') { throw 'install.ps1 must end with Install-Heffy' }
 . ([scriptblock]::Create(($lines[0..($lines.Count - 2)] -join "`n")))
 function Start-Process { throw 'the test must never start a real program' }
+# The tests model a person who is not an administrator, unless one says otherwise.
+if (-not $RealElevation) { function Test-HeffyElevated { $false } }
+$systemTemp = Join-Path $env:SystemRoot 'Temp'
 Add-Type -TypeDefinition @'
 @@JUNCTION@@
 '@
@@ -97,7 +101,9 @@ function Save-HeffyInstaller {
     $e = @{ stageRenamable = $true; stageDeletable = $true; parentRenamable = $true; junction = [TestJunction]::Convert($stage, $parent) }
     try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $e.stageRenamable = $false }
     try { [IO.Directory]::Delete($stage) } catch { $e.stageDeletable = $false }
-    try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $e.parentRenamable = $false }
+    if ($parent.TrimEnd('\') -ieq $systemTemp.TrimEnd('\')) { $e.parentRenamable = $false } else {
+        try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $e.parentRenamable = $false }
+    }
     $script:early = $e
     & $realSave @args
 }
@@ -115,7 +121,9 @@ function Invoke-HeffyMsi {
     $parentRenamable = $true
     $parent = [IO.Path]::GetDirectoryName($stage)
     $junction = [TestJunction]::Convert($stage, $parent)
-    try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $parentRenamable = $false }
+    if ($parent.TrimEnd('\') -ieq $systemTemp.TrimEnd('\')) { $parentRenamable = $false } else {
+        try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $parentRenamable = $false }
+    }
     $ext = 'System.IO.FileSystemAclExtensions' -as [type]
     if ($ext) { $acl = $ext::GetAccessControl([IO.DirectoryInfo]::new($stage)) } else { $acl = [IO.Directory]::GetAccessControl($stage) }
     $sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
@@ -209,7 +217,7 @@ def publish(folder: Path, msi: bytes, sums: str | None = None) -> str:
     return digest
 
 
-def install(shell, tmp_path, base, msi_exit=0, temp_link=False):
+def install(shell, tmp_path, base, msi_exit=0, temp_link=False, real_elevation=False):
     """`temp_link`: TEMP is a junction to the real temp folder, as it can be
     on a PC with a redirected profile."""
     harness = tmp_path / "harness.ps1"
@@ -226,7 +234,7 @@ def install(shell, tmp_path, base, msi_exit=0, temp_link=False):
     env.pop("PSModulePath", None)  # each PowerShell finds its own modules, as in a fresh terminal
     run = subprocess.run(
         [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness),
-         "-Script", str(SCRIPT), "-Base", base, "-Log", str(log), "-MsiExit", str(msi_exit)],
+         "-Script", str(SCRIPT), "-Base", base, "-Log", str(log), "-MsiExit", str(msi_exit)] + (["-RealElevation"] if real_elevation else []),
         env=env, capture_output=True, text=True, timeout=180,
     )
     assert log.exists(), run.stderr + run.stdout
@@ -234,7 +242,8 @@ def install(shell, tmp_path, base, msi_exit=0, temp_link=False):
     result["calls"] = result.get("calls") or []
     if isinstance(result["calls"], dict):
         result["calls"] = [result["calls"]]
-    assert not list(temp.iterdir()), "the download folder is removed"
+    if not real_elevation:
+        assert not list(temp.iterdir()), "the download folder is removed"
     return result
 
 
@@ -329,9 +338,7 @@ def test_a_folder_swapped_in_before_it_was_held_is_refused(tmp_path):
         "function T($p) { try { $h = Open-HeffyStage $p; $h.Dispose(); 'ok' } catch { $_.Exception.Message } };"
         f"T '{link}'; T '{full}'; T '{inherited}';"
         "$g = Join-Path ([IO.Path]::GetTempPath()) ('heffy-test-' + [Guid]::NewGuid().ToString('N'));"
-        "$s = Get-HeffyStageSecurity;"
-        "$a = 'System.IO.FileSystemAclExtensions' -as [type];"
-        "if ($a) { [void] $a::Create([IO.DirectoryInfo]::new($g), $s) } else { [void] [IO.Directory]::CreateDirectory($g, $s) };"
+        "[void] (New-HeffySecureDir $g (Get-HeffyStageSids));"
         "$f = [HeffyNative]::FinalPath(([HeffyNative]::Open($g, $true)));"
         "T $f; [IO.Directory]::Delete($f)"
     )
@@ -462,14 +469,14 @@ def test_the_github_hosts_allow_list():
     assert out.stdout.split() == ["yes", "yes", "yes"] + ["no"] * 8 + ["yes", "no"], out.stderr
 
 
-def run_ps_file(code: str, tmp_path: Path) -> subprocess.CompletedProcess:
+def run_ps_file(code: str, tmp_path: Path, shell: str | None = None) -> subprocess.CompletedProcess:
     """The same, from a file: for code with functions (a piped script is read line by line)."""
     lines = SCRIPT.read_text(encoding="utf-8").rstrip().splitlines()[:-1]
     path = tmp_path / "check.ps1"
     path.write_text("\n".join(lines) + "\n$ErrorActionPreference='Stop'\n" + code, encoding="utf-8-sig")
     env = {k: v for k, v in os.environ.items() if k != "PSModulePath"}
     return subprocess.run(
-        [SHELLS[0], "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+        [shell or SHELLS[0], "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
 
@@ -535,6 +542,55 @@ Run $mine $none
 """
     out = run_ps_file(code, tmp_path)
     assert out.stdout.split() == ["True", "False", "False", "False"], (out.stdout, out.stderr)
+
+
+def elevated() -> bool:
+    import ctypes
+
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+needs_admin = pytest.mark.skipif(not elevated(), reason="needs an elevated test run")
+
+
+@needs_admin
+@pytest.mark.parametrize("shell", SHELLS)
+def test_windows_powershell_compiles_its_helper_in_a_folder_only_administrators_can_use(shell, tmp_path):
+    """Windows PowerShell writes the helper's source and library into TEMP while
+    it compiles. Elevated, that must not be the user's TEMP, where an unelevated
+    program of the same user could swap them and be run as administrator (G2-1)."""
+    code = r"""
+function Test-HeffyElevated { $true }
+function Get-HeffyWorkRoot { '@@ROOT@@' }
+$script:seen = $null
+function Add-Type {
+    param($TypeDefinition, $AssemblyName)
+    if ($TypeDefinition) {
+        $acl = Get-HeffyAccess $env:TEMP
+        $script:seen = @{
+            temp = $env:TEMP; tmp = $env:TMP; exists = [IO.Directory]::Exists($env:TEMP)
+            sids = (@($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique) -join ',')
+            protected = $acl.AreAccessRulesProtected
+        }
+    }
+}
+$before = $env:TEMP
+Initialize-HeffyNative
+[pscustomobject]@{
+    redirected = ($script:seen.temp -ne $before); seen = $script:seen
+    restored = (($env:TEMP -eq $before)); left = @(Get-ChildItem -LiteralPath '@@ROOT@@' -Filter 'heffy-compile-*' -Force).Count
+} | ConvertTo-Json -Depth 3
+""".replace("@@ROOT@@", str(tmp_path))
+    out = run_ps_file(code, tmp_path, shell)
+    got = json.loads(out.stdout)
+    assert got["restored"] is True and got["left"] == 0, got
+    if "pwsh" in shell.lower():
+        assert got["redirected"] is False, "PowerShell 7 compiles in memory, with no files"
+        return
+    seen = got["seen"]
+    assert got["redirected"] is True and seen["exists"] and seen["temp"] == seen["tmp"], got
+    assert Path(seen["temp"]).parent == tmp_path and Path(seen["temp"]).name.startswith("heffy-compile-"), seen
+    assert seen["sids"] == "S-1-5-18,S-1-5-32-544" and seen["protected"] is True, seen
 
 
 def test_the_script_runs_no_other_code_and_changes_no_network_setting():

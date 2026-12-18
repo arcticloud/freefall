@@ -83,12 +83,75 @@ function Get-HeffyExpectedHash {
     return $found[0]
 }
 
+function Test-HeffyElevated {
+    # True when this PowerShell runs as administrator (an elevated token).
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-HeffySids {
+    # Who may use the folders this script makes: SYSTEM and Administrators, and,
+    # when it does not run as administrator, this user too. Elevated, the same
+    # user's unelevated programs are left out, because the installer is run with
+    # more rights than they have.
+    param([bool] $Elevated)
+    $sids = @('S-1-5-18', 'S-1-5-32-544')
+    if (-not $Elevated) { $sids += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    return $sids
+}
+
+function Get-HeffyWorkRoot {
+    # Where the download folder goes: the user's TEMP, or, as administrator, the
+    # computer's own Temp folder, which unelevated programs cannot write to.
+    if (Test-HeffyElevated) { return Join-Path $env:SystemRoot 'Temp' }
+    return [IO.Path]::GetTempPath()
+}
+
+function New-HeffySecureDir {
+    # A new folder made with its permissions in place: exactly $Sids, nothing
+    # inherited. Throws when it already exists.
+    param([string] $Path, $Sids)
+    if ([IO.Directory]::Exists($Path)) { throw "$Path already exists. Nothing was installed." }
+    $security = New-Object Security.AccessControl.DirectorySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($value in $Sids) {
+        $sid = New-Object Security.Principal.SecurityIdentifier $value
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+        $security.AddAccessRule($rule)
+    }
+    $acl = 'System.IO.FileSystemAclExtensions' -as [type]
+    if ($acl) {
+        [void] $acl::Create([IO.DirectoryInfo]::new($Path), $security)
+    } else {
+        [void] [IO.Directory]::CreateDirectory($Path, $security)
+    }
+    return $Path
+}
+
 function Initialize-HeffyNative {
     # Two small helpers PowerShell cannot do alone: open a folder without
     # letting anyone rename or delete it (and see whether it is a link and where
     # it really is), and decide whether GitHub's certificate ends at a root the
     # whole computer trusts.
     if ('HeffyNative' -as [type]) { return }
+    # Windows PowerShell compiles this with csc.exe: it writes the source and the
+    # library into TEMP and loads the library from there. When this runs as
+    # administrator, TEMP is open to the same user's unelevated programs, so the
+    # files are made in a folder only SYSTEM and Administrators can use. (PowerShell
+    # 7 compiles in memory and writes nothing.)
+    $work = $null
+    $saved = $null
+    if ($PSVersionTable.PSEdition -ne 'Core' -and (Test-HeffyElevated)) {
+        $root = Get-HeffyWorkRoot
+        # The compiler's files go when this PowerShell ends, so the empty folder of
+        # an earlier run is removed now (never recursive; a link is removed itself).
+        try { foreach ($old in [IO.Directory]::GetDirectories($root, 'heffy-compile-*')) { try { [IO.Directory]::Delete($old) } catch { } } } catch { }
+        $work = New-HeffySecureDir (Join-Path $root ('heffy-compile-' + [Guid]::NewGuid().ToString('N'))) (Get-HeffySids $true)
+        $saved = @($env:TEMP, $env:TMP)
+        $env:TEMP = $work
+        $env:TMP = $work
+    }
+    try {
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -176,6 +239,14 @@ public static class HeffyNative
     }
 }
 '@
+    } finally {
+        if ($work) {
+            $env:TEMP = $saved[0]
+            $env:TMP = $saved[1]
+            try { foreach ($f in [IO.Directory]::GetFiles($work)) { try { [IO.File]::Delete($f) } catch { } } } catch { }
+            try { [IO.Directory]::Delete($work) } catch { }
+        }
+    }
 }
 
 function New-HeffyHandler {
@@ -259,22 +330,6 @@ function Read-HeffySums {
     }
 }
 
-function Get-HeffyStageSecurity {
-    # Only this user, SYSTEM and Administrators, nothing inherited from TEMP.
-    $security = New-Object Security.AccessControl.DirectorySecurity
-    $security.SetAccessRuleProtection($true, $false)
-    $owners = @(
-        [Security.Principal.WindowsIdentity]::GetCurrent().User,
-        (New-Object Security.Principal.SecurityIdentifier 'S-1-5-18'),
-        (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544')
-    )
-    foreach ($sid in $owners) {
-        $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
-        $security.AddAccessRule($rule)
-    }
-    return $security
-}
-
 function Get-HeffyAccess {
     param([string] $Path)
     $acl = 'System.IO.FileSystemAclExtensions' -as [type]
@@ -307,16 +362,12 @@ function Open-HeffyStage {
 }
 
 function Get-HeffyStageSids {
-    $sids = @(
-        [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
-        'S-1-5-18',
-        'S-1-5-32-544'
-    )
-    return @($sids | Sort-Object -Unique)
+    return @((Get-HeffySids $false) | Sort-Object -Unique)
 }
 
 function New-HeffyStage {
-    # A new folder in TEMP, made with its permissions in place and then held
+    # A new folder in the work root (Get-HeffyWorkRoot), made with its permissions
+    # in place and then held
     # open (Open-HeffyStage). TEMP itself is first resolved to where it really
     # is, so a link or an 8.3 name in the way cannot move the folder later.
     # Returns @{ Path; Handle }: dispose Handle when the install is over.
@@ -326,14 +377,7 @@ function New-HeffyStage {
     try { $temp = [HeffyNative]::FinalPath($probe) } finally { $probe.Dispose() }
     if (-not $temp) { throw 'The TEMP folder is on a network path, so Heffy cannot be installed from it. Nothing was installed.' }
     $path = Join-Path $temp ('heffy-install-' + [Guid]::NewGuid().ToString('N'))
-    if ([IO.Directory]::Exists($path)) { throw "$path already exists. Nothing was installed." }
-    $security = Get-HeffyStageSecurity
-    $acl = 'System.IO.FileSystemAclExtensions' -as [type]
-    if ($acl) {
-        [void] $acl::Create([IO.DirectoryInfo]::new($path), $security)
-    } else {
-        [void] [IO.Directory]::CreateDirectory($path, $security)
-    }
+    [void] (New-HeffySecureDir $path (Get-HeffyStageSids))
     try {
         $handle = Open-HeffyStage $path
     } catch {
@@ -419,6 +463,18 @@ function Save-HeffyInstaller {
     return $held
 }
 
+function Remove-HeffyStage {
+    # Only what this script made, and never recursive: PowerShell 5.1 follows a
+    # link into its target when it deletes recursively. The installer file goes
+    # first, while the folder is still held, and only if the folder is still no
+    # link and still where it was; then the empty folder (or a link standing in
+    # for it, which is removed itself, not followed).
+    param($Stage, [string] $Msi)
+    if ($Msi) { try { [IO.File]::Delete($Msi) } catch { } }
+    $Stage.Handle.Dispose()
+    try { [IO.Directory]::Delete($Stage.Path) } catch { }
+}
+
 function Invoke-HeffyMsi {
     # The normal Windows Installer, from System32 (not whatever msiexec PATH finds).
     param([string] $Msi)
@@ -464,15 +520,7 @@ function Install-Heffy {
         if ($writer) { $writer.Dispose() }
         if ($held) { $held.Dispose() }
         if ($client) { $client.Dispose() }
-        if ($stage) {
-            # Only what this script made, and never recursive: PowerShell 5.1
-            # follows a link into its target when it deletes recursively. The
-            # file goes while the folder is still held; an empty folder (or a
-            # link standing in for it, which is then removed itself) after.
-            if ($msi) { try { [IO.File]::Delete($msi) } catch { } }
-            $stage.Handle.Dispose()
-            try { [IO.Directory]::Delete($stage.Path) } catch { }
-        }
+        if ($stage) { Remove-HeffyStage $stage $msi }
     }
     switch ($code) {
         0 { }
