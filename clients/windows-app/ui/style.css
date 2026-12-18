@@ -358,10 +358,13 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-upd { margin-top: 8px; padding: 12px 14px; border-radius: var(--r-card); background: var(--layer); border: 1px solid var(--stroke); flex: none; }
 .p-upd .u-head { display: flex; align-items: center; gap: 8px; }
 .p-upd .u-head .icon { width: 15px; height: 15px; color: var(--ink-2); flex: none; }
-.p-upd .u-title { font-weight: 600; font-size: 13.5px; line-height: 19px; }
-.p-upd .u-text { margin-top: 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-2); }
+/* The card asks for a decision, so it follows the person's text size (the numbers are the old ones at the default size). */
+.p-upd .u-title { font-weight: 600; font-size: max(13.5px, calc(var(--p-body) - 0.5px)); line-height: calc(var(--p-lh) - 2px); }
+.p-upd .u-text { margin-top: 4px; font-size: max(12.5px, calc(var(--p-body) - 1.5px)); line-height: calc(var(--p-lh) - 3px); color: var(--ink-2); }
 .p-upd .u-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.p-upd-line .link { margin-left: auto; flex: none; font-size: 13px; }
+.p-upd-line { font-size: max(13px, calc(var(--p-body) - 1px)); line-height: calc(var(--p-lh) - 3px); }
+.p-upd-line .link { margin-left: auto; flex: none; font-size: inherit; }
+.p-upd .u-actions .btn { font-size: max(14px, calc(var(--p-btn) - 1px)); height: max(32px, calc(var(--p-bh) - 8px)); }
 .r .lbl .u-said { margin-top: 4px; }
 .r .lbl .u-said.bad { color: var(--bad); }
 .lbl .progress { margin-top: 8px; max-width: 260px; }

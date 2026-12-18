@@ -1361,6 +1361,12 @@ mod tests {
         assert_eq!(JS.matches("group('Updates',").count(), 1);
         assert_eq!(JS.matches("const updates = UpdatesGroup();").count(), 1);
         assert_eq!(JS.matches("function PcGroup(").count(), 1);
+        // The update card asks for a decision: its text follows the person's text size.
+        for rule in [".p-upd .u-title {", ".p-upd .u-text {", ".p-upd-line {"] {
+            let at = CSS.find(rule).unwrap_or_else(|| panic!("{rule} is in the style"));
+            let line = CSS[at..].lines().next().unwrap();
+            assert!(line.contains("var(--p-body)"), "{rule} ignores the text size");
+        }
         // A model this PC cannot run has no button: replaceChildren(null) would print the word "null".
         let pc = js_part("  function PcGroup() {", "\n  // A card whose first row opens the rest.");
         assert!(pc.contains("ctl.replaceChildren(...(control ? [control] : []))"), "no control, no child");
