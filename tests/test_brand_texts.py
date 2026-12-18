@@ -346,6 +346,12 @@ RUST_ALLOW = [
     ),
     ("clients/windows/src/open.rs", r"freefall", "an older build's Start menu name, never opened by the agent"),
     (
+        "clients/core/src/open.rs",
+        r"\.app|\.\./\.\./\.\./src/freefall/tlds\.py|(?:hey )?freefall[ ,]",
+        "a file suffix never taken for a web address, the brain's TLD list compiled in, and the old name "
+        "stripped off a typed request before it is matched to the one open",
+    ),
+    (
         "clients/windows-app/src/controller/speech.rs",
         r"\.freefall",
         "the models folder older builds used, still found until it moves",
