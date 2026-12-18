@@ -2,8 +2,8 @@
 alt-instant added.
 
 The launch step (TASK-OPEN-APP, merge 6 F1-F6) lets only the person's own
-instant `open` start a real program: one local request, one use (F1); a spoken
-one only after a physical Yes on "Heard: ..." (F2); only safe installed-app
+instant `open` start a real program: one local request, one use; the talk key
+or a wake request which passed the sound check; only safe installed-app
 names and plain web links, never a file, a path, a shortcut or a scheme (F3).
 `tests/test_open_launch.py` pins that for the English words. Here the same
 checks run for every other language the brain understands, so that no new
@@ -156,7 +156,7 @@ def test_nothing_else_in_any_language_acts_in_the_launch_step(monkeypatch, code)
 
 
 @pytest.mark.parametrize("code", OTHER)
-def test_a_spoken_open_in_any_language_waits_for_the_physical_yes(monkeypatch, code):
+def test_a_talk_key_open_in_any_language_starts_immediately(monkeypatch, code):
     form, name = open_request(code)
     spoken = say(form, name)
 
@@ -176,12 +176,8 @@ def test_a_spoken_open_in_any_language_waits_for_the_physical_yes(monkeypatch, c
         await s.listen(SPEECH * 20)
         await settle()
         questions = [e["data"] for e in ws.events if e["type"] == "confirm.request"]
-        assert not started and len(questions) == 1, (code, spoken)
-        assert questions[0]["summary"] == "Heard: " + spoken and questions[0]["wake"] is True
-        reply = {"confirm_id": questions[0]["confirm_id"], "approved": True}
-        await s.receive(json.dumps({"type": "confirm.reply", "data": reply}))
-        await s.wake_question
-        assert started == [(spoken, {"user": True})]
+        assert not questions, (code, spoken)
+        assert started == [(spoken, {"user": True, "voice": True})]
 
     asyncio.run(run())
 

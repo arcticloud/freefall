@@ -169,9 +169,10 @@ pub fn timing(c: &ClockReport) -> Option<String> {
 /// kept, only its length (S10, U3-6), and a single printable key is "a
 /// key" (a password typed key by key). A line that does not parse keeps
 /// only its first word.
-pub fn words(line: &str) -> String {
+pub fn words(line: &str, preview: bool, ok: bool, russian: bool) -> String {
     use freefall_client_core::lines::{self, Line};
     let line = line.trim();
+    let verb = |done, planned| if preview { planned } else { done };
     let first: String = line
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '#'))
@@ -181,7 +182,7 @@ pub fn words(line: &str) -> String {
         return match first.to_ascii_lowercase().as_str() {
             "draw" | "x-draw" => "Drew".into(),
             // A screenshot (or a region) to the clipboard (controller::clipboard).
-            "copy" => "Copied a picture to the clipboard".into(),
+            "copy" => verb("Copied a picture to the clipboard", "Would copy a picture to the clipboard").into(),
             "" => "A step".into(),
             _ => first,
         };
@@ -189,29 +190,44 @@ pub fn words(line: &str) -> String {
     // What follows the verb, for the lines that show it (say, done).
     let rest = || line[first.len()..].trim().trim_start_matches(':').trim().trim_matches('"').to_string();
     match parsed {
-        Line::Type { text } | Line::TypeElement { text, .. } => typed_words(text.chars().count()),
-        Line::Click { button: lines::Button::Right, .. } => "Right-clicked".into(),
-        Line::Click { count: 2, .. } | Line::Double { .. } => "Double-clicked".into(),
-        Line::Click { .. } => "Clicked".into(),
+        Line::Type { text } | Line::TypeElement { text, .. } => if preview {
+            format!("Would type {} characters", text.chars().count())
+        } else {
+            typed_words(text.chars().count())
+        },
+        Line::Click { button: lines::Button::Right, .. } => verb("Right-clicked", "Would right-click").into(),
+        Line::Click { count: 2, .. } | Line::Double { .. } => verb("Double-clicked", "Would double-click").into(),
+        Line::Click { .. } => verb("Clicked", "Would click").into(),
         Line::Press { keys } => {
             if keys.len() == 1 && keys[0].chars().count() == 1 {
-                "Pressed a key".into()
+                verb("Pressed a key", "Would press a key").into()
             } else {
-                format!("Pressed {}", keys.join("+"))
+                format!("{} {}", verb("Pressed", "Would press"), keys.join("+"))
             }
         }
-        Line::PressElement { .. } => "Pressed".into(),
-        Line::FocusElement { .. } => "Focused".into(),
-        Line::Scroll { .. } => "Scrolled".into(),
-        Line::Drag { .. } => "Dragged".into(),
-        Line::Move { .. } => "Moved".into(),
-        Line::Hold { .. } => "Held a key".into(),
-        Line::Release { .. } => "Let go".into(),
-        Line::Wait { ms } => format!("Waited {ms} ms"),
+        Line::PressElement { .. } => verb("Pressed", "Would press").into(),
+        Line::FocusElement { .. } => verb("Focused", "Would focus").into(),
+        Line::Scroll { .. } => verb("Scrolled", "Would scroll").into(),
+        Line::Drag { .. } => verb("Dragged", "Would drag").into(),
+        Line::Move { .. } => verb("Moved", "Would move").into(),
+        Line::Hold { .. } => verb("Held a key", "Would hold a key").into(),
+        Line::Release { .. } => verb("Let go", "Would let go").into(),
+        Line::Wait { ms } => format!("{} {ms} ms", verb("Waited", "Would wait")),
         // A link's query and fragment can carry a token: not kept.
-        Line::Open { target } => format!("Opened {}", target.split(['?', '#']).next().unwrap_or_default()),
+        Line::Open { target } => {
+            let start = match (ok, preview, russian) {
+                (false, _, true) => "Не удалось открыть",
+                (false, _, false) => "Could not open",
+                (_, true, true) => "Открою",
+                (_, true, false) => "Would open",
+                (_, false, true) => "Открыл",
+                _ => "Opened",
+            };
+            format!("{start} {}", target.split(['?', '#']).next().unwrap_or_default())
+        },
         Line::NoInput { verb } => match verb.as_str() {
             "say" => format!("Said \"{}\"", rest()),
+            "done" if preview => "Finished showing the steps".into(),
             "done" => {
                 let r = rest();
                 if r.is_empty() { "Done".into() } else { r }
@@ -429,6 +445,7 @@ mod tests {
 
     #[test]
     fn words_say_what_a_line_did() {
+        let words = |line| super::words(line, false, true, false);
         assert_eq!(words("click 712 116"), "Clicked");
         assert_eq!(words("type \"hello\""), "Typed 5 characters", "S10: never the text");
         assert_eq!(words("type \"x\""), "Typed 1 character");
@@ -440,6 +457,10 @@ mod tests {
         assert_eq!(words("weird thing"), "weird");
         assert_eq!(words("copy 0 0 1280 800"), "Copied a picture to the clipboard");
         assert_eq!(words("open https://example.com/reset?token=abc#k"), "Opened https://example.com/reset");
+        assert_eq!(super::words("open \"Notepad\"", true, true, false), "Would open Notepad");
+        assert_eq!(super::words("open \"Notepad\"", true, true, true), "Открою Notepad");
+        assert_eq!(super::words("open \"Notepad\"", false, false, false), "Could not open Notepad");
+        assert_eq!(super::words("done \"Opened Notepad\"", true, true, false), "Finished showing the steps");
     }
 
     /// U3-6: no spelling of a typing line puts the text into History, a
@@ -447,6 +468,7 @@ mod tests {
     /// parse keeps only its first word.
     #[test]
     fn history_never_keeps_typed_text_under_any_spelling() {
+        let words = |line| super::words(line, false, true, false);
         for line in [
             "type \"hunter2\"",
             "Type \"hunter2\"",

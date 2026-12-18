@@ -141,7 +141,8 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
     loop {
         let lower = request.to_lowercase();
         let prefix = ["please ", "can you ", "could you ", "hey heffy ", "hey freefall ", "heffy ", "freefall ",
-            "hey heffy,", "hey freefall,", "heffy,", "freefall,"]
+            "hey heffy,", "hey freefall,", "heffy,", "freefall,", "пожалуйста ", "пожалуйста, ",
+            "хеффи ", "хэффи ", "хеффи,", "хэффи,"]
             .iter().find(|p| lower.starts_with(**p));
         match prefix {
             Some(p) => request = request[p.len()..].trim_start(),
@@ -149,13 +150,17 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
         }
     }
     let Some((verb, words)) = request.split_once(char::is_whitespace) else { return false };
-    if !verb.eq_ignore_ascii_case("open") {
+    let russian = matches!(verb.to_lowercase().as_str(), "открой" | "открыть" | "запусти" | "запустить");
+    if !verb.eq_ignore_ascii_case("open") && !russian {
         return false;
     }
     let mut words = words.trim();
     let polite = words.trim_end_matches(['.', '!']);
     if polite.to_ascii_lowercase().ends_with(" please") {
         words = polite[..polite.len() - " please".len()].trim_end_matches(',').trim_end();
+    }
+    if russian && polite.to_lowercase().ends_with(" пожалуйста") {
+        words = polite[..polite.len() - " пожалуйста".len()].trim_end_matches(',').trim_end();
     }
     if let Ok(Some(link)) = link(target) {
         if link.mailto {
@@ -169,6 +174,9 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
         });
     }
     let mut name = words.trim_end_matches(['.', '!']).trim_end();
+    if russian {
+        return launch_name(target) && russian_open_name(name, target);
+    }
     for prefix in ["the ", "my "] {
         if name.to_ascii_lowercase().starts_with(prefix) {
             name = name[prefix.len()..].trim_start();
@@ -182,6 +190,28 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
         }
     }
     launch_name(target) && name.replace('’', "'").eq_ignore_ascii_case(target)
+}
+
+/// Use the Russian aliases the instant parser uses. An alias authorizes
+/// just its fixed target; an unlisted name must match the person's words.
+fn russian_open_name(name: &str, target: &str) -> bool {
+    static PHRASES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let phrases = PHRASES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../src/freefall/instant_phrases/ru.json"))
+            .expect("bundled Russian instant phrases")
+    });
+    let mut name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().replace('ё', "е");
+    if let Some(prefixes) = phrases["strip"]["lead"].as_array() {
+        for prefix in prefixes.iter().filter_map(|p| p.as_str()) {
+            if let Some(rest) = name.strip_prefix(&prefix.replace('ё', "е")).and_then(|s| s.strip_prefix(' ')) {
+                name = rest.to_string();
+            }
+        }
+    }
+    phrases["names"][&name].as_str().map_or_else(
+        || name == target.to_lowercase().replace('ё', "е"),
+        |alias| alias == target,
+    )
 }
 
 /// The link `text` names, None for a plain app or folder name, or why it is

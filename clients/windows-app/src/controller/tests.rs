@@ -1410,7 +1410,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert_eq!(item.id, "s1/1");
     assert_eq!(item.status, "done");
     assert_eq!(item.mode, "dry-run");
-    assert_eq!(item.steps, ["Scrolled - see 10 ms, think 300 ms"]);
+    assert_eq!(item.steps, ["Would scroll - see 10 ms, think 300 ms"]);
     assert_eq!(item.answer.as_deref(), Some("Scrolled."));
     // The user's task went to memory and to the brain.
     let mem = super::book::Memory::load(&h.local);
@@ -1447,7 +1447,7 @@ fn history_keeps_how_much_was_typed_never_the_text() {
     assert!(!h.dir.join(crate::history::FILE).exists(), "not in the roaming folder");
     let disk = std::fs::read_to_string(h.local.join(crate::history::FILE)).unwrap();
     assert!(!disk.contains("hunter2"), "{disk}");
-    assert!(disk.contains("Typed 14 characters"), "{disk}");
+    assert!(disk.contains("Would type 14 characters"), "{disk}");
 }
 
 /// S8: the panel says why the agent waits while frames are held, and the
@@ -4017,8 +4017,8 @@ fn the_talk_key_says_when_the_speech_model_is_not_on_this_pc() {
 /// panel starts in, marked as chosen, and `confirm_risky` left alone.
 #[test]
 fn setup_saves_the_chosen_start_mode_and_nothing_else() {
-    let fresh = Settings { onboarded: false, ..accepted() };
-    assert!(!fresh.start_mode_chosen && fresh.mode == "dry-run", "nothing chosen on a fresh install");
+    let fresh = Settings { disclosure_accepted: true, ..Settings::new_install() };
+    assert!(!fresh.start_mode_chosen && fresh.mode == "background", "Background is the fresh default");
     let mut h = Harness::connected(fresh.clone());
     h.act(UiAction::ChooseStartMode { mode: "background".into() });
     let s = h.ctl.settings().clone();
@@ -4042,7 +4042,7 @@ fn setup_saves_the_chosen_start_mode_and_nothing_else() {
     for m in ["drive", "guide", "anything"] {
         let mut h = Harness::connected(fresh.clone());
         h.act(UiAction::ChooseStartMode { mode: m.into() });
-        assert!(h.ctl.settings().mode == "dry-run" && !h.ctl.settings().start_mode_chosen, "{m}");
+        assert!(h.ctl.settings().mode == "background" && !h.ctl.settings().start_mode_chosen, "{m}");
     }
     let off = Settings { confirm_risky: false, ..fresh };
     let mut h = Harness::connected(off);
@@ -4069,6 +4069,43 @@ fn dry_task(h: &mut Harness, id: i64, title: &str, origin: Option<&str>) {
 /// Background on Windows acts on one app: Private mode with it picked.
 fn with_app() -> Settings {
     Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..accepted() }
+}
+
+#[test]
+fn guide_result_is_honest_and_no_thanks_is_saved() {
+    let mut h = Harness::connected(Settings { mode: "guide".into(), ..with_app() });
+    dry_task(&mut h, 1, "Покажи, как открыть блокнот.", Some("user"));
+    assert!(h.ctl.view().dry_run.as_ref().unwrap().line.starts_with("Я только показал, ничего не делал."));
+    let id = h.ctl.view().background_hint.clone().unwrap();
+    h.act(UiAction::BackgroundHint { id: id.clone(), enable: false, injected: true });
+    assert_eq!(h.ctl.view().background_hint.as_deref(), Some(id.as_str()));
+    h.act(UiAction::BackgroundHint { id, enable: false, injected: false });
+    assert!(crate::settings::load_from(&h.dir).background_hint_dismissed);
+    dry_task(&mut h, 2, "Show what you would do.", Some("user"));
+    assert!(h.ctl.view().background_hint.is_none());
+    h.event(SessionEvent::VoiceActNow);
+    assert_eq!(h.ctl.settings().mode, "background");
+    assert!(h.ctl.settings().confirm_risky && !h.ctl.settings().drive_consent);
+}
+
+#[test]
+fn the_mode_hint_under_a_confirmation_does_not_answer_it() {
+    let mut h = Harness::connected(with_app());
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "risk".into(),
+        cmd_id: Some("c1".into()),
+        summary: "Delete the file?".into(),
+        seconds: 10.0,
+        wake: false,
+        detail: None,
+    }));
+    let id = h.ctl.view().background_hint.clone().unwrap();
+    h.act(UiAction::BackgroundHint { id, enable: true, injected: false });
+    assert!(h.ctl.view().confirm.is_some() && h.ctl.settings().mode == "dry-run");
+    assert!(h.confirms().is_empty());
+    h.event(SessionEvent::ConfirmDone { confirm_id: "risk".into(), approved: false });
+    assert_eq!(h.ctl.settings().mode, "background");
+    assert!(h.ctl.settings().confirm_risky);
 }
 
 fn real_click(task_id: &str) -> UiAction {
@@ -4411,16 +4448,20 @@ fn work_click(task_id: &str) -> UiAction {
     UiAction::WorkIn { task_id: task_id.into(), injected: false }
 }
 
-/// "Do it for me" with no app picked: the session runs in Dry-run and
-/// offers the launch step; with an app picked or "Only show me" it does not.
 #[test]
-fn background_with_no_app_offers_the_launch_step_and_nothing_else() {
-    let h = Harness::connected(background_no_app());
-    let d = h.rec.borrow().drivers.last().map(|d| (d.plan_mode.clone(), d.open_launch)).unwrap();
-    assert_eq!(d, ("dry-run".to_string(), true));
-    for s in [with_app(), Settings { mode: "background".into(), ..with_app() }, accepted()] {
-        let h = Harness::connected(s.clone());
-        assert!(!h.rec.borrow().drivers.last().unwrap().open_launch, "{} {:?}", s.mode, s.private_app);
+fn direct_open_is_offered_in_each_mode() {
+    for (settings, mode) in [
+        (background_no_app(), "dry-run"),
+        (with_app(), "dry-run"),
+        (Settings { mode: "background".into(), ..with_app() }, "background"),
+        (Settings { mode: "guide".into(), ..accepted() }, "guide"),
+        (Settings { mode: "drive".into(), drive_consent: true, ..accepted() }, "drive"),
+    ] {
+        let h = Harness::connected(settings);
+        let rec = h.rec.borrow();
+        let driver = rec.drivers.last().unwrap();
+        assert_eq!(driver.plan_mode, mode);
+        assert!(driver.open_launch, "{mode}");
     }
 }
 
@@ -4452,7 +4493,7 @@ fn the_launch_step_says_what_it_opened_and_offers_to_work_inside_it() {
     assert_eq!(h.ctl.view().opened, None);
     h.brain_ready();
     let d = h.rec.borrow().drivers.last().map(|d| (d.plan_mode.clone(), d.open_launch)).unwrap();
-    assert_eq!(d, ("background".to_string(), false), "now it works inside Edge, as Background always did");
+    assert_eq!(d, ("background".to_string(), true), "now it works inside Edge and can still open another app on request");
 }
 
 #[test]

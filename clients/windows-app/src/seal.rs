@@ -602,7 +602,8 @@ mod tests {
     fn only_a_new_install_starts_with_the_wake_word_on() {
         let Start::Use { settings, write: true, .. } = start(&Settings::default(), false, Stored::Missing) else { panic!() };
         assert!(settings.wake_on);
-        assert_eq!(Settings { wake_on: false, ..settings.clone() }, Settings::default(), "only the wake word differs");
+        assert_eq!(settings.mode, "background");
+        assert_eq!(Settings { wake_on: false, mode: "dry-run".into(), ..settings.clone() }, Settings::default());
         // An install from before (a file, no copy yet, or a copy without
         // the wake word) keeps it off.
         let Start::Use { settings, .. } = start(&Settings::default(), true, Stored::Missing) else { panic!() };
@@ -707,7 +708,7 @@ mod tests {
         // installs only when the person quits or presses Restart, after UAC.
         // `start_mode_chosen` only says setup's mode question was answered;
         // the mode itself is protected.
-        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "start_mode_chosen", "text_size", "update_auto", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        assert_eq!(remaining, ["background_hint_dismissed", "companion", "custom_providers", "follow_cursor", "font", "onboarded", "start_mode_chosen", "text_size", "update_auto", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// A custom endpoint's address is in the copy: a file that moves it is

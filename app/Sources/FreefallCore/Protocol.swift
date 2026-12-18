@@ -54,6 +54,7 @@ public enum EventType {
     public static let wakeState = "wake.state"
     public static let wakeDetected = "wake.detected"
     public static let wakeEnded = "wake.ended"
+    public static let voiceMode = "voice.mode"
     public static let wakeTestState = "wake.test.state"
     public static let wakeTestLevel = "wake.test.level"
     public static let wakeTestResult = "wake.test.result"

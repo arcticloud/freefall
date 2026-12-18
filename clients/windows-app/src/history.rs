@@ -87,7 +87,7 @@ pub fn scrub_step(s: &mut String) {
     // An older version also kept a line it could not name as it was
     // (`TYPE "x"`, `write "x"`): it says what it did now (U3-6).
     if !s.starts_with("Typed ") && freefall_client_core::lines::parse(s).is_ok() {
-        *s = crate::controller::book::words(s);
+        *s = crate::controller::book::words(s, false, true, false);
         return;
     }
     let Some(rest) = s.strip_prefix("Typed \"") else { return };

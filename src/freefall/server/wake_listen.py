@@ -460,7 +460,7 @@ class WakeListening:
             return
         self.idle()
         await self.withdraw_wake_question()
-        if sound == "silent" and not self.launch_request(text):
+        if sound == "silent":
             log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
             await self.start(text, origin="wake")
             return

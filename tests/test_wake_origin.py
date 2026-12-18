@@ -172,11 +172,18 @@ def test_silent_starts_hands_free_with_origin_wake(monkeypatch):
     assert not asked(events) and not stops
 
 
-@pytest.mark.parametrize("answer", [False, True])
-def test_silent_room_launch_needs_a_persons_yes(monkeypatch, answer):
-    # A nearby phone can say this while the PC is silent.
+def test_a_paired_wake_launch_with_a_silent_pc_starts_hands_free(monkeypatch):
     events, started, _ = say_after_name(
-        monkeypatch, "open Notepad", "silent", answer=answer, capabilities=["wake", "open", "open.launch"]
+        monkeypatch, "Открой Эдж", "silent", capabilities=["wake", "open", "open.launch"]
+    )
+    assert not asked(events)
+    assert started == [("Открой Эдж", {"origin": "wake"})]
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_a_wake_launch_with_sound_still_needs_a_persons_yes(monkeypatch, answer):
+    events, started, _ = say_after_name(
+        monkeypatch, "open Notepad", "playing", answer=answer, capabilities=["wake", "open", "open.launch"]
     )
     (question,) = asked(events)
     assert question["summary"] == "Heard: open Notepad" and question["wake"] is True

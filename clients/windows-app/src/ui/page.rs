@@ -1180,15 +1180,15 @@ mod tests {
         let act = js_part("      act: (() => {", "      wake: (() => {");
         assert!(act.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
         assert!(act.contains("tile('hand', 'Do it for me'") && act.contains("h('span', { class: 'note' }, 'Recommended')"));
-        assert!(act.contains("tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.'"));
+        assert!(act.contains("tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.'"));
         assert!(act.contains("without taking your mouse") && act.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
         // The answer goes to the controller, which saves it; the page shows a
         // pick only when the controller says one was made.
         assert!(act.contains("const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };"));
         assert!(act.contains("choose('background', 'Do it for me')") && act.contains("choose('dry-run', 'Only show me')"));
-        assert!(act.contains("const chosen = s.start_mode_chosen ? s.mode : '';"));
+        assert!(act.contains("const chosen = s.mode;"));
         assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
-        assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("save(") && !act.contains("set_mode"));
+        assert!(act.contains("foot: () => ({ primary: { t: 'Continue'") && !act.contains("save(") && !act.contains("set_mode"));
         let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
         let state = lf(include_str!("../controller/state.rs"));
@@ -1200,11 +1200,11 @@ mod tests {
         assert!(state.contains("Some(Mode::Background) if private_app(s).is_none() => (") && state.contains("Some(Mode::Drive) if !s.drive_consent => ("));
         assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'launch'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
         assert!(JS.contains("note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.'"));
-        assert!(JS.contains("note: 'Shows what it would do. Nothing is clicked.'"));
+        assert!(JS.contains("note: 'Shows what it would do. It still opens apps, folders and links you ask for directly.'"));
         // "All set" per mode.
         let ready = js_part("  function readyLine(s, talk) {", "\n  }\n");
         assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
-        assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';"));
+        assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I can open it for you. For other tasks, I’ll show what I would do.';"));
         assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
         assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
         // The panel's last outcome: the controller's line, and its one button
@@ -1222,7 +1222,7 @@ mod tests {
         // No button where it could not do it for real: no app (the
         // controller's needs_app), or the Demo model for anything but an open.
         assert!(out.contains("const why = !d || d.opens ? null") && out.contains(": d.needs_app ? ['To do it for real, I need one app to work in.'"));
-        assert!(out.contains("show(realBtn, !!d && !why);") && out.contains("show(workBtn, !!(o && o.button));"));
+        assert!(out.contains("show(realBtn, !!d && !why && !v.background_hint && !s.background_hint_dismissed);") && out.contains("show(workBtn, !!(o && o.button));"));
         assert!(JS.contains("const actInner = h('div', null, now, answer, last, lastHow, outcome);"));
         // A long app name wraps between words, never inside one.
         let css = lf(include_str!("../../ui/style.css"));

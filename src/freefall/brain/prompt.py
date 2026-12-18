@@ -397,13 +397,15 @@ def build_context(
     if guide:
         lines.append(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
-            "The user does the steps."
+            "The user does the steps. In say and done, describe actions as instructions or possibilities. "
+            "Never claim you completed an action in the app."
         )
     elif dry_run:
         lines.append(
             "Mode: dry-run. Commands are recorded, not executed, so the screenshot keeps showing the "
-            "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
-            'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
+            "original screen. Do not repeat recorded commands. In say and done, describe the plan using "
+            'future or conditional wording (for example, "I would open Edge"). Never say you already acted. '
+            'Once all steps are listed, write done "summary".'
         )
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

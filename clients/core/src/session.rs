@@ -147,6 +147,8 @@ pub enum SessionEvent {
     WakeDetected(WakeDetected),
     /// The request after the name ended (`heard`: a transcript and task follow).
     WakeEnded(WakeEnded),
+    /// A verified local voice request to switch to Background.
+    VoiceActNow,
     /// "Test the name": the brain's answer to `wake.test.start` for the name
     /// this client asked for (on: open the microphone for the test).
     WakeTestState(WakeTestState),
@@ -252,9 +254,8 @@ pub struct ClientConfig {
     pub confirm_countdown: f64,
     /// The owner proof for the next connection (see [`OwnerAuth`]).
     pub owner: Option<OwnerAuth>,
-    /// The launch step: the person picked Background but no app yet, so
-    /// this session runs in dry-run and offers `open.launch`. Only with a
-    /// dry-run mode, the full screen and an input backend that can open.
+    /// Offer the one-use launcher for the person's own open requests.
+    /// Only a connection with owner proof and a backend that can open.
     pub open_launch: bool,
 }
 
@@ -390,10 +391,11 @@ pub struct Client<T: Transport> {
     tasks: HashSet<String>,
     /// One local request, then one matched active task, then one launch.
     /// Neither a task update nor a launch flag can mint this permission.
-    launch_request: Option<(String, &'static str)>,
+    launch_request: Option<(String, &'static str, bool)>,
     launch_task: Option<(String, String, &'static str)>,
-    /// Spoken words need the person's confirmation of the transcript.
-    launch_voice: Option<&'static str>,
+    /// Origin, expiry, and whether local evidence permits a direct request.
+    /// Wake starts with no permission until the app reports silence.
+    launch_voice: Option<(&'static str, Instant, bool)>,
     launch_heard: Option<(String, String, &'static str)>,
     talk_audio: bool,
     /// The transport failed: the connection is gone, not just one command.
@@ -743,7 +745,7 @@ impl<T: Transport> Client<T> {
         self.clear_launch();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))?;
         if self.launch_step() && !self.live_on() {
-            self.launch_request = Some((text.to_string(), "user"));
+            self.launch_request = Some((text.to_string(), "user", false));
         }
         Ok(())
     }
@@ -763,7 +765,7 @@ impl<T: Transport> Client<T> {
         self.clear_launch();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true, "wake": true }))?;
         if self.launch_step() && !self.live_on() {
-            self.launch_request = Some((text.to_string(), "wake"));
+            self.launch_request = Some((text.to_string(), "wake", false));
         }
         Ok(())
     }
@@ -821,8 +823,8 @@ impl<T: Transport> Client<T> {
     pub fn end_audio(&mut self, pointer: Option<Point>) -> Result<(), String> {
         self.resume();
         self.clear_launch();
-        if std::mem::take(&mut self.talk_audio) && self.launch_step() && !self.live_on() {
-            self.launch_voice = Some("user");
+        if std::mem::take(&mut self.talk_audio) && (self.launch_step() || self.voice_act_now()) && !self.live_on() {
+            self.launch_voice = Some(("user", Instant::now() + VOICE_REQUEST_WINDOW, true));
         }
         self.send(ev::INPUT_AUDIO_END, &InputAudioEnd { pointer })
     }
@@ -893,6 +895,7 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn stop_wake(&mut self) -> Result<(), String> {
+        self.clear_launch();
         self.wake_name = None;
         self.wake_listen = false;
         self.wake_heard = false;
@@ -906,9 +909,9 @@ impl<T: Transport> Client<T> {
     /// stop by itself (S19).
     pub fn take_wake_request(&mut self) -> bool {
         let heard = std::mem::take(&mut self.wake_request);
-        if heard && self.launch_step() && !self.live_on() {
+        if heard && (self.launch_step() || self.voice_act_now()) && !self.live_on() {
             self.clear_launch();
-            self.launch_voice = Some("wake");
+            self.launch_voice = Some(("wake", Instant::now() + VOICE_REQUEST_WINDOW, false));
         }
         heard
     }
@@ -938,6 +941,9 @@ impl<T: Transport> Client<T> {
     /// After `wake.ended {heard: true}`: whether this computer was playing
     /// sound while the name and the request were heard (S17).
     pub fn send_wake_sound(&mut self, sound: Sound) -> Result<(), String> {
+        if let Some((origin, until, direct)) = self.launch_voice.as_mut() && *origin == "wake" {
+            *direct = sound == Sound::Silent && Instant::now() < *until;
+        }
         self.send(ev::WAKE_SOUND, &WakeSound { sound })
     }
 
@@ -1015,7 +1021,7 @@ impl<T: Transport> Client<T> {
         if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &confirm_id) {
             let (_, text, origin) = self.launch_heard.take().unwrap();
             if approved {
-                self.launch_request = Some((text, origin));
+                self.launch_request = Some((text, origin, true));
             }
         }
         self.emit(SessionEvent::ConfirmDone {
@@ -1328,8 +1334,8 @@ impl<T: Transport> Client<T> {
                     self.launch_heard = None;
                 }
                 if r.wake == Some(true) && r.cmd_id.is_none() {
-                    if let Some(origin) = self.launch_voice.take() {
-                        if let Some(text) = r.summary.strip_prefix("Heard: ").filter(|_| r.detail.is_none()) {
+                    if let Some((origin, until, _)) = self.launch_voice.take() {
+                        if let Some(text) = r.summary.strip_prefix("Heard: ").filter(|_| r.detail.is_none() && Instant::now() < until) {
                             self.launch_heard = Some((r.confirm_id.clone(), text.to_string(), origin));
                         }
                     }
@@ -1423,7 +1429,14 @@ impl<T: Transport> Client<T> {
                 }
                 if t.state == "active" {
                     let builtin = t.planned_by.as_deref() == Some("builtin");
-                    if let Some((request, origin)) = self.launch_request.take() {
+                    let direct = builtin && self.launch_step() && t.local.as_deref() == Some("command")
+                        && self.launch_voice.is_some_and(|(origin, until, direct)| {
+                            direct && t.origin.as_deref() == Some(origin) && Instant::now() < until
+                        });
+                    if direct {
+                        let (origin, _, _) = self.launch_voice.take().unwrap();
+                        self.launch_task = Some((key.clone(), t.title.clone(), origin));
+                    } else if let Some((request, origin, _)) = self.launch_request.take() {
                         self.launch_task = (builtin && t.origin.as_deref() == Some(origin) && t.title == request)
                             .then_some((key.clone(), request, origin));
                     } else if !builtin || self.launch_task.as_ref().is_some_and(|(id, title, origin)| id != &key || title != &t.title || t.origin.as_deref() != Some(*origin)) {
@@ -1480,6 +1493,21 @@ impl<T: Transport> Client<T> {
                     self.emit(SessionEvent::WakeDetected(w.clone()));
                 } else {
                     self.note("wake: a detection this client did not listen for, dropped".into());
+                }
+            }
+            BrainEvent::VoiceActNow(request) => {
+                if self.voice_act_now() && !self.stopped && !self.live_on() && self.confirms.is_empty()
+                    && voice_act_phrase(&request.text)
+                {
+                    let direct = self.launch_voice.take().is_some_and(|(origin, until, direct)| {
+                        direct && origin == request.origin && Instant::now() < until
+                    });
+                    let approved = self.launch_request.take().is_some_and(|(text, origin, approved)| {
+                        approved && origin == request.origin && text == request.text
+                    });
+                    if direct || (approved && request.origin == "wake") {
+                        self.emit(SessionEvent::VoiceActNow);
+                    }
                 }
             }
             BrainEvent::WakeEnded(w) => {
@@ -1617,6 +1645,12 @@ impl<T: Transport> Client<T> {
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
+        if c.launch == Some(true) && let Line::Open { target } = &line {
+            if c.mode != Some(self.cfg.mode) {
+                return Err(open::LAUNCH_REFUSED.into());
+            }
+            return self.open(target, true);
+        }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
@@ -1631,7 +1665,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target, c.launch == Some(true));
+            return self.open(target, false);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -1769,11 +1803,11 @@ impl<T: Transport> Client<T> {
 
     /// This session is the launch step: offered `open.launch`, may launch.
     fn launch_step(&self) -> bool {
-        self.cfg.open_launch
-            && self.cfg.owner.is_some()
-            && self.cfg.mode == Mode::DryRun
-            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
-            && self.b.input.can_open()
+        self.cfg.open_launch && self.cfg.owner.is_some() && self.b.input.can_open()
+    }
+
+    fn voice_act_now(&self) -> bool {
+        self.cfg.owner.is_some() && self.cfg.extra_capabilities.iter().any(|cap| cap == ev::VOICE_ACT_NOW)
     }
 
     fn clear_launch(&mut self) {
@@ -1783,13 +1817,9 @@ impl<T: Transport> Client<T> {
         self.launch_heard = None;
     }
 
-    /// The launch step's real `open` (TASK-OPEN-APP). The client checks it
-    /// again, whatever the brain says: only in the launch step, only while
-    /// one of the person's own instant commands runs, and only an installed
-    /// app by its plain name, a home folder or an http or https link. A mail
-    /// draft, a path, a file, an argument or another scheme is refused, and
-    /// so is everything else in this session: clicks, keys, scrolls and
-    /// typing stay a plan (`run` handles them as dry-run).
+    /// A real open with one-use authority tied to the person's own request.
+    /// Only an installed app by name, a home folder or an HTTP(S) link can
+    /// reach the launcher. Other commands still use the usual mode and scope.
     fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
         if !self.launch_step() || self.live_on()
             || !self.launch_task.as_ref().is_some_and(|(_, request, _)| open::launch_matches(request, text)) {
@@ -2043,6 +2073,27 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
     }
+}
+
+/// A new spoken request can authorize only the immediate transcription.
+const VOICE_REQUEST_WINDOW: Duration = Duration::from_secs(30);
+
+/// The words "Heffy, do it right away", with or without the name.
+fn voice_act_phrase(text: &str) -> bool {
+    let mut phrase = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', '…'])
+        .trim()
+        .to_lowercase();
+    let prefixes = [
+        "hey heffy,", "hey heffy ", "heffy,", "heffy ",
+        "хэй хеффи,", "хэй хеффи ", "хэй хэффи,", "хэй хэффи ",
+        "хеффи,", "хеффи ", "хэффи,", "хэффи ",
+    ];
+    if let Some(prefix) = prefixes.iter().find(|p| phrase.starts_with(**p)) {
+        phrase = phrase[prefix.len()..].trim().to_string();
+    }
+    matches!(phrase.as_str(), "делай сразу" | "do it right away")
 }
 
 /// Detections closer than this are not taken (S19).

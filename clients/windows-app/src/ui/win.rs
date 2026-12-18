@@ -1399,6 +1399,12 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::BackgroundHint { id, injected, .. } = &mut a {
+                    let shown = self.view.background_hint.as_ref() == Some(id);
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::RunForReal { task_id, injected } = &mut a {
                     // "Do it for real" switches to Background and runs the
                     // request again: the same rule as a question's Yes. The

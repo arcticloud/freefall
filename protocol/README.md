@@ -241,29 +241,27 @@ started: `builtin` for an instant command and `routine` for a saved routine
 (`anthropic:claude-haiku-5-5`). Apps show it in History so a person can see
 whether a request reached a model. It carries no token count or price.
 
-The launch step of "Do it for me" (capability `open.launch`): a Windows
-client whose person picked Background but no app yet runs the session in
-dry-run and offers `open.launch` only with its owner-verified brain. The
-person's own instant `open` (typed, push to talk with a confirmed transcript,
-or heard after the name with a confirmed transcript even in silence) goes out with
-`computer.commands` `launch: true`, and the client opens it for real: an
-app from its installed apps, a home folder, or an http or https link. The
-client independently matches the target to the request and consumes its
-permission on the first real open.
-Nothing else acts in that session, and the brain never sets `launch` on a
-line a model wrote, on a model-added task or on an MCP client's or Live's
-request. The gate checks that line as one that acts (it asks rather than
-reports). A History replay stays origin `model` and never launches;
-`input.text.append {replay: true, wake: true}` is the Do it for real of a
-request heard after the name, which starts as a wake request again.
+The Windows client offers `open.launch` with its owner-verified brain. An
+explicit open, typed or spoken, can use it in any mode. The client matches
+the target to the request and consumes its permission on the first open.
+The launcher accepts installed apps, home folders and HTTP(S) links. Model
+commands, saved routines, History replays, MCP and Live still use the
+session's normal mode and scope. A replay the person explicitly starts from
+a preview of a wake request keeps its wake origin.
 
-A task with origin `wake` (`task.updated {origin: "wake"}`) never takes an
-instant command or a routine, except an `open` in the launch step above (with
-the wake gate, after the same Heard question), always runs with confirmations on whatever
-`session.create {confirmations}` says, is not the user's for Memory or the
-planner's history ("heard after the wake word"), and the gate knows its
-origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
-the origin. Opening an address, or typing one into a browser's address bar,
+A paired wake request can open directly when the client reports silence
+and has a fresh frame. When playback is present or unknown, the Heard
+question still needs the person's approval. The launch path checks the
+mandatory URL and shell rules without a risk model. Other wake requests
+use the planner with confirmations on and stay out of Memory and the
+planner's history. Re-activating a wake task keeps its origin.
+
+When the client offers `voice.mode`, the brain can report an exact spoken
+request to switch to Background. The client accepts it only for current
+talk-key audio or a wake request that passed its sound and frame checks
+or received the person's approval. The command does not answer other questions.
+
+Opening an address, or typing one into a browser's address bar,
 asks first in such a task, whatever the switch, when the address's host or
 site is not spelled out in the words that were heard (search engines
 included); `data:`, `javascript:` and `vbscript:` addresses are refused in

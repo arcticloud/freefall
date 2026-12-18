@@ -65,6 +65,7 @@ pub mod ev {
     pub const WAKE_SOUND: &str = "wake.sound";
     pub const WAKE_STATE: &str = "wake.state";
     pub const WAKE_DETECTED: &str = "wake.detected";
+    pub const VOICE_ACT_NOW: &str = "voice.mode";
     pub const WAKE_ENDED: &str = "wake.ended";
     /// Test the name for 10 s (Settings > Voice); the brain says `wake_test`.
     pub const WAKE_TEST_START: &str = "wake.test.start";
@@ -101,7 +102,7 @@ pub const CLIENT_TO_BRAIN: [&str; 25] = [
     ev::WAKE_TEST_START,
     ev::WAKE_TEST_STOP,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 21] = [
+pub const BRAIN_TO_CLIENT: [&str; 22] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -120,6 +121,7 @@ pub const BRAIN_TO_CLIENT: [&str; 21] = [
     ev::WAKE_STATE,
     ev::WAKE_DETECTED,
     ev::WAKE_ENDED,
+    ev::VOICE_ACT_NOW,
     ev::WAKE_TEST_STATE,
     ev::WAKE_TEST_LEVEL,
     ev::WAKE_TEST_RESULT,
@@ -529,6 +531,13 @@ pub struct Say {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceActNow {
+    pub text: String,
+    pub origin: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ErrorEvent {
     pub code: String,
     pub message: String,
@@ -852,6 +861,7 @@ pub enum BrainEvent {
     WakeState(WakeState),
     WakeDetected(WakeDetected),
     WakeEnded(WakeEnded),
+    VoiceActNow(VoiceActNow),
     WakeTestState(WakeTestState),
     WakeTestLevel(WakeTestLevel),
     WakeTestResult(WakeTestResult),
@@ -895,6 +905,7 @@ impl BrainEvent {
             ev::LIVE_ACTIVITY => lenient(&env, BrainEvent::LiveActivity),
             ev::WAKE_STATE => lenient(&env, BrainEvent::WakeState),
             ev::WAKE_DETECTED => lenient(&env, BrainEvent::WakeDetected),
+            ev::VOICE_ACT_NOW => lenient(&env, BrainEvent::VoiceActNow),
             ev::WAKE_ENDED => lenient(&env, BrainEvent::WakeEnded),
             ev::WAKE_TEST_STATE => lenient(&env, BrainEvent::WakeTestState),
             ev::WAKE_TEST_LEVEL => lenient(&env, BrainEvent::WakeTestLevel),

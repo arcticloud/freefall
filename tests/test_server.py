@@ -66,7 +66,7 @@ async def client(mode="dry-run", **create):
                 ws,
                 "session.create",
                 mode=mode,
-                modes=["dry-run", "background", "drive"],
+                modes=create.pop("modes", ["dry-run", "background", "drive"]),
                 **create,
             )
             await until(ws, "session.created", brain="freefall/0.2")
