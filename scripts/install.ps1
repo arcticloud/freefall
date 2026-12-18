@@ -362,7 +362,7 @@ function Open-HeffyStage {
 }
 
 function Get-HeffyStageSids {
-    return @((Get-HeffySids $false) | Sort-Object -Unique)
+    return @((Get-HeffySids (Test-HeffyElevated)) | Sort-Object -Unique)
 }
 
 function New-HeffyStage {
@@ -373,7 +373,7 @@ function New-HeffyStage {
     # Returns @{ Path; Handle }: dispose Handle when the install is over.
     Initialize-HeffyNative
     try { Add-Type -AssemblyName System.IO.FileSystem.AccessControl -ErrorAction Stop } catch { }
-    $probe = [HeffyNative]::Open([IO.Path]::GetTempPath(), $true)
+    $probe = [HeffyNative]::Open((Get-HeffyWorkRoot), $true)
     try { $temp = [HeffyNative]::FinalPath($probe) } finally { $probe.Dispose() }
     if (-not $temp) { throw 'The TEMP folder is on a network path, so Heffy cannot be installed from it. Nothing was installed.' }
     $path = Join-Path $temp ('heffy-install-' + [Guid]::NewGuid().ToString('N'))
@@ -470,7 +470,7 @@ function Remove-HeffyStage {
     # link and still where it was; then the empty folder (or a link standing in
     # for it, which is removed itself, not followed).
     param($Stage, [string] $Msi)
-    if ($Msi) { try { [IO.File]::Delete($Msi) } catch { } }
+    if ($Msi) { try { Assert-HeffyStage $Stage $Msi $null; [IO.File]::Delete($Msi) } catch { } }
     $Stage.Handle.Dispose()
     try { [IO.Directory]::Delete($Stage.Path) } catch { }
 }

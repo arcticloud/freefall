@@ -553,6 +553,31 @@ def elevated() -> bool:
 needs_admin = pytest.mark.skipif(not elevated(), reason="needs an elevated test run")
 
 
+def test_who_may_use_the_download_folder_depends_on_the_elevation(tmp_path):
+    """Elevated, the folder is for SYSTEM and Administrators only, so the same
+    user's unelevated programs cannot touch it; otherwise the user as well (G2-2)."""
+    out = run_ps_file(
+        "(Get-HeffySids $true) -join ','; (Get-HeffySids $false) -join ','; [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        tmp_path,
+    )
+    elevated_sids, plain_sids, me = out.stdout.split()
+    assert sorted(elevated_sids.split(",")) == ["S-1-5-18", "S-1-5-32-544"], out.stderr
+    assert sorted(plain_sids.split(",")) == sorted(["S-1-5-18", "S-1-5-32-544", me])
+
+
+@needs_admin
+def test_an_elevated_install_stages_in_the_system_temp_folder_for_administrators_only(tmp_path, release):
+    publish(release.folder, os.urandom(2048))
+    r = install(SHELLS[0], tmp_path, release.base, real_elevation=True)
+    assert r["error"] is None, r
+    (call,) = r["calls"]
+    system_temp = Path(os.environ["SystemRoot"]) / "Temp"
+    assert Path(call["msi"]).parent.parent.resolve() == system_temp.resolve(), call["msi"]
+    assert sorted(call["sids"]) == ["S-1-5-18", "S-1-5-32-544"], call
+    assert call["protected"] is True and call["junction"] != 0 and not call["folderRenamable"], call
+    assert not [p for p in system_temp.glob("heffy-install-*")], "the folder is removed again"
+
+
 @needs_admin
 @pytest.mark.parametrize("shell", SHELLS)
 def test_windows_powershell_compiles_its_helper_in_a_folder_only_administrators_can_use(shell, tmp_path):
@@ -591,6 +616,50 @@ Initialize-HeffyNative
     assert got["redirected"] is True and seen["exists"] and seen["temp"] == seen["tmp"], got
     assert Path(seen["temp"]).parent == tmp_path and Path(seen["temp"]).name.startswith("heffy-compile-"), seen
     assert seen["sids"] == "S-1-5-18,S-1-5-32-544" and seen["protected"] is True, seen
+
+
+def test_a_download_folder_turned_into_a_link_before_the_installer_file_is_refused(tmp_path):
+    """Between the folder and the installer file there is a moment when the folder
+    is empty and a program of the same user can turn it into a link with only
+    FILE_WRITE_ATTRIBUTES. The installer file is then made through the link, and
+    the check right after must catch it (G2-2)."""
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    code = (
+        "Add-Type -TypeDefinition @'\n" + JUNCTION_CS + "\n'@\n"
+        "function Test-HeffyElevated { $false }\n"
+        f"function Get-HeffyWorkRoot {{ '{tmp_path}' }}\n"
+        "$stage = New-HeffyStage\n"
+        "$msi = Join-Path $stage.Path 'Heffy-windows-x64.msi'\n"
+        f"'convert ' + [TestJunction]::Convert($stage.Path, '{decoy}')\n"
+        "try { $w = New-HeffyInstallerFile $stage $msi; $w.Dispose(); 'accepted' } catch { $_.Exception.Message }\n"
+        "$stage.Handle.Dispose()\n"
+    )
+    out = run_ps_file(code, tmp_path)
+    lines = [ln for ln in out.stdout.splitlines() if ln.strip()]
+    assert lines[0] == "convert 0", (out.stdout, out.stderr)
+    assert "cannot be trusted" in lines[1] and "Nothing was installed" in lines[1], lines
+
+
+def test_cleanup_does_not_delete_through_a_folder_that_became_a_link(tmp_path):
+    """If the download folder was turned into a link by the time of the cleanup,
+    the installer file is not deleted through it (G2-2)."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "Heffy-windows-x64.msi").write_bytes(b"not ours")
+    code = (
+        "Add-Type -TypeDefinition @'\n" + JUNCTION_CS + "\n'@\n"
+        "function Test-HeffyElevated { $false }\n"
+        f"function Get-HeffyWorkRoot {{ '{tmp_path}' }}\n"
+        "$stage = New-HeffyStage\n"
+        "$msi = Join-Path $stage.Path 'Heffy-windows-x64.msi'\n"
+        f"[void] [TestJunction]::Convert($stage.Path, '{victim}')\n"
+        "Remove-HeffyStage $stage $msi\n"
+        "'cleaned'\n"
+    )
+    out = run_ps_file(code, tmp_path)
+    assert out.stdout.split() == ["cleaned"], (out.stdout, out.stderr)
+    assert (victim / "Heffy-windows-x64.msi").read_bytes() == b"not ours"
 
 
 def test_the_script_runs_no_other_code_and_changes_no_network_setting():
