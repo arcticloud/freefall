@@ -78,7 +78,7 @@ person, and `fix` is null when there is nothing to do. These are the values `sta
 | `brain` | `running`, `not_running`, `not_heffy` (another program holds the port), `stale`, `unresponsive` (it answered nothing usable), `not_installed` |
 | `app` | `connected`, `not_connected`, `several`, `unknown` |
 | `screen` | `ready`, `held` (the app is not showing the screen right now), `no_frames`, `stale` (Heffy was just stopped and no newer picture has arrived), `unknown` |
-| `model` | `ready`, `not_set`, `key_missing`, `key_rejected`, `no_credit`, `model_missing`, `server_down`, `unreachable`, `check_failed`, `not_signed_in`, `unchecked` (doctor has no model list of this provider, so it is not ready), `unknown` |
+| `model` | `ready`, `not_set`, `key_missing`, `key_rejected`, `no_credit`, `model_missing`, `no_vision`, `server_down`, `unreachable`, `check_failed`, `not_signed_in`, `unchecked` (doctor has no model list of this provider, so it is not ready), `unknown` |
 | `speech` | `ready`, `off`, `not_ready`, `unknown` |
 | `permissions` | `ok`, `microphone_blocked`, `needs_permissions`, `unknown` |
 | `safety` | `confirmations_on`, `confirmations_off`, `unknown` |

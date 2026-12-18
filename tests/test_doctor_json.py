@@ -347,22 +347,7 @@ def test_a_provider_that_cannot_be_checked_is_not_ready():
     assert r["ok"] is False
 
 
-
-def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
-    """vLLM serves whatever the person loaded: no chat-name filter (G5)."""
-    import httpx
-
-    def up(request):
-        return httpx.Response(200, json={"data": [{"id": "/models/qwen3-vl-image-v2"}]})
-
-    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
-    from freefall import connect
-
-    models = connect.list_models("vllm", Config(), transport=httpx.MockTransport(up))
-    assert [m.id for m in models] == ["/models/qwen3-vl-image-v2"]
-
-
-
+# ----------------------------------------------------------------- G1 review round
 @pytest.mark.parametrize("error", ["no answer", "malformed answer", "~/.freefall is not private"])
 def test_a_brain_that_cannot_answer_is_not_called_running_and_connected(error):
     """Only an older brain without op "health" says "unknown operation"; any
@@ -371,7 +356,6 @@ def test_a_brain_that_cannot_answer_is_not_called_running_and_connected(error):
     assert r["checks"]["brain"]["ok"] is False and r["checks"]["brain"]["status"] == "unresponsive"
     assert error in r["checks"]["brain"]["detail"]
     assert r["checks"]["app"]["status"] == "not_connected" and r["ok"] is False
-
 
 
 def test_a_failed_check_is_never_reused_and_a_local_server_is_always_asked_live():
@@ -390,3 +374,47 @@ def test_a_failed_check_is_never_reused_and_a_local_server_is_always_asked_live(
     assert asked == [1, 1], "a local server is asked live"
     build(health(model_check=checked(age=30)), check=check)
     assert asked == [1, 1], "a recent pass of a hosted provider is still reused"
+
+
+def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
+    """vLLM serves whatever the person loaded: no chat-name filter (G5)."""
+    import httpx
+
+    def up(request):
+        return httpx.Response(200, json={"data": [{"id": "/models/qwen3-vl-image-v2"}]})
+
+    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
+    from freefall import connect
+
+    models = connect.list_models("vllm", Config(), transport=httpx.MockTransport(up))
+    assert [m.id for m in models] == ["/models/qwen3-vl-image-v2"]
+
+
+def test_a_model_that_cannot_see_images_is_not_ready():
+    """The list says the selected model takes no images: Heffy sends the screen (G6)."""
+    import asyncio
+    import functools
+
+    import httpx
+
+    from freefall import health as brain
+
+    cfg = Config(provider="deepseek:deepseek-chat")
+    cfg.keys = getattr(cfg, "keys", {})
+
+    def handler(request):
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "deepseek-chat", "input_modalities": ["text"]}]})
+        return httpx.Response(404)
+
+    answer = {"ok": True, "models": [{"id": "deepseek-chat", "vision": False}, {"id": "seeing", "vision": True}]}
+    for model, want in (("deepseek-chat", "no_vision"), ("seeing", "ready"), ("unknown-vision", "ready")):
+        spec = f"deepseek:{model}"
+        answer["models"].append({"id": "unknown-vision", "vision": None})
+        session = Stub(Config(provider=spec))
+        result = asyncio.run(brain.check_model(session, run=lambda _c, _s: dict(answer, models=list(answer["models"]))))
+        report = build(
+            health(provider=spec, provider_key="present", model_check=result),
+            check=lambda _p: {"value": result},
+        )
+        assert report["checks"]["model"]["status"] == want, (model, report["checks"]["model"])

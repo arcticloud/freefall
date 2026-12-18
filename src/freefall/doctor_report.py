@@ -228,7 +228,6 @@ def _fresh(result, spec: str) -> bool:
         and result.get("ok") is True
         and result.get("listed") is not False
         and split_spec(spec)[0] not in LOCAL_SERVERS
-
         and isinstance(result.get("at"), (int, float))
         and 0 <= time.time() - result["at"] <= MODEL_CHECK_FRESH_S
     )
@@ -301,6 +300,9 @@ def model_check(health: dict | None, cfg, port: int = 8765, check_now=None, plan
     elif problem == "model" or result.get("listed") is False:
         status, fix = "model_missing", "Open Heffy, go to Settings > Models and pick a model from the provider's list."
         message = message or f"The provider does not offer {model} to this key."
+    elif problem == "vision":
+        status, fix = "no_vision", "Open Heffy, go to Settings > Models and pick a model that sees images."
+        message = message or f"The provider says {model} takes no images, and Heffy has to see the screen."
     elif problem == "url":
         status, fix = "check_failed", "Open Heffy, go to Settings > Models and check the server address you gave for this model."
     elif problem in _UNREACHABLE and vendor in LOCAL_SERVERS:

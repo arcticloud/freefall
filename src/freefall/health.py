@@ -75,6 +75,16 @@ def listed(model: str, models: list[dict], vendor: str = "") -> bool:
     return model in ids or (vendor == "ollama" and ":" not in model and f"{model}:latest" in ids)
 
 
+def blind(model: str, models: list[dict], vendor: str = "") -> bool:
+    """The provider's own list says the selected model takes no images
+    (`vision` false; unknown is not blind)."""
+    for m in models:
+        mid = str(m.get("id"))
+        if mid == model or (vendor == "ollama" and ":" not in model and mid == f"{model}:latest"):
+            return m.get("vision") is False
+    return False
+
+
 def _check_now(cfg, spec: str, transport=None) -> dict:
     from . import connect
     from .cli import _key_vendor
@@ -105,13 +115,16 @@ async def check_model(session, run=None) -> dict:
     result = {"spec": spec, "checked": False, "ok": None, "problem": None, "message": "", "listed": None, "at": time.time()}
     if vendor in connect.LISTABLE and model:
         answer = await asyncio.to_thread(run or _check_now, cfg, spec)
-        found = listed(model, answer.get("models") or [], vendor) if answer.get("ok") else None
+        models = answer.get("models") or []
+        found = listed(model, models, vendor) if answer.get("ok") else None
         problem = answer.get("problem")
         if answer.get("ok") and not found:
             problem = "model"
+        elif found and blind(model, models, vendor):
+            problem = "vision"  # the list says it takes no images, and Heffy sends the screen
         result.update(
             checked=True,
-            ok=bool(answer.get("ok")) and bool(found),
+            ok=bool(answer.get("ok")) and bool(found) and problem != "vision",
             problem=problem,
             message=str(answer.get("message") or ""),
             listed=found,
