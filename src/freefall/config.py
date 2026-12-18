@@ -605,19 +605,28 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
     """Drop keys an untrusted config may not set, and say which in one line:
     the working-directory file (`source` None), or any file read by a brain
     the app started (`source` is that file)."""
-    if source is None:
-        dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
-    else:
-        dropped = [k for k in data if str(k).replace("-", "_") not in APP_CONFIG_ALLOWED]
-        if "base_urls" in data:
-            dropped.append("base_urls")
+    dropped: list[str] = []
     kept: dict[str, Any] = {}
-    if source is not None and "base_urls" in dropped:
-        local = _local_base_urls(data["base_urls"])
-        if local:
-            kept["base_urls"] = local
-            others = [str(v) for v in data["base_urls"] if v not in local]
-            dropped = [k for k in dropped if k != "base_urls"] + [f"base_urls.{v}" for v in others]
+    for key, value in data.items():
+        name = key.replace("-", "_")
+        if source is None:
+            if name in CWD_CONFIG_UNTRUSTED:
+                dropped.append(key)
+            else:
+                kept[key] = value
+        elif name == "base_urls":
+            # _apply accepts both spellings. Filter each table before it
+            # can merge its endpoints into the config.
+            local = _local_base_urls(value)
+            if local:
+                kept[key] = local
+                dropped.extend(f"{key}.{vendor}" for vendor in value if vendor not in local)
+            else:
+                dropped.append(key)
+        elif name in APP_CONFIG_ALLOWED:
+            kept[key] = value
+        else:
+            dropped.append(key)
     if dropped and source is None:
         print(
             f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
@@ -632,7 +641,7 @@ def _untrusted(data: dict[str, Any], source: Path | None = None) -> dict[str, An
             file=sys.stderr,
             flush=True,
         )
-    return {k: v for k, v in data.items() if k not in dropped} | kept
+    return kept
 
 
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
@@ -667,10 +676,13 @@ def load_config(
         try:
             # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
-            if path is None and p == CWD_CONFIG:
-                data = _only_adds_exclusions(cfg, _untrusted(data))
-            elif app_owned:
-                data = _only_adds_exclusions(cfg, _untrusted(data, p))
+            cwd = path is None and p == CWD_CONFIG
+            if cwd:
+                data = _untrusted(data)
+            if app_owned:
+                data = _untrusted(data, p)
+            if cwd or app_owned:
+                data = _only_adds_exclusions(cfg, data)
             named |= _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
