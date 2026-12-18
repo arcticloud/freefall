@@ -181,6 +181,9 @@ pub struct FakeInput {
     pub hands_off_gone: Rc<RefCell<bool>>,
     /// `require_hands_off` as set for each post, in order.
     pub hands_off_required: Rc<RefCell<Vec<bool>>>,
+    /// Where the person's pointer is after the real input posted so far:
+    /// None until a real move. A step done through UI Automation leaves it.
+    pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
     require: bool,
 }
 
@@ -231,17 +234,22 @@ impl Input for FakeInput {
             // Promised without the pointer: never the real pointer now.
             return Err("not_hands_off: the control changed before it could be pressed (fake)".into());
         }
+        if hands_off {
+            // Through UI Automation: no event reaches the pointer or the
+            // keyboard, so nothing is recorded and the pointer stays put.
+            return Ok("ax-press");
+        }
         let cut = self.fail_after.borrow_mut().take();
         for e in events.iter().take(cut.unwrap_or(usize::MAX)) {
             self.posted.borrow_mut().push((mode, e.clone()));
             self.held.borrow_mut().apply(e);
+            if let PlannedEvent::MouseMove { x, y } = e {
+                *self.cursor.borrow_mut() = Some([*x, *y]);
+            }
         }
         if cut.is_some_and(|n| n < events.len()) {
             self.release_all()?;
             return Err("input: blocked part way (fake)".into());
-        }
-        if hands_off {
-            return Ok("ax-press");
         }
         Ok(if mode == Mode::Background && target.is_some() {
             "pid-events"
@@ -315,6 +323,8 @@ pub struct FakeHandles {
     pub hands_off_gone: Rc<RefCell<bool>>,
     /// `require_hands_off` as set for each post, in order.
     pub hands_off_required: Rc<RefCell<Vec<bool>>>,
+    /// Where the person's pointer is (see `FakeInput::cursor`).
+    pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -359,6 +369,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         hands_off_asks: input.hands_off_asks.clone(),
         hands_off_gone: input.hands_off_gone.clone(),
         hands_off_required: input.hands_off_required.clone(),
+        cursor: input.cursor.clone(),
     };
     (
         Backends {

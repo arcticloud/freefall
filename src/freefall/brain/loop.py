@@ -447,6 +447,11 @@ class Brain:
         # where the pointer is planned to be then): it acts there (S12).
         self._mouse_points: dict[int, tuple[Command, tuple[int, int] | None]] = {}
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
+        # The last line that moved the pointer was done through UI Automation
+        # (`observed.via` "ax-*"): the person's pointer did not move, so it is
+        # not at `_pointer_at` and a button press with no point would land
+        # elsewhere than the gate judged.
+        self._pointer_via_ax = False
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
         self._moving_back = False  # the let-go move back is out and has not finished
@@ -1404,9 +1409,11 @@ class Brain:
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
-        if mouse and cmd.verb == "hold" and hold_at is None:
+        if mouse and cmd.verb == "hold" and (hold_at is None or self._pointer_via_ax):
             # With no known point, a refused release could not move back to
-            # where the button went down: refuse the hold instead.
+            # where the button went down: refuse the hold instead. After a
+            # click done through UI Automation the person's pointer is not at
+            # the point the gate judged: the press would land under it.
             assessment.cancel()
             verdict = Verdict("deny", "hold mouse needs a move or click first, so a refused release can let go safely")
             self.feedback.append(
@@ -1494,6 +1501,8 @@ class Brain:
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)
+            if cmd.verb in ("move", "click", "double", "scroll", "drag") and ("x" in cmd.args or "x2" in cmd.args):
+                self._pointer_via_ax = (res.via or "").startswith("ax-")
         if mouse and res.error is None:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:

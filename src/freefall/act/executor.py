@@ -28,6 +28,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # How the client says it did the line (`observed.via`): "ax-press" and
+    # "ax-value" are UI Automation, which leaves the person's pointer alone.
+    via: str | None = None
 
 
 class Executor:

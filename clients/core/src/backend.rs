@@ -26,6 +26,12 @@ pub const AX_UNCERTAIN: &str = "ax_uncertain";
 /// person's pointer (their mouse moves were let pass), and when it ran
 /// UI Automation could no longer do it. Never done with the real pointer.
 pub const NOT_HANDS_OFF: &str = "not_hands_off";
+/// A command result error: a mouse button press or release with no point of
+/// its own (`hold mouse`, `release mouse`) came after a step that went
+/// through UI Automation, which leaves the person's pointer where it was. The
+/// brain judged the control the click went to, not what is under their
+/// pointer, so nothing is pressed; a `move X Y` first puts the pointer there.
+pub const POINTER_NOT_THERE: &str = "pointer_not_there";
 
 pub trait Capture {
     /// Re-read the display layout before bounds are used for a frame

@@ -246,6 +246,38 @@ fn the_input_hook_path_never_asks_ui_automation() {
     assert_eq!(*h.hands_off_asks.borrow(), 3);
 }
 
+#[test]
+fn a_hold_or_release_after_a_hands_off_click_never_acts_at_the_persons_pointer() {
+    // SOL-1: the planner thinks the pointer is where `click` went; UI
+    // Automation left the person's pointer where it was. A button press
+    // with no point of its own would land under their cursor.
+    for line in ["hold mouse", "release mouse"] {
+        let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+        *h.hands_off.borrow_mut() = true;
+        let (_, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", line), cmd("c3", "click 300 300")]));
+        assert_eq!(results[0]["observed"]["via"], "ax-press");
+        let e = results[1]["error"].as_str().unwrap_or_default();
+        assert!(e.starts_with("pointer_not_there"), "{line}: {results:?}");
+        assert!(h.posted.borrow().is_empty(), "{line}: nothing reached the real pointer");
+        assert!(h.held.borrow().is_empty());
+        assert_eq!(*h.cursor.borrow(), None, "the fake pointer never moved");
+        // The brain looks again: the rest of the batch does not run.
+        assert_eq!(results[2]["ok"], false, "{results:?}");
+    }
+}
+
+#[test]
+fn a_hold_after_a_real_move_still_works_and_a_real_click_moves_the_pointer() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    let (_, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", "move 50 60"), cmd("c3", "hold mouse"), cmd("c4", "release mouse")]));
+    assert_eq!(results[0]["observed"]["via"], "ax-press");
+    assert!(results[1]["ok"].as_bool().unwrap(), "{results:?}");
+    assert!(results[2]["ok"].as_bool().unwrap(), "{results:?}");
+    assert!(results[3]["ok"].as_bool().unwrap(), "{results:?}");
+    assert!(h.cursor.borrow().is_some(), "a real move moved the fake pointer");
+}
+
 fn controls() -> Vec<Control> {
     let c = |role: &str, name: &str, r: [f64; 4]| Control {
         role: role.into(),

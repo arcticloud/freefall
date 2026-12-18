@@ -862,6 +862,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if isinstance(observed, dict) and isinstance(observed.get("via"), str) and len(observed["via"]) <= 32:
+            result.via = observed["via"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -902,6 +904,8 @@ def _cmd_serial(cmd_id) -> int:
 LOOK_AGAIN = {
     "ax_uncertain": "the app did not answer in time, so it may have acted; check the new screenshot before trying again",
     "not_hands_off": "nothing was pressed because the control changed; find it again on the new screenshot",
+    "pointer_not_there": "the last click did not move the person's pointer, so a mouse press with no point of its "
+    "own would land somewhere else; use move X Y first, or click again",
 }
 
 

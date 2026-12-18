@@ -272,10 +272,31 @@ struct InputRefusal {
 /// Only attribute refusals when the plan identifies exactly one input family.
 /// An error after which the rest of the batch must not run: the step may
 /// have acted or the screen is not as planned (`backend::AX_UNCERTAIN`,
-/// `backend::NOT_HANDS_OFF`).
+/// `backend::NOT_HANDS_OFF`, `backend::POINTER_NOT_THERE`).
 fn uncertain_step(error: &str) -> bool {
     let code = error.split(':').next().unwrap_or_default().trim();
-    code == crate::backend::AX_UNCERTAIN || code == crate::backend::NOT_HANDS_OFF
+    [
+        crate::backend::AX_UNCERTAIN,
+        crate::backend::NOT_HANDS_OFF,
+        crate::backend::POINTER_NOT_THERE,
+    ]
+    .contains(&code)
+}
+
+/// A button press or release that comes before any move of its own in the
+/// batch: it acts wherever the pointer is.
+fn presses_where_the_pointer_is(events: &[plan::PlannedEvent]) -> bool {
+    events
+        .iter()
+        .find(|e| {
+            matches!(
+                e,
+                plan::PlannedEvent::MouseMove { .. }
+                    | plan::PlannedEvent::MouseDown { .. }
+                    | plan::PlannedEvent::MouseUp { .. }
+            )
+        })
+        .is_some_and(|e| !matches!(e, plan::PlannedEvent::MouseMove { .. }))
 }
 
 fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
@@ -377,6 +398,10 @@ pub struct Client<T: Transport> {
     /// Whether the command at the front of the queue acts without the
     /// person's pointer (asked once per command).
     hands_off_next: Option<(String, bool)>,
+    /// The last step that moved the pointer went through UI Automation, so
+    /// the person's pointer is not where the brain planned it: a button press
+    /// with no point of its own is refused until a real move puts it there.
+    pointer_virtual: bool,
 }
 
 /// `client.state` as compared between reports: the pointer only coarsely.
@@ -455,6 +480,7 @@ impl<T: Transport> Client<T> {
             numbers: None,
             ring: false,
             hands_off_next: None,
+            pointer_virtual: false,
         }
     }
 
@@ -1503,10 +1529,23 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if self.pointer_virtual && presses_where_the_pointer_is(&events) {
+            // A step before this one went through UI Automation: the
+            // person's pointer is wherever they left it, not where the brain
+            // judged the control. Never press there.
+            return Err(format!(
+                "{}: the last click did not move your pointer, so there is no pointer position to press at; move to the point first",
+                crate::backend::POINTER_NOT_THERE
+            ));
+        }
         let promised = matches!(&self.hands_off_next, Some((id, true)) if *id == c.cmd_id);
         self.b.input.require_hands_off(promised);
         let posted = self.b.input.post(&events, self.cfg.mode, target);
         self.b.input.require_hands_off(false);
+        if posted.is_ok() && events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseMove { .. })) {
+            // Real input moved the pointer; a pattern did not.
+            self.pointer_virtual = posted.as_ref().is_ok_and(|via| via.starts_with("ax-"));
+        }
         match posted {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
