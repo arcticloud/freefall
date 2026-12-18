@@ -492,7 +492,7 @@
       about: 'One key for models from many companies, with prices shown for each.' },
     { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', url: 'https://platform.openai.com/api-keys', host: 'platform.openai.com', co: 'OpenAI', d: 'GPT models',
       about: 'GPT models, billed to your OpenAI API account. This is separate from a ChatGPT plan.' },
-    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://console.anthropic.com/settings/keys', host: 'console.anthropic.com', co: 'Anthropic', d: 'Claude models',
+    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://platform.claude.com/keys/api-keys', host: 'platform.claude.com', co: 'Anthropic', d: 'Claude models',
       about: 'Claude models, billed to your Claude Console account. The monthly API credits of Max, Ultra and Team plans are spent here too.' },
     { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', url: 'https://aistudio.google.com/apikey', host: 'aistudio.google.com', co: 'Google', d: 'Has a free tier',
       about: 'Google\u2019s models, with a key from Google AI Studio.',
@@ -509,6 +509,86 @@
   ];
   const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq',
     ASSEMBLYAI_API_KEY: 'AssemblyAI', DEEPGRAM_API_KEY: 'Deepgram', CUSTOM_STT_API_KEY: 'Your speech server' };
+
+  // How to get each provider's key, for setup and Settings alike. One table,
+  // strict JSON between the two marks, so the test in src/ui/page.rs reads
+  // it: `page` is the page the first step opens (the shell's allowlist has
+  // its host), `open` that button's words, `steps` the rest (the first one
+  // goes on after the button), `prefix` only where the provider documents
+  // one, `money` one line about paying, `credit` what to do when the account
+  // has no credit, `list` the grey line in "Which key do you have?",
+  // `source` and `checked` where and when the steps were read.
+  // KEY_HINTS begin
+  const KEY_HINTS = {
+    "openrouter": {"name": "OpenRouter", "a": "an OpenRouter", "page": "https://openrouter.ai/keys", "open": "Open openrouter.ai/keys", "steps": ["and sign in, or create an account.", "Create a key. Give it a name, and a credit limit if you want one.", "Copy the key and paste it here. OpenRouter shows the whole key only once."], "prefix": "sk-or-v1-", "money": "Some models are free, with a daily limit. For the others, add credits under Settings, Credits.", "credit": "Add credits on openrouter.ai under Settings, Credits, then press Try again.", "list": "One key for many models, some of them free", "source": "https://openrouter.ai/docs/api/reference/authentication", "checked": "2026-12-17"},
+    "openai": {"name": "OpenAI", "a": "an OpenAI", "page": "https://platform.openai.com/api-keys", "open": "Open OpenAI’s API keys page", "steps": ["and sign in. Your first key needs a mobile number for a text check.", "Press Create new secret key, and leave the permissions at All.", "Copy the key and paste it here. OpenAI shows it only once.", "Under Billing, add a payment method and buy credits, at least $5."], "prefix": null, "money": "It works only after you buy credits. ChatGPT Plus does not include API use.", "credit": "Buy credits under Billing on platform.openai.com, then press Try again.", "list": "GPT models, needs paid credits", "source": "https://developers.openai.com/api/docs/quickstart", "checked": "2026-12-17"},
+    "anthropic": {"name": "Anthropic", "a": "an Anthropic", "page": "https://platform.claude.com/keys/api-keys", "open": "Open the Claude Console", "steps": ["and sign in, or create an account.", "Press Create key. When it asks where your code runs, choose Somewhere else. The other tiles give no key.", "Name the key. Under Scope, pick a workspace, not Organization.", "Copy the key and paste it here. The Console shows it only once.", "If the account has no credits, buy some under Billing."], "prefix": "sk-ant-", "money": "It works only after you buy credits. A Claude plan does not pay for it, apart from the monthly API credits of Max, Ultra and Team.", "credit": "Buy credits under Billing in the Claude Console, then press Try again.", "list": "Claude models, needs paid credits", "source": "https://platform.claude.com/docs/en/get-api-key", "checked": "2026-12-17"},
+    "gemini": {"name": "Gemini", "a": "a Gemini", "page": "https://aistudio.google.com/apikey", "open": "Open Google AI Studio", "steps": ["and sign in with your Google account.", "Accept the terms. A new account gets its first key on the API keys page by itself.", "No key there? Press Create API key and follow the dialog.", "Copy the key and paste it here. A new key can take a minute to start working."], "prefix": null, "money": "Free to start, with daily limits. Paid use needs billing in Google AI Studio.", "credit": "Google says a limit is used up. Wait for the daily reset, or set up billing in Google AI Studio, then press Try again.", "list": "Google’s models, has a free tier", "source": "https://aistudio.google.com/docs/api-key", "checked": "2026-12-17"},
+    "deepseek": {"name": "DeepSeek", "a": "a DeepSeek", "page": "https://platform.deepseek.com/api_keys", "open": "Open the DeepSeek platform", "steps": ["and sign in, or create an account.", "On the API Keys page, create a new key.", "Copy the key and paste it here.", "Add money on the Top Up page. The key does not work with an empty balance."], "prefix": null, "money": "There is no free tier. You top up first, and the balance does not expire.", "credit": "Add money on the Top Up page on platform.deepseek.com, then press Try again.", "list": "DeepSeek’s models, you top up first", "source": "https://api-docs.deepseek.com/", "checked": "2026-12-17"},
+    "groq": {"name": "Groq", "a": "a Groq", "page": "https://console.groq.com/keys", "open": "Open the Groq console", "steps": ["and sign in, or create an account.", "On the API Keys page, create a new key.", "Copy the key and paste it here."], "prefix": "gsk_", "money": "The free plan needs no payment method and has usage limits.", "credit": "Groq says a limit is used up. Wait a little, or add a payment method in the Groq console, then press Try again.", "list": "Very fast open models, has a free plan", "source": "https://console.groq.com/docs/quickstart", "checked": "2026-12-17"},
+    "assemblyai": {"name": "AssemblyAI", "a": "an AssemblyAI", "page": "https://www.assemblyai.com/dashboard/api-keys", "open": "Open the AssemblyAI dashboard", "steps": ["and sign in, or sign up.", "In the sidebar, go to Workspace, Manage, API Keys.", "If a key is listed, copy it. If not, press Create New API Key, name it, press Create and copy it.", "Paste the key here."], "prefix": null, "money": "A new account gets $50 of free credit, no card needed. After that, you add a card and top up.", "credit": "Top up under Workspace, Settings, Billing, then check again.", "list": "Speech to text, $50 of free credit to start", "source": "https://www.assemblyai.com/docs/faq/how-to-get-your-api-key", "checked": "2026-12-17"},
+    "deepgram": {"name": "Deepgram", "a": "a Deepgram", "page": "https://console.deepgram.com/", "open": "Open the Deepgram console", "steps": ["and sign in, or sign up.", "Pick your project at the top left, then Settings, API Keys.", "Press Create a New API Key, give it a name and press Create Key.", "Copy the key and paste it here, then press Got it. Deepgram shows it only once."], "prefix": null, "money": "A new account gets $200 of free credit, no card needed. Then you pay as you go.", "credit": "Add a payment method in the Deepgram console, then check again.", "list": "Speech to text, $200 of free credit to start", "source": "https://developers.deepgram.com/docs/create-additional-api-keys", "checked": "2026-12-17"}
+  };
+  // KEY_HINTS end
+  const CUSTOM_LIST = 'A company gateway or your own OpenAI-compatible server';
+
+  // "How to get this key": numbered steps, the first one a button. `fold`:
+  // behind "How do I get a key?", open while `open()` says so until the
+  // person toggles it. `short`: two steps and "Show all steps".
+  function keyHelp(vendor, o) {
+    o = o || {};
+    const k = KEY_HINTS[vendor];
+    if (!k) return null;
+    let full = !o.short || k.steps.length <= 3;
+    const list = h('ol', { class: 'kh-steps' });
+    const more = link('Show all steps', () => { full = true; draw(); }, 'quiet kh-more');
+    function draw() {
+      list.replaceChildren(...k.steps.slice(0, full ? k.steps.length : 2).map((s, i) => h('li', null, h('span', { class: 'n', 'aria-hidden': 'true' }, i + 1 + '.'),
+        h('span', null, i === 0 ? [link([k.open, icon('ext')], () => openUrl(k.page)), ' ' + s] : s))));
+      show(more, !full);
+    }
+    draw();
+    const facts = h('div', { class: 'kh-facts' },
+      k.prefix ? h('div', null, 'The key starts with ', h('span', { class: 'mono kh-prefix' }, k.prefix), '.') : null,
+      k.money ? h('div', null, k.money) : null);
+    const body = h('div', { class: 'kh-body' }, list, more, facts);
+    if (!o.fold) return h('div', { class: 'kh' }, h('div', { class: 'kh-title' }, 'How to get this key'), body);
+    let chosen = null;
+    const isOpen = () => (chosen == null ? !!(o.open && o.open()) : chosen);
+    const toggle = h('button', { class: 'link quiet kh-toggle', type: 'button', 'aria-expanded': 'false', onclick: () => { chosen = !isOpen(); fold(); } },
+      'How do I get a key?', icon('chevdown', 'chev'));
+    function fold() { toggle.setAttribute('aria-expanded', String(isOpen())); show(body, isOpen()); }
+    on(fold);
+    return h('div', { class: 'kh fold' }, toggle, body);
+  }
+
+  // Whose key this looks like, by the longest documented prefix it starts
+  // with. Only the start of the text is read, and nothing is shown back.
+  function keyOwner(typed) {
+    let best = null;
+    for (const [v, k] of Object.entries(KEY_HINTS)) {
+      if (k.prefix && typed.startsWith(k.prefix) && (!best || k.prefix.length > KEY_HINTS[best].prefix.length)) best = v;
+    }
+    return best;
+  }
+  // What to do next when a key check failed, from what the check knows:
+  // the provider refused the key (and the text looks like another
+  // provider's key, or not like this one's), or the account has no credit.
+  // Null when the check's own message says it better.
+  function keyAdvice(vendor, r, typed) {
+    const k = KEY_HINTS[vendor];
+    if (!k || !r || r.ok) return null;
+    if (r.problem === 'credit') return { text: k.credit };
+    if (r.problem !== 'key') return null;
+    const owner = typed ? keyOwner(typed) : null;
+    const mine = k.prefix && typed && typed.startsWith(k.prefix) ? k.prefix.length : 0;
+    if (owner && owner !== vendor && KEY_HINTS[owner].prefix.length > mine) {
+      const o = KEY_HINTS[owner];
+      return { text: 'This looks like ' + o.a + ' key, because it starts with “' + o.prefix + '”.', other: owner, then: ' or paste your ' + k.name + ' key.' };
+    }
+    if (k.prefix && typed && !typed.startsWith(k.prefix)) return { text: k.name + ' keys start with “' + k.prefix + '”, and this one does not. Copy the whole key again, or make a new one with the steps below.' };
+    return { text: k.name + ' did not accept this key. Copy the whole key again, or make a new one with the steps below.' };
+  }
   const LANGUAGES = [
     ['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],
     ['pt', 'Portuguese (Brazil)'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['ru', 'Russian'],
@@ -1358,6 +1438,20 @@
         : preset && preset.key ? (keySet(preset.key) ? 'Key saved in Credential Manager' : 'No key saved') : p.vendor === CUSTOM ? 'Your own server' : '');
     });
     const provRow = row('Provider', provDesc, [provVal, button('Switch', 'small', () => send({ type: 'open_connect' }))], { icon: 'globe' });
+    // How to get the key of the provider in use, while it needs one.
+    const provHelp = h('div', { class: 'kh-in-row' });
+    const provHelps = {};
+    on(() => {
+      const p = providerOf(S().provider || '');
+      const preset = p.preset;
+      const v = preset && preset.key && KEY_HINTS[p.vendor] ? p.vendor : null;
+      show(provHelp, !!v);
+      if (!v) return;
+      if (!provHelps[v]) provHelps[v] = keyHelp(v, { fold: true, short: true, open: () => !keySet(preset.key) });
+      if (provHelp.firstChild !== provHelps[v]) provHelp.replaceChildren(provHelps[v]);
+    });
+    provRow.querySelector('.lbl').append(provHelp);
+    provRow.classList.add('key-r');
 
     const bText = h('span');
     const bRetry = button('Retry', 'small', () => send({ type: 'retry_brain' }));
@@ -1429,10 +1523,12 @@
       const ctl = h('div', { class: 'ctl' });
       const desc = h('div', { class: 'd' }, h('div', { class: 'mono' }, env));
       const sv = !p && STT_SERVICES.find((x) => x.key === env);
-      if (p) desc.append(h('div', { style: { 'margin-top': '4px' } }, link('Get a key at ' + p.host, () => openUrl(p.url))));
-      else if (sv) desc.append(h('div', { style: { 'margin-top': '4px' } }, link('Get a key at ' + sv.keyHost, () => openUrl(sv.keyUrl))));
-      else if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
-      const el = h('div', { class: 'r' }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc), ctl);
+      const vendor = p ? p.v : sv ? sv.v : null;
+      // Open by itself only for a key Heffy needs now and does not have.
+      const needed = () => !keySet(env) && (providerOf(S().provider || '').vendor === vendor || (!S().voice_local && sttVendor(S().stt) === vendor));
+      const help = vendor ? keyHelp(vendor, { fold: true, short: true, open: needed }) : null;
+      if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
+      const el = h('div', { class: 'r key-r' }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc, help), ctl);
       return {
         el,
         update(k) {
@@ -1538,8 +1634,8 @@
     { v: 'groq', t: 'Groq', model: 'whisper-large-v3-turbo', key: 'GROQ_API_KEY', trial: 'Free plan with usage limits', price: 'https://groq.com/pricing', keyUrl: 'https://console.groq.com/keys', keyHost: 'console.groq.com' },
     { v: 'assemblyai', t: 'AssemblyAI', model: 'assemblyai-stt-3-7', key: 'ASSEMBLYAI_API_KEY', trial: '$50 free credit when you sign up, no card needed', price: 'https://www.assemblyai.com/pricing', keyUrl: 'https://www.assemblyai.com/dashboard/api-keys', keyHost: 'assemblyai.com' },
     { v: 'deepgram', t: 'Deepgram', model: 'nova-3', key: 'DEEPGRAM_API_KEY', trial: '$200 free credit when you sign up, no card needed', price: 'https://deepgram.com/pricing', keyUrl: 'https://console.deepgram.com/', keyHost: 'console.deepgram.com' },
-    { v: 'gemini', t: 'Gemini', model: 'gemini-3.5-flash-lite', key: 'GEMINI_API_KEY', trial: 'Free tier with usage limits', price: 'https://ai.google.dev/gemini-api/docs/pricing', keyUrl: 'https://aistudio.google.com/apikey', keyHost: 'aistudio.google.com' },
-    { v: 'openai', t: 'OpenAI', model: 'gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY', trial: 'Pay as you go', price: 'https://developers.openai.com/api/docs/pricing', keyUrl: 'https://platform.openai.com/api-keys', keyHost: 'platform.openai.com' },
+    { v: 'gemini', t: 'Gemini', model: 'gemini-3.5-flash-lite', key: 'GEMINI_API_KEY', trial: 'Free tier with usage limits', price: 'https://aistudio.google.com/docs/pricing', keyUrl: 'https://aistudio.google.com/apikey', keyHost: 'aistudio.google.com' },
+    { v: 'openai', t: 'OpenAI', model: 'gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY', trial: 'Needs paid credits', price: 'https://developers.openai.com/api/docs/pricing', keyUrl: 'https://platform.openai.com/api-keys', keyHost: 'platform.openai.com' },
   ];
   const CUSTOM_STT = 'custom-stt';
   const sttVendor = (spec) => String(spec || '').split(':')[0];
@@ -1700,8 +1796,8 @@
       const result = h('div', { class: 'stt-check' });
       const more = h('div', { class: 'stt-more' }, keyEditor(svc.key, svc.t),
         h('div', { class: 'row', style: { gap: '10px', 'flex-wrap': 'wrap' } }, checkBtn, result),
-        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'No key yet? ', link('Get one at ' + svc.keyHost, () => openUrl(svc.keyUrl)),
-          '. It is kept in Windows Credential Manager and goes only to the brain on this PC.'));
+        keyHelp(svc.v, { fold: true, short: !ob, open: () => !keySaved(svc.key) || !!(checkOf(spec()) && checkOf(spec()).ok === false && !checkOf(spec()).running) }),
+        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'The key is kept in Windows Credential Manager and goes only to the brain on this PC.'));
       const row = h('div', { class: 'model-row stt-svc', onclick: (e) => { if (!e.target.closest('button, input, a')) pick(); } }, radio,
         h('div', { class: 'grow' }, h('div', { class: 'nm' }, svc.t, h('span', { class: 'mb' }, svc.model)),
           h('div', { class: 'sz' }, svc.trial, ' · ', link('Prices', () => openUrl(svc.price))), more),
@@ -2046,13 +2142,16 @@
   }
 
   // What a check of `target` says: being checked, connected, or what is wrong.
-  function checkLine(target, name, local, models) {
+  // `explain(r)`: what to do next when a check failed, if the page knows
+  // better than the check's own message ({ text, act }).
+  function checkLine(target, name, local, models, explain) {
     const el = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
     on((v) => {
       const c = v.connect || {};
       const busy = (c.busy || []).includes(target());
       const r = (c.checks || {})[target()];
-      const sig = JSON.stringify([busy, r, ((models && models()) || []).length]);
+      const ex = !busy && r && !r.ok && explain ? explain(r) : null;
+      const sig = JSON.stringify([busy, r, ((models && models()) || []).length, ex && ex.text]);
       if (el.dataset.sig === sig) return;
       el.dataset.sig = sig;
       let kids = null, cls = '';
@@ -2067,7 +2166,7 @@
           m && m.vision === false ? ' This model cannot read images, so it will not see your screen. Pick one marked Sees images if tasks go wrong.' : '')];
       } else if (r && !r.ok) {
         cls = 'bad';
-        kids = [icon('warn'), h('span', { class: 'sel' }, r.message || 'That did not work.')];
+        kids = [icon('warn'), h('span', { class: 'sel' }, ex ? ex.text : r.message || 'That did not work.', ex && ex.act ? h('span', { class: 'cn-act' }, ex.act) : null)];
       }
       el.className = 'cn-check' + (cls ? ' ' + cls : '');
       el.replaceChildren(...(kids || []));
@@ -2175,7 +2274,7 @@
 
   const GROUPS = [
     { id: 'sub', t: 'My subscription', d: 'Use your ChatGPT plan. No extra bill.', ic: 'person' },
-    { id: 'key', t: 'An API key', d: 'Pay the provider for what you use.', ic: 'key' },
+    { id: 'key', t: 'An API key', d: 'Pay the provider for what you use. Gemini, Groq and OpenRouter have free choices.', ic: 'key' },
     { id: 'local', t: 'On this PC', d: 'Ollama or LM Studio. Free, and nothing leaves your PC.', ic: 'monitor' },
   ];
 
@@ -2198,7 +2297,8 @@
       const want = editing ? (has ? [typing, h('div', { style: { 'margin-top': '8px' } }, cancel)] : [typing]) : [saved];
       if (el.firstChild !== want[0]) el.replaceChildren(...want);
     });
-    return { el, field: typing, value: () => input.value.trim(), focus: () => input.focus(), editing: () => !isSaved() || replacing };
+    const set = (t) => { if (isSaved()) replacing = true; input.value = t; render(); };
+    return { el, field: typing, value: () => input.value.trim(), set, focus: () => input.focus(), editing: () => !isSaved() || replacing };
   }
 
   // Your own server: name, address, key and model, checked together.
@@ -2438,7 +2538,7 @@
           const sig = JSON.stringify([s.custom_providers, (v.keys || []).map((k) => k.set), s.provider, connected()]);
           if (list.dataset.sig === sig) return;
           list.dataset.sig = sig;
-          const rows = PROVIDERS.filter((x) => KEY_GROUP.includes(x.v)).map((x) => orow(x.t, null,
+          const rows = PROVIDERS.filter((x) => KEY_GROUP.includes(x.v)).map((x) => orow(x.t, (KEY_HINTS[x.v] || {}).list,
             inUse(x.v) ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : keySet(x.key) ? h('span', { class: 'tag' }, 'Key saved') : x.v === 'openrouter' ? h('span', { class: 'note' }, 'Recommended') : null,
             () => { st.vendor = x.v; go('key', x.t); }));
           for (const e of s.custom_providers || []) {
@@ -2446,7 +2546,7 @@
             rows.push(orow(e.name || u, null, inUse(CUSTOM, u) ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : null,
               () => { st.custom = u; go('custom', e.name || u); }));
           }
-          rows.push(orow('Your own server', null, null, () => { st.custom = 'new'; go('custom', 'Your own server'); }));
+          rows.push(orow('Your own server', CUSTOM_LIST, null, () => { st.custom = 'new'; go('custom', 'Your own server'); }));
           list.replaceChildren(...rows);
         });
         return {
@@ -2461,10 +2561,25 @@
         const boxes = {};
         const box = (p) => boxes[p.v] || (boxes[p.v] = keyBox(p.t + ' key', () => keySet(p.key), () => submit(), 'Paste your ' + p.t + ' key'));
         const slot = h('div');
-        const getKey = h('div');
+        const helpSlot = h('div');
+        const helps = {};
         const warn = h('div', { class: 'ob-hint warn' });
         const lines = {};
         const lineSlot = h('div');
+        // A failed check: what to do next, and a key that belongs to
+        // another provider moves to that provider's field.
+        const explain = (p) => (r) => {
+          const a = keyAdvice(p.v, r, box(p).value());
+          if (a && a.other) {
+            const o = PROVIDERS.find((x) => x.v === a.other);
+            a.act = [link('Use it as ' + KEY_HINTS[a.other].a + ' key', () => { const t = box(p).value(); st.vendor = o.v; box(o).set(t); box(p).set('');
+              // The answer above becomes this provider; the talk stays on the key.
+              const last = trail[trail.length - 1];
+              if (last && last.turn === 'provider') last.answer = o.t;
+              draw(true); render(); }), a.then];
+          }
+          return a;
+        };
         const current = (p) => { const pv = providerOf(S().provider); return st.chosen[p.v] || (pv.vendor === p.v && pv.model ? pv.model : p.model); };
         function submit() {
           const p = prov();
@@ -2488,17 +2603,16 @@
           const s = state(p);
           kb.field.classList.toggle('ok', s === 'ok');
           kb.field.classList.toggle('bad', s === 'bad');
-          if (getKey.dataset.v !== p.v) {
-            getKey.dataset.v = p.v;
-            getKey.replaceChildren(link([s === 'bad' ? 'Make a new key at ' + p.host : 'Get a key at ' + p.host, icon('ext')], () => openUrl(p.url)));
-          }
+          if (!helps[p.v]) helps[p.v] = keyHelp(p.v) || h('div');
+          if (helpSlot.firstChild !== helps[p.v]) helpSlot.replaceChildren(helps[p.v]);
+          show(helpSlot, s !== 'ok');
           setText(warn, p.note || '');
           show(warn, !!p.note);
-          if (!lines[p.v]) lines[p.v] = checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v]);
+          if (!lines[p.v]) lines[p.v] = checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v], explain(p));
           if (lineSlot.firstChild !== lines[p.v]) lineSlot.replaceChildren(lines[p.v]);
         });
         return {
-          body: h('div', null, slot, lineSlot, getKey, warn),
+          body: h('div', null, slot, lineSlot, warn, helpSlot),
           say: () => {
             const p = prov(); const s = state(p); const r = checkFor(p);
             if (s === 'busy') return 'Checking with ' + p.t + '…';
@@ -2510,7 +2624,7 @@
             const p = prov(); const s = state(p);
             if (s === 'busy') return 'This takes a few seconds.';
             if (s === 'ok') return p.t + ' accepted the key. Next, the model.';
-            if (s === 'bad') return 'Copy the whole key again, or make a new one.';
+            if (s === 'bad') return '';
             return 'I check it with ' + p.t + ' first, then keep it in Windows Credential Manager on this PC.';
           },
           mood: () => ({ busy: 'thinking', ok: 'done', bad: 'error' })[state(prov())] || 'idle',

@@ -262,6 +262,8 @@ pub fn allowed_url(url: &str) -> bool {
         "openrouter.ai",
         "platform.openai.com",
         "console.anthropic.com",
+        // Anthropic's key page moved here (console.anthropic.com redirects).
+        "platform.claude.com",
         "aistudio.google.com",
         "platform.deepseek.com",
         "console.groq.com",
@@ -702,6 +704,107 @@ mod tests {
         assert!(JS.contains("{ v: 'source-sans', t: 'Source Sans 3', d: 'Narrow, fits more words' }"));
         assert!(CSS.contains(".pf-source-sans { --pf: \"Heffy Sans Narrow\", var(--font); }"));
         assert!(!CSS.contains("\"Source Sans"), "no stack names the reserved family");
+    }
+
+    /// "How to get this key" (TASK-UI-HINTS): one table in app.js for setup
+    /// and Settings. Every provider whose key setup or Settings asks for has
+    /// an entry; each entry has three to five steps, the page its first step
+    /// opens is https on that provider's own host and passes the shell's
+    /// allowlist, and the source the steps were read from is on the same
+    /// host, with the date. The hints never ask for the key anywhere but the
+    /// field, and the advice after a failed check reads only how the typed
+    /// key starts, never shows it back.
+    #[test]
+    fn every_offered_key_has_its_steps_on_its_own_host() {
+        let start = JS.find("  const KEY_HINTS = ").expect("the table") + "  const KEY_HINTS = ".len();
+        let end = start + JS[start..].find(";\n  // KEY_HINTS end").expect("the end mark");
+        let table: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&JS[start..end]).expect("strict JSON");
+        // The providers that ask for a key: the brain's and speech to text's.
+        let vendors = |list: &str| -> Vec<(String, bool)> {
+            let at = JS.find(list).unwrap_or_else(|| panic!("{list}"));
+            let body = &JS[at..at + JS[at..].find("\n  ];").unwrap()];
+            body.split("{ v: '").skip(1).map(|s| (s[..s.find('\'').unwrap()].to_string(), !s[..s.find('}').unwrap_or(s.len())].contains("key: null"))).collect()
+        };
+        let mut offered: Vec<String> = vendors("const PROVIDERS = [").into_iter().filter(|(_, k)| *k).map(|(v, _)| v).collect();
+        for (v, _) in vendors("const STT_SERVICES = [") {
+            if !offered.contains(&v) {
+                offered.push(v);
+            }
+        }
+        assert_eq!(offered.len(), 8, "{offered:?}");
+        let mut keys: Vec<&String> = table.keys().collect();
+        keys.sort();
+        let mut want: Vec<&String> = offered.iter().collect();
+        want.sort();
+        assert_eq!(keys, want, "one entry for each provider offered, and no other");
+        let own = |v: &str| -> &[&str] {
+            match v {
+                "openrouter" => &["openrouter.ai"],
+                "openai" => &["openai.com"],
+                "anthropic" => &["claude.com", "anthropic.com"],
+                "gemini" => &["google.com"],
+                "deepseek" => &["deepseek.com"],
+                "groq" => &["groq.com"],
+                "assemblyai" => &["assemblyai.com"],
+                "deepgram" => &["deepgram.com"],
+                _ => panic!("no host for {v}"),
+            }
+        };
+        let host = |url: &str| -> String {
+            let rest = url.strip_prefix("https://").unwrap_or_else(|| panic!("https only: {url}"));
+            rest.split(['/', '?', '#']).next().unwrap().to_string()
+        };
+        let on_own = |v: &str, url: &str| own(v).iter().any(|d| host(url) == *d || host(url).ends_with(&format!(".{d}")));
+        for (v, e) in &table {
+            let s = |k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or_else(|| panic!("{v}.{k}")).to_string();
+            let page = s("page");
+            assert!(on_own(v, &page) && allowed_url(&page), "{v}: {page} is the provider's own page and the shell opens it");
+            let source = s("source");
+            assert!(on_own(v, &source), "{v}: the steps come from the provider's own documentation, {source}");
+            let checked = s("checked");
+            assert!(checked.len() == 10 && checked.as_bytes()[4] == b'-' && checked.starts_with("20"), "{v}: checked {checked}");
+            let steps: Vec<String> = e["steps"].as_array().expect("steps").iter().map(|x| x.as_str().unwrap().to_string()).collect();
+            assert!((3..=5).contains(&steps.len()), "{v}: three to five steps");
+            if let Some(p) = e.get("prefix").and_then(|x| x.as_str()) {
+                assert!(!p.is_empty() && p.is_ascii() && !p.contains(' '), "{v}: prefix {p:?}");
+            }
+            let a = s("a");
+            assert!(a.starts_with("a ") || a.starts_with("an "), "{v}: {a}");
+            let mut texts = steps.clone();
+            for k in ["open", "money", "credit", "list", "name"] {
+                assert!(!s(k).is_empty(), "{v}.{k}");
+                texts.push(s(k));
+            }
+            for t in &texts {
+                let low = t.to_lowercase();
+                for word in ["simply", "just "] {
+                    assert!(!low.contains(word), "{v}: no {word:?} in {t:?}");
+                }
+                // A key is pasted into the field and nowhere else.
+                for (i, _) in low.match_indices("paste") {
+                    assert!(low[i..].starts_with("paste it here") || low[i..].starts_with("paste the key here"), "{v}: {t:?}");
+                }
+            }
+        }
+        // Anthropic's tile, from the owner's first run of 0.2.1.
+        let anthropic = table["anthropic"]["steps"].to_string();
+        assert!(anthropic.contains("Somewhere else"), "{anthropic}");
+        // Setup's key step, the provider list, Settings > API keys and
+        // Models, and speech to text all use the same block.
+        assert!(JS.contains("'How to get this key'") && JS.contains("'How do I get a key?'") && JS.contains("'Show all steps'"));
+        assert!(JS.matches("keyHelp(").count() >= 5, "the key step, API keys, Models and speech to text");
+        assert!(JS.contains("orow(x.t, (KEY_HINTS[x.v] || {}).list,") && JS.contains("orow('Your own server', CUSTOM_LIST,"));
+        assert!(JS.contains("x.v === 'openrouter' ? h('span', { class: 'note' }, 'Recommended')"), "OpenRouter stays Recommended");
+        // The advice after a failed check: only how the text starts.
+        let at = JS.find("function keyOwner(").unwrap();
+        let advice = &JS[at..at + JS[at..].find("\n  }\n\n").unwrap()];
+        let at2 = JS.find("function keyAdvice(").unwrap();
+        let advice2 = &JS[at2..at2 + JS[at2..].find("\n  }\n").unwrap()];
+        for body in [advice, advice2] {
+            assert!(!body.contains("+ typed") && !body.contains("typed +") && !body.contains("typed.slice") && !body.contains("typed.length"), "the key is never shown back");
+        }
+        // Old key links are gone: the first step is the way to the page.
+        assert!(!JS.contains("'Get a key at '") && !JS.contains("'Make a new key at '") && !JS.contains("link('Get one at '"));
     }
 
     /// The seam between the pages and the overlay: the Appearance page offers
