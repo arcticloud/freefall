@@ -553,7 +553,7 @@ def test_an_unconfirmed_major_upgrade_leaves_the_run_value_alone():
     CHOICECONFIRMED=0; it must not pass the first-install guard. A confirmed
     options page and a genuinely fresh install still change the Run value."""
     pkg = wxs().find(f"{W}Package")
-    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "CustomActionData"}
+    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") in {"SetWriteRunData", "SetDeleteRunData"}}
     by_action = {
         c.get("Action"): c
         for seq in pkg.findall(f"{W}InstallExecuteSequence")
