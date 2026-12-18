@@ -928,6 +928,9 @@
     const lastGlyph = h('span');
     const lastTitle = h('span', { class: 't' });
     const lastWhen = h('span', { class: 'dur' });
+    // How it was done, on a quiet line of its own under the row, lined up
+    // with the title: a built-in command (no model) or the model that planned it.
+    const lastHow = h('div', { class: 'sel', style: { 'font-size': '12px', color: 'var(--ink-2)', margin: '-4px 0 0 28px' } });
     const last = h('button', { class: 'recent-row p-last', type: 'button', title: 'Open History', onclick: () => send({ type: 'open_history' }) }, lastGlyph, lastTitle, lastWhen);
     const lastFresh = (v) => {
       const r = !v.task && (v.recent || [])[0];
@@ -936,15 +939,17 @@
     function drawLast(v) {
       const r = lastFresh(v);
       show(last, !!r);
+      show(lastHow, !!(r && r.how));
       if (!r) return;
-      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds]);
+      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds, r.how]);
       if (last.dataset.sig === sig) return;
       last.dataset.sig = sig;
       lastGlyph.replaceChildren(glyph(statusGlyph(r.status)));
       setText(lastTitle, r.title);
       setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
+      setText(lastHow, r.how || '');
     }
-    const actInner = h('div', null, now, answer, last);
+    const actInner = h('div', null, now, answer, last, lastHow);
     const activity = h('div', { class: 'p-activity' }, actInner);
     // The foot: one grey line that says where things go, opening the whole
     // sentence, and History and Quit as icons. Settings is the gear above.
@@ -1136,7 +1141,7 @@
     setInterval(() => {
       if (V && V.task) drawSteps();
       if (V && V.confirm) drawConfirm();
-      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); report(); }
+      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); show(lastHow, false); report(); }
     }, 250);
 
     // The window follows the content's natural height, up to what fits a
@@ -1985,7 +1990,8 @@
         h('div', { class: 'meta' }, statusTag, dayOf(t.started_at) + ' ' + clock(t.started_at), h('span', { class: 'sep' }, '\u00B7'), modeTitle(t.mode),
           t.origin === 'wake' ? h('span', { class: 'sep' }, '\u00B7') : null,
           t.origin === 'wake' ? h('span', { title: 'Heard after the wake word, not typed or said with the talk key. Any voice near the microphone can say the name.' }, 'Heard by voice') : null,
-          h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds)),
+          h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds),
+          t.how ? h('span', { class: 'sep' }, '\u00B7') : null, t.how ? h('span', null, t.how) : null),
         t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5' } }, t.answer) : null,
         h('div', { class: 'dsteps' }, t.steps.map((s, i) => h('div', { class: 'dstep' }, h('span', { class: 'n' }, String(i + 1)),
           glyph(i === t.steps.length - 1 && t.status !== 'done' ? 'failed' : 'done'), h('span', { class: 't sel' }, s)))),
