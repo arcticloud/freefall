@@ -1410,7 +1410,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
     assert_eq!(item.id, "s1/1");
     assert_eq!(item.status, "done");
     assert_eq!(item.mode, "dry-run");
-    assert_eq!(item.steps, ["Scrolled - see 10 ms, think 300 ms"]);
+    assert_eq!(item.steps, ["Would scroll - see 10 ms, think 300 ms"]);
     assert_eq!(item.answer.as_deref(), Some("Scrolled."));
     // The user's task went to memory and to the brain.
     let mem = super::book::Memory::load(&h.local);
@@ -1447,7 +1447,7 @@ fn history_keeps_how_much_was_typed_never_the_text() {
     assert!(!h.dir.join(crate::history::FILE).exists(), "not in the roaming folder");
     let disk = std::fs::read_to_string(h.local.join(crate::history::FILE)).unwrap();
     assert!(!disk.contains("hunter2"), "{disk}");
-    assert!(disk.contains("Typed 14 characters"), "{disk}");
+    assert!(disk.contains("Would type 14 characters"), "{disk}");
 }
 
 /// S8: the panel says why the agent waits while frames are held, and the
