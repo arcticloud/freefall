@@ -41,6 +41,10 @@ enum NoBrain {
 /// What the pill says while a request ends because the brain went away.
 /// What a task that ended in Dry-run says, in the panel and the bubble.
 pub const DRY_RUN_LINE: &str = "I only showed what I would do. Nothing was clicked.";
+/// The status pill's form of it: one line of at most 260 pt. The bubble
+/// above the companion is not used, because it is marked "AI model" (S14d)
+/// and these are Heffy's own words; the panel has the whole line.
+pub const DRY_RUN_PILL: &str = "Dry run: nothing was clicked";
 
 /// "Do it for real" with no app picked for Background.
 pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
@@ -3126,8 +3130,8 @@ impl Controller {
             self.view.dry_run = Some(d);
         }
         if t.state == "done" && self.view.buddy != BuddyState::Error {
-            let line = self.view.dry_run.as_ref().filter(|d| d.task_id == key).map(|d| d.line.clone());
-            self.buddy(BuddyState::Done, line);
+            let dry = self.view.dry_run.as_ref().is_some_and(|d| d.task_id == key);
+            self.buddy(BuddyState::Done, dry.then(|| DRY_RUN_PILL.into()));
         }
         if finished && self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);

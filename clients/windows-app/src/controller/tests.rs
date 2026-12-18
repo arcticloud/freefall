@@ -3452,7 +3452,9 @@ fn a_dry_run_result_says_nothing_was_clicked_and_do_it_for_real_reruns_it() {
     let d = h.ctl.view().dry_run.clone().expect("the Dry-run line");
     assert_eq!((d.task_id.as_str(), d.title.as_str(), d.line.as_str()), ("s1/1", "open Microsoft Edge", DRY_RUN_LINE));
     assert!(!d.needs_app);
-    assert_eq!(pill_says(&mut h), Some((BuddyState::Done, Some(DRY_RUN_LINE.into()))), "the bubble says it too");
+    let shown = h.overlay();
+    assert!(shown.contains(&OverlayCmd::State { state: BuddyState::Done, text: Some(DRY_RUN_PILL.into()) }), "the pill says it short");
+    assert!(!shown.iter().any(|c| matches!(c, OverlayCmd::Say { .. })), "not in the AI model's bubble");
 
     h.act(real_click("s1/1"));
     assert_eq!(h.ctl.settings().mode, "background");
