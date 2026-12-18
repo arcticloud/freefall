@@ -1104,6 +1104,18 @@ fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain
 }
 
 fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
+    let (h, brain, handle, _) = reconnecting_driver(held);
+    (h, brain, handle)
+}
+
+fn reconnecting_driver(
+    held: i32,
+) -> (
+    freefall_client_core::driver::SessionHandle,
+    Brain,
+    Held,
+    Receiver<MemTransport>,
+) {
     let (connect, brains) = connector();
     let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
     let handle = held.clone();
@@ -1126,7 +1138,60 @@ fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, 
     brain.expect("session.create");
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
-    (h, brain, handle)
+    (h, brain, handle, brains)
+}
+
+// N1: the first connection's picture and sound belong to that connection.
+fn interrupted_talk(held: i32) {
+    let (h, mut first, capture, brains) = reconnecting_driver(held);
+    h.send(Inbound::Audio(vec![1; 960]));
+    // A marker after the chunk, even if the driver had to buffer it.
+    h.send(Inbound::Memory("ready".into()));
+    first.until("memory.set");
+    first.0.close();
+    wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
+    capture.store(0, std::sync::atomic::Ordering::SeqCst);
+    let mut next = Brain(brains.recv_timeout(Duration::from_secs(3)).unwrap());
+    next.expect("session.create");
+    next.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+    next.expect("memory.set");
+
+    h.send(Inbound::Audio(vec![2; 960]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    h.send(Inbound::Memory("ended".into()));
+    loop {
+        let (kind, data) = next.next();
+        if kind == "memory.set" {
+            assert_eq!(data["text"], "ended");
+            break;
+        }
+        assert_eq!(
+            kind, "client.state",
+            "interrupted utterance reached a new session: {data}"
+        );
+    }
+    wait_for(
+        &h.rx,
+        |e| matches!(e, SessionEvent::Error { code, .. } if code == "offline"),
+    );
+
+    h.send(Inbound::Audio(vec![3; 480]));
+    h.send(Inbound::AudioEnd { pointer: None });
+    assert_eq!(next.until("media")["kind"], 1);
+    let sound = next.until("media");
+    assert_eq!((sound["kind"].as_u64(), sound["len"].as_u64()), (Some(2), Some(480)));
+    next.until("input.audio.end");
+    h.shutdown();
+}
+
+#[test]
+fn reconnect_discards_buffered_talk() {
+    interrupted_talk(i32::MAX);
+}
+
+#[test]
+fn reconnect_discards_partially_streamed_talk() {
+    interrupted_talk(0);
 }
 
 /// N1: push to talk without a frame. The utterance is not sent, and none
@@ -1237,6 +1302,33 @@ fn a_request_without_any_frame_is_not_sent_and_the_user_hears_why() {
         text: "what is on the screen".into(),
         replay: false,
     });
+    expect_no_frame(&h, &mut brain);
+    h.shutdown();
+}
+
+#[test]
+fn replay_and_live_cannot_reuse_an_old_frame() {
+    let (h, mut brain, capture) = held_driver_with(0);
+    h.send(Inbound::Ask {
+        text: "first".into(),
+        replay: false,
+    });
+    brain.until("input.text.append");
+    capture.store(i32::MAX, std::sync::atomic::Ordering::SeqCst);
+    h.send(Inbound::Ask {
+        text: "first".into(),
+        replay: true,
+    });
+    expect_no_frame(&h, &mut brain);
+    h.send(Inbound::LiveStart {
+        provider: None,
+        speak: false,
+    });
+    expect_no_frame(&h, &mut brain);
+    h.shutdown();
+}
+
+fn expect_no_frame(h: &freefall_client_core::driver::SessionHandle, brain: &mut Brain) {
     let SessionEvent::Error { message, .. } = wait_for(
         &h.rx,
         |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
@@ -1251,7 +1343,6 @@ fn a_request_without_any_frame_is_not_sent_and_the_user_hears_why() {
             assert!(k == "client.state", "nothing but state reaches the brain: {k} {d}");
         }
     }
-    h.shutdown();
 }
 
 /// Like [`held_driver_with`], with a brain that can listen for the name.
