@@ -125,6 +125,11 @@ class VoiceAsk:
     watch: asyncio.Task | None = None
     run: asyncio.Task | None = None
     deadline_set: bool = False
+    # B2: measurements belong to one answer audio attempt. Any report that
+    # loses ready/silent while that attempt is being transcribed taints it
+    # for good; a later silent report cannot bless the old audio.
+    attempt: int = 0
+    tainted: bool = False
 
 
 class WakeListening:
@@ -463,20 +468,28 @@ class WakeListening:
         q = self._voice_confirm
         if q is None or q.key != d["confirm_id"] or q.phase == "done":
             return
+        ok = d["ready"] and d["sound"] == "silent"
         q.ready, q.sound = d["ready"], d["sound"]
-        if q.ready and q.sound == "silent":
+        if ok:
             self._voice_answer_ready_window(q)
             if q.run is None and q.phase != "answering":
                 q.phase = "ready"
+        elif q.phase == "answering":
+            # B2: silence was lost during this answer's audio or its STT.
+            # Irreversible for this attempt, even if a later report is silent
+            # again before transcription finishes.
+            if not q.tainted:
+                log_wake("answer: lost ready/silent while transcribing; this attempt is dropped")
+            q.tainted = True
         else:
             # Not listening now (or this computer is playing sound): drop any
             # half-heard answer so a later silent ready starts clean.
-            if q.run is None and q.phase != "answering":
+            if q.run is None:
                 q.phase = "waiting"
                 if q.ready:
                     self._voice_answer_ready_window(q)
-            if q.phase != "answering":
-                q.vad = VoiceAsk(q.key).vad
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
 
     def voice_answer_audio(self, payload: bytes) -> bool:
         """Feed microphone audio to the open question's answer VAD while it is
@@ -497,12 +510,14 @@ class WakeListening:
             return True
         for ev in events:
             if ev.kind == "end":
+                q.attempt += 1
+                q.tainted = False
                 q.phase = "answering"
-                q.run = asyncio.create_task(self._voice_answer_finish(q, ev.pcm))
+                q.run = asyncio.create_task(self._voice_answer_finish(q, q.attempt, ev.pcm))
                 break
         return True
 
-    async def _voice_answer_finish(self, q: VoiceAsk, pcm: bytes) -> None:
+    async def _voice_answer_finish(self, q: VoiceAsk, attempt: int, pcm: bytes) -> None:
         from ..audio.utterance import clean_transcript, heard_speech
         from .session import make_stt
 
@@ -512,20 +527,28 @@ class WakeListening:
                 text = clean_transcript(await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, RATE))
         except Exception as exc:
             log_wake(f"answer: speech failed: {type(exc).__name__}")
-        if self._voice_confirm is not q or q.phase == "done":
+        if self._voice_confirm is not q or q.phase == "done" or q.attempt != attempt:
             return
         q.run = None
-        if q.sound != "silent" or not q.ready:
-            # Sound started while the person was answering: not counted.
-            q.phase = "waiting"
+        tainted = q.tainted
+        if tainted or q.sound != "silent" or not q.ready:
+            # Silence (or readiness) was lost during this answer's audio or
+            # transcription: not counted, even if silent again now. A retry
+            # within the window starts from fresh silence and fresh audio.
             q.vad = VoiceAsk(q.key).vad
-            log_wake("answer: not counted, this computer was playing sound")
+            q.tainted = False
+            if q.ready and q.sound == "silent":
+                q.phase = "ready"
+            else:
+                q.phase = "waiting"
+            log_wake("answer: not counted, " + ("sound was lost while transcribing" if tainted else "sound played or listening stopped"))
             return
         answer = voice_answer(text)
         if answer is None:
             # Not a yes/no: stay ready for another short try in the window.
             q.phase = "ready"
             q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
             if text:
                 log_wake("answer: heard, but not a yes or no")
             return
@@ -676,14 +699,18 @@ class WakeListening:
             from .dispatch import confirm_detail
 
             heard, extra = text, {}
+            detail = None
             if len(text) > MAX_HEARD_CHARS:
                 keep = (MAX_HEARD_CHARS - 3) // 2
                 heard = f"{text[:keep]} … {text[-keep:]}"
-                if detail := confirm_detail(text):
+                detail = confirm_detail(text)
+                if detail:
                     extra["detail"] = detail
             from ..decide.local import risky
 
-            voice = not risky(text)
+            # B2: an ordinary heard request may be answered by voice, but a
+            # question with whole text for reading (detail) needs a click.
+            voice = not risky(text) and detail is None
             approved = await self.request(
                 key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
                 countdown_s=WAKE_ASK_S, wake=True, voice=voice, **extra,

@@ -2451,6 +2451,10 @@ class Verdict:
     # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
     # in command order also with confirmations off, like a terminal Return.
     runs: str = ""
+    # B2: the gate explicitly certifies this confirmation as a safe category
+    # for a spoken yes/no (never for detail, unknown/high/structural risk).
+    # False by default: ask() fails closed unless a category opts in.
+    voice_ok: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -3323,18 +3327,24 @@ class SafetyGate:
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = replace(v, action=again.action, reason=again.reason, terminal="")
+                v = replace(v, action=again.action, reason=again.reason, terminal="", voice_ok=False)
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = replace(v, action=line.action, reason=line.reason, terminal="")
+            v = replace(v, action=line.action, reason=line.reason, terminal="", voice_ok=False)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
-            v = replace(v, action="confirm", reason="a key or mouse button is held (fast path withdrawn)", risk=None)
+            v = replace(
+                v,
+                action="confirm",
+                reason="a key or mouse button is held (fast path withdrawn)",
+                risk=None,
+                voice_ok=False,
+            )
         spot = self.spot_at(v)
         if v.action != "deny" and v.runs:
-            return replace(v, action="confirm", reason=v.runs)
+            return replace(v, action="confirm", reason=v.runs, voice_ok=False)
         runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
         if runs and spot is not None:
             # Shown in command order: the line typed before it is known now.
@@ -3343,18 +3353,18 @@ class SafetyGate:
             # since the last report does not make a terminal an unknown focus.
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
-            return replace(v, action="confirm", reason=runs, terminal=spot.where)
+            return replace(v, action="confirm", reason=runs, terminal=spot.where, voice_ok=False)
         url = self.typed_url(cmd, spot, v) if v.action != "deny" else None
         if url is not None:
             if url.action == "deny" or url.runs:
-                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
-            v = replace(v, action="confirm", reason=url.reason, terminal="")
+                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs, voice_ok=False)
+            v = replace(v, action="confirm", reason=url.reason, terminal="", voice_ok=False)
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return replace(v, reason=closes, terminal="")
-            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
+                return replace(v, reason=closes, terminal="", voice_ok=False)
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="", voice_ok=False)
         return v
 
     def presses_go(self, cmd: Command, v: Verdict) -> bool:
