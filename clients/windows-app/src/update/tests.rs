@@ -522,3 +522,48 @@ fn a_kept_download_is_held_and_a_link_among_its_files_is_refused() {
     drop(f);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// G4: names compare as Windows compares them: a manifest or signature in
+/// capitals is still held and checked.
+#[cfg(windows)]
+#[test]
+fn a_kept_download_in_capitals_is_held_too() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-caps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = root.join("Heffy");
+    std::fs::create_dir_all(&root).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    for name in ["HEFFY-UPDATE.JSON", "HEFFY-UPDATE.JSON.SIG", "HEFFY-WINDOWS-X64.MSI"] {
+        std::fs::write(f.path().join(name), b"x").unwrap();
+    }
+    assert_eq!(hold_kept(&f).unwrap().len(), 3);
+    drop(f);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G3 and G4: on an installed copy the worker's check, download and verify run
+/// the install's own brain and nothing found on PATH, and the verify holds the
+/// kept files first.
+#[test]
+fn the_update_worker_runs_only_the_installed_brain_and_holds_what_it_verifies() {
+    let src = include_str!("mod.rs");
+    let worker = &src[src.find("impl UpdateWorker {").unwrap()..];
+    let worker = &worker[..worker.find("impl UpdatePort for UpdateWorker").unwrap()];
+    assert!(!worker.contains("run(&me"), "a request runs through run_for, which never searches PATH on an install");
+    assert_eq!(worker.matches("run_for(installed, &me").count(), 3);
+    let verify = &worker[worker.find("UpdateReq::Verify").unwrap()..];
+    assert!(verify.contains("hold_kept(&f)"), "the kept files are held while the brain verifies them");
+    assert!(verify.find("hold_kept(&f)").unwrap() < verify.find("run_for(").unwrap());
+}
+
+#[test]
+fn an_install_without_its_brain_has_no_launcher_and_never_searches_path() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-brain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+    let exe = root.join("bin").join("heffy.exe");
+    let all = |_: &Path| true;
+    assert_eq!(launcher_for(true, &exe, &all).unwrap_err(), NO_BRAIN);
+    let _ = std::fs::remove_dir_all(&root);
+}

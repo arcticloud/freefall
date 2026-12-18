@@ -454,10 +454,11 @@ impl UpdateWorker {
                     }
                 };
                 let me = std::env::current_exe().unwrap_or_default();
+                let installed = installed_here();
                 while let Ok(req) = rx.recv() {
                     match req {
                         UpdateReq::Check { current } => {
-                            let o = match run(&me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {}) {
+                            let o = match run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {}) {
                                 Ok(out) => parse(&out, &current),
                                 Err(e) => Outcome::Failed(e),
                             };
@@ -468,7 +469,7 @@ impl UpdateWorker {
                             // Held for the whole download: no folder on the way can change.
                             let o = match Folder::open(&local, true) {
                                 Ok(Some(f)) => {
-                                    match run(&me, &download_args(&current, f.path()), DOWNLOAD_TIMEOUT, &mut |l| {
+                                    match run_for(installed, &me, &download_args(&current, f.path()), DOWNLOAD_TIMEOUT, &mut |l| {
                                         if let Some(p) = progress(l)
                                             && p - last >= 0.01
                                         {
@@ -488,12 +489,16 @@ impl UpdateWorker {
                         UpdateReq::Verify { current, local } => {
                             let current = msi::newest(&current, msi::installed_version());
                             let o = match Folder::open(&local, false) {
-                                Ok(Some(f)) => {
-                                    match run(&me, &verify_args(&current, f.path()), CHECK_TIMEOUT, &mut |_| {}) {
-                                        Ok(out) => parse(&out, &current),
-                                        Err(e) => Outcome::Failed(e),
+                                Ok(Some(f)) => match hold_kept(&f) {
+                                    // Held while the brain checks them: nobody swaps a file or points it at a link.
+                                    Ok(_held) => {
+                                        match run_for(installed, &me, &verify_args(&current, f.path()), CHECK_TIMEOUT, &mut |_| {}) {
+                                            Ok(out) => parse(&out, &current),
+                                            Err(e) => Outcome::Failed(e),
+                                        }
                                     }
-                                }
+                                    Err(e) => Outcome::Failed(e),
+                                },
                                 Ok(None) => Outcome::Failed(GONE.into()),
                                 Err(e) => Outcome::Failed(e),
                             };
@@ -556,15 +561,38 @@ pub fn read_capped(r: &mut dyn Read, cap: u64) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// The brain's `update ...` next to `exe` with no console window, in a
-/// kill-on-close job, the helper environment (no key, no owner token, no
-/// proxy, no `FREEFALL_*`). Returns its stdout; each stderr line goes to `each`.
-fn run(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
-    let launcher = crate::brainhost::Launcher::find(exe).ok_or(NO_BRAIN)?;
+
+/// The brain's `update ...` runs with no console window, in a kill-on-close
+/// job, the helper environment (no key, no owner token, no proxy, no
+/// `FREEFALL_*`); it returns its stdout and each stderr line goes to `each`.
+///
+/// The brain to run for the update worker: on an installed copy only its own
+/// bundled brain (`Launcher::installed`), never `freefall.exe` from PATH
+/// (G3); a copy that is not installed searches as `Launcher::find` does.
+fn launcher_for(
+    installed: bool,
+    exe: &Path,
+    trusted: &dyn Fn(&Path) -> bool,
+) -> Result<crate::brainhost::Launcher, String> {
+    if installed {
+        crate::brainhost::Launcher::installed(exe, trusted).map_err(|_| NO_BRAIN.to_string())
+    } else {
+        crate::brainhost::Launcher::find(exe).ok_or(NO_BRAIN.to_string())
+    }
+}
+
+fn run_for(
+    installed: bool,
+    exe: &Path,
+    args: &[String],
+    timeout: Duration,
+    each: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let launcher = launcher_for(installed, exe, &freefall_windows::trust::only_trusted_can_write)?;
     run_with(launcher, args, timeout, each)
 }
 
-/// [`run`] for the check that decides an install: only the install's own
+/// For the check that decides an install: only the install's own
 /// brain at `exe` (`Launcher::installed`), never one found on PATH.
 fn run_installed(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
     let launcher = crate::brainhost::Launcher::installed(exe, &freefall_windows::trust::only_trusted_can_write)
@@ -810,7 +838,7 @@ pub fn hold_update(f: &Folder, s: &Staged) -> Result<Vec<std::fs::File>, String>
 pub fn hold_kept(f: &Folder) -> Result<Vec<std::fs::File>, String> {
     let mut held = Vec::new();
     for name in f.names() {
-        if name == MANIFEST || name == SIGNATURE || name.to_lowercase().ends_with(".msi") {
+        if name.eq_ignore_ascii_case(MANIFEST) || name.eq_ignore_ascii_case(SIGNATURE) || name.to_lowercase().ends_with(".msi") {
             held.push(f.hold(&name)?);
         }
     }
