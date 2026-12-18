@@ -118,6 +118,28 @@ on one side and not here fails the tests.
   frame at most 3 s old, and is not sent without one.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## Routines of instant commands
+
+The app can save a short list of instant commands under a name (the person
+types "save last 2 as NAME" in the panel). It sends them with
+`local_routines.set` once `session.created.local_routines` is true, and again
+after every change; an empty list clears them. The brain keeps them in this
+session only and never writes or changes one. "run NAME" (or "run NAME with
+the words ...", in any language of the phrase tables) matches every step again
+as an instant command, so each one goes through the safety gate and the mode
+like a typed command, and a step that is not one stops the routine. A routine
+never replays a click (a click needs a pointer the person gave for one
+request), never takes the person's one-use launch permission and never starts
+from a wake request. `local_routines.set` never starts a task.
+
+`say {local: true}` marks Heffy's own words, written on this computer with no
+model ("what can I say", the routine list, the clipboard notice); the panel
+shows only those as Heffy's own answer. `task.updated {local}` is `command`,
+`routine` or `answer` for a task that ran with no model at all, and
+`task.updated {secret: true}` says an instant command of the task typed into a
+password field or a field the brain could not read, so the app never saves it
+in a routine or in Memory.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.
