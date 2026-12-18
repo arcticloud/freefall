@@ -665,6 +665,116 @@ def preferred_gpu(spec: str) -> bool:
         return True
 
 
+# --- is there a graphics card llama-server would use? ------------------------
+
+# Vulkan device types (VkPhysicalDeviceType).
+VK_INTEGRATED, VK_DISCRETE, VK_CPU = 1, 2, 4
+# The model, its vision file and a 16k context take about 4.5 GB on the card;
+# with less, llama-server keeps layers on the processor and it gets slow.
+FAST_VRAM = 5 * 1024**3
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    kind: int
+    name: str
+    vram: int  # device-local memory, bytes
+
+
+def _vulkan_devices() -> list[GpuDevice]:
+    """The Vulkan devices of this PC as the runner's Vulkan build sees them
+    (the same loader and calls). Empty without a Vulkan driver."""
+    if sys.platform != "win32":
+        return []
+    from ctypes import POINTER, byref, c_char_p, c_int, c_uint32, c_void_p
+
+    system = os.environ.get("SystemRoot") or r"C:\Windows"
+    try:
+        vk = ctypes.WinDLL(str(Path(system) / "System32" / "vulkan-1.dll"))
+    except OSError:
+        return []
+
+    class AppInfo(ctypes.Structure):
+        _fields_ = [("sType", c_int), ("pNext", c_void_p), ("pApplicationName", c_char_p),
+                    ("applicationVersion", c_uint32), ("pEngineName", c_char_p),
+                    ("engineVersion", c_uint32), ("apiVersion", c_uint32)]
+
+    class CreateInfo(ctypes.Structure):
+        _fields_ = [("sType", c_int), ("pNext", c_void_p), ("flags", c_uint32),
+                    ("pApplicationInfo", POINTER(AppInfo)), ("enabledLayerCount", c_uint32),
+                    ("ppEnabledLayerNames", c_void_p), ("enabledExtensionCount", c_uint32),
+                    ("ppEnabledExtensionNames", c_void_p)]
+
+    vk.vkCreateInstance.argtypes = [POINTER(CreateInfo), c_void_p, POINTER(c_void_p)]
+    vk.vkCreateInstance.restype = c_int
+    vk.vkDestroyInstance.argtypes = [c_void_p, c_void_p]
+    vk.vkEnumeratePhysicalDevices.argtypes = [c_void_p, POINTER(c_uint32), c_void_p]
+    vk.vkEnumeratePhysicalDevices.restype = c_int
+    vk.vkGetPhysicalDeviceProperties.argtypes = [c_void_p, c_void_p]
+    vk.vkGetPhysicalDeviceMemoryProperties.argtypes = [c_void_p, c_void_p]
+    app = AppInfo(0, None, b"heffy", 1, None, 0, (1 << 22) | (2 << 12))  # Vulkan 1.2
+    info = CreateInfo(1, None, 0, ctypes.pointer(app), 0, None, 0, None)
+    instance = c_void_p()
+    if vk.vkCreateInstance(byref(info), None, byref(instance)) != 0 or not instance:
+        return []
+    out = []
+    try:
+        count = c_uint32(0)
+        if vk.vkEnumeratePhysicalDevices(instance, byref(count), None) != 0 or not count.value:
+            return []
+        handles = (c_void_p * count.value)()
+        if vk.vkEnumeratePhysicalDevices(instance, byref(count), handles) not in (0, 5):  # 5: VK_INCOMPLETE
+            return []
+        for h in handles[: count.value]:
+            props = ctypes.create_string_buffer(1024)  # VkPhysicalDeviceProperties: 824 bytes
+            vk.vkGetPhysicalDeviceProperties(h, props)
+            kind = int.from_bytes(props.raw[16:20], "little", signed=True)
+            name = props.raw[20:276].split(b"\0")[0].decode("utf-8", "replace")
+            mem = ctypes.create_string_buffer(1024)  # VkPhysicalDeviceMemoryProperties: 520 bytes
+            vk.vkGetPhysicalDeviceMemoryProperties(h, mem)
+            heaps = min(int.from_bytes(mem.raw[260:264], "little"), 16)
+            vram = 0
+            for i in range(heaps):
+                at = 264 + 16 * i
+                if int.from_bytes(mem.raw[at + 8 : at + 12], "little") & 1:  # DEVICE_LOCAL
+                    vram += int.from_bytes(mem.raw[at : at + 8], "little")
+            out.append(GpuDevice(kind, name, vram))
+    finally:
+        vk.vkDestroyInstance(instance, None)
+    return out
+
+
+def runner_device(devices: list[GpuDevice]) -> GpuDevice | None:
+    """The card llama.cpp's Vulkan build picks by default: a dedicated one,
+    else the first that is not the processor; None means it runs on the CPU."""
+    discrete = [d for d in devices if d.kind == VK_DISCRETE]
+    if discrete:
+        return max(discrete, key=lambda d: d.vram)
+    return next((d for d in devices if d.kind != VK_CPU), None)
+
+
+def fast_on(device: GpuDevice | None) -> bool:
+    """A dedicated card with room for the whole model: steps take seconds.
+    Anything else means about a minute a step (measured on the processor)."""
+    return device is not None and device.kind == VK_DISCRETE and device.vram >= FAST_VRAM
+
+
+def speed(spec: str = DEFAULT, devices: Callable[[], list[GpuDevice]] | None = None) -> tuple[bool, str]:
+    """(fast, the card's name) for the choice's size line. Once the setup
+    test ran, what it found counts more than the card list."""
+    try:
+        d = runner_device((devices or _vulkan_devices)())
+    except (OSError, ValueError, AttributeError):
+        d = None
+    name = re.sub(r"[^\x20-\x7e]", "", d.name)[:80].strip() if d else ""
+    try:
+        if _device_file(spec_model(spec)).read_text(encoding="ascii").strip() == "cpu":
+            return False, name
+    except (OSError, ValueError):
+        pass
+    return fast_on(d), name
+
+
 def server(spec: str = DEFAULT, *, factory: Callable[[str], Server] | None = None) -> Server:
     """The one running runner for `spec`, started on first use (blocking)."""
     global _server
@@ -834,7 +944,16 @@ def check(spec: str = DEFAULT, *, factory: Callable[[str], Server] | None = None
     the CPU, and remember which one worked. Returns (ms, "gpu"|"cpu")."""
     spec = spec_model(spec)
     stop()
-    devices = (True, False) if factory is None else (True,)
+    if factory is not None:
+        devices: tuple[bool, ...] = (True,)
+    else:
+        # No card the runner would use: straight to the CPU, so the test
+        # says honestly where it ran.
+        try:
+            on_card = runner_device(_vulkan_devices()) is not None
+        except (OSError, ValueError, AttributeError):
+            on_card = True
+        devices = (True, False) if on_card else (False,)
     error: Exception | None = None
     for gpu in devices:
         srv = factory(spec) if factory else Server(spec, gpu=gpu)

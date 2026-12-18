@@ -1790,10 +1790,15 @@
     else if (only === 'cloud') wrap.append(sttNow(), cloud);
     else if (only === 'custom') wrap.append(sttNow(), custom);
     else {
-      wrap.append(sttNow(), suggest,
-        head('On this PC', 'Your voice never leaves the computer. Needs a download and a reasonably fast PC.'), local,
+      // Keep it on this PC: the voice never goes out, so no cloud choice here.
+      const offCloud = h('div', null,
         head('With an API key', 'For a slow or older PC: the service does the work. Your voice goes to the company you pick, only while you talk.'), cloud,
         head('Your own server', null), custom);
+      const pcNote = h('div', { class: 'stt-suggest' }, icon('shield'), h('span', { class: 'grow' },
+        'Keep it on this PC is on, so your voice stays here and speech services on the internet are off. To use one, pick another brain in Settings > Models.'));
+      on(() => { show(offCloud, !onPc()); show(pcNote, onPc()); });
+      wrap.append(sttNow(), suggest,
+        head('On this PC', 'Your voice never leaves the computer. Needs a download and a reasonably fast PC.'), local, pcNote, offCloud);
     }
     return wrap;
   }
@@ -2086,11 +2091,14 @@
       case 'testing': return { t: 'Testing…', off: true };
       case 'checking': case 'removing': return { t: 'Download', off: true };
       case 'unavailable': return null;
-      case 'downloaded': return { t: 'Test it and switch', run: pcKeep };
+      case 'downloaded': return { t: o.speed === 'slow' ? 'Test it and switch anyway' : 'Test it and switch', run: pcKeep };
       case 'ready': return o.active ? null : { t: 'Switch to it', run: pcKeep };
-      default: return { t: o.need_mb > 0 && o.need_mb < o.total_mb ? 'Continue, ' + left + ' left' : 'Download ' + left, run: pcKeep };
+      default: return { t: o.need_mb > 0 && o.need_mb < o.total_mb ? 'Continue, ' + left + ' left' : (o.speed === 'slow' ? 'Download anyway, ' : 'Download ') + left, run: pcKeep };
     }
   }
+  // Measured: about 50 s a click on the processor of the PC Heffy was tested on.
+  const pcSlowText = (o) => (o.card ? 'The graphics in this PC (' + o.card + ') are too weak for me, so each step takes up to a minute.'
+    : 'This PC has no graphics card I can use, so each step takes about a minute on the processor.') + ' A task of a few clicks takes several minutes.';
   // The two models, the bar while downloading, and what happened.
   function pcBox() {
     const speechSub = h('span');
@@ -2103,13 +2111,18 @@
     const barText = h('span', { class: 'pct' });
     const progress = h('div', { class: 'pc-progress' }, h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar), barText);
     const status = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
-    const el = h('div', { class: 'pc-box' }, models, progress, status);
+    const slowLine = h('div', { class: 'cn-check pc-slow' }, icon('warn'), h('span'));
+    const el = h('div', { class: 'pc-box' }, models, slowLine, progress, status);
     on(() => {
       const o = PCV();
       const sm = ((V && V.speech_models) || []).find((x) => x.spec === o.speech);
       setText(visionNm, o.vision_name || 'Qwen3-VL 2B');
       setText(speechNm, o.speech_name || (sm && sm.name) || 'Speech model');
       setText(speechSub, sm && sm.languages ? 'Hears ' + sm.languages + ' and writes down what you say' : 'Writes down what you say');
+      // Without a graphics card the runner would use, say so before anything downloads.
+      const slow = o.speed === 'slow' && !o.active && (o.state === 'missing' || o.state === 'downloaded');
+      show(slowLine, slow);
+      if (slow) setText(slowLine.lastChild, pcSlowText(o));
       const moving = o.state === 'downloading';
       show(progress, moving);
       if (moving) {
@@ -2120,7 +2133,7 @@
       }
       let kind = '', kids = [];
       if (o.state === 'checking') kids = [h('span', { class: 'spinner' }), 'Checking what is already on this PC.'];
-      else if (o.state === 'testing') kids = [h('span', { class: 'spinner' }), 'Testing. With a graphics card this takes a few seconds.'];
+      else if (o.state === 'testing') kids = [h('span', { class: 'spinner' }), o.speed === 'slow' ? (o.card ? 'Testing. On this PC it takes a minute or two.' : 'Testing on the processor. This takes a minute or two.') : 'Testing. With a graphics card this takes a few seconds.'];
       else if (o.state === 'removing') kids = [h('span', { class: 'spinner' }), 'Removing the model.'];
       else if (o.error) { kind = 'bad'; kids = [icon('warn'), h('span', { class: 'sel' }, o.error)]; }
       else if (o.state === 'ready' && o.test_ms != null) {
@@ -2781,6 +2794,7 @@
             if (o.state === 'unavailable') return 'This PC cannot run my model.';
             if (o.state === 'downloading') return 'I’m downloading now. You can keep using your PC.';
             if (o.state === 'testing') return 'Now I’m checking that I can see your screen.';
+            if (o.speed === 'slow') return 'I can run here, but slowly.';
             return 'I can run right here, on your PC.';
           },
           lede: () => {
@@ -2789,6 +2803,7 @@
             if (o.state === 'unavailable') return 'Pick another way to connect a brain.';
             if (o.state === 'downloading') return 'If you press Pause or close Heffy, the download continues later from where it stopped.';
             if (o.state === 'testing') return 'I look for the Save button on a sample picture. When I find it, you’re all set.';
+            if (o.speed === 'slow') return 'You can still go on: I download two models' + (o.need_mb ? ', ' + sizeText(o.need_mb) + ' in all' : '') + ', and after that nothing leaves your computer. If a minute per step is too slow, go back and pick another way.';
             return 'I download two models' + (o.need_mb ? ', ' + sizeText(o.need_mb) + ' in all' : '') + ': one reads the screen, the other hears you. After that nothing leaves your computer, not even your voice.';
           },
           mood: () => (done() ? 'done' : PCV().state === 'testing' || PCV().state === 'downloading' ? 'thinking' : 'idle'),

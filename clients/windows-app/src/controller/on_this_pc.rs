@@ -110,7 +110,7 @@ impl Controller {
     pub(super) fn on_offline(&mut self, m: OfflineMsg) {
         let active = offline::on_this_pc(&self.settings.provider);
         match m {
-            OfflineMsg::Plan { vision: _, speech, need, total, ready, problem } => {
+            OfflineMsg::Plan { vision: _, speech, need, total, ready, problem, fast, card } => {
                 self.models.on_this_pc_plan = false;
                 let busy = self.models.installing.as_deref() == Some(ON_THIS_PC)
                     || self.models.removing.as_deref() == Some(ON_THIS_PC);
@@ -120,6 +120,13 @@ impl Controller {
                 v.speech = speech;
                 v.need_mb = mb(need);
                 v.total_mb = mb(total);
+                v.speed = match fast {
+                    Some(true) => "fast",
+                    Some(false) => "slow",
+                    None => "",
+                }
+                .into();
+                v.card = card;
                 if !busy {
                     v.state = match (&problem, ready, active) {
                         (Some(_), _, _) => "unavailable",

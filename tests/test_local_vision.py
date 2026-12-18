@@ -431,6 +431,53 @@ def test_the_setup_test_passes_only_when_the_model_points_at_the_button(tmp_path
     assert device == "gpu" and ms >= 0
 
 
+# --- how fast it will be here ---------------------------------------------------
+
+
+def test_the_card_is_the_one_llama_cpp_picks_and_fast_only_with_room_for_the_model():
+    G = lv.GpuDevice
+    igpu, small, big = G(lv.VK_INTEGRATED, "Intel UHD", 2**30), G(lv.VK_DISCRETE, "GTX 1050", 4 * 2**30), G(lv.VK_DISCRETE, "RTX 3060", 12 * 2**30)
+    assert lv.runner_device([igpu, small, big]) == big
+    assert lv.runner_device([G(lv.VK_CPU, "llvmpipe", 0), igpu]) == igpu
+    assert lv.runner_device([G(lv.VK_CPU, "llvmpipe", 0)]) is None
+    assert lv.runner_device([]) is None
+    assert lv.fast_on(big) and not lv.fast_on(small) and not lv.fast_on(igpu) and not lv.fast_on(None)
+
+
+def test_speed_says_slow_without_a_card_and_believes_the_setup_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    big = [lv.GpuDevice(lv.VK_DISCRETE, "RTX 3060\x00\u2122", 12 * 2**30)]
+    assert lv.speed("qwen3-vl-2b", devices=lambda: big) == (True, "RTX 3060")
+    assert lv.speed("qwen3-vl-2b", devices=lambda: []) == (False, "")
+    lv.model_dir("qwen3-vl-2b").mkdir(parents=True)
+    (lv.model_dir("qwen3-vl-2b") / "device.txt").write_text("cpu", encoding="ascii")
+    assert lv.speed("qwen3-vl-2b", devices=lambda: big) == (False, "RTX 3060")
+
+
+def test_the_vulkan_probe_reads_this_pc_without_failing():
+    devices = lv._vulkan_devices()
+    assert isinstance(devices, list)
+    assert all(d.kind in range(5) and isinstance(d.name, str) and d.vram >= 0 for d in devices)
+
+
+def test_without_a_card_the_setup_test_runs_on_the_cpu_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    lv.model_dir("qwen3-vl-2b").mkdir(parents=True)
+    asked = []
+    real = lv.Server
+
+    def server(spec, gpu=True):
+        asked.append(gpu)
+        log = tmp_path / "requests.jsonl"
+        return real(spec, command=[PYTHON, str(FAKE), "--plan", "done\\n", "--point", "[640, 703]", "--log", str(log)], cwd=tmp_path)
+
+    monkeypatch.setattr(lv, "Server", server)
+    monkeypatch.setattr(lv, "_vulkan_devices", lambda: [])
+    ms, device = lv.check("qwen3-vl-2b")
+    assert (asked, device) == ([False], "cpu")
+    assert lv.speed("qwen3-vl-2b", devices=lambda: [])[0] is False
+
+
 def test_the_speech_model_follows_the_language():
     assert cli.speech_for("ru") == "gigaam:v4"
     assert cli.speech_for("ru-RU") == "gigaam:v4"
@@ -445,7 +492,11 @@ def test_offline_plan_names_both_models_and_the_bytes_to_fetch(tmp_path, monkeyp
     assert out[:2] == ["vision qwen3-vl-2b", "speech gigaam:v4"]
     need, total = map(int, out[2].split()[1:])
     assert need == total == 30696248 + 1107409952 + 819394848 + 249421104
+    assert out[3] in ("device slow", "device fast") or out[3].startswith(("device slow ", "device fast "))
     assert "ready" not in out
+    monkeypatch.setattr(lv, "_vulkan_devices", lambda: [])
+    cli.main(["offline", "plan", "--language", "ru"])
+    assert "device slow" in capsys.readouterr().out.splitlines()
 
 
 # --- with the network off ----------------------------------------------------

@@ -523,6 +523,12 @@ pub struct OnThisPcView {
     pub test_ms: Option<f64>,
     /// `gpu` or `cpu`.
     pub device: String,
+    /// Before the download: `fast` (a graphics card the runner would use,
+    /// seconds a step), `slow` (about a minute a step on the processor) or
+    /// empty (not known yet).
+    pub speed: String,
+    /// That card's name, if there is one.
+    pub card: String,
     /// Heffy's planner is the model on this PC now.
     pub active: bool,
 }

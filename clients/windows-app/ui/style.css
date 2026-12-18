@@ -854,6 +854,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 .pc-r { min-height: 0; padding-top: 14px; padding-bottom: 14px; }
 .pc-r .pc-model { background: transparent; }
 .pc-foot { min-height: 0; padding-top: 10px; padding-bottom: 10px; }
+.pc-slow { color: var(--ink); padding: 10px 12px; border-radius: 6px; background: var(--warn-soft); }
+.pc-slow .icon { color: var(--warn); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001s !important; animation-iteration-count: 1 !important; transition-duration: 0.001s !important; }

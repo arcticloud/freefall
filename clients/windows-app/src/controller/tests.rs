@@ -908,11 +908,14 @@ fn keep_it_on_this_pc_downloads_tests_and_then_switches() {
             total: 2_206_922_152,
             ready: false,
             problem: None,
+            fast: Some(false),
+            card: String::new(),
         },
     );
     let v = h.ctl.view().on_this_pc.clone();
     assert_eq!((v.state.as_str(), v.speech.as_str(), v.need_mb), ("missing", "gigaam:v4", 2207.0));
     assert_eq!(v.vision_name, "Qwen3-VL 2B");
+    assert_eq!((v.speed.as_str(), v.card.as_str()), ("slow", ""), "the page warns before the download");
     assert!(!v.speech_name.is_empty());
 
     // Download: one request, no speech model beside it, the bar moves.
@@ -949,6 +952,8 @@ fn keep_it_on_this_pc_downloads_tests_and_then_switches() {
             total: 2_206_922_152,
             ready: true,
             problem: None,
+            fast: Some(true),
+            card: "NVIDIA GeForce RTX 3060".into(),
         },
     );
     assert_eq!(h.ctl.view().on_this_pc.state, "downloaded");
@@ -970,6 +975,8 @@ fn keep_it_on_this_pc_downloads_tests_and_then_switches() {
             total: 2_206_922_152,
             ready: true,
             problem: None,
+            fast: Some(true),
+            card: "NVIDIA GeForce RTX 3060".into(),
         },
     );
     h.act(UiAction::KeepOnThisPc);

@@ -45,6 +45,10 @@ pub enum OfflineMsg {
         total: u64,
         ready: bool,
         problem: Option<String>,
+        /// A card the runner would use with room for the model (seconds a
+        /// step), or not (about a minute a step); None from an older brain.
+        fast: Option<bool>,
+        card: String,
     },
     Step(String),
     Progress {
@@ -68,6 +72,8 @@ pub enum Line {
     Vision(String),
     Speech(String),
     Need(u64, u64),
+    /// `device fast|slow [card]`.
+    Device(bool, String),
     Ready,
     Unavailable(String),
     Step(String),
@@ -98,6 +104,15 @@ pub fn parse_line(line: &str) -> Option<Line> {
         "vision" if spec_ok(rest) => Some(Line::Vision(rest.into())),
         "speech" if spec_ok(rest) => Some(Line::Speech(rest.into())),
         "need" => two().map(|(a, b)| Line::Need(a, b)),
+        "device" => {
+            let (kind, card) = rest.split_once(' ').unwrap_or((rest, ""));
+            let card: String = card.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(80).collect();
+            match kind {
+                "fast" => Some(Line::Device(true, card.trim().into())),
+                "slow" => Some(Line::Device(false, card.trim().into())),
+                _ => None,
+            }
+        }
         "progress" => two().filter(|(a, b)| a <= b).map(|(a, b)| Line::Progress(a, b)),
         "step" if matches!(rest, "vision" | "speech" | "test") => Some(Line::Step(rest.into())),
         "tested" => {
@@ -148,10 +163,12 @@ pub fn work(
         OfflineReq::Plan { .. } => {
             let (mut vision, mut speech, mut need, mut total, mut ready, mut problem) =
                 (String::new(), String::new(), 0, 0, false, None);
+            let (mut fast, mut card) = (None, String::new());
             let r = run(&a, running, |l| match parse_line(l) {
                 Some(Line::Vision(v)) => vision = v,
                 Some(Line::Speech(s)) => speech = s,
                 Some(Line::Need(n, t)) => (need, total) = (n, t),
+                Some(Line::Device(f, c)) => (fast, card) = (Some(f), c),
                 Some(Line::Ready) => ready = true,
                 Some(Line::Unavailable(why)) => problem = Some(why),
                 _ => {}
@@ -161,7 +178,7 @@ pub fn work(
             } else if problem.is_none() && (vision.is_empty() || speech.is_empty()) {
                 problem = Some("This brain cannot run a model on this PC. Reinstall Heffy to get it.".into());
             }
-            OfflineMsg::Plan { vision, speech, need, total, ready, problem }
+            OfflineMsg::Plan { vision, speech, need, total, ready, problem, fast, card }
         }
         OfflineReq::Install { speech } => {
             log("on this pc: install");
@@ -229,6 +246,9 @@ mod tests {
         assert_eq!(parse_line("tested 9000 cpu"), Some(Line::Tested(9000.0, "cpu".into())));
         assert_eq!(parse_line("error No connection."), Some(Line::Error("No connection.".into())));
         assert_eq!(parse_line("ready"), Some(Line::Ready));
+        assert_eq!(parse_line("device fast NVIDIA GeForce RTX 3060"), Some(Line::Device(true, "NVIDIA GeForce RTX 3060".into())));
+        assert_eq!(parse_line("device slow"), Some(Line::Device(false, String::new())));
+        assert_eq!(parse_line("device quick x"), None);
         assert_eq!(parse_line("vision --evil"), None);
     }
 
