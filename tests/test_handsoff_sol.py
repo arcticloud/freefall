@@ -368,3 +368,24 @@ def test_a_click_found_locally_is_scored_with_the_control_and_dialog_the_client_
             assert any("Continue" in c["text"] and "erase" in c["text"] for c in checker.calls), checker.calls
 
     run(go())
+
+
+# ---------------------------------------------------------------- SOL2-5
+def test_a_numbered_run_button_keeps_its_number_and_the_run_a_program_warning_when_the_risk_check_asked(monkeypatch):
+    """SOL2-5: a score that asks first used to leave only coordinates in the
+    question for a Run button. The final question text has the number and
+    says the click runs or installs a program."""
+    Model(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 4}')
+
+    async def go():
+        async with client(decider="fake", capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "Run", "context": "Do you want to run this file?"}
+            sent, asked, _, _ = await say(ws, "click 2", controls=picks({"found": found("Run", n=2)}), at=el)
+            assert len(asked) == 1, asked
+            q = asked[0].lower()
+            assert "number 2" in q and "runs or installs a program" in q, asked
+            assert "do you want to run this file?" in q, asked
+            assert sent == ["click 55 16"]
+
+    run(go())

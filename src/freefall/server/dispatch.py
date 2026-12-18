@@ -680,6 +680,10 @@ class WireGate(SafetyGate):
         )
         if shown:
             reason = f"{v.reason}, {tag}"
+            if v.runs:
+                # `finalize` of the gate asks with `runs` before it reads
+                # `asks`: the number goes into it too.
+                return replace(v, reason=reason, asks=reason, runs=reason)
         else:
             # The control was read here, whatever the risk check said first
             # (a score that asks on its own skips `check_pointer`): its
@@ -687,6 +691,10 @@ class WireGate(SafetyGate):
             runs = self.runs_rule(cmd, [el])
             floor = runs[1] if runs is not None else self.floor(cmd, "", [el])
             reason = f"{floor}, {tag}" if floor else f"target is {ask['what']}, {tag}"
+            if runs is not None:
+                # What check_pointer keeps of a line that runs a program: the
+                # question leads with the whole reason, number included.
+                return replace(v, action="confirm", reason=reason, asks=reason, terminal=runs[0], runs=reason)
         return replace(v, action="confirm", reason=reason, asks=reason)
 
     async def finalize(self, cmd, v):
