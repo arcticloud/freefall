@@ -113,7 +113,7 @@ h3{font-size:19px;line-height:1.25;letter-spacing:-.02em}
 .src summary span{font-weight:400;color:var(--grey);font-size:14px}
 .src summary:focus-visible{outline:2px solid var(--kami-l);outline-offset:2px;border-radius:12px}
 .src .cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 28px;padding:4px 0 20px 38px}
-.src h4{margin:0 0 8px;font:600 14px var(--fs)}
+.src h3{margin:0 0 8px;font:600 14px var(--fs);letter-spacing:0}
 .src ul{margin:0;padding:0;list-style:none;font-size:14px;line-height:1.5;color:var(--grey)}
 .src li{margin:0 0 7px}
 .src a{color:var(--text);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:3px}
