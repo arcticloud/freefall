@@ -394,6 +394,13 @@ _NATIVE_OPEN = frozenset({"ru", "es", "pt", "fr"})
 _KNOWN_OPEN_ONLY = frozenset({"de"})
 
 
+def _mixed_scripts(name: str) -> bool:
+    """Letters of two scripts in one name ("This аnd" with a Cyrillic а):
+    a real program name is written in one."""
+    scripts = {unicodedata.name(c, "?").split()[0] for c in name if c.isalpha()}
+    return len(scripts) > 1
+
+
 def _open_intent(lang: str, arg: str) -> Intent | None:
     if not any(c.isspace() for c in arg) and (link := instant_link(arg)) and link.startswith("https://"):
         return Intent("open", text=link, lang=lang)
@@ -410,7 +417,15 @@ def _open_intent(lang: str, arg: str) -> Intent | None:
         if _ARTICLE.match(name) or _TASKY.search(name):
             return None
         return Intent("open", text=name, lang=lang)
-    if lang in _NATIVE_OPEN and _NATIVE_NAME.match(name) and name[0].isupper():
+    if (
+        lang in _NATIVE_OPEN
+        and _NATIVE_NAME.match(name)
+        and name[0].isupper()
+        and not _mixed_scripts(name)
+        # An accented or look-alike letter does not get a task past the
+        # English rules ("abre Thís and That").
+        and not (_ARTICLE.match(name) or _TASKY.search(name))
+    ):
         # A name as written, with its capital letter ("Yandex Browser" in
         # Russian letters); lower-case words ("the last download") go to the model.
         return Intent("open", text=name, lang=lang)  # a native name: the Start menu's own name

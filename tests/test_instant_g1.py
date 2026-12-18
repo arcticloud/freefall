@@ -92,3 +92,20 @@ def test_finding12_the_brain_takes_the_same_names_and_steps_as_the_app(text, ok)
     else:
         with pytest.raises(ValueError):
             local_routines.catalog(dict(routines=[row]))
+
+
+# G4: an accented or look-alike letter does not get a task past the English rules.
+@pytest.mark.parametrize(
+    "said, opens",
+    [
+        ("abre Th\u00eds and That", False),
+        ("abre This and That", False),
+        ("\u043e\u0442\u043a\u0440\u043e\u0439 This \u0430nd That", False),  # Cyrillic a in "and"
+        ("\u043e\u0442\u043a\u0440\u043e\u0439 My file", False),
+        ("abre Caf\u00e9 Central", True),
+        ("\u043e\u0442\u043a\u0440\u043e\u0439 \u042f\u043d\u0434\u0435\u043a\u0441 \u0411\u0440\u0430\u0443\u0437\u0435\u0440", True),
+    ],
+)
+def test_G4_native_open_names_get_the_english_task_rules_too(said, opens):
+    got = instant.match(said, platform="windows")
+    assert (got is not None and got.kind == "open") == opens, got
