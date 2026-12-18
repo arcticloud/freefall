@@ -29,12 +29,14 @@ import io
 import ipaddress
 import math
 import re
+import sys
 import time
 import wave
 from typing import Protocol
 
 import httpx
 
+from ..brand import words
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
@@ -267,10 +269,25 @@ def loopback_url(url: str) -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(
+            f"local speech-to-text must listen on 127.0.0.1 ({words().computer} only), got host {u.host!r}"
+        )
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
+
+
+def no_whisper_detail(where: str, exc: BaseException) -> str:
+    """The full words when no local Whisper server answers (brain.log and
+    the app's Voice settings), in the platform's own terms."""
+    w = words()
+    head = f"No local Whisper server answers at {where} ({type(exc).__name__})."
+    if sys.platform == "darwin":
+        return (
+            f"{head} Start it as in the README section Voice that stays on your Mac, pick a speech model on "
+            f"{w.computer}, or turn off Voice stays on this Mac in Settings > Voice."
+        )
+    return f"{head} Start the Whisper server again, or pick a speech model on {w.computer} in Settings > Voice."
 
 
 class LocalWhisper(OpenAITranscription):
@@ -309,12 +326,7 @@ class LocalWhisper(OpenAITranscription):
             # shows; brain.log gets the detail. Only the loopback host and
             # port are named, never the URL's path or query.
             where = httpx.URL(self.base_url).netloc.decode("ascii")
-            raise LocalSpeechError(
-                "No local Whisper server. See Settings.",
-                f"No local Whisper server answers at {where} ({type(exc).__name__}). Start it as in "
-                "the README section Voice that stays on your Mac, pick a speech model on this Mac, or turn off Voice stays on this Mac "
-                "in Settings > Voice.",
-            ) from exc
+            raise LocalSpeechError("No local Whisper server. See Settings.", no_whisper_detail(where, exc)) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
             # The audio reached the loopback server; only the redirect is not followed.

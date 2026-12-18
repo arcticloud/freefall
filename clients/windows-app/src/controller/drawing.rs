@@ -96,6 +96,7 @@ mod tests {
             mode: None,
             target: None,
             element: None,
+            launch: None,
         }
     }
 
