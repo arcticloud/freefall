@@ -802,11 +802,12 @@
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }));
+    const brainBtn = button('Open Settings', 'primary', () => send({ type: 'open_settings' }));
     const probMark = { el: mark(88) };
     const probPose = poseFigure(150, probMark);
     const probArt = h('div', { class: 'p-art' }, probPose.el);
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
-      h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink), retry);
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink), retry);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -1017,6 +1018,10 @@
       } else if (v.listening) {
         word = 'Listening';
         full = 'Microphone on: listening while you hold the talk key.';
+      } else if (wk.off && (!ready || word === 'Ready')) {
+        // On in Settings, not listening: the short reason, never the name.
+        full = wk.off + '. ' + word;
+        word = wk.off;
       }
       statusText.classList.toggle('hot', micOpen);
       setText(statusWord, word);
@@ -1026,21 +1031,24 @@
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
       show(problem, !ready || unverified);
-      [connectBtn, retryBtn, otherLink, retry].forEach((x) => show(x, false));
+      [connectBtn, retryBtn, brainBtn, otherLink, retry].forEach((x) => show(x, false));
       problem.classList.toggle('slim', unverified || (b.state === 'starting' && !needs));
       if (unverified) {
         setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
       } else if (!ready) {
         const needed = (v.connect || {}).needed;
         const starting = b.state === 'starting' && !needed;
-        setText(probTitle, needed ? 'I can’t think without a brain.' : 'My brain is not running.');
-        setText(probText, needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
+        // The app's own reason and its one fix, when it knows one.
+        const ct = v.cant_think;
+        setText(probTitle, needed || ct ? 'I can’t think without a brain.' : 'My brain is not running.');
+        setText(probText, ct ? ct.line : needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
-        show(connectBtn, !!needed && !onPc);
+        show(connectBtn, ct ? ct.fix === 'connect' && !onPc : !!needed && !onPc);
         probPose.set(needed && !onPc ? 'sleeping' : null);
-        show(retryBtn, onPc);
+        show(retryBtn, ct ? ct.fix === 'retry' || onPc : onPc);
+        show(brainBtn, !!ct && ct.fix === 'brain');
         show(otherLink, onPc);
-        show(retry, !starting && !needed);
+        show(retry, !ct && !starting && !needed);
       }
       const sa = v.settings_ask;
       show(askCard, !!sa);
