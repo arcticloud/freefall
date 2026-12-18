@@ -97,6 +97,18 @@ pub fn press(chain: &[HitElement], at: (f64, f64)) -> Option<(usize, UiaAct)> {
     Some((i, act))
 }
 
+/// Is the control `press` chose still one a click at `at` would press: enabled,
+/// not a password field, and the point inside it? Read again live right
+/// before the pattern call, after a slow `SetFocus` may have changed it (G5).
+pub fn still_pressable(is_enabled: bool, is_password: bool, rect: [f64; 4], at: (f64, f64)) -> bool {
+    is_enabled
+        && !is_password
+        && at.0 >= rect[0]
+        && at.1 >= rect[1]
+        && at.0 < rect[0] + rect[2]
+        && at.1 < rect[1] + rect[3]
+}
+
 /// The focused element, read just before a `type` line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FocusField {
@@ -669,6 +681,15 @@ mod tests {
         two.extend(click());
         assert_eq!(step(&mut h, &two, None, true, false, &fine), Next::Real);
         assert!(h.asked.is_empty());
+    }
+
+    #[test]
+    fn a_control_that_moved_or_went_off_while_focus_was_set_is_not_pressed() {
+        // G5: the point must still be inside an enabled, non-password control.
+        assert!(still_pressable(true, false, R, AT));
+        assert!(!still_pressable(false, false, R, AT), "disabled meanwhile");
+        assert!(!still_pressable(true, true, R, AT), "a password field now");
+        assert!(!still_pressable(true, false, [300.0, 300.0, 80.0, 30.0], AT), "moved away from the point");
     }
 
     #[test]

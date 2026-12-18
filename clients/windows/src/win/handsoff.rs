@@ -93,6 +93,9 @@ pub struct HandsOff {
     /// When the step now running must be over (`handsoff::STEP_MS`): every
     /// call that may change something is capped by what is left until then.
     deadline: Option<Instant>,
+    /// The control `would_press` found for a point, kept until the press: the
+    /// press must find the same one there (G5).
+    judged: Option<(i32, i32, IUIAutomationElement)>,
 }
 
 fn client() -> Option<Client> {
@@ -246,7 +249,9 @@ impl HandsOff {
 
     /// Would a single left click at (x, y) be pressed without the pointer?
     pub fn would_press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> bool {
-        self.plan_press(x, y, target).is_some()
+        let found = self.plan_press(x, y, target);
+        self.judged = found.as_ref().map(|(e, _, _)| (x.floor() as i32, y.floor() as i32, e.clone()));
+        found.is_some()
     }
 
     /// Give `e` the keyboard focus, as a click would, and check it landed.
@@ -296,13 +301,24 @@ impl HandsOff {
     /// Press without the pointer.
     pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>, guard: Guard) -> Attempt {
         self.last_set = None;
+        let judged = self.judged.take();
         let Some((e, act, focusable)) = self.plan_press(x, y, target) else {
             return Attempt::Skip;
         };
+        // What the gate and the person were told about is what is pressed: the
+        // control found now must be the one `would_press` found for this point.
+        if let (Some((jx, jy, j)), Some(c)) = (judged, self.client.as_ref())
+            && (jx, jy) == (x.floor() as i32, y.floor() as i32)
+            // SAFETY: a plain UIA comparison on this thread.
+            && !unsafe { c.uia.CompareElements(&j, &e) }.is_ok_and(|b| b.as_bool())
+        {
+            return Attempt::Skip;
+        }
         let mut ops = PressCalls {
             me: self,
             e,
             act,
+            at: (x, y),
             pattern: None,
         };
         handsoff::press_sequence(&mut ops, focusable, guard)
@@ -467,6 +483,7 @@ impl HandsOff {
     /// Any other line ran: typing no longer goes on where this client left it.
     pub fn forget(&mut self) {
         self.last_set = None;
+        self.judged = None;
     }
 }
 
@@ -475,6 +492,7 @@ struct PressCalls<'a> {
     me: &'a HandsOff,
     e: IUIAutomationElement,
     act: UiaAct,
+    at: (f64, f64),
     pattern: Option<Pat>,
 }
 
@@ -501,6 +519,26 @@ impl PressOps for PressCalls<'_> {
                 _ => None,
             }
         });
+        if self.pattern.is_some() {
+            // The focus call may have run the app's handlers and changed the
+            // control: read it again now, live, before anything is pressed.
+            // SAFETY: live properties of the element `plan_press` found.
+            let now = unsafe {
+                let enabled = self.e.CurrentIsEnabled().is_ok_and(|b| b.as_bool());
+                let password = self.e.CurrentIsPassword().map_or(true, |b| b.as_bool());
+                self.e.CurrentBoundingRectangle().ok().map(|r| {
+                    handsoff::still_pressable(
+                        enabled,
+                        password,
+                        [r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64],
+                        self.at,
+                    )
+                })
+            };
+            if now != Some(true) {
+                self.pattern = None;
+            }
+        }
         self.pattern.is_some()
     }
 
@@ -541,6 +579,20 @@ impl TypeOps for TypeCalls<'_> {
         let Some(p) = &self.pattern else {
             return Err("no pattern".into());
         };
+        // The field must still be the one with the keyboard focus: it was
+        // read many calls ago (G5).
+        if let Some(c) = self.me.client.as_ref() {
+            // SAFETY: plain UIA calls on this thread.
+            let same = unsafe {
+                c.uia
+                    .GetFocusedElement()
+                    .and_then(|f| c.uia.CompareElements(&f, &self.e))
+                    .is_ok_and(|b| b.as_bool())
+            };
+            if !same {
+                return Err("the field no longer has the focus, nothing was set".into());
+            }
+        }
         // SAFETY: the pattern was taken from the live element above.
         self.me
             .acting(|| unsafe { p.SetValue(&BSTR::from(self.value.as_str())) })
