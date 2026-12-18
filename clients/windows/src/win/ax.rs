@@ -14,6 +14,7 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction, Focused};
+use freefall_client_core::controls::{self, ActiveControls};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -29,7 +30,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow, WindowFromPoint};
 use windows::core::BSTR;
 use windows::core::Interface;
 
@@ -68,6 +69,99 @@ pub struct WinAx {
     /// A second client for focus reads, with short timeouts: a hung app
     /// must not stall the session's `client.state`.
     quick: Option<IUIAutomation>,
+    /// The controls of the window in front (`ax.find`): a client of their
+    /// own with a hard time cap, and the last read, reused for a moment
+    /// while the same window stays in front.
+    lister: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
+    listed: Option<(isize, std::time::Instant, ActiveControls)>,
+}
+
+/// UIA properties of the controls read: no value, ever.
+const LISTED: [i32; 7] = [
+    property::NAME,
+    property::CONTROL_TYPE,
+    property::BOUNDING_RECTANGLE,
+    property::IS_ENABLED,
+    property::IS_PASSWORD,
+    property::PROCESS_ID,
+    IS_OFFSCREEN,
+];
+/// UIA_IsOffscreenPropertyId.
+const IS_OFFSCREEN: i32 = 30022;
+const _: () = assert!(windows::Win32::UI::Accessibility::UIA_IsOffscreenPropertyId.0 == IS_OFFSCREEN);
+/// A controls read gives up after this long (the cross-process call); a
+/// slow app answers `slow_app` and the model looks at the screen instead.
+const LIST_TIMEOUT_MS: u32 = 700;
+/// The last controls read is reused this long while the same window is in front.
+const LIST_REUSE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// The client and cache request of the controls read.
+fn lister() -> Option<(IUIAutomation, IUIAutomationCacheRequest)> {
+    // SAFETY: COM is initialized by win::init; plain setters.
+    unsafe {
+        let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        uia.SetConnectionTimeout(300).ok()?;
+        uia.SetTransactionTimeout(LIST_TIMEOUT_MS).ok()?;
+        let uia: IUIAutomation = uia.cast().ok()?;
+        let cache = uia.CreateCacheRequest().ok()?;
+        for id in LISTED {
+            cache.AddProperty(UIA_PROPERTY_ID(id)).ok()?;
+        }
+        cache.SetTreeScope(TreeScope_Subtree).ok()?;
+        cache.SetTreeFilter(&uia.ControlViewCondition().ok()?).ok()?;
+        Some((uia, cache))
+    }
+}
+
+/// One cached element and its cached subtree, bounded like `tree`.
+fn listed(e: &IUIAutomationElement, depth: usize, nodes: &mut usize) -> crate::handsoff::Listed {
+    // SAFETY: cached reads on an element of this thread's UIA client.
+    unsafe {
+        *nodes += 1;
+        let r = e.CachedBoundingRectangle().unwrap_or_default();
+        let offscreen = e
+            .GetCachedPropertyValue(UIA_PROPERTY_ID(IS_OFFSCREEN))
+            .ok()
+            .and_then(|v| bool::try_from(&v).ok())
+            .unwrap_or(true); // unknown: not shown
+        let mut out = crate::handsoff::Listed {
+            control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0),
+            name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+            rect: [r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64],
+            is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+            is_password: e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true),
+            is_offscreen: offscreen,
+            process_id: e.CachedProcessId().unwrap_or(0) as u32,
+            children: Vec::new(),
+        };
+        if depth < MAX_DEPTH
+            && !out.is_password
+            && let Ok(children) = e.GetCachedChildren()
+        {
+            for i in 0..children.Length().unwrap_or(0) {
+                if *nodes >= MAX_NODES {
+                    break;
+                }
+                if let Ok(c) = children.GetElement(i) {
+                    out.children.push(listed(&c, depth + 1, nodes));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The top-level window in front, unless it is one of Heffy's own.
+fn front_root() -> Result<HWND, &'static str> {
+    // SAFETY: plain window queries.
+    let root = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+    if root.0.is_null() {
+        return Err(controls::UNSUPPORTED);
+    }
+    if probe::is_own_window(root) {
+        return Err(controls::OWN_WINDOW);
+    }
+    Ok(root)
 }
 
 impl WinAx {
@@ -91,6 +185,8 @@ impl WinAx {
                 store: Vec::new(),
                 last: Vec::new(),
                 quick: quick_client(),
+                lister: None,
+                listed: None,
             })
         }
     }
@@ -146,7 +242,7 @@ impl WinAx {
         }
     }
 
-    fn patterns(e: &IUIAutomationElement) -> Patterns {
+    pub(super) fn patterns(e: &IUIAutomationElement) -> Patterns {
         // SAFETY: pattern queries on a live element; failures mean "not supported".
         unsafe {
             Patterns {
@@ -368,6 +464,55 @@ impl Accessibility for WinAx {
     }
 
     fn names_points(&self) -> bool {
+        true
+    }
+
+    /// The controls of the window in front: one cached read of its control
+    /// view (names, roles, places, enabled; never a value), capped at
+    /// `LIST_TIMEOUT_MS`, then `handsoff::list` (no password field or
+    /// anything under it, no offscreen part, no other process).
+    fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
+        let root = front_root()?;
+        let (pid, (content, _)) = (probe::pid_of(root), probe::owner_of(root));
+        if [pid, content].iter().any(|p| *p == 0 || probe::is_own_pid(*p)) {
+            return Err(controls::OWN_WINDOW.into());
+        }
+        if let Some(t) = target
+            && !((pid == t.pid || content == t.pid) && probe::start_time(t.pid) == Some(t.start_time))
+        {
+            return Err(controls::OFF_TARGET.into());
+        }
+        let now = std::time::Instant::now();
+        if let Some((w, at, read)) = &self.listed
+            && *w == root.0 as isize
+            && now.duration_since(*at) < LIST_REUSE
+        {
+            return Ok(read.clone());
+        }
+        if self.lister.is_none() {
+            self.lister = lister();
+        }
+        let (uia, cache) = self.lister.as_ref().ok_or(controls::UNSUPPORTED)?;
+        // SAFETY: a window checked above; the call gives up after LIST_TIMEOUT_MS.
+        let e = unsafe { uia.ElementFromHandleBuildCache(root, cache) }.map_err(|_| controls::SLOW_APP)?;
+        let mut nodes = 0;
+        let tree = listed(&e, 0, &mut nodes);
+        // SAFETY: a plain query of the window checked above.
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(root) };
+        let read = ActiveControls {
+            window: root.0 as u64,
+            controls: crate::handsoff::list(&tree, &[pid, content]),
+            scale: if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 },
+        };
+        self.listed = Some((root.0 as isize, now, read.clone()));
+        Ok(read)
+    }
+
+    fn front_window(&mut self) -> Option<u64> {
+        front_root().ok().map(|h| h.0 as u64)
+    }
+
+    fn lists_controls(&self) -> bool {
         true
     }
 }

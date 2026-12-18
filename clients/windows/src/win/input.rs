@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::open::{OpenOutcome, OpenRequest};
-use freefall_client_core::plan::{Held, PlannedEvent};
+use freefall_client_core::plan::{self, Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -34,6 +34,9 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// Drive mode clicks and typing through UI Automation where that is
+    /// the same as real input (`crate::handsoff`).
+    hands: super::handsoff::HandsOff,
     /// Where `open` looks for apps; None: this backend does not open.
     pub opener: Option<super::open::OpenConfig>,
 }
@@ -250,6 +253,19 @@ impl WinInput {
             let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
             keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
+        // Every check of real input passed: where UI Automation does exactly
+        // what this click or this typing would, it does it and the person's
+        // pointer and keyboard stay theirs (`crate::handsoff`).
+        if self.held.is_empty() {
+            let done = match events {
+                [PlannedEvent::Unicode { text }] => self.hands.type_text(text, target),
+                _ => plan::single_left_click(events).and_then(|(x, y)| self.hands.press(x, y, target)),
+            };
+            if let Some(done) = done {
+                return done;
+            }
+        }
+        self.hands.forget();
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
@@ -284,6 +300,16 @@ impl WinInput {
 impl Input for WinInput {
     fn name(&self) -> &'static str {
         "win32"
+    }
+
+    fn hands_off(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> bool {
+        if mode != Mode::Drive || !self.held.is_empty() {
+            return false;
+        }
+        match events {
+            [PlannedEvent::Unicode { text }] => self.hands.would_type(text, target),
+            _ => plan::single_left_click(events).is_some_and(|(x, y)| self.hands.would_press(x, y, target)),
+        }
     }
 
     fn post(
