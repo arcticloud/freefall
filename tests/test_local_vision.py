@@ -929,6 +929,34 @@ def test_a_folder_others_can_change_or_a_link_stops_the_runner(installed, tmp_pa
         lv.hold("test", trusted=trust_all).close()
 
 
+def test_a_link_higher_up_the_path_stops_the_runner(installed, tmp_path, monkeypatch):
+    """[R1-2] The folder above the models is a junction that can be pointed
+    elsewhere after the hashes: every folder from the drive down is checked."""
+    import subprocess
+
+    real = tmp_path / "real"
+    real.mkdir()
+    lv.models_root().rename(real / "models")
+    link = tmp_path / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(link / "models"))
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv.hold("test", trusted=trust_all).close()
+    # Without the link it is fine, and every folder from the drive down is held.
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(real / "models"))
+    held = lv.hold("test", trusted=trust_all)
+    try:
+        assert len(held.handles) >= len(Path(real / "models").parts) + 2  # drive, ..., models, runner, model
+    finally:
+        held.close()
+
+
+@pytest.mark.parametrize("path", ["\\\\server\\share\\models", "\\\\?\\UNC\\server\\share\\models"])
+def test_a_path_that_is_not_a_plain_local_drive_path_is_refused(path):
+    with pytest.raises(lv.LocalVisionError, match="local drive|network|plain"):
+        lv._chain(Path(path))
+
+
 def test_the_real_start_holds_the_files_and_lets_them_go_when_it_stops(installed, monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(lv, "_trusted", trust_all)

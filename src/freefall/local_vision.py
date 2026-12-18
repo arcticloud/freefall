@@ -700,6 +700,8 @@ def _kernel32():
     ]  # fmt: skip
     k.GetFileAttributesW.restype = wintypes.DWORD
     k.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    k.GetDriveTypeW.restype = wintypes.UINT
+    k.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
     return k
 
 
@@ -721,10 +723,23 @@ def _open_shut(k, path: Path, folder: bool) -> int:
     return h
 
 
+def _chain(path: Path) -> list[Path]:
+    """Every folder from the drive's root down to `path`, as plain
+    absolute local-drive paths: a network or device path is refused, so
+    there is no place on the way that another computer owns."""
+    full = Path(os.path.abspath(path))
+    drive = full.drive
+    if len(drive) != 2 or drive[1] != ":" or not drive[0].isalpha() or not full.is_absolute():
+        raise LocalVisionError(f"{full} is not a path on a local drive, so Heffy does not run the model from there.")
+    return [*reversed(full.parents), full] if full != Path(full.anchor) else [full]
+
+
 def hold(spec: str = DEFAULT, *, trusted: Callable[[Path], bool] | None = None) -> Held:
     """Check every file the runner will load and keep it shut until the
-    returned `Held` is closed: no link on the way, only this user and the
-    system may change it, nothing added to the runner folder, every hash its
+    returned `Held` is closed: no link on any folder of the path from the
+    drive down (each of them is held too, so it cannot be swapped for a link
+    after the check), only this user and the system may change the models
+    folders and files, nothing added to the runner folder, every hash its
     pin. Raises LocalVisionError with what to do."""
     if not supported():
         raise LocalVisionError(WINDOWS_ONLY)
@@ -737,11 +752,18 @@ def hold(spec: str = DEFAULT, *, trusted: Callable[[Path], bool] | None = None) 
     files = [(runner_dir() / name, size, sha) for name, (size, sha) in RUNNER.files.items()]
     files += [(model_dir(spec_model(spec)) / f.name, f.size, f.sha256) for f in m.files]
     try:
-        for d in (models_root(), runner_dir(), model_dir(spec_model(spec))):
+        root = Path(os.path.abspath(models_root()))
+        guarded = {root, Path(os.path.abspath(runner_dir())), Path(os.path.abspath(model_dir(spec_model(spec))))}
+        folders = _chain(root)
+        for d in (runner_dir(), model_dir(spec_model(spec))):
+            folders += [p for p in _chain(d) if p not in folders]
+        if k.GetDriveTypeW(folders[0].anchor) == 4:  # DRIVE_REMOTE
+            raise LocalVisionError(f"{folders[0].anchor} is a network drive, so Heffy does not run the model from there.")
+        for d in folders:
             held.handles.append(_open_shut(k, d, folder=True))
             if k.GetFileAttributesW(str(d)) & _FILE_ATTRIBUTE_REPARSE_POINT:
                 raise LocalVisionError(f"{d} is a link to another place, so Heffy does not run the model from there.")
-            if not check(d):
+            if d in guarded and not check(d):
                 raise LocalVisionError(
                     f"The folder {d} lets other programs or users change it, so Heffy does not run the model from there."
                 )
