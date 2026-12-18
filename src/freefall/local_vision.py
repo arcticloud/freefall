@@ -504,34 +504,37 @@ def fetch(
     for attempt in (0, 1):  # a second, clean attempt if the partial file was bad
         _drop_link(part)
         digest = hashlib.sha256()
-        have = part.stat().st_size if part.is_file() else 0
-        if have > item.size:
-            part.unlink()
-            have = 0
-        if have:
-            with part.open("rb") as f:
+        # One handle from the hash of what is there to the last byte, shared
+        # for reading only: nobody can change the bytes already hashed.
+        with _open_plain(part, "a+b") as f:
+            f.seek(0, 2)
+            have = f.tell()
+            if have > item.size:
+                f.truncate(0)
+                have = 0
+            if have:
+                f.seek(0)
                 while chunk := f.read(CHUNK):
                     digest.update(chunk)
-        progress(have)
-        headers = {"range": f"bytes={have}-"} if 0 < have < item.size else {}
-        if have < item.size:
-            with client.stream("GET", item.url, headers=headers) as resp:
-                if resp.status_code == 416 and have:
-                    part.unlink()
-                    continue
-                resp.raise_for_status()
-                mode = "ab"
-                if have and resp.status_code != 206:
-                    # The server sent the whole file: start over.
-                    digest, have, mode = hashlib.sha256(), 0, "wb"
-                elif have:
-                    start = re.match(r"bytes (\d+)-", resp.headers.get("content-range", ""))
-                    if not start or int(start.group(1)) != have:
-                        digest, have, mode = hashlib.sha256(), 0, "wb"
-                        resp.close()
-                        part.unlink()
+                f.seek(0, 2)
+            progress(have)
+            headers = {"range": f"bytes={have}-"} if 0 < have < item.size else {}
+            if have < item.size:
+                with client.stream("GET", item.url, headers=headers) as resp:
+                    if resp.status_code == 416 and have:
+                        f.truncate(0)
                         continue
-                with _open_plain(part, mode) as f:
+                    resp.raise_for_status()
+                    if have and resp.status_code != 206:
+                        # The server sent the whole file: start over.
+                        f.truncate(0)
+                        digest, have = hashlib.sha256(), 0
+                    elif have:
+                        start = re.match(r"bytes (\d+)-", resp.headers.get("content-range", ""))
+                        if not start or int(start.group(1)) != have:
+                            resp.close()
+                            f.truncate(0)
+                            continue
                     for chunk in resp.iter_bytes(CHUNK):
                         have += len(chunk)
                         if have > item.size:
@@ -876,8 +879,9 @@ def hold(spec: str = DEFAULT, *, trusted: Callable[[Path], bool] | None = None) 
         folders = _chain(root)
         for d in (runner_dir(), model_dir(spec_model(spec))):
             folders += [p for p in _chain(d) if p not in folders]
-        if k.GetDriveTypeW(folders[0].anchor) == 4:  # DRIVE_REMOTE
-            raise LocalVisionError(f"{folders[0].anchor} is a network drive, so Heffy does not run the model from there.")
+        for anchor in dict.fromkeys(p.anchor for p in folders):  # every drive the files sit on
+            if k.GetDriveTypeW(anchor) == 4:  # DRIVE_REMOTE
+                raise LocalVisionError(f"{anchor} is a network drive, so Heffy does not run the model from there.")
         for d in folders:
             held.handles.append(_open_shut(k, d, folder=True))
             if k.GetFileAttributesW(str(d)) & _FILE_ATTRIBUTE_REPARSE_POINT:

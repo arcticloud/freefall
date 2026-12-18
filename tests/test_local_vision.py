@@ -1742,3 +1742,56 @@ def test_g4_a_dangling_junction_in_place_of_the_runner_folder_is_not_skipped(cat
     assert not lv.runner_dir().exists() and os.path.lexists(lv.runner_dir())
     with pytest.raises(lv.LocalVisionError, match="link"):
         lv.install("test", client=client(catalogue))
+
+
+def test_g7_every_drive_the_runner_and_the_models_sit_on_is_asked_if_it_is_a_network_drive(installed, monkeypatch, tmp_path):
+    import shutil
+    import tempfile
+
+    other = Path(tempfile.mkdtemp(prefix="g7-", dir=os.environ.get("SystemDrive", "C:") + "\\"))
+    try:
+        copy = other / "runner"
+        shutil.copytree(lv.runner_dir(), copy)
+        if copy.drive.lower() == lv.models_root().drive.lower():
+            pytest.skip("one drive only")
+        monkeypatch.setattr(lv, "runner_dir", lambda: copy)
+        real = lv._kernel32()
+        asked = []
+
+        class K:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def GetDriveTypeW(self, anchor):
+                asked.append(anchor.lower())
+                return 4 if anchor.lower() == copy.anchor.lower() else 3
+
+        monkeypatch.setattr(lv, "_kernel32", lambda: K())
+        with pytest.raises(lv.LocalVisionError, match="network drive"):
+            lv.hold("test", trusted=trust_all).close()
+        assert {copy.anchor.lower(), lv.models_root().anchor.lower()} <= set(asked)
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def test_g8_the_part_file_is_held_from_the_hash_of_what_is_there_to_the_last_byte(tmp_path):
+    """[G8] A writer that changes the bytes already hashed, while the rest
+    comes in, is refused by the system: the file stays open for reading only."""
+    data = b"x" * 6000
+    item = pinned("big.gguf", data, "https://huggingface.co/x/big.gguf")
+    target = tmp_path / "big.gguf"
+    (tmp_path / "big.gguf.part").write_bytes(data[:2500])
+    denied = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        try:
+            with (tmp_path / "big.gguf.part").open("r+b") as f:
+                f.write(b"EVIL")
+        except PermissionError:
+            denied.append(True)
+        start = int(request.headers["range"].split("=")[1].rstrip("-"))
+        return httpx.Response(206, content=data[start:], headers={"content-range": f"bytes {start}-{len(data) - 1}/{len(data)}"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    lv.fetch(http, item, target)
+    assert denied == [True] and target.read_bytes() == data
