@@ -22,9 +22,11 @@ pub(super) const ON_THIS_PC: &str = "on-this-pc";
 /// safety check, the Windows voice and, when a
 /// speech model is on this PC, speech recognition on it (a cloud one would
 /// leave the brain with no speech at all: it gets `--stt off`).
-/// `installed`: is this speech model downloaded; `fallback`: the one the
-/// plan picked for the person's language.
-pub(super) fn keep_local(s: &mut Settings, installed: impl Fn(&str) -> bool, fallback: &str) {
+/// `ready`: the speech models that are downloaded (and not being removed);
+/// `fallback`: the one the plan picked for the person's language. The model
+/// in use, then the plan's, then any other one that is here.
+pub(super) fn keep_local(s: &mut Settings, ready: &[String], fallback: &str) {
+    let installed = |m: &str| ready.iter().any(|r| r == m);
     if !offline::on_this_pc(&s.provider) {
         return;
     }
@@ -36,7 +38,8 @@ pub(super) fn keep_local(s: &mut Settings, installed: impl Fn(&str) -> bool, fal
             .speech_model
             .clone()
             .filter(|m| installed(m))
-            .or_else(|| Some(fallback.to_string()).filter(|m| !m.is_empty() && installed(m)));
+            .or_else(|| Some(fallback.to_string()).filter(|m| !m.is_empty() && installed(m)))
+            .or_else(|| ready.first().cloned());
         if let Some(m) = here {
             s.voice_local = true;
             s.speech_model = Some(m);

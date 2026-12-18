@@ -1179,6 +1179,54 @@ fn keep_it_on_this_pc_needs_the_brain_heffy_starts_itself() {
     assert!(h.ctl.settings().auto_start_brain, "a page cannot turn it off while the model is in use");
 }
 
+fn on_this_pc_with_speech(installed: &[&str]) -> Harness {
+    let mut s = accepted();
+    s.provider = "local:qwen3-vl-2b".into();
+    s.voice_local = true;
+    s.speech_model = Some("gigaam:v4".into());
+    let mut h = Harness::connected(s);
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Status { ready: installed.iter().map(|m| m.to_string()).collect(), problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    h.act(UiAction::OpenSettings);
+    offline(&mut h, ready_plan());
+    h
+}
+
+/// [R1-8] Removing the speech model that "Keep it on this PC" uses must
+/// not choose it again as the installed one, or the brain never restarts
+/// and the removal waits for it for ever.
+#[test]
+fn removing_the_speech_model_on_this_pc_leaves_it_and_the_files_go_after_the_brain_restarts() {
+    let mut h = on_this_pc_with_speech(&["gigaam:v4"]);
+    let ensures = |h: &Harness| h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count();
+    let before = ensures(&h);
+    h.act(UiAction::RemoveSpeechModel { spec: "gigaam:v4".into() });
+    let s = h.ctl.settings().clone();
+    assert!(!s.voice_local && s.speech_model.is_none(), "no other speech model here: the voice is off");
+    assert_eq!(s.provider, "local:qwen3-vl-2b", "the model stays");
+    assert_eq!(ensures(&h), before + 1, "the brain restarts without it");
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.contains("no speech model") || n.contains("speech model left")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    assert!(!h.rec.borrow().speech.contains(&SpeechReq::Remove("gigaam:v4".into())));
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Remove("gigaam:v4".into())));
+}
+
+#[test]
+fn removing_it_with_another_speech_model_here_moves_the_voice_to_that_one() {
+    let mut h = on_this_pc_with_speech(&["gigaam:v4", "parakeet:v3"]);
+    h.act(UiAction::RemoveSpeechModel { spec: "gigaam:v4".into() });
+    let s = h.ctl.settings().clone();
+    assert!(s.voice_local && s.speech_model.as_deref() == Some("parakeet:v3"), "{:?}", s.speech_model);
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().speech.last(), Some(&SpeechReq::Remove("gigaam:v4".into())));
+}
+
 fn task(id: i64, state: &str, title: &str) -> SessionEvent {
     SessionEvent::Task(TaskUpdated {
         task_id: json!(id),
