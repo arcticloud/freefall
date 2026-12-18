@@ -108,9 +108,9 @@ and if a `heffy` entry is already there, replace only that one. Where the entry 
   take longer than Codex's default 10 seconds. If a `heffy` entry was added with the command before, replace its
   table with the printed one.
 - In Cursor, merge the printed `mcpServers.heffy` into `~/.cursor/mcp.json`, or `.cursor/mcp.json` in the project.
-- In OpenCode, merge the printed `mcp.servers.heffy` into `opencode.json` in the project, or into
-  `~/.config/opencode/opencode.json`. That is where OpenCode 2 keeps servers. OpenCode version 1 reads them
-  directly under `mcp`, so if the config already has servers there, put the same object at `mcp.heffy` instead.
+- In OpenCode, run `opencode --version` first. On 2.x and newer, merge the printed `mcp.servers.heffy` into
+  `opencode.json` in the project, or into `~/.config/opencode/opencode.json`. On 1.x, servers sit directly under
+  `mcp`, so put the same `heffy` object at `mcp.heffy` in that file instead.
 
 Keep the path quoted or in a JSON array, because it contains a space. In JSON every backslash is doubled, and the
 printed entry already does that. After the change, the person may need to restart the tool so it picks up the server.

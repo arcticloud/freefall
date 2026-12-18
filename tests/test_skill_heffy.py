@@ -28,9 +28,14 @@ def test_every_codex_instruction_keeps_the_startup_timeout():
         assert not re.search(r"\brun `codex mcp add", p), p
 
 
-def test_opencode_goes_under_mcp_servers_with_the_v1_form_named_as_older():
+def test_opencode_form_is_picked_by_its_version():
+    """OpenCode 2 reads servers under mcp.servers, OpenCode 1 directly under
+    mcp; a V1 config with mcp.servers is invalid there. So the skill asks the
+    version first and names both places (Opus re-review 2)."""
     opencode = [p for p in paragraphs() if "In OpenCode" in p]
     assert len(opencode) == 1
     (p,) = opencode
-    assert "`mcp.servers.heffy`" in p
-    assert "version 1" in p and "`mcp.heffy`" in p, p
+    assert "`opencode --version`" in p, p
+    assert re.search(r"1\.x[^.]*`mcp\.heffy`", p), p
+    assert re.search(r"2\.x[^.]*`mcp\.servers\.heffy`", p), p
+    assert "already" not in p, "existing entries say nothing about the version"
