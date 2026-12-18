@@ -44,8 +44,6 @@ pub(super) struct Updates {
     last_check: f64,
     message: String,
     error: bool,
-    /// The first-check notice is on screen until its buttons are used.
-    notice_open: bool,
     /// The person declined Windows' prompt for the staged version: quitting
     /// no longer installs it, Restart still does.
     declined: bool,
@@ -265,17 +263,11 @@ impl Controller {
             UiAction::CheckUpdates => self.check_updates(true),
             UiAction::RestartToUpdate { injected } => self.restart_to_update(injected),
             UiAction::UpdateNoticeShown => {
-                // Showing the notice is the moment automatic updates start,
-                // unless the person turns them off on it (or in Settings).
-                if self.settings.update_auto.is_none() && self.update_notice_due() {
-                    log("update: the first-check notice was shown; automatic updates are on");
-                    self.settings.update_auto = Some(true);
-                    self.upd.notice_open = true;
-                    self.persist();
-                }
+                // Seeing the notice decides nothing: automatic checks start
+                // only when the person turns them on, on the notice or in
+                // Settings (R1-7). Until then the setting stays unset.
             }
             UiAction::UpdateNotice { keep } => {
-                self.upd.notice_open = false;
                 let want = Some(keep);
                 if self.settings.update_auto != want {
                     log(if keep {
@@ -393,7 +385,7 @@ impl Controller {
             last_check: u.last_check,
             notes_url: notes,
             releases_url: update::RELEASES_URL.into(),
-            notice: u.notice_open || self.update_notice_due(),
+            notice: self.update_notice_due(),
             can_install: self.ports.updates.can_install(),
             admin: self.ports.updates.elevated(),
             declined: u.declined && u.phase == Phase::Ready,

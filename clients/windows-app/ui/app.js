@@ -915,11 +915,11 @@
   function UpdateCard() {
     // "Later" folds the ready card into one line for this version.
     let later = '';
-    const nTitle = h('div', { class: 'u-title' }, 'Heffy keeps itself up to date');
-    const nText = h('div', { class: 'u-text' }, 'Once a day it checks GitHub for a new version and downloads it. The update installs when you quit Heffy, after Windows asks you. GitHub only sees your internet address, never what you say or do in Heffy.');
+    const nTitle = h('div', { class: 'u-title' }, 'Keep Heffy up to date?');
+    const nText = h('div', { class: 'u-text' }, 'Heffy can check GitHub once a day for a new version and download it. Nothing is checked until you say yes. An update installs when you quit Heffy, after Windows asks you. GitHub only sees your internet address, never what you say or do in Heffy.');
     const nActions = h('div', { class: 'u-actions' },
-      button('Turn off', '', () => send({ type: 'update_notice', keep: false })),
-      button('Keep on', 'primary', () => send({ type: 'update_notice', keep: true })));
+      button('No thanks', '', () => send({ type: 'update_notice', keep: false })),
+      button('Turn on', 'primary', () => send({ type: 'update_notice', keep: true })));
     const notice = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Updates' }, h('div', { class: 'u-head' }, icon('download'), nTitle), nText, nActions);
     const rTitle = h('div', { class: 'u-title' });
     const rText = h('div', { class: 'u-text' }, 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');

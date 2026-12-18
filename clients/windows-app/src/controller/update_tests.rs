@@ -268,18 +268,23 @@ fn a_copy_not_installed_by_the_installer_only_says_an_update_exists() {
 }
 
 #[test]
-fn the_first_check_notice_comes_before_any_automatic_check() {
+fn the_first_check_notice_decides_nothing_until_it_is_answered() {
     let mut h = Harness::connected(accepted());
     assert_eq!(h.ctl.settings().update_auto, None);
     assert!(h.ctl.view().update.notice, "the panel shows the notice");
     // Nothing is checked by itself while undecided.
     h.ctl.tick();
     assert!(rec(|r| r.reqs.is_empty()));
-    // The panel showed it: automatic updates are on, saved, and the notice stays until its buttons.
+    // R1-7: the panel showing it (or another request hiding it, or a minute
+    // passing) turns nothing on: the setting stays unset, on screen and saved.
     h.act(UiAction::UpdateNoticeShown);
-    assert_eq!(h.ctl.settings().update_auto, Some(true));
-    assert_eq!(crate::settings::load_present(&h.dir).0.update_auto, Some(true));
+    assert_eq!(h.ctl.settings().update_auto, None);
+    assert_eq!(crate::settings::load_present(&h.dir).0.update_auto, None);
     assert!(h.ctl.view().update.notice);
+    h.ctl.updates_started_ago(std::time::Duration::from_secs(3600));
+    h.ctl.tick();
+    assert!(rec(|r| r.reqs.is_empty()), "still no check without an answer");
+    // Only a button decides.
     h.act(UiAction::UpdateNotice { keep: false });
     assert_eq!(h.ctl.settings().update_auto, Some(false));
     assert!(!h.ctl.view().update.notice);
@@ -289,11 +294,12 @@ fn the_first_check_notice_comes_before_any_automatic_check() {
 }
 
 #[test]
-fn keep_on_closes_the_notice_and_keeps_updates_on() {
+fn turn_on_closes_the_notice_and_starts_automatic_checks() {
     let mut h = Harness::connected(accepted());
     h.act(UiAction::UpdateNoticeShown);
     h.act(UiAction::UpdateNotice { keep: true });
     assert_eq!(h.ctl.settings().update_auto, Some(true));
+    assert_eq!(crate::settings::load_present(&h.dir).0.update_auto, Some(true));
     assert!(!h.ctl.view().update.notice);
 }
 

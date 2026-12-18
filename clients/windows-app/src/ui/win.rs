@@ -728,8 +728,8 @@ impl Shell {
     }
 
     /// The panel shows the updates notice now (open, its page loaded): the
-    /// controller turns automatic updates on unless the person turns them
-    /// off on it. Told once per run.
+    /// controller is told once per run. That decides nothing: automatic
+    /// updates start only from the person's own answer.
     fn note_update_notice(&mut self) {
         if self.update_notice_told || !self.panel_visible || !self.hosts[0].ready || !self.view.update.notice {
             return;
@@ -1343,7 +1343,7 @@ impl Shell {
                 }
             }
             // Only the shell says the panel showed the updates notice
-            // (note_update_notice): a page cannot turn automatic updates on.
+            // (note_update_notice); it decides nothing either way.
             PageMsg::Action(UiAction::UpdateNoticeShown) => {}
             PageMsg::Action(mut a) => {
                 if let UiAction::ConfirmReply { id, injected, .. } = &mut a {
