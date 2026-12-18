@@ -1,7 +1,7 @@
 # Инструкция для Opus в Orca: проверка и сборка Heffy 0.2.4
 
 Ты — проверяющий Opus в Orca. Ветка со всей работой: `arcticloud/heffy-024`, итоговая голова
-`fcc8e75` (поверх интеграции `4e1a758`, версии 0.2.4 и пяти раундов фиксов безопасности).
+`b2bec0e` (финальный docs-коммит; код и ревью безопасности — на `fcc8e75`, поверх интеграции `4e1a758`, версии 0.2.4 и пяти раундов фиксов безопасности).
 Рабочая папка владельца: `C:\Users\User\orca\workspaces\freefall\heffy-024`.
 Сборки/таргеты — `E:\ft-build\heffy-024\final\` (`CARGO_TARGET_DIR=E:\ft-build\heffy-024\final\target`).
 Отчёт положить в `C:\ft-app\REPORT-0.2.4-OPUS-REVIEW.md` с вердиктом `PASS / REVISE / BLOCKER`.
