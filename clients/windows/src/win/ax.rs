@@ -311,8 +311,9 @@ fn is_dialog(e: &IUIAutomationElement) -> bool {
     }
 }
 
-/// The names of a dialog's Text controls (at most 40), never under a
-/// password field.
+/// The names of a dialog's Text controls (at most one more than
+/// `uia::FOCUS_DIALOG_TEXTS`, so that more of them can be told), never under
+/// a password field.
 fn dialog_texts(uia: &IUIAutomation, d: &IUIAutomationElement) -> Vec<String> {
     // SAFETY: one FindAll on the dialog, then property reads.
     unsafe {
@@ -323,7 +324,7 @@ fn dialog_texts(uia: &IUIAutomation, d: &IUIAutomationElement) -> Vec<String> {
         let Ok(found) = d.FindAll(TreeScope_Descendants, &cond) else {
             return Vec::new();
         };
-        let n = found.Length().unwrap_or(0).min(40);
+        let n = found.Length().unwrap_or(0).min(uia::FOCUS_DIALOG_TEXTS as i32 + 1);
         (0..n)
             .filter_map(|i| found.GetElement(i).ok())
             .filter(|t| !t.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true))

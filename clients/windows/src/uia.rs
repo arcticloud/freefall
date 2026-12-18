@@ -297,6 +297,10 @@ pub struct FocusAncestor {
 /// How far up the focused element's ancestors are read.
 pub const FOCUS_ANCESTORS: usize = 12;
 
+/// How many text nodes of a dialog are read; one more than this is seen, to
+/// know there were more.
+pub const FOCUS_DIALOG_TEXTS: usize = 40;
+
 /// `client.state.ax_focus` for the focused element: its role (a password
 /// field as `SECURE_ROLE`), its name (name, help text, else the nearest
 /// named ancestor below its window, marked `named_by`) and the text of the
@@ -363,16 +367,24 @@ pub fn focus_report(
         }
     }
     let mut context = None;
+    let mut context_cut = false;
     for a in ancestors.iter().take(FOCUS_ANCESTORS) {
         if context.is_none() && a.dialog {
             let mut parts: Vec<String> = Vec::new();
-            for t in std::iter::once(&a.name).chain(&a.texts) {
+            // Text the brain would not see: more nodes than were read, or
+            // text longer than what is sent. Whatever the cut text was made
+            // of, the dialog is then marked as not read in full.
+            context_cut = a.texts.len() > FOCUS_DIALOG_TEXTS;
+            for t in std::iter::once(&a.name).chain(a.texts.iter().take(FOCUS_DIALOG_TEXTS)) {
+                context_cut |= clean(t).chars().count() > FOCUS_CONTEXT_CHARS;
                 let t = clip(t, FOCUS_CONTEXT_CHARS);
                 if !t.is_empty() && !parts.contains(&t) {
                     parts.push(t);
                 }
             }
-            context = Some(clip(&parts.join(" "), FOCUS_CONTEXT_CHARS)).filter(|c| !c.is_empty());
+            let joined = parts.join(" ");
+            context_cut |= joined.chars().count() > FOCUS_CONTEXT_CHARS;
+            context = Some(clip(&joined, FOCUS_CONTEXT_CHARS)).filter(|c| !c.is_empty());
         }
     }
     Focused {
@@ -385,6 +397,7 @@ pub fn focus_report(
         context,
         program: None,
         named_by,
+        context_cut,
     }
 }
 
@@ -482,6 +495,33 @@ mod tests {
         let name = format!("Save{} Delete", " \u{200b}".repeat(116));
         let f = focus_report(control::BUTTON, false, &name, "", &[]);
         assert_eq!(f.title, "Save Delete");
+    }
+
+    fn dialog_with(texts: Vec<String>) -> FocusAncestor {
+        FocusAncestor { control_type: control::WINDOW, name: String::new(), texts, dialog: true }
+    }
+
+    #[test]
+    fn text_of_a_dialog_that_was_cut_says_so_whatever_the_cut_text_was_made_of() {
+        // G2-2: padding of Unicode tag characters (format characters) goes
+        // with them, and padding of private-use characters, which the brain
+        // may strip later, still leaves a text longer than what is sent.
+        let tags = format!("Notice{} This will erase everything on the drive.", "\u{e0020}".repeat(294));
+        let f = focus_report(control::BUTTON, false, "Continue", "", &[dialog_with(vec![tags])]);
+        assert!(f.context.as_deref().unwrap_or("").contains("erase everything"), "{:?}", f.context);
+        assert!(!f.context_cut);
+        let private = format!("Notice{} This will erase everything on the drive.", "\u{e000}".repeat(294));
+        let f = focus_report(control::BUTTON, false, "Continue", "", &[dialog_with(vec![private])]);
+        assert!(f.context_cut, "the warning past the cut must be marked as cut: {:?}", f.context);
+        // More text nodes than were read, or the whole text longer than what is sent.
+        let many: Vec<String> = (0..=FOCUS_DIALOG_TEXTS).map(|i| format!("Line {i}")).collect();
+        assert!(focus_report(control::BUTTON, false, "OK", "", &[dialog_with(many)]).context_cut);
+        let long = vec!["a".repeat(200), "b".repeat(200)];
+        assert!(focus_report(control::BUTTON, false, "OK", "", &[dialog_with(long)]).context_cut);
+        let few: Vec<String> = (0..FOCUS_DIALOG_TEXTS).map(|i| format!("{i}")).collect();
+        assert!(!focus_report(control::BUTTON, false, "OK", "", &[dialog_with(few)]).context_cut);
+        let short = dialog_with(vec!["Delete 3 files permanently?".into()]);
+        assert!(!focus_report(control::BUTTON, false, "OK", "", &[short]).context_cut);
     }
 
     #[test]

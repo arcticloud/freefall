@@ -100,6 +100,10 @@ pub struct Focused {
     /// element's own name: the brain then does not know what a click there
     /// presses (S12). None when the name is its own or empty.
     pub named_by: Option<&'static str>,
+    /// True when part of the dialog's text is missing from `context`: more
+    /// text nodes than were read, or a text longer than what is sent. The
+    /// brain then cannot tell what the dialog warns about.
+    pub context_cut: bool,
 }
 
 /// The role a focused password field is reported with: its name is sent,

@@ -634,6 +634,14 @@ class WireGate(SafetyGate):
             if floor:
                 return replace(v, action="confirm", reason=floor)
             if names_control(report):
+                if not self.screenshots and report.get("context_cut") is True:
+                    # The dialog text the client sent is not whole and no
+                    # screenshot shows the rest: what it warns about is unknown.
+                    return replace(
+                        v,
+                        action="confirm",
+                        reason=f"target is {element_describe(el)}, in a dialog whose text could not be read in full",
+                    )
                 if (
                     not self.screenshots
                     and not el.get("dialog")

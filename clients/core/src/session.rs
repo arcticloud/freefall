@@ -1424,6 +1424,7 @@ impl<T: Transport> Client<T> {
                         after_cmd: None,
                         program: f.program.filter(|p| !p.is_empty()),
                         named_by: f.named_by.map(str::to_string),
+                        context_cut: f.context_cut.then_some(true),
                     });
                 self.send(
                     ev::AX_RESULT,
@@ -2101,6 +2102,7 @@ impl<T: Transport> Client<T> {
             after_cmd,
             program: f.program.filter(|p| !p.is_empty()),
             named_by: None,
+            context_cut: None,
         });
         ClientState {
             held,
@@ -2359,12 +2361,30 @@ impl<T: Transport> Client<T> {
 }
 
 /// Unicode format characters (Cf) the brain strips from an inserted answer:
-/// bidi controls, zero-width marks, the BOM, invisible operators.
+/// bidi controls, zero-width marks, the BOM, invisible operators, tag characters.
 pub fn is_format_char(c: char) -> bool {
     matches!(c,
-        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{180E}'
+        '\u{00AD}' | '\u{034F}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+#[cfg(test)]
+mod format_char_tests {
+    use super::is_format_char;
+
+    #[test]
+    fn every_unicode_format_range_is_taken_for_invisible() {
+        // G2-2: the Cf ranges the first list left out, and the combining
+        // grapheme joiner, which shows nothing either.
+        for c in ['\u{08E2}', '\u{0890}', '\u{034F}', '\u{1BCA0}', '\u{1BCA3}', '\u{1D173}', '\u{1D17A}', '\u{E0001}', '\u{E0020}', '\u{E007F}', '\u{110BD}', '\u{13430}'] {
+            assert!(is_format_char(c), "{:x}", c as u32);
+        }
+        assert!(!is_format_char('a') && !is_format_char(' ') && !is_format_char('\u{E0100}'));
+    }
 }
 
 /// Sending after the link was lost.

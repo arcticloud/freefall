@@ -531,3 +531,24 @@ def test_a_proceed_button_found_locally_with_no_text_around_it_asks(monkeypatch)
             assert asked == [] and sent == ["click 55 16"], (sent, asked)
 
     run(go())
+
+
+# ---------------------------------------------------------------- G2-2
+def test_a_click_found_locally_in_a_dialog_whose_text_was_cut_asks(monkeypatch):
+    """G2-2: the dialog text the client sent is not whole (`context_cut`), so
+    the risk checker, which gets no screenshot, cannot know what the dialog
+    warns about: the click asks, whatever the button is called."""
+    Model(monkeypatch)
+    checker = Watching()
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_a, **_k: checker)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            cut = {"role": "button", "title": "Search", "context": "Notice", "context_cut": True}
+            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=cut)
+            assert len(asked) == 1, (sent, asked)
+            whole = {"role": "button", "title": "Search", "context": "Notice"}
+            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=whole)
+            assert asked == [] and sent == ["click 55 16"], (sent, asked)
+
+    run(go())

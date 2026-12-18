@@ -1019,7 +1019,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Password".into(),
         context: None,
         program: None,
-        named_by: None,
+        named_by: None, context_cut: false,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1032,7 +1032,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Windows PowerShell".into(),
         context: None,
         program: Some("WindowsTerminal.exe".into()),
-        named_by: None,
+        named_by: None, context_cut: false,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1045,7 +1045,7 @@ fn client_state_reports_the_focused_element_with_the_last_command() {
         title: "Windows PowerShell".into(),
         context: None,
         program: Some(String::new()),
-        named_by: None,
+        named_by: None, context_cut: false,
     });
     assert!(c.report_state(None).unwrap());
     let s = brain.expect("client.state");
@@ -1310,7 +1310,7 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
         title: "Send".into(),
         context: Some("".into()),
         program: Some("olk.exe".into()),
-        named_by: Some("ancestor"),
+        named_by: Some("ancestor"), context_cut: false,
     });
     brain.say(
         "ax.query",
@@ -1341,7 +1341,7 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
         title: "".into(),
         context: None,
         program: None,
-        named_by: None,
+        named_by: None, context_cut: false,
     });
     brain.say(
         "ax.query",

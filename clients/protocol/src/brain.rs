@@ -179,6 +179,10 @@ pub struct AxFocus {
     /// name; the brain then reads the target as unknown. Absent: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_by: Option<String>,
+    /// `ax.result.at` only: true when part of the dialog's text is missing
+    /// from `context` (more text than was read or sent). Absent: whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_cut: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
