@@ -247,6 +247,33 @@ after it alike, so the agent cannot wake itself or speak into a request. `wake.s
 another name or sensitivity applies at once. Esc twice drops a request being
 said and keeps listening for the name.
 
+Test the name (Settings > Voice): a brain that says `wake_test: true` in
+`session.created` takes `wake.test.start {words: [name], sensitivity}`. It
+answers `wake.test.state {on: true, word, seconds}` (or `{on: false,
+error}`), and only then does the client open the microphone, with its
+indicator, and stream media kind 2 as for wake listening. The same local
+detector hears it, under the same bounds; nothing is transcribed, sent, kept
+or started, and while wake listening is on it hears nothing of the test (it
+starts fresh afterwards). During the test the brain sends `wake.test.level
+{db, open}` at most five times a second for a meter, and at the end (the
+name heard, 10 s of audio, or 15 s after the start) one `wake.test.result
+{heard, hint, message, hint_text, level_db}`: `message` is the line to show
+("Heard you." or "Did not hear the name.") and `hint_text` the one hint
+under it (too quiet; close but under the threshold, try the higher
+sensitivity; nothing close; no audio). The client closes the microphone on
+the result or on `wake.test.state {on: false}`, and then sends
+`wake.test.stop`; to end the test early it sends `wake.test.stop` too (no
+result follows). Until that stop, and at most 2 s after the result, chunks
+still on their way are dropped, never kept for push to talk. The test is refused while Live is on
+or a request after the name is being said.
+
+While wake listening is on, the brain's log gets at most one line every 5 s,
+and only after the detector's level gate was open: the loudest input level
+in dBFS, the room's floor, the level that opens the gate, how long it was
+open, and for each model whether its best match stayed under half its
+threshold, came between half and the threshold, or was heard. Never audio,
+words or partial transcripts.
+
 A client acts on `wake.detected` and `wake.ended` only while it listens
 itself: after the owner proof, after its own `wake.start` on this connection
 and before its `wake.stop`, for the name it sent, not while its stream is

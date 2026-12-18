@@ -495,7 +495,7 @@ class Session(WakeListening):
             **({"routines": True} if "routines" in self.capabilities else {}),
             # S20: this brain listens for a name for a client that can stream
             # its microphone for it; the client opens it only after this.
-            **({"wake": True} if "wake" in self.capabilities else {}),
+            **({"wake": True, "wake_test": True} if "wake" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -525,12 +525,12 @@ class Session(WakeListening):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
-        if kind == 2 and (self.wake is not None or self.wake_asked):
+        if kind == 2 and (self.wake is not None or self.wake_asked or self.wake_test_stream()):
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
             # Before the name: the local detector only (wake_listen.py). Asked
             # for but not listening (refused, failed): dropped, never kept.
-            if self.wake is not None:
+            if self.wake is not None or self.wake_test is not None:
                 self._wake_in = payload  # receive() feeds it off the event loop (S23)
             return
         if kind == 2:
@@ -860,6 +860,10 @@ class Session(WakeListening):
                 await self.wake_stop()
             case "wake.sound":
                 self.wake_sound_reported(d)
+            case "wake.test.start":
+                await self.wake_test_start(d)
+            case "wake.test.stop":
+                await self.wake_test_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1474,7 +1478,7 @@ class Session(WakeListening):
 
         if self.live is not None or self.guard_tripped():
             return
-        if self.wake_asked:
+        if self.wake_asked or self.wake_test is not None:
             reason = "Stop wake listening before starting Live."
             await self.emit("live.state", on=False, provider=redact(self.cfg.live_provider), error=reason)
             raise LiveStartError(reason)
@@ -1741,6 +1745,7 @@ class Session(WakeListening):
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             cleanup.callback(self.wake_drop)
+            cleanup.callback(self.wake_test_drop)
             if self.wake_question is not None:
                 cleanup.callback(self.wake_question.cancel)
             if self.warming and not self.warming.done():
