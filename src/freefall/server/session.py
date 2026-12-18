@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, instant_lang
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -23,7 +23,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
-from ..commands import PIXELS
+from ..commands import PIXELS, element_names
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
@@ -34,7 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import Lines
+from ..safety.gate import SENSITIVE_FIELD, Lines
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -42,7 +42,7 @@ from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .wake_listen import WakeListening
 from ..audio.wake import strip_name
-from . import routines
+from . import local_routines, routines
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -156,6 +156,10 @@ def _transcription_error(spec: str, exc: Exception) -> str:
         "no server answered": "Cannot reach the speech service.",
         "network error": "Speech service connection failed.",
     }.get(reason, "Transcription failed. Try typing.")
+
+
+class _Answered(Exception):
+    """An instant answer ("what can I say") was sent: nothing to post."""
 
 
 class NoModel:
@@ -376,6 +380,15 @@ class Session(WakeListening):
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        # Routines of instant commands the app saved (local_routines.set):
+        # held for this session only, never written or changed by the brain.
+        self.local_routines = {}
+        # Tasks that ran with no model (instant commands, local routines and
+        # the answers to "what can I say"): task id -> "command" | "routine" | "answer".
+        self.local_tasks = {}
+        # Instant tasks that typed into a password field or a field Heffy
+        # could not read: the app never saves them in a routine.
+        self.secret_tasks = set()
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -493,6 +506,8 @@ class Session(WakeListening):
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            # The app may send its saved routines of instant commands.
+            local_routines=True,
             # S20: this brain listens for a name for a client that can stream
             # its microphone for it; the client opens it only after this.
             **({"wake": True} if "wake" in self.capabilities else {}),
@@ -836,6 +851,8 @@ class Session(WakeListening):
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
                 self.routines = routines.catalog(d)
+            case "local_routines.set":
+                self.local_routines = local_routines.catalog(d)
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -922,6 +939,10 @@ class Session(WakeListening):
             # memory keeps only these, never a task the model added, nor one
             # heard after the wake word ("wake", S17).
             origin=self.origin_of(t.id),
+            # Ran on this computer with no model: the app says so (and saves
+            # only "command" tasks in a routine, never a "secret" one).
+            **({"local": self.local_tasks[t.id]} if t.id in self.local_tasks else {}),
+            **({"secret": True} if t.id in self.secret_tasks else {}),
         )
 
     def origin_of(self, task_id):
@@ -941,7 +962,7 @@ class Session(WakeListening):
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, self.origin_of(t.id))
+                version = (t.status, t.id in self.stopped, self.origin_of(t.id), t.id in self.secret_tasks)
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
@@ -1133,8 +1154,15 @@ class Session(WakeListening):
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            saved = None
+            if intent is not None and intent.kind == "run":
+                saved = local_routines.resolve(self.local_routines, intent.text, intent.lang)
+                if saved is not None and saved[1] is not None and saved[0].blank is None:
+                    saved = None  # "run search engine": more words than the routine takes
+                if saved is None and not intent.named:
+                    intent = None  # "run the tests" names no routine: a task for the model
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user, pointer=pointer)
+                return self.start_instant(text, intent, mode, decider, user=user, pointer=pointer, saved=saved)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1362,18 +1390,22 @@ class Session(WakeListening):
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, pointer=None, saved=None):
         """Run an instant command as a task of its own (src/freefall/instant.py).
-        `pointer`: where the person pointed with this request (theirs only)."""
+        `pointer`: where the person pointed with this request (theirs only).
+        `saved`: (routine, words for its blank) when `intent` runs a local routine."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
+        self.local_tasks[t.id] = (
+            "answer" if intent.kind in instant.SPOKEN else "routine" if intent.kind == "run" else "command"
+        )
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer if user else None))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer if user else None, saved))
         return self.describe(t)
 
     def pointer_px(self, frame, p):
@@ -1382,30 +1414,117 @@ class Session(WakeListening):
         frame centre and a typed "click" asks the user to point and say it."""
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None, pointer=None):
+    def routine_step(self, said):
+        """One step of a local routine as an instant command, matched now
+        against this screen's app and the last scroll; None when it is not
+        one (it would need a model) or it is another routine or an answer."""
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        step = instant.match(said, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app)
+        if step is None or step.kind in instant.SPOKEN or step.kind == "run":
+            return None
+        return step
+
+    @staticmethod
+    def typing_secret(b):
+        """True when text typed now may land in a password field: the focused
+        element is unknown (or its report is stale, as the gate reads it), a
+        secure field, or named like a secret."""
+        focus = b.client_focus()
+        if not isinstance(focus, dict):
+            return True
+        role = f"{focus.get('role') or ''} {focus.get('subrole') or ''}".lower()
+        if "secure" in role:
+            return True
+        return any(SENSITIVE_FIELD.search(n.casefold()) for n in element_names(focus))
+
+    def instant_answer(self, intent):
+        """What Heffy itself answers to "what can I say", "routines" and a
+        spoken "save the last two as ...", in the language it was said in."""
+        lang = intent.lang
+        if intent.kind == "help":
+            return instant_lang.help_text(lang)
+        if intent.kind == "save_hint":
+            return instant_lang.text(lang, "save_hint")
+        if not self.local_routines:
+            return instant_lang.text(lang, "routines_none")
+        rows = [r.describe(lang) for r in self.local_routines.values()]
+        return "\n".join([instant_lang.text(lang, "routines_title"), *rows])
+
+    # A step of a routine plans on the screen the step before it left: wait
+    # this long for a newer frame (none comes in a dry run, nothing is lost).
+    STEP_WAIT_S = 1.0
+    LABEL_NEEDS_DRAW = (
+        "Labels are drawn on the screen: turn on \u201cLet Heffy draw on my screen\u201d in Settings, then try again."
+    )
+
+    async def run_instant(self, t, intent, decider=None, pointer=None, saved=None):
         """The matched lines go through the same safety gate, mode checks and
-        client acknowledgements as a model's lines; no model is called."""
+        client acknowledgements as a model's lines; no model is called.
+        `saved`: a local routine and its words, run step by step the same way."""
         b = None
         status = "stopped"
+        expected = 0
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
+                if intent.kind in instant.SPOKEN:
+                    # "what can I say", "routines": an answer Heffy writes itself.
+                    await self.publish_tasks()
+                    await self.emit("say", text=self.instant_answer(intent))
+                    self.tasks.note("instant: answered with no model", t.id)
+                    status = "done"
+                    raise _Answered
+                if intent.kind == "run" and saved is None:
+                    raise instant.InstantError(
+                        f"No routine is called \u201c{intent.text[:48]}\u201d. Say \u201croutines\u201d to hear the list."
+                    )
+                if saved is not None and saved[0].blank is not None and not saved[1]:
+                    name = saved[0].name
+                    raise instant.InstantError(
+                        f"\u201c{name}\u201d types the words you add: say \u201crun {name} with\u2026\u201d and the words."
+                    )
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).
                 b.user_pointed = pointer is not None
-                # Frames held by the app: the newest is from before the hold.
-                if (why := await b._wait_frames()) is not None:
-                    raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
-                frame = self.ring.newest() or await self.ring.wait_first()
-                if frame is None:
-                    raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame, pointer))
-                await self.publish_tasks()
-                await b.raw(lines)
+                texts = [None] if saved is None else saved[0].texts(saved[1])
+                seq = None
+                cut_short = False  # a stop between two steps of a routine
+                for n, said in enumerate(texts):
+                    if n:
+                        if self.stopping or b.killswitch.stopped or b.interrupted.is_set():
+                            cut_short = True
+                            break
+                        await self.ring.wait_for(lambda f, s=seq: f.seq > s, self.STEP_WAIT_S)
+                    step = intent if said is None else self.routine_step(said)
+                    if step is None:
+                        raise instant.InstantError(
+                            f"Step {n + 1} of \u201c{saved[0].name}\u201d (\u201c{said[:60]}\u201d) is not a command "
+                            "Heffy runs without a model here, so it and the steps after it did not run."
+                        )
+                    # Frames held by the app: the newest is from before the hold.
+                    if (why := await b._wait_frames()) is not None:
+                        raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
+                    frame = self.ring.newest() or await self.ring.wait_first()
+                    if frame is None:
+                        raise instant.InstantError("No screen frame yet: Heffy needs Screen Recording to act.")
+                    if step.kind == "label" and "draw" not in self.capabilities:
+                        raise instant.InstantError(self.LABEL_NEEDS_DRAW)
+                    if step.kind == "type" and self.typing_secret(b):
+                        self.secret_tasks.add(t.id)
+                    lines = instant.plan(step, frame.width, frame.height, self.pointer_px(frame, pointer))
+                    await self.publish_tasks()
+                    await b.raw(lines)
+                    expected += len(lines)
+                    seq = frame.seq
+                    if len(b.timings) < expected or any(
+                        m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings
+                    ):
+                        break
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if failed or cut_short or len(b.timings) < expected:
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1422,6 +1541,8 @@ class Session(WakeListening):
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+        except _Answered:
+            pass
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)

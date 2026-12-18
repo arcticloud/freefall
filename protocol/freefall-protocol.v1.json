@@ -80,7 +80,7 @@
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
-          "wake.start", "wake.stop", "wake.sound",
+          "local_routines.set", "wake.start", "wake.stop", "wake.sound",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query", "wake.state", "wake.detected", "wake.ended"
@@ -109,6 +109,7 @@
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
+        {"if": {"properties": {"type": {"const": "local_routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LocalRoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
@@ -238,6 +239,22 @@
         }}
       },
       "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}]
+    },
+    "LocalRoutinesSet": {
+      "x-events": ["local_routines.set"], "x-direction": "client-to-brain",
+      "description": "The routines of instant commands the app saved (only when the person typed \"save last N as NAME\" in its panel), sent after session.created says local_routines and again after every change. The brain keeps them in this session only and never writes or changes one. It runs one on \"run NAME [with WORDS]\" (in any language of its phrase tables): each step is matched again as an instant command and goes through the safety gate and the mode like a typed command; a step that is not one stops the routine. blank is the index of the one type step whose words come with the request. An empty list clears them. This message never starts a task.",
+      "type": "object", "required": ["routines"], "additionalProperties": false,
+      "properties": {
+        "routines": {"type": "array", "maxItems": 32, "items": {
+          "type": "object", "required": ["name", "steps"], "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 48},
+            "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+            "blank": {"type": ["integer", "null"], "minimum": 0, "maximum": 7}
+          }
+        }}
+      },
+      "examples": [{"routines": []}, {"routines": [{"name": "search page", "steps": ["find on this page", "type"], "blank": 1}, {"name": "two down", "steps": ["scroll down", "scroll down"]}]}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",
@@ -458,6 +475,7 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
+        "local_routines": {"type": "boolean", "description": "The brain accepts local_routines.set: routines of instant commands the app saved."},
         "wake": {"type": "boolean", "description": "The brain listens for a name (wake.start) for this client: sent only when the client advertised the wake capability. A client never sends wake.start, nor a wake stream, to a brain without it (S20)."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
@@ -565,6 +583,8 @@
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
+        "local": {"enum": ["command", "routine", "answer"], "description": "The task ran on this computer with no model: an instant command, a local routine, or Heffy's own answer (\"what can I say\", the routine list). Absent when a model planned it."},
+        "secret": {"type": "boolean", "description": "true when an instant command of this task typed into a password field, a field named like a secret, or a field the brain could not read: the app never saves it in a routine."},
         "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
