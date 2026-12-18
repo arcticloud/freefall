@@ -267,9 +267,10 @@ pub struct Controller {
     /// to talk releases not matched to a task yet. Only a task one of these
     /// started may become a step of a routine (`claimed`).
     asked: std::collections::VecDeque<String>,
-    voice_asks: u8,
-    /// Task -> started by this panel (decided when it is first seen).
-    claimed: HashMap<String, bool>,
+    /// When each push to talk was released: one expires after `VOICE_CLAIM`.
+    voice_asks: Vec<Instant>,
+    /// Task -> what this panel sent for it (decided when it is first seen).
+    claimed: HashMap<String, Claim>,
     actions: Receiver<UiAction>,
     internal_rx: Receiver<Internal>,
     internal_tx: Sender<Internal>,
@@ -446,6 +447,18 @@ const WAKE_TEST_BUSY: &str = "Heffy is testing its name. Wait for the result or 
 
 /// Spoken stops are counted over this long (S17).
 const WAKE_STOPS_SPAN: Duration = Duration::from_secs(600);
+/// A push to talk that no task of the brain answered stops counting after this.
+const VOICE_CLAIM: Duration = Duration::from_secs(30);
+
+/// What this panel sent for a task the brain says the person started.
+#[derive(Clone, Debug, PartialEq)]
+enum Claim {
+    No,
+    /// A typed request: this exact text.
+    Typed(String),
+    /// A push to talk: the panel does not know the words, the brain does.
+    Voice,
+}
 
 fn now_unix() -> f64 {
     SystemTime::now()
@@ -757,7 +770,7 @@ impl Controller {
             recent_local: Recent::default(),
             recent_ids: HashSet::new(),
             asked: Default::default(),
-            voice_asks: 0,
+            voice_asks: Vec::new(),
             claimed: HashMap::new(),
             actions,
             internal_rx,
@@ -2322,16 +2335,24 @@ impl Controller {
 
     /// A task the brain says the person started: was it this panel's typed
     /// request (the same text) or its last push to talk?
-    fn claim(&mut self, title: &str) -> bool {
+    fn claim(&mut self, title: &str) -> Claim {
         if let Some(i) = self.asked.iter().position(|a| a == title.trim()) {
             self.asked.remove(i);
-            return true;
+            return Claim::Typed(title.trim().to_string());
         }
-        if self.voice_asks > 0 {
-            self.voice_asks -= 1;
-            return true;
+        let now = Instant::now();
+        self.voice_asks.retain(|t| now.saturating_duration_since(*t) < VOICE_CLAIM);
+        if !self.voice_asks.is_empty() {
+            self.voice_asks.remove(0);
+            return Claim::Voice;
         }
-        false
+        Claim::No
+    }
+
+    /// The brain is gone: what this panel sent it is not answered any more.
+    fn forget_asks(&mut self) {
+        self.asked.clear();
+        self.voice_asks.clear();
     }
 
     fn routine_command(&mut self, cmd: &routines::Typed) {
@@ -2348,7 +2369,8 @@ impl Controller {
     }
 
     fn send_local_routines(&mut self) {
-        if self.conn == Conn::Connected {
+        // Only to the brain Heffy started: a routine is what the person did.
+        if self.conn == Conn::Connected && self.brain_owned {
             let list = self.routines.list.clone();
             self.send(Inbound::LocalRoutines(list));
         }
@@ -2557,7 +2579,10 @@ impl Controller {
         self.listening = false;
         let pointer = (self.ports.cursor)();
         self.send_or_queue(Inbound::AudioEnd { pointer });
-        self.voice_asks = (self.voice_asks + 1).min(4);
+        self.voice_asks.push(Instant::now());
+        if self.voice_asks.len() > 4 {
+            self.voice_asks.remove(0);
+        }
         self.buddy(BuddyState::Thinking, None);
         log("talk: sent");
     }
@@ -3250,6 +3275,7 @@ impl Controller {
                 self.brain_wake_test = false;
                 self.wake_off(false);
                 self.wake_test_end("disconnected", Some(WAKE_TEST_LOST.into()), false);
+                self.forget_asks();
                 if self.conn == Conn::Connected {
                     self.conn = Conn::Connecting;
                 }
@@ -3281,6 +3307,7 @@ impl Controller {
             }
             SessionEvent::Closed => {
                 self.trace("closed".into());
+                self.forget_asks();
                 if self.session.is_some() {
                     self.close_session();
                     self.fail_pending(LOST_BRAIN);
@@ -3651,6 +3678,7 @@ impl Controller {
         let launched = if finished { self.launches.remove(&key) } else { None };
         let opens = self.open_tasks.contains(&key) && rec.planned_by.as_deref() == Some("builtin");
         let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()
+            && rec.local.as_deref() != Some("answer")
             && !rec.title.trim().is_empty() && rec.title.chars().count() <= freefall_client_core::safety::MAX_DETAIL_CHARS).then(|| DryRunDone {
             task_id: key.clone(),
             title: rec.title.clone(),
@@ -3680,30 +3708,46 @@ impl Controller {
         // this panel that ran: never a model's task, a wake or MCP request,
         // a replay, nor one that typed where a password may be. The brain
         // says `origin`; the panel checks it sent the request itself.
-        let ours = match self.claimed.get(&key) {
-            Some(&ours) => ours,
+        let claim = match self.claimed.get(&key) {
+            Some(c) => c.clone(),
             None => {
-                let ours = t.origin.as_deref() == Some("user") && self.claim(&t.title);
+                // Only the brain Heffy started is believed about who asked.
+                let c = if self.brain_owned && t.origin.as_deref() == Some("user") {
+                    self.claim(&t.title)
+                } else {
+                    Claim::No
+                };
                 if self.claimed.len() >= 512 {
                     self.claimed.clear();
                 }
-                self.claimed.insert(key.clone(), ours);
-                ours
+                self.claimed.insert(key.clone(), c.clone());
+                c
             }
+        };
+        // What is kept is what this panel sent (a typed request) and the
+        // finished update must still say the same: a task cannot be renamed
+        // or handed to the model on its way to done.
+        let step = match &claim {
+            Claim::Typed(text) if t.title.trim() == text => Some(text.as_str()),
+            Claim::Voice => Some(t.title.as_str()),
+            _ => None,
         };
         if t.state == "done"
             && t.local.as_deref() == Some("command")
             && t.secret != Some(true)
-            && ours
+            && t.origin.as_deref() == Some("user")
             && !replayed
+            && let Some(step) = step
             && self.recent_ids.insert(key.clone())
         {
-            self.recent_local.push(&t.title);
+            self.recent_local.push(step);
         }
         if self.settings.memory_enabled
             && by_user
             && !replayed
             && t.state == "active"
+            && t.secret != Some(true)
+            && t.local.is_none()
             && self.remembered.insert(task_id)
         {
             self.memory.record(&t.title);

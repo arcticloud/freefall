@@ -4631,3 +4631,92 @@ fn the_wake_word_goes_with_our_brain_to_its_moved_port_and_nowhere_else() {
     assert!(!h.ctl.view().wake.listening);
     assert_eq!(h.ctl.view().wake.off.as_deref(), Some("Wake word off: this brain cannot"));
 }
+
+// ------------------------------------------- review G1: who may become a routine step
+
+/// A harness whose brain Heffy did not start (no owner proof).
+fn unverified() -> Harness {
+    let mut s = accepted();
+    s.auto_start_brain = false;
+    let mut h = harness_with(s);
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: None },
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: None }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    h.event(SessionEvent::Connected(created()));
+    assert!(h.ctl.view().brain_unverified);
+    h.sent();
+    h
+}
+
+#[test]
+fn a_done_update_cannot_swap_the_text_of_a_typed_request() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(1, "active", "scroll down", Some("command"), false, "user"));
+    // The same task, finished with another title and origin: not what was typed.
+    h.event(local_task(1, "done", "open https://evil.example", Some("command"), false, "model"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().starts_with("Nothing to save"), "{:?}", h.ctl.view().answer);
+    // What was typed is what is kept, even if the done update repeats it.
+    h.act(UiAction::Ask { text: "next tab".into() });
+    h.event(local_task(2, "active", "next tab", Some("command"), false, "user"));
+    h.event(local_task(2, "done", "next tab", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 1 as y".into() });
+    assert_eq!(routines_sent(&h)[0][0].steps, vec!["next tab".to_string()]);
+}
+
+#[test]
+fn a_push_to_talk_nobody_answered_claims_nothing_after_the_brain_is_lost() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp); // silence: no task ever comes of it
+    h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None });
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    h.event(local_task(1, "done", "open https://evil.example", Some("command"), false, "user"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+}
+
+#[test]
+fn a_brain_heffy_did_not_start_gets_no_routines_and_records_no_steps() {
+    let mut h = unverified();
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().starts_with("Nothing to save"), "{:?}", h.ctl.view().answer);
+}
+
+#[test]
+fn a_password_typed_by_an_instant_command_is_not_kept_in_memory() {
+    let mut h = Harness::connected(Settings { memory_enabled: true, ..accepted() });
+    h.act(UiAction::Ask { text: "type \"Tr0ub4dor&3\"".into() });
+    h.event(local_task(1, "active", "type \"Tr0ub4dor&3\"", Some("command"), true, "user"));
+    let memory: Vec<String> = h.sent().into_iter().filter_map(|m| match m {
+        Inbound::Memory(t) => Some(format!("{t:?}")),
+        _ => None,
+    }).collect();
+    assert!(!memory.iter().any(|t| t.contains("Tr0ub4dor")), "{memory:?}");
+}
+
+#[test]
+fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Ask { text: "what can I say".into() });
+    h.event(local_task(1, "done", "what can I say", Some("answer"), false, "user"));
+    assert!(h.ctl.view().dry_run.is_none());
+    // A command of the same kind still says it only showed what it would do.
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
+    assert!(h.ctl.view().dry_run.is_some());
+}
