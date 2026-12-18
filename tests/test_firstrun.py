@@ -137,6 +137,7 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
+    monkeypatch.setattr(sys, "platform", "darwin")  # Windows: test_brand.py
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
     assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"]
     assert not any("sk-or" in n for n in notes)
@@ -147,6 +148,7 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
 def test_serve_without_key_says_who_should_supply_it(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
+    monkeypatch.setattr(sys, "platform", "darwin")
     assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
     monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
     note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
