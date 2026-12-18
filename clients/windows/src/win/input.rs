@@ -263,7 +263,16 @@ impl WinInput {
 
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         let held = &self.held;
-        let guard = || Self::checks(held, events, target);
+        // What the person does while the slow calls below run (a key, a click,
+        // a scroll, Esc twice) is counted from here: any of it stops the step
+        // before the next call that changes anything, and the step has one
+        // time cap (`handsoff::STEP_MS`).
+        let (input, now) = (monitor::user_input_count, std::time::Instant::now);
+        let budget = crate::handsoff::Budget::new(&input, &now);
+        let guard = || {
+            budget.check()?;
+            Self::checks(held, events, target)
+        };
         guard()?;
         let (screen, layout) = screen_and_layout();
         // Every check of real input passed: where UI Automation does exactly

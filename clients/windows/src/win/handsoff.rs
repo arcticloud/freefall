@@ -359,11 +359,21 @@ impl HandsOff {
     /// # Safety
     /// UIA calls on this thread on a live element.
     unsafe fn caret_to_end(e: &IUIAutomationElement) -> windows::core::Result<bool> {
+        // The several calls together share one cap, not one each.
+        let deadline = Instant::now() + Duration::from_millis(ACT_MS as u64);
+        let late = || in_time(deadline).is_none();
+        let timed_out = || windows::core::Error::from(windows::Win32::Foundation::RPC_E_TIMEOUT);
         unsafe {
             let text = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
             let end = text.DocumentRange()?;
             end.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &end, TextPatternRangeEndpoint_End)?;
+            if late() {
+                return Err(timed_out());
+            }
             end.Select()?;
+            if late() {
+                return Err(timed_out());
+            }
             let all = text.DocumentRange()?;
             let sel = text.GetSelection()?;
             if sel.Length()? != 1 {

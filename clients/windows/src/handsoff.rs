@@ -206,6 +206,52 @@ pub fn front_of(front: Option<isize>, own: bool, last: &mut Option<isize>, alive
 /// pill, the Private target, the window in front), made now.
 pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
 
+/// The longest a step without the pointer may take from the first read to the
+/// last call. Each UI Automation call has a cap of its own; this is the cap on
+/// all of them together, checked before every call that changes anything.
+pub const STEP_MS: u64 = 2500;
+
+/// What the person can do while the slow UI Automation calls run: press a key
+/// or a button, scroll, press Esc twice. The hooks count that; the count at
+/// the start is compared before each call that changes anything, so a key
+/// pressed during a slow `SetFocus` stops the step before the press.
+pub struct Budget<'a> {
+    /// The count of the person's key and button presses and scrolls
+    /// (`u64::MAX` once the hooks are lost).
+    pub user_input: &'a dyn Fn() -> u64,
+    pub now: &'a dyn Fn() -> std::time::Instant,
+    at_start: u64,
+    started: std::time::Instant,
+}
+
+impl<'a> Budget<'a> {
+    /// Takes the count and the time now: create it right after the person's
+    /// input was last read, before the first UI Automation read.
+    pub fn new(user_input: &'a dyn Fn() -> u64, now: &'a dyn Fn() -> std::time::Instant) -> Self {
+        Budget {
+            at_start: user_input(),
+            started: now(),
+            user_input,
+            now,
+        }
+    }
+
+    /// Ok while the step may go on.
+    pub fn check(&self) -> Result<(), String> {
+        let input = (self.user_input)();
+        if input == u64::MAX {
+            return Err("interrupted: the input hooks are lost".into());
+        }
+        if input != self.at_start {
+            return Err("interrupted: user input while Heffy was pressing".into());
+        }
+        if (self.now)().saturating_duration_since(self.started) > std::time::Duration::from_millis(STEP_MS) {
+            return Err("slow_app: the app took too long to answer".into());
+        }
+        Ok(())
+    }
+}
+
 /// What one try at a step without the pointer came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attempt {
@@ -803,5 +849,61 @@ mod tests {
         assert!(matches!(type_sequence(&mut ops, &fine), Attempt::Uncertain(_)));
         let mut ops = Typing::default();
         assert_eq!(type_sequence(&mut ops, &fine), Attempt::Skip);
+    }
+
+    // ----- SOL-6: a key or Stop during the slow calls stops the step
+
+    #[test]
+    fn a_key_pressed_during_a_slow_set_focus_stops_the_press() {
+        let count = Cell::new(0u64);
+        let now = Cell::new(std::time::Instant::now());
+        let (user_input, clock) = (|| count.get(), || now.get());
+        let budget = Budget::new(&user_input, &clock);
+        let guard = || budget.check();
+        // SetFocus is slow, and the person presses Esc twice while it runs.
+        struct Slow<'a>(&'a Cell<u64>, Vec<&'static str>);
+        impl PressOps for Slow<'_> {
+            fn focus(&mut self) -> Result<bool, String> {
+                self.1.push("focus");
+                self.0.set(self.0.get() + 2);
+                Ok(true)
+            }
+            fn pattern(&mut self) -> bool {
+                self.1.push("pattern");
+                true
+            }
+            fn call(&mut self) -> Result<(), String> {
+                self.1.push("call");
+                Ok(())
+            }
+        }
+        let mut ops = Slow(&count, Vec::new());
+        let a = press_sequence(&mut ops, true, &guard);
+        assert!(matches!(&a, Attempt::Uncertain(e) if e.contains("user input")), "{a:?}");
+        assert!(!ops.1.contains(&"call"), "Invoke never ran: {:?}", ops.1);
+    }
+
+    #[test]
+    fn the_whole_step_has_one_time_cap_and_lost_hooks_stop_it() {
+        let count = Cell::new(0u64);
+        let now = Cell::new(std::time::Instant::now());
+        let (user_input, clock) = (|| count.get(), || now.get());
+        let budget = Budget::new(&user_input, &clock);
+        assert_eq!(budget.check(), Ok(()));
+        now.set(now.get() + std::time::Duration::from_millis(STEP_MS + 1));
+        assert!(budget.check().unwrap_err().starts_with("slow_app"));
+        // Typing by value: the caret move after a slow SetValue is checked too.
+        let budget = Budget::new(&user_input, &clock);
+        let mut ops = Typing { has_pattern: true, caret: true, ..Default::default() };
+        let guard = || {
+            let r = budget.check();
+            now.set(now.get() + std::time::Duration::from_millis(1500));
+            r
+        };
+        let a = type_sequence(&mut ops, &guard);
+        assert!(matches!(a, Attempt::Uncertain(e) if e.starts_with("slow_app")));
+        assert!(!ops.calls.contains(&"caret"));
+        count.set(u64::MAX);
+        assert!(Budget::new(&user_input, &clock).check().is_err(), "lost hooks");
     }
 }
