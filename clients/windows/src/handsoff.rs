@@ -97,6 +97,100 @@ pub fn press(chain: &[HitElement], at: (f64, f64)) -> Option<(usize, UiaAct)> {
     Some((i, act))
 }
 
+/// Which element UI Automation found, as far as it can be told: its runtime
+/// id, the rectangle it covers and the process it belongs to. What `ax.at`
+/// judged is bound to what is acted on by all three (G2-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementId {
+    pub runtime_id: Vec<i32>,
+    /// `[left, top, width, height]` in screen pixels.
+    pub rect: [i32; 4],
+    pub pid: u32,
+}
+
+/// Does what is found now stand for what was judged?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bind {
+    Same,
+    /// Nothing was judged there: nothing to compare with.
+    Unjudged,
+    /// Something differs (or cannot be compared): why.
+    Differs(&'static str),
+}
+
+/// Compare the judged element with the one found. A runtime id that either
+/// side could not read cannot bind anything.
+pub fn bind(judged: Option<&ElementId>, found: &ElementId) -> Bind {
+    let Some(j) = judged else {
+        return Bind::Unjudged;
+    };
+    if j.runtime_id.is_empty() || found.runtime_id.is_empty() {
+        return Bind::Differs("the control has no runtime id to compare");
+    }
+    if j.pid != found.pid {
+        return Bind::Differs("it belongs to another process");
+    }
+    if j.runtime_id != found.runtime_id {
+        return Bind::Differs("it is another control");
+    }
+    if j.rect != found.rect {
+        return Bind::Differs("the control moved or changed size");
+    }
+    Bind::Same
+}
+
+/// How many points `ax.at` judged are remembered.
+const JUDGED_POINTS: usize = 8;
+
+/// What the safety checks looked at: the element under each point `ax.at`
+/// read, and the focused element of the last focus report. The client keeps
+/// it for the step that acts, so that step can tell the element it is about
+/// to press or type into from the one that was judged.
+#[derive(Debug, Default)]
+pub struct Judged {
+    points: Vec<((i32, i32), ElementId)>,
+    focus: Option<ElementId>,
+}
+
+impl Judged {
+    pub fn note_point(&mut self, at: (i32, i32), id: ElementId) {
+        self.points.retain(|(p, _)| *p != at);
+        self.points.push((at, id));
+        if self.points.len() > JUDGED_POINTS {
+            self.points.remove(0);
+        }
+    }
+
+    pub fn forget_point(&mut self, at: (i32, i32)) {
+        self.points.retain(|(p, _)| *p != at);
+    }
+
+    /// The element judged at `at`. The point `ax.at` read and the point the
+    /// click lands on are both a frame pixel turned into a global one, but
+    /// by two functions that differ by the pixel's centre, so a point one
+    /// pixel off still counts as the same one. This is not looser than it
+    /// sounds: the element found live at the click is still bound by its
+    /// runtime id, rectangle and process.
+    pub fn point(&self, at: (i32, i32)) -> Option<&ElementId> {
+        let near = |p: &(i32, i32)| (p.0 - at.0).abs() <= 1 && (p.1 - at.1).abs() <= 1;
+        let exact = self.points.iter().find(|(p, _)| *p == at);
+        exact
+            .or_else(|| self.points.iter().rev().find(|(p, _)| near(p)))
+            .map(|(_, id)| id)
+    }
+
+    pub fn note_focus(&mut self, id: Option<ElementId>) {
+        self.focus = id;
+    }
+
+    pub fn focus(&self) -> Option<&ElementId> {
+        self.focus.as_ref()
+    }
+}
+
+/// The judgements the checks and the steps share on the session's thread.
+pub type SharedJudged = std::rc::Rc<std::cell::RefCell<Judged>>;
+
 /// Is the control `press` chose still one a click at `at` would press: enabled,
 /// not a password field, and the point inside it? Read again live right
 /// before the pattern call, after a slow `SetFocus` may have changed it (G5).
@@ -451,6 +545,12 @@ pub fn press_sequence(ops: &mut impl PressOps, focusable: bool, guard: Guard) ->
 pub trait TypeOps {
     /// Get the value pattern: false when it is not there.
     fn pattern(&mut self) -> bool;
+    /// Right before the value is set, read live: is this still the field that
+    /// was judged and does it still hold what the new text was built from?
+    /// An Err means nothing was changed.
+    fn still_there(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     fn set_value(&mut self) -> Result<(), String>;
     /// Put the caret at the end of the text and check it is there. `guard`
     /// runs right before the call that moves the selection: if the person
@@ -468,6 +568,9 @@ pub fn type_sequence(ops: &mut impl TypeOps, guard: Guard) -> Attempt {
         return Attempt::Skip;
     }
     if let Err(why) = guard() {
+        return Attempt::Refused(why);
+    }
+    if let Err(why) = ops.still_there() {
         return Attempt::Refused(why);
     }
     if let Err(e) = ops.set_value() {
@@ -681,6 +784,74 @@ mod tests {
         two.extend(click());
         assert_eq!(step(&mut h, &two, None, true, false, &fine), Next::Real);
         assert!(h.asked.is_empty());
+    }
+
+    fn id(rt: &[i32], rect: [i32; 4], pid: u32) -> ElementId {
+        ElementId { runtime_id: rt.to_vec(), rect, pid }
+    }
+
+    #[test]
+    fn what_was_judged_binds_what_is_acted_on_by_runtime_id_rectangle_and_process() {
+        // G2-4: "Archive" judged at the point, "Delete" there when pressed.
+        let archive = id(&[42, 7, 1], [100, 100, 80, 30], 500);
+        assert_eq!(bind(Some(&archive), &archive.clone()), Bind::Same);
+        let delete = id(&[42, 7, 2], [100, 100, 80, 30], 500);
+        assert!(matches!(bind(Some(&archive), &delete), Bind::Differs(_)));
+        // Any one of the three is enough to refuse.
+        assert!(matches!(bind(Some(&archive), &id(&[42, 7, 1], [100, 100, 80, 31], 500)), Bind::Differs(_)));
+        assert!(matches!(bind(Some(&archive), &id(&[42, 7, 1], [100, 100, 80, 30], 501)), Bind::Differs(_)));
+        // Nothing judged at the point: nothing to bind (no hands-off press).
+        assert_eq!(bind(None, &archive), Bind::Unjudged);
+        // An element with no runtime id cannot be told from another.
+        let blind = id(&[], [100, 100, 80, 30], 500);
+        assert!(matches!(bind(Some(&blind), &blind.clone()), Bind::Differs(_)));
+        assert!(matches!(bind(Some(&archive), &blind), Bind::Differs(_)));
+    }
+
+    #[test]
+    fn typing_by_value_refuses_before_the_value_when_the_field_is_not_the_one_judged() {
+        // G2-4: the focus moved, or the field's text changed, while the field was read.
+        struct Moved(Vec<&'static str>);
+        impl TypeOps for Moved {
+            fn pattern(&mut self) -> bool {
+                true
+            }
+            fn still_there(&mut self) -> Result<(), String> {
+                self.0.push("still_there");
+                Err("off_target_element: the text of the field changed meanwhile".into())
+            }
+            fn set_value(&mut self) -> Result<(), String> {
+                self.0.push("set");
+                Ok(())
+            }
+            fn caret_to_end(&mut self, _g: Guard) -> Result<bool, String> {
+                self.0.push("caret");
+                Ok(true)
+            }
+        }
+        let mut ops = Moved(Vec::new());
+        let a = type_sequence(&mut ops, &fine);
+        assert!(matches!(&a, Attempt::Refused(e) if e.starts_with("off_target_element")), "{a:?}");
+        assert_eq!(ops.0, ["still_there"], "nothing was set");
+    }
+
+    #[test]
+    fn the_judged_points_are_remembered_by_point_and_the_oldest_goes_first() {
+        let mut j = Judged::default();
+        for i in 0..10 {
+            j.note_point((i * 10, i * 10), id(&[i], [0, 0, 1, 1], 1));
+        }
+        assert!(j.point((0, 0)).is_none() && j.point((10, 10)).is_none(), "only the newest {JUDGED_POINTS}");
+        assert_eq!(j.point((90, 90)).unwrap().runtime_id, [9]);
+        // The same point again replaces what was there.
+        j.note_point((90, 90), id(&[99], [0, 0, 1, 1], 1));
+        assert_eq!(j.point((90, 90)).unwrap().runtime_id, [99]);
+        // The point ax.at read and the planned click may differ by one pixel.
+        assert_eq!(j.point((91, 89)).unwrap().runtime_id, [99]);
+        assert!(j.point((92, 90)).is_none(), "two pixels away is another point");
+        assert!(j.focus().is_none());
+        j.note_focus(Some(id(&[5], [0, 0, 1, 1], 1)));
+        assert_eq!(j.focus().unwrap().runtime_id, [5]);
     }
 
     #[test]

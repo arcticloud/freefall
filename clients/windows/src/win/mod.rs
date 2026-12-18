@@ -102,10 +102,13 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+    // What the safety checks read under a point or in the focus, shared with
+    // the steps that act: they must act on that element (`handsoff::Judged`).
+    let judged = crate::handsoff::SharedJudged::default();
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new(background)?),
-        input: Box::new(input::WinInput::with_open(open::OpenConfig::system())),
+        ax: Box::new(ax::WinAx::new(background, judged.clone())?),
+        input: Box::new(input::WinInput::with_open(open::OpenConfig::system()).judging(judged)),
         probe: Box::new(probe::WinProbe),
     })
 }

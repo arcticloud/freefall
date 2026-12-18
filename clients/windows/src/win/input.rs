@@ -46,6 +46,12 @@ pub struct WinInput {
 }
 
 impl WinInput {
+    /// The judgements `ax` made, which hands-off steps are bound to.
+    pub fn judging(mut self, judged: crate::handsoff::SharedJudged) -> WinInput {
+        self.hands.judged = judged;
+        self
+    }
+
     /// Input that also opens apps, folders and links (`open` lines).
     pub fn with_open(cfg: super::open::OpenConfig) -> WinInput {
         WinInput {

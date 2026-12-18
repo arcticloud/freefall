@@ -42,7 +42,9 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
 use super::{monitor, probe};
-use crate::handsoff::{self, Attempt, FocusField, Guard, Hands, HitElement, PressOps, TypeOps};
+use crate::handsoff::{
+    self, Attempt, Bind, ElementId, FocusField, Guard, Hands, HitElement, PressOps, SharedJudged, TypeOps,
+};
 use crate::uia::{Patterns, UiaAct};
 
 const CONNECT_MS: u32 = 100;
@@ -93,9 +95,9 @@ pub struct HandsOff {
     /// When the step now running must be over (`handsoff::STEP_MS`): every
     /// call that may change something is capped by what is left until then.
     deadline: Option<Instant>,
-    /// The control `would_press` found for a point, kept until the press: the
-    /// press must find the same one there (G5).
-    judged: Option<(i32, i32, IUIAutomationElement)>,
+    /// What `ax.at` and the focus reports judged (`WinAx` writes it): the
+    /// element a press or typed text acts on must be that one (G2-4).
+    pub judged: SharedJudged,
 }
 
 fn client() -> Option<Client> {
@@ -174,6 +176,86 @@ unsafe fn hit_of(e: &IUIAutomationElement) -> Option<HitElement> {
     }
 }
 
+/// An element's runtime id (empty when the provider gives none).
+///
+/// # Safety
+/// A UIA call on a live element of this thread's client.
+unsafe fn runtime_id(e: &IUIAutomationElement) -> Vec<i32> {
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
+    unsafe {
+        let Ok(psa) = e.GetRuntimeId() else {
+            return Vec::new();
+        };
+        if psa.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let (Ok(lo), Ok(hi)) = (SafeArrayGetLBound(psa, 1), SafeArrayGetUBound(psa, 1)) {
+            for i in lo..=hi.min(lo + 64) {
+                let mut v = 0i32;
+                if SafeArrayGetElement(psa, &i, (&mut v as *mut i32).cast()).is_ok() {
+                    out.push(v);
+                }
+            }
+        }
+        let _ = SafeArrayDestroy(psa);
+        out
+    }
+}
+
+/// The identity of `e` for binding what was judged to what is acted on: its
+/// runtime id, its rectangle and its process, all read live.
+///
+/// # Safety
+/// UIA calls on a live element of this thread's client.
+pub(super) unsafe fn element_id(e: &IUIAutomationElement) -> Option<ElementId> {
+    unsafe {
+        let r = e.CurrentBoundingRectangle().ok()?;
+        Some(ElementId {
+            runtime_id: runtime_id(e),
+            rect: [r.left, r.top, r.right - r.left, r.bottom - r.top],
+            pid: e.CurrentProcessId().ok()? as u32,
+        })
+    }
+}
+
+/// The same identity of an element read with the hit request (its rectangle
+/// and process are cached there; only the runtime id is a call of its own).
+///
+/// # Safety
+/// UIA calls on an element of this thread's client built with `HIT_PROPS`.
+unsafe fn element_id_cached(e: &IUIAutomationElement) -> Option<ElementId> {
+    unsafe {
+        let r = e.CachedBoundingRectangle().ok()?;
+        Some(ElementId {
+            runtime_id: runtime_id(e),
+            rect: [r.left, r.top, r.right - r.left, r.bottom - r.top],
+            pid: e.CachedProcessId().ok()? as u32,
+        })
+    }
+}
+
+/// The identity of the focused field read with the field request (its
+/// process is cached; the rectangle and runtime id are calls of their own).
+///
+/// # Safety
+/// UIA calls on an element of this thread's client built with `FIELD_PROPS`.
+unsafe fn element_id_cached_field(e: &IUIAutomationElement) -> Option<ElementId> {
+    unsafe {
+        let r = e.CurrentBoundingRectangle().ok()?;
+        Some(ElementId {
+            runtime_id: runtime_id(e),
+            rect: [r.left, r.top, r.right - r.left, r.bottom - r.top],
+            pid: e.CachedProcessId().ok()? as u32,
+        })
+    }
+}
+
+/// The pixel a real click lands on, as the key of what was judged there.
+fn pixel(x: f64, y: f64) -> (i32, i32) {
+    (x.floor() as i32, y.floor() as i32)
+}
+
 impl HandsOff {
     fn client(&mut self) -> Option<&Client> {
         if self.client.is_none() {
@@ -190,7 +272,7 @@ impl HandsOff {
         x: f64,
         y: f64,
         target: Option<TargetBinding>,
-    ) -> Option<(IUIAutomationElement, UiaAct, bool)> {
+    ) -> Option<(IUIAutomationElement, UiaAct, bool, ElementId)> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
@@ -221,6 +303,8 @@ impl HandsOff {
             if pid == 0 || !pids.contains(&pid) || probe::is_own_pid(pid) || !bound(pid, target) {
                 return None;
             }
+            // Who is at the point, as the safety checks read it (`WinAx::at`).
+            let found = element_id_cached(&e)?;
             let mut chain = vec![(e.clone(), hit_of(&e)?)];
             // Ancestors only matter under a Text or an Image (`handsoff::press`).
             let wrapped = |t: i32| [crate::uia::control::TEXT, crate::uia::control::IMAGE].contains(&t);
@@ -243,15 +327,20 @@ impl HandsOff {
             let hits: Vec<HitElement> = chain.iter().map(|(_, h)| h.clone()).collect();
             let (i, act) = handsoff::press(&hits, (x, y))?;
             let (el, hit) = chain.swap_remove(i);
-            Some((el, act, hit.focusable))
+            Some((el, act, hit.focusable, found))
         }
     }
 
     /// Would a single left click at (x, y) be pressed without the pointer?
     pub fn would_press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> bool {
-        let found = self.plan_press(x, y, target);
-        self.judged = found.as_ref().map(|(e, _, _)| (x.floor() as i32, y.floor() as i32, e.clone()));
-        found.is_some()
+        // Only where `ax.at` judged this very element: a press without that
+        // is a real click at the pixel, which is what the checks looked at.
+        self.plan_press(x, y, target)
+            .is_some_and(|(_, _, _, found)| self.bound_press(x, y, &found) == Bind::Same)
+    }
+
+    fn bound_press(&self, x: f64, y: f64, found: &ElementId) -> Bind {
+        handsoff::bind(self.judged.borrow().point(pixel(x, y)), found)
     }
 
     /// Give `e` the keyboard focus, as a click would, and check it landed.
@@ -301,17 +390,13 @@ impl HandsOff {
     /// Press without the pointer.
     pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>, guard: Guard) -> Attempt {
         self.last_set = None;
-        let judged = self.judged.take();
-        let Some((e, act, focusable)) = self.plan_press(x, y, target) else {
+        let Some((e, act, focusable, found)) = self.plan_press(x, y, target) else {
             return Attempt::Skip;
         };
         // What the gate and the person were told about is what is pressed: the
-        // control found now must be the one `would_press` found for this point.
-        if let (Some((jx, jy, j)), Some(c)) = (judged, self.client.as_ref())
-            && (jx, jy) == (x.floor() as i32, y.floor() as i32)
-            // SAFETY: a plain UIA comparison on this thread.
-            && !unsafe { c.uia.CompareElements(&j, &e) }.is_ok_and(|b| b.as_bool())
-        {
+        // control found now must be the one `ax.at` judged for this point, by
+        // runtime id, rectangle and process. Else nothing is pressed this way.
+        if self.bound_press(x, y, &found) != Bind::Same {
             return Attempt::Skip;
         }
         let mut ops = PressCalls {
@@ -319,6 +404,7 @@ impl HandsOff {
             e,
             act,
             at: (x, y),
+            found,
             pattern: None,
         };
         handsoff::press_sequence(&mut ops, focusable, guard)
@@ -396,18 +482,31 @@ impl HandsOff {
             .then(|| value.clone())
     }
 
-    fn plan_type(&mut self, text: &str, target: Option<TargetBinding>) -> Option<(IUIAutomationElement, String)> {
+    /// The field, the value to set, what the field held when it was read
+    /// (None for a field whose text is not read) and who it is.
+    fn plan_type(
+        &mut self,
+        text: &str,
+        target: Option<TargetBinding>,
+    ) -> Option<(IUIAutomationElement, String, Option<String>, ElementId)> {
         let (e, field) = self.focused(target)?;
         let last = self.set_in(&e);
+        // SAFETY: live reads on an element of this thread's client.
+        let id = unsafe { element_id_cached_field(&e) }?;
         match handsoff::type_text(&field, text, last.as_deref())? {
-            UiaAct::SetValue(v) => Some((e, v)),
+            UiaAct::SetValue(v) => Some((e, v, field.current, id)),
             _ => None,
         }
     }
 
-    /// Would typing `text` set the focused field's value?
+    fn bound_field(&self, found: &ElementId) -> Bind {
+        handsoff::bind(self.judged.borrow().focus(), found)
+    }
+
+    /// Would typing `text` set the focused field's value, the field the last
+    /// focus report judged?
     pub fn would_type(&mut self, text: &str, target: Option<TargetBinding>) -> bool {
-        self.plan_type(text, target).is_some()
+        self.plan_type(text, target).is_some_and(|(_, _, _, id)| self.bound_field(&id) == Bind::Same)
     }
 
     /// Put the caret at the end of `e`'s text, where typing leaves it, and
@@ -458,11 +557,21 @@ impl HandsOff {
 
     /// Set the value and put the caret at its end.
     pub fn type_text(&mut self, text: &str, target: Option<TargetBinding>, guard: Guard) -> Attempt {
-        let Some((e, value)) = self.plan_type(text, target) else {
+        let Some((e, value, before, found)) = self.plan_type(text, target) else {
             self.last_set = None;
             return Attempt::Skip;
         };
         self.last_set = None;
+        match self.bound_field(&found) {
+            Bind::Same => {}
+            // No focus report was read for it: real typing, as before.
+            Bind::Unjudged => return Attempt::Skip,
+            Bind::Differs(why) => {
+                return Attempt::Refused(format!(
+                    "off_target_element: the field to type into is not the one that was checked ({why})"
+                ));
+            }
+        }
         // What the person has pressed by now, before any call that changes
         // something: input after this stops the step, and a later line sees
         // that this value is no longer the last thing in the field.
@@ -471,6 +580,8 @@ impl HandsOff {
             me: self,
             e: e.clone(),
             value: value.clone(),
+            before,
+            found,
             pattern: None,
         };
         let done = handsoff::type_sequence(&mut ops, guard);
@@ -483,7 +594,6 @@ impl HandsOff {
     /// Any other line ran: typing no longer goes on where this client left it.
     pub fn forget(&mut self) {
         self.last_set = None;
-        self.judged = None;
     }
 }
 
@@ -493,6 +603,9 @@ struct PressCalls<'a> {
     e: IUIAutomationElement,
     act: UiaAct,
     at: (f64, f64),
+    /// The element judged for this point: what stands there after the focus
+    /// call must still be it.
+    found: ElementId,
     pattern: Option<Pat>,
 }
 
@@ -535,7 +648,24 @@ impl PressOps for PressCalls<'_> {
                     )
                 })
             };
-            if now != Some(true) {
+            // And it is still the element that is under the point, the one
+            // that was judged, on screen: not something the focus call opened
+            // over it.
+            // SAFETY: live reads on this thread's client.
+            let same = now == Some(true)
+                && self.me.client.as_ref().is_some_and(|c| unsafe {
+                    let under = c
+                        .uia
+                        .ElementFromPoint(POINT { x: self.at.0.floor() as i32, y: self.at.1.floor() as i32 })
+                        .ok();
+                    let offscreen = self.e.CurrentIsOffscreen().map_or(true, |b| b.as_bool());
+                    !offscreen
+                        && under
+                            .as_ref()
+                            .and_then(|u| element_id(u))
+                            .is_some_and(|u| handsoff::bind(Some(&self.found), &u) == Bind::Same)
+                });
+            if !same {
                 self.pattern = None;
             }
         }
@@ -563,6 +693,10 @@ struct TypeCalls<'a> {
     me: &'a HandsOff,
     e: IUIAutomationElement,
     value: String,
+    /// What the field held when it was read; None: not read.
+    before: Option<String>,
+    /// The field that was judged.
+    found: ElementId,
     pattern: Option<IUIAutomationValuePattern>,
 }
 
@@ -575,24 +709,37 @@ impl TypeOps for TypeCalls<'_> {
         self.pattern.is_some()
     }
 
+    fn still_there(&mut self) -> Result<(), String> {
+        let Some(c) = self.me.client.as_ref() else {
+            return Err("off_target_element: no UI Automation client".into());
+        };
+        // The field was read many calls ago: it must still be the focused
+        // one, the one that was judged, and hold what the new text was built from.
+        // SAFETY: plain live reads on this thread's client.
+        unsafe {
+            let focused = c.uia.GetFocusedElement().ok().and_then(|f| element_id(&f));
+            if focused.is_none_or(|f| handsoff::bind(Some(&self.found), &f) != Bind::Same) {
+                return Err("off_target_element: the field no longer has the focus, nothing was set".into());
+            }
+            if let Some(before) = &self.before {
+                let now = self
+                    .e
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+                    .ok()
+                    .map(|v| v.to_string());
+                if now.as_ref() != Some(before) {
+                    return Err("off_target_element: the text of the field changed meanwhile, nothing was set".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn set_value(&mut self) -> Result<(), String> {
         let Some(p) = &self.pattern else {
             return Err("no pattern".into());
         };
-        // The field must still be the one with the keyboard focus: it was
-        // read many calls ago (G5).
-        if let Some(c) = self.me.client.as_ref() {
-            // SAFETY: plain UIA calls on this thread.
-            let same = unsafe {
-                c.uia
-                    .GetFocusedElement()
-                    .and_then(|f| c.uia.CompareElements(&f, &self.e))
-                    .is_ok_and(|b| b.as_bool())
-            };
-            if !same {
-                return Err("the field no longer has the focus, nothing was set".into());
-            }
-        }
         // SAFETY: the pattern was taken from the live element above.
         self.me
             .acting(|| unsafe { p.SetValue(&BSTR::from(self.value.as_str())) })

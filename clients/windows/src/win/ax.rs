@@ -78,6 +78,9 @@ pub struct WinAx {
     listed: Option<(isize, std::time::Instant, ActiveControls)>,
     /// The last window in front that was not Heffy's (`front_root`).
     last_front: Option<isize>,
+    /// What `at` and `focused` judged, for the step that acts on it
+    /// (`handsoff::Judged`).
+    judged: crate::handsoff::SharedJudged,
 }
 
 /// UIA properties of the controls read: no value, ever.
@@ -177,7 +180,7 @@ fn front_root(last: &mut Option<isize>) -> Option<HWND> {
 }
 
 impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+    pub fn new(background: bool, judged: crate::handsoff::SharedJudged) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
             let uia: IUIAutomation =
@@ -200,6 +203,7 @@ impl WinAx {
                 lister: None,
                 listed: None,
                 last_front: None,
+                judged,
             })
         }
     }
@@ -434,6 +438,9 @@ impl Accessibility for WinAx {
         let uia = self.quick.clone().unwrap_or_else(|| self.uia.clone());
         // SAFETY: UIA client calls on this thread (COM initialized by win::init).
         unsafe {
+            // Who is judged to have the focus is whoever this report names; a
+            // report that names nobody clears it.
+            self.judged.borrow_mut().note_focus(None);
             let e = uia.GetFocusedElement().ok()?;
             let pid = e.CurrentProcessId().ok()? as u32;
             match target {
@@ -446,7 +453,9 @@ impl Accessibility for WinAx {
                 }
                 _ => {}
             }
-            Some(report(&uia, &e, pid, GetForegroundWindow(), target))
+            let reported = report(&uia, &e, pid, GetForegroundWindow(), target);
+            self.judged.borrow_mut().note_focus(super::handsoff::element_id(&e));
+            Some(reported)
         }
     }
 
@@ -474,7 +483,14 @@ impl Accessibility for WinAx {
                 None if pid == 0 || probe::is_own_pid(pid) => return None,
                 _ => {}
             }
-            Some(report(&uia, &e, pid, window, target))
+            let reported = report(&uia, &e, pid, window, target);
+            // What the safety checks looked at under this pixel: the press
+            // that follows is bound to it (`HandsOff::press`).
+            match super::handsoff::element_id(&e) {
+                Some(id) => self.judged.borrow_mut().note_point((pt.x, pt.y), id),
+                None => self.judged.borrow_mut().forget_point((pt.x, pt.y)),
+            }
+            Some(reported)
         }
     }
 
