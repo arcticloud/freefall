@@ -283,3 +283,16 @@ def test_an_openai_compatible_model_without_an_address_says_so(monkeypatch):
     assert result["problem"] == "url"
     assert model["status"] == "check_failed" and "address" in model["fix"], model
     assert "internet" not in model["fix"]
+
+
+def test_a_latest_tag_is_matched_only_for_ollama():
+    """Ollama adds ":latest" to a name without a tag; another server that
+    lists only "my-model:latest" does not offer "my-model" (Sol review 2, 6)."""
+    from freefall import health
+
+    rows = [{"id": "my-model:latest"}]
+    assert health.listed("my-model", rows, "ollama") is True
+    assert health.listed("my-model", rows, "openai-compatible") is False
+    assert health.listed("my-model", rows, "lmstudio") is False
+    assert health.listed("my-model:latest", rows, "openai-compatible") is True
+    assert health.listed("my-model", [{"id": "my-model"}], "openai-compatible") is True

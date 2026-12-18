@@ -60,11 +60,12 @@ def screen_state(session) -> dict:
     return {"frames": session.ring.newest() is not None, "held": hold[0] if hold else None}
 
 
-def listed(model: str, models: list[dict]) -> bool:
-    """The selected model is in the provider's list (Ollama adds ":latest"
-    to a name without a tag)."""
+def listed(model: str, models: list[dict], vendor: str = "") -> bool:
+    """The selected model is in the provider's list. Only Ollama adds
+    ":latest" to a name without a tag; for every other provider the id must
+    match exactly."""
     ids = {str(m.get("id")) for m in models}
-    return model in ids or (":" not in model and f"{model}:latest" in ids)
+    return model in ids or (vendor == "ollama" and ":" not in model and f"{model}:latest" in ids)
 
 
 def _check_now(cfg, spec: str, transport=None) -> dict:
@@ -97,7 +98,7 @@ async def check_model(session, run=None) -> dict:
     result = {"spec": spec, "checked": False, "ok": None, "problem": None, "message": "", "listed": None, "at": time.time()}
     if vendor in connect.VENDORS and model:
         answer = await asyncio.to_thread(run or _check_now, cfg, spec)
-        found = listed(model, answer.get("models") or []) if answer.get("ok") else None
+        found = listed(model, answer.get("models") or [], vendor) if answer.get("ok") else None
         problem = answer.get("problem")
         if answer.get("ok") and not found:
             problem = "model"
