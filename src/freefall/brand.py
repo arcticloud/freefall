@@ -84,6 +84,6 @@ def sentence(phrase: str) -> str:
 
 def preview_only(language: str | None, request: str) -> str:
     """The outcome of a preview, in Russian or English."""
-    if (language or "").lower().split("-")[0] == "ru" or re.search(r"[А-Яа-яЁё]", request):
+    if re.split(r"[-_]", (language or "").lower())[0] == "ru" or re.search(r"[А-Яа-яЁё]", request):
         return "Я только показал, ничего не делал."
     return "I only showed what I would do. I did not take any action."

@@ -550,7 +550,7 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
 }
 
 fn russian_request(settings: &Settings, title: &str) -> bool {
-    settings.voice_language.split('-').next() == Some("ru")
+    settings.voice_language.split(['-', '_']).next() == Some("ru")
         || title.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё'))
 }
 

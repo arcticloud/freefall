@@ -1133,15 +1133,15 @@
         row,
         draw(v, message) {
           show(row, !!(v.background_hint && v.background_hint.startsWith(kind + '/')));
-          const ru = /^ru(?:-|$)/i.test(v.settings.voice_language) || /[А-Яа-яЁё]/.test(message || '');
+          const ru = /^ru(?:[-_]|$)/i.test(v.settings.voice_language) || /[А-Яа-яЁё]/.test(message || '');
           setText(enable, kind === 'confirm'
             ? (ru ? 'Включить' : 'Turn it on')
             : (ru ? 'Делать по-настоящему' : 'Do it for real'));
           setText(dismiss, ru ? 'Не надо' : 'No thanks');
           setText(text, kind === 'confirm'
             ? (ru
-              ? 'Хотите, чтобы я делал простые шаги сам, без вопроса? Я спросил, потому что сейчас показываю шаги. Перед опасным я всё равно спрошу.'
-              : 'Want me to do simple steps myself, without asking? I asked because I am only showing steps now. I still ask before risky ones.')
+              ? 'Хотите, чтобы я сразу открывал приложения и ссылки без вопроса? Я спросил, потому что сейчас показываю шаги. Перед опасным я всё равно спрошу.'
+              : 'Want me to open apps and links right away, without asking? I asked because I am only showing steps now. I still ask before risky ones.')
             : (ru
               ? 'Сейчас режим показа: я ничего не делаю сам.'
               : 'Right now I only show what I would do; I do nothing myself.'));
