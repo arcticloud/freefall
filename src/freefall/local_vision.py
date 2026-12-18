@@ -22,6 +22,7 @@ REPORT-ALT-OFFLINE.md and `freefall offline bench`.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import ctypes
 import hashlib
@@ -691,6 +692,11 @@ def stop() -> None:
         if _server is not None:
             _server.stop()
             _server = None
+
+
+# The runner is the brain's child: it goes when the brain exits (the app's
+# job kills both when the app goes away).
+atexit.register(stop)
 
 
 def preload(spec: str) -> None:
