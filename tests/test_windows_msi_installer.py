@@ -396,11 +396,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         if p.get("Before") in {
             "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut",
             "SaveOpenAfterInstall", "WriteRunValue", "DeleteRunValue",
-            "RemoveRunValue", "RemoveOptions",
+            "RemoveRunValue", "RemoveOptions", "SaveChoiceStamp",
         }
     ]
     sets = {p.get("Action"): p for p in deferred_sets}
-    assert len(sets) == 8
+    assert len(sets) == 9
     # Windows Installer passes a deferred action the property named after the
     # action itself; a shared CustomActionData property reaches none of them.
     for set_action, ca_id in (
@@ -432,7 +432,10 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
     # Each install run writes a stamp in the same protected transfer; the app
     # seals it so a later edit of only the marker is ignored.
-    stamp_set = sets["SetSaveChoiceStampData"].get("Value")
+    stamp_set = sets["SetSaveChoiceStampData"]
+    assert stamp_set.get("Id") == "SaveChoiceStamp"
+    assert stamp_set.get("Before") == "SaveChoiceStamp"
+    stamp_set = stamp_set.get("Value")
     assert "/v ChoiceStamp " in stamp_set and "/d \"[ProductCode]\" " in stamp_set
     (stamp_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveChoiceStamp"]
     assert stamp_ca.get("DllEntry") == "WixQuietExec" and stamp_ca.get("Execute") == "deferred"
