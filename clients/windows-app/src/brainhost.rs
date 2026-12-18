@@ -19,8 +19,11 @@
 //!   `%LOCALAPPDATA%\Heffy\logs\brain.log` (key values scrubbed, rotated
 //!   at 5 MB to `brain.1.log`);
 //! - a kill-on-close job object, so a crashed app never leaves a brain behind;
-//! - a listener the app did not start is never used as the app's brain
-//!   ([`BrainState::Foreign`]); a change of model, speech or keys restarts
+//! - a listener the app did not start is never used as the app's brain;
+//!   when one holds the port in `brain_url`, ours runs on another free
+//!   loopback port for this run ([`BrainHost::url`], [`moved_line`]), and
+//!   only when [`MOVE_TRIES`] ports in a row are taken too is the result
+//!   [`BrainState::Foreign`]; a change of model, speech or keys restarts
 //!   ours (an in-memory fingerprint, never logged).
 #![allow(dead_code)]
 
@@ -230,13 +233,21 @@ pub struct BrainHost {
     /// Seeds the config fingerprint; per process, never persisted.
     seed: RandomState,
     running: Option<Running>,
+    /// Who held the brain's port when the last `ensure` gave up on it.
+    held_by: Option<String>,
 }
 
 struct Running {
     child: Child,
     _job: Option<Job>,
     stdin: Option<ChildStdin>,
+    /// Where it listens this run: `preferred`, or another free loopback port
+    /// when a program that is not our brain held that one.
     addr: SocketAddr,
+    /// The port in `brain_url` (Settings; never changed by a move).
+    preferred: SocketAddr,
+    /// Why it runs on `addr` and not `preferred`, for Settings > Brain.
+    moved: Option<String>,
     fingerprint: u64,
     token: String,
     bundled: bool,
@@ -261,6 +272,7 @@ impl BrainHost {
             listeners,
             seed: RandomState::new(),
             running: None,
+            held_by: None,
         }
     }
 
@@ -321,6 +333,7 @@ impl BrainHost {
             }
         };
         let place = format!("{}:{}", addr.ip(), addr.port());
+        self.held_by = None;
 
         if !s.auto_start_brain {
             self.stop();
@@ -357,30 +370,94 @@ impl BrainHost {
         };
         let fingerprint = self.fingerprint(&launcher, &args, &keys);
 
-        // Ours, still alive, same config: keep it.
-        let ours_listens = self.ours_listening(addr) == Listen::Ours;
+        // Ours, still alive, same config: keep it (on the port it got).
+        let ours_listens = self.running.as_ref().is_some_and(|r| self.ours_listening(r.addr) == Listen::Ours);
         if let Some(r) = &mut self.running {
             let alive = matches!(r.child.try_wait(), Ok(None));
-            if alive && r.fingerprint == fingerprint && r.addr == addr && ours_listens {
+            if alive && r.fingerprint == fingerprint && r.preferred == addr && ours_listens {
                 return BrainView {
                     state: BrainState::Ready,
-                    detail: None,
+                    detail: r.moved.clone(),
                 };
             }
         }
         // Changed, dead or not answering: stop ours before anything else.
         self.stop();
 
-        if listening(addr) {
-            return BrainView {
-                state: BrainState::Foreign,
-                detail: Some(self.foreign_detail(addr)),
-            };
-        }
         if let Some(line) = missing_key_line(&s.provider, &keys) {
             return failed(line);
         }
-        self.start(launcher, args, keys, addr, fingerprint, progress)
+        // A program that is not our brain holds the port (another project's
+        // server, another Heffy's brain): ours runs on another free loopback
+        // port for this run. It is still the process this host starts and
+        // proves (owner token, process, loopback); the other program never
+        // gets a byte. A program that takes the new port before ours
+        // listens there moves it once more, up to MOVE_TRIES ports.
+        let mut at = addr;
+        let mut moved = None;
+        let mut last = None;
+        for _ in 0..=MOVE_TRIES {
+            if listening(at) {
+                let next = match free_port_beside(at) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        last = Some(BrainView { state: BrainState::Foreign, detail: Some(self.foreign_detail(at)) });
+                        crate::controller::applog::log(&format!("brain: no free port to move to ({e})"));
+                        break;
+                    }
+                };
+                let line = moved_line(addr.port(), self.holder(addr).as_deref(), next.port());
+                crate::controller::applog::log(&line);
+                moved = Some(line);
+                at = next;
+                continue;
+            }
+            let args = match serve_args(s, at) {
+                Ok(a) => a,
+                Err(e) => return failed(e),
+            };
+            let view = self.start(launcher.clone(), args, keys.clone(), at, addr, moved.clone(), fingerprint, progress);
+            if view.state != BrainState::Foreign {
+                return view;
+            }
+            // Taken while ours loaded: another port.
+            last = Some(view);
+            let next = match free_port_beside(at) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            let line = moved_line(addr.port(), self.holder(addr).as_deref(), next.port());
+            crate::controller::applog::log(&line);
+            moved = Some(line);
+            at = next;
+        }
+        self.held_by = self.holder(addr).or_else(|| self.holder(at));
+        last.unwrap_or_else(|| BrainView { state: BrainState::Foreign, detail: Some(self.foreign_detail(addr)) })
+    }
+
+    /// The program that held the brain's port when the last start gave up
+    /// on it ("python.exe"), for the panel's reason.
+    pub fn held_by(&self) -> Option<String> {
+        self.held_by.clone()
+    }
+
+    /// The name of a program listening at `addr` ("python.exe"), or its
+    /// process number, when the TCP table says.
+    fn holder(&self, addr: SocketAddr) -> Option<String> {
+        let l = (self.listeners)(addr).ok()?;
+        let pid = l.first()?.pid;
+        Some(process_name(pid).unwrap_or_else(|| format!("process {pid}")))
+    }
+
+    /// The address the brain this host started listens on this run, as a
+    /// session URL (`ws://127.0.0.1:N/v1/session`); None when none runs.
+    pub fn url(&self) -> Option<String> {
+        self.running.as_ref().map(|r| session_url(r.addr))
+    }
+
+    /// Why ours runs on another port than the one in Settings, if it does.
+    pub fn moved(&self) -> Option<String> {
+        self.running.as_ref().and_then(|r| r.moved.clone())
     }
 
     /// Who listens at `addr` ([`judge`]), our brain being the child this host
@@ -410,12 +487,15 @@ impl BrainHost {
         self.seed.hash_one((&launcher.program, &launcher.prefix, args, sorted))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start(
         &mut self,
         launcher: Launcher,
         args: Vec<String>,
         keys: Vec<(String, String)>,
         addr: SocketAddr,
+        preferred: SocketAddr,
+        moved: Option<String>,
         fingerprint: u64,
         progress: &mut dyn FnMut(&BrainView),
     ) -> BrainView {
@@ -492,6 +572,8 @@ impl BrainHost {
             _job: job,
             stdin,
             addr,
+            preferred,
+            moved: moved.clone(),
             fingerprint,
             token,
             bundled: launcher.bundled,
@@ -513,10 +595,10 @@ impl BrainHost {
             let foreign = match self.ours_listening(addr) {
                 Listen::Ours => {
                     let r = self.running.as_mut().expect("just started");
-                    lock(&r.log).line("--- the brain listens");
+                    lock(&r.log).line(&format!("--- the brain listens on port {}", addr.port()));
                     return BrainView {
                         state: BrainState::Ready,
-                        detail: None,
+                        detail: moved,
                     };
                 }
                 Listen::Other => Some(foreign_line(addr.port())),
@@ -714,6 +796,28 @@ fn judge(table: std::io::Result<Vec<Listener>>, ours: &dyn Fn(u32) -> bool) -> L
         all if all.iter().all(|l| l.wildcard) => Listen::OtherOnAllAddresses(all[0].pid),
         _ => Listen::Other,
     }
+}
+
+/// How many more ports the brain may move to in one start when the ones it
+/// gets are taken (by the time it listens) by programs that are not it.
+pub const MOVE_TRIES: usize = 3;
+
+/// A loopback port nobody listens on now, on `beside`'s address (127.0.0.1
+/// or ::1; the system picks it).
+fn free_port_beside(beside: SocketAddr) -> std::io::Result<SocketAddr> {
+    let l = std::net::TcpListener::bind(SocketAddr::new(beside.ip(), 0))?;
+    l.local_addr()
+}
+
+/// `ws://127.0.0.1:N/v1/session` for `addr`.
+pub fn session_url(addr: SocketAddr) -> String {
+    format!("ws://{addr}/v1/session")
+}
+
+/// The log and Settings > Brain line for a brain that runs on another port.
+pub fn moved_line(port: u16, holder: Option<&str>, now: u16) -> String {
+    let who = holder.map_or_else(|| "another program".to_string(), str::to_string);
+    format!("Port {port} is used by {who}, so my brain runs on port {now} this time.")
 }
 
 /// The Foreign line for a program on every address of the brain's port.
@@ -1923,6 +2027,29 @@ mod tests {
         assert_eq!(redact("ключ 0123456789abcdef и всё", &secrets), "ключ sk".replace("sk", "[redacted]") + " и всё");
     }
 
+    /// TASK-WAKE-TEST 7: the brain's wake line (every 5 s while the gate
+    /// was open; no audio, no words) reaches brain.log and the kept tail
+    /// whole, with the lines around it, and keys stay redacted next to it.
+    #[test]
+    fn the_wake_diagnostic_line_reaches_the_brain_log_whole() {
+        let dir = crate::settings::temp_dir("brainlog-wake");
+        let path = dir.join("brain.log");
+        let key = "sk-or-v1-0123456789abcdefghijklmnopqrstuvwxyz".to_string();
+        let mut sink = LogSink::open(&path, vec![key.clone()]);
+        // As wake_listen.py prints it (Hearing.line), the longest form.
+        let diag = "wake: level peak -23 dBFS, floor -61, gate at -48, open 2.4 of 5.0 s; best match: en 0.5x to 1x of 0.5, ru under 0.5x of 0.45";
+        sink.line("brain: listening on 127.0.0.1:8765");
+        sink.line(diag);
+        sink.line("wake: test the name: heard (none, peak -12 dBFS)");
+        sink.line(&format!("provider error: bad key {key}"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], diag, "{text}");
+        assert_eq!(lines[2], "wake: test the name: heard (none, peak -12 dBFS)");
+        assert!(!text.contains(&key));
+        assert!(sink.tail_text().contains(diag));
+    }
+
     #[test]
     fn the_log_redacts_and_rotates() {
         let dir = crate::settings::temp_dir("brainlog");
@@ -1960,26 +2087,22 @@ mod tests {
         let v = host.ensure(&s, &[]);
         assert_eq!(v.state, BrainState::Failed);
 
+        // A program on the port is never used: ours goes to another port
+        // (here it cannot start at all, so it fails with that reason).
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         s.brain_url = format!("ws://127.0.0.1:{port}/v1/session");
         let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
-        assert_eq!(v.state, BrainState::Foreign);
-        assert_eq!(v.detail.as_deref(), Some(foreign_line(port).as_str()));
+        assert_eq!(v.state, BrainState::Failed);
+        assert!(v.detail.unwrap_or_default().starts_with("Could not start the brain"));
+        let log = std::fs::read_to_string(dir.join("brain.log")).unwrap_or_default();
+        let tried: Vec<&str> = log.lines().filter(|l| l.starts_with("--- heffy starts the brain")).collect();
+        assert_eq!(tried.len(), 1, "{log}");
+        assert!(!tried[0].contains(&format!("--port {port} ")), "not on the taken port: {}", tried[0]);
         assert!(host.owner().is_none(), "no owner proof for a brain we did not start");
-        // S7e: a program on every address is named, not a bare "another program".
-        let wide = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-        let wport = wide.local_addr().unwrap().port();
-        let mut w = settings();
-        w.brain_url = format!("ws://127.0.0.1:{wport}/v1/session");
-        let v = host.ensure(&w, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
-        assert_eq!(v.state, BrainState::Foreign);
-        let detail = v.detail.unwrap_or_default();
-        assert!(
-            detail.contains("every network address") && detail.contains(&std::process::id().to_string()),
-            "{detail}"
-        );
-        drop(wide);
+        // S7e: a program on every address is named in the move line.
+        assert!(moved_line(port, Some("python.exe"), 50123).starts_with(&format!("Port {port} is used by python.exe, so my brain runs on port 50123")));
+        assert!(moved_line(port, None, 50123).contains("used by another program"));
 
         s.auto_start_brain = false;
         assert_eq!(
@@ -2057,38 +2180,216 @@ s.listen()
 sys.stdin.buffer.read()
 "#;
 
+    /// The stand-in brain, listening only after `secs` (a slow first start).
+    fn slow_stand_in(secs: f64) -> String {
+        format!("import time\ntime.sleep({secs})\n{STAND_IN}")
+    }
+
+    fn host_with(dir: &Path, script: &str, python: PathBuf, wait: u64) -> BrainHost {
+        let path = dir.join(format!("brain-{}.py", script.len()));
+        std::fs::write(&path, script).unwrap();
+        let launcher = Launcher { program: python, prefix: vec!["-u".into(), path.display().to_string()], bundled: false };
+        BrainHost::new()
+            .with_launcher(launcher)
+            .with_log_path(dir.join("brain.log"))
+            .with_start_wait(Duration::from_secs(wait))
+    }
+
+    fn port_of(url: &str) -> u16 {
+        freefall_client_core::transport::loopback_addr(url).unwrap().port()
+    }
+
+    /// The (client, server) ends of a fresh connection to `port`.
+    fn connect(port: u16) -> (std::net::TcpStream, (SocketAddr, SocketAddr)) {
+        let c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let ends = (c.local_addr().unwrap(), c.peer_addr().unwrap());
+        (c, ends)
+    }
+
+    /// Ports the brain was started on, from brain.log.
+    fn started_ports(log: &Path) -> Vec<u16> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("--- heffy starts the brain"))
+            .filter_map(|l| l.split("--port ").nth(1)?.split_whitespace().next()?.parse().ok())
+            .collect()
+    }
+
     /// L1, poc_port_hijack.py's race: a local program takes the port while
-    /// our brain still loads. The app sees the listener is not ours and never
-    /// reports Ready (so no session.create goes to it).
+    /// our brain still loads. That program never gets a session or a proof;
+    /// our brain moves to another free loopback port for this run, and the
+    /// proof goes only to a connection whose far end is our brain there.
     #[test]
-    fn a_listener_that_is_not_our_brain_is_foreign() {
+    fn a_listener_that_is_not_our_brain_is_never_used_and_ours_moves() {
         let Some(python) = python() else {
             eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("hijack");
-        let script = dir.join("slow.py");
-        std::fs::write(&script, "import sys, time\ntime.sleep(4)\nsys.stdin.buffer.read()\n").unwrap();
-        let launcher = Launcher { program: python, prefix: vec!["-u".into(), script.display().to_string()], bundled: false };
-        let mut host = BrainHost::new()
-            .with_launcher(launcher)
-            .with_log_path(dir.join("brain.log"))
-            .with_start_wait(Duration::from_secs(10));
+        let mut host = host_with(&dir, &slow_stand_in(1.5), python, 20);
         let port = free_port();
         let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), provider: "fake:demo".into(), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
         let squatter = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-            std::thread::sleep(Duration::from_secs(3));
+            let _ = rx.recv();
             drop(l);
         });
-        let started = Instant::now();
         let view = host.ensure(&s, &[]);
-        println!("squatted port: {view:?} after {:?}", started.elapsed());
-        assert_eq!(view.state, BrainState::Foreign);
-        assert!(host.owner().is_none(), "nothing to prove ourselves to");
+        assert_eq!(view.state, BrainState::Ready, "{view:?}");
+        let url = host.url().expect("ours runs");
+        let now = port_of(&url);
+        assert_ne!(now, port, "not on the taken port");
+        let line = view.detail.clone().unwrap_or_default();
+        assert!(line.starts_with(&format!("Port {port} is used by ")) && line.ends_with(&format!("so my brain runs on port {now} this time.")), "{line}");
+        assert_eq!(started_ports(&dir.join("brain.log")), vec![port, now]);
+        // The squatter's connection gets no proof, ours does.
+        let (_a, theirs) = connect(port);
+        assert!(host.owner_for(Some(theirs)).is_none(), "never a proof for the program on {port}");
+        let (_b, ours) = connect(now);
+        assert!(host.owner_for(Some(ours)).is_some(), "a proof for our brain on {now}");
+        tx.send(()).unwrap();
         squatter.join().unwrap();
+        host.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner's run of 0.2.1: another project's server holds the port
+    /// from the start. Heffy starts its brain on another port, says so, and
+    /// keeps it there while that server comes and goes; Settings keep the
+    /// old URL. The next start after the port is free uses it again.
+    #[test]
+    fn a_taken_port_moves_the_brain_for_this_run_and_the_other_program_may_come_and_go() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("moved");
+        let mut host = host_with(&dir, STAND_IN, python, 30);
+        let other = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), provider: "fake:demo".into(), ..Default::default() };
+        let view = host.ensure(&s, &[]);
+        assert_eq!(view.state, BrainState::Ready, "{view:?}");
+        let now = port_of(&host.url().unwrap());
+        assert_ne!(now, port);
+        let me = process_name(std::process::id()).unwrap_or_default();
+        assert_eq!(view.detail.as_deref(), Some(moved_line(port, Some(&me), now).as_str()));
+        assert_eq!(host.moved(), view.detail);
+        assert_eq!(s.brain_url, format!("ws://127.0.0.1:{port}/v1/session"), "Settings keep their URL");
+        // The other program quits: ours stays where it runs.
+        drop(other);
+        let again = host.ensure(&s, &[]);
+        assert_eq!((again.state, port_of(&host.url().unwrap())), (BrainState::Ready, now));
+        // It comes back: still ours, still there, and it gets nothing.
+        let back = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let back_port = back.local_addr().unwrap().port();
+        assert_eq!(host.ensure(&s, &[]).state, BrainState::Ready);
+        assert_eq!(port_of(&host.url().unwrap()), now);
+        let (_c, ends) = connect(back_port);
+        assert!(host.owner_for(Some(ends)).is_none());
+        drop(back);
+        // A new start (another model) with the port free: the port in Settings.
+        host.stop();
+        let view = host.ensure(&s, &[]);
+        assert_eq!(view.state, BrainState::Ready);
+        assert_eq!(port_of(&host.url().unwrap()), port);
+        assert_eq!((view.detail, host.moved()), (None, None));
+        host.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two Heffy instances (two Windows sessions of one user, or a second
+    /// copy that got past the single-instance check): the second finds the
+    /// first one's brain on the port, which is not its own, and runs its own
+    /// on another. Each proves itself only to its own brain.
+    #[test]
+    fn two_heffys_each_talk_only_to_their_own_brain() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        let dir = crate::settings::temp_dir("two-heffys");
+        let (da, db) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&da).unwrap();
+        std::fs::create_dir_all(&db).unwrap();
+        let mut a = host_with(&da, STAND_IN, python.clone(), 30);
+        let mut b = host_with(&db, STAND_IN, python, 30);
+        let port = free_port();
+        let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), provider: "fake:demo".into(), ..Default::default() };
+        assert_eq!(a.ensure(&s, &[]).state, BrainState::Ready);
+        assert_eq!(port_of(&a.url().unwrap()), port);
+        let vb = b.ensure(&s, &[]);
+        assert_eq!(vb.state, BrainState::Ready, "{vb:?}");
+        let pb = port_of(&b.url().unwrap());
+        assert_ne!(pb, port);
+        assert!(vb.detail.unwrap_or_default().contains("python"), "names the first one's brain");
+        let (_x, to_a) = connect(port);
+        let (_y, to_b) = connect(pb);
+        assert!(a.owner_for(Some(to_a)).is_some() && b.owner_for(Some(to_b)).is_some());
+        assert!(a.owner_for(Some(to_b)).is_none() && b.owner_for(Some(to_a)).is_none());
+        a.stop();
+        b.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program that takes the new port between the choice and our
+    /// brain's start: the brain moves once more. One that takes every port
+    /// the brain is given: it gives up after MOVE_TRIES and says so.
+    #[test]
+    fn a_program_that_takes_the_new_port_moves_the_brain_again_but_not_forever() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            return;
+        };
+        for greedy in [false, true] {
+            let dir = crate::settings::temp_dir(if greedy { "greedy" } else { "race" });
+            let log = dir.join("brain.log");
+            let mut host = host_with(&dir, &slow_stand_in(1.5), python.clone(), 20);
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            let s = Settings { brain_url: format!("ws://127.0.0.1:{port}/v1/session"), provider: "fake:demo".into(), ..Default::default() };
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (st, lg) = (stop.clone(), log.clone());
+            // Takes the port of each start it reads in brain.log (only the
+            // first unless greedy), before the slow stand-in listens.
+            let squatter = std::thread::spawn(move || {
+                let mut taken = Vec::new();
+                while !st.load(std::sync::atomic::Ordering::Relaxed) {
+                    for p in started_ports(&lg) {
+                        if (greedy || taken.is_empty()) && !taken.iter().any(|(q, _)| *q == p) {
+                            if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", p)) {
+                                taken.push((p, l));
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                taken
+            });
+            let view = host.ensure(&s, &[]);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let taken = squatter.join().unwrap(); // its listeners stay open until the end
+            let starts = started_ports(&log);
+            assert!(!starts.contains(&port), "never started on the held port");
+            if greedy {
+                assert_eq!(view.state, BrainState::Foreign, "{view:?}");
+                assert_eq!(starts.len(), MOVE_TRIES, "bounded: {starts:?}");
+                assert!(host.url().is_none() && host.owner().is_none());
+            } else {
+                assert_eq!(view.state, BrainState::Ready, "{view:?}");
+                assert_eq!(taken.len(), 1);
+                assert_eq!(starts.len(), 2, "{starts:?}");
+                assert_eq!(port_of(&host.url().unwrap()), starts[1]);
+                let (_c, ends) = connect(starts[0]);
+                assert!(host.owner_for(Some(ends)).is_none(), "the program on the first new port gets nothing");
+            }
+            host.stop();
+            drop(held);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// S5: the proof goes only to a listener that is our brain. The driver

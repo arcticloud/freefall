@@ -45,6 +45,26 @@ _monotonic = time.monotonic
 MAX_WAKE_CHUNK = RATE * 2
 WAKE_RATE = 1.25
 WAKE_BURST_S = 5.0
+# What the log may say about how the detector hears (and nothing else): at
+# most one line every DIAG_S, only after the gate was open, with the input
+# level, the gate and how close each model came to its threshold. No audio,
+# no words, no partial transcript (tests/test_wake_hear.py holds it to that).
+DIAG_S = 5.0
+# "Test the name" (wake.test.start): the detector listens for TEST_S of audio
+# and says whether it heard the name; nothing is kept, transcribed or started.
+TEST_S = 10.0
+TEST_WAIT_S = 5.0  # extra wall time for the microphone to open and deliver
+TEST_LEVEL_S = 0.2  # wake.test.level at most this often
+TEST_TAIL_S = 2.0  # after the result, the stream is dropped this long (or until wake.test.stop)
+QUIET_DB = -45.0  # a test whose loudest moment stays under this: too quiet
+TEST_HINTS = {
+    "quiet": "The microphone hears you very quietly. Move closer to it or turn its level up in Windows sound settings.",
+    "close": "The name was close but under the threshold. Try the higher sensitivity.",
+    "close_high": "The name was close but under the threshold. Say it once more, a little slower.",
+    "higher": "Try the higher sensitivity, and say the name on its own.",
+    "say": "Say the name on its own, stressing its first syllable.",
+    "no_audio": "No sound came from the microphone. Check the microphone in Settings > Voice.",
+}
 
 
 def default_detector(word: str, sensitivity: str):
@@ -91,6 +111,12 @@ class WakeListening:
         self._wake_t0 = 0.0  # last refill of the detector's input budget
         self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
         self._wake_dropped = 0  # chunks over the bounds since
+        self._wake_diag_t = 0.0  # the last diagnostic line (DIAG_S apart)
+        self.wake_test: NameTest | None = None  # "Test the name" while it runs
+        self._wake_test_gen = 0
+        # After a test, chunks still on their way are dropped (never kept for
+        # push to talk) until the client says its microphone closed.
+        self._wake_test_tail_until = 0.0
 
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
@@ -140,6 +166,118 @@ class WakeListening:
         self.wake_drop()
         await self.emit("wake.state", on=False)
 
+    # ------------------------------------------------------------ test the name
+
+    async def wake_test_start(self, d: dict) -> None:
+        """`wake.test.start {words, sensitivity}`: listen for the name for
+        TEST_S and say whether it was heard (Settings > Voice). The same local
+        detector and the same bounds as wake listening (S23); the client
+        opens the microphone, with its red dot, on `wake.test.state {on:
+        true}`. A detection here starts nothing and nothing is kept."""
+        if "wake" not in self.capabilities:
+            raise ValueError("wake unavailable")
+        words, sensitivity = d.get("words"), d.get("sensitivity", "normal")
+        if not (isinstance(words, list) and len(words) == 1 and isinstance(words[0], str) and len(words[0]) <= 41):
+            raise ValueError("invalid wake words")
+        if sensitivity not in wake.SENSITIVITIES:
+            raise ValueError("invalid wake sensitivity")
+        await self.wake_test_end(None)
+        self._wake_test_gen += 1
+        gen = self._wake_test_gen
+        if self.live is not None:
+            await self.emit("wake.test.state", on=False, error="Stop Live before testing the name.")
+            return
+        if self.wake_request is not None:
+            await self.emit("wake.test.state", on=False, error="Heffy is hearing a request. Try again in a moment.")
+            return
+        try:
+            word = wake.check_word(words[0])
+            detector = await asyncio.to_thread(self.wake_factory, word, sensitivity)
+            if getattr(detector, "local", False) is not True:
+                raise wake.WakeError("The wake word detector does not run on this computer.")
+        except Exception as exc:  # S23: answered with the reason, the session lives on
+            if gen == self._wake_test_gen:
+                await self.emit("wake.test.state", on=False, error=wake_error(exc))
+            return
+        if gen != self._wake_test_gen:
+            return
+        test = NameTest(detector, word, sensitivity)
+        self.wake_test = test
+        if self.wake is None:
+            self._wake_t0, self._wake_credit, self._wake_dropped = _monotonic(), WAKE_BURST_S, 0
+        test.watchdog = asyncio.create_task(self._wake_test_watchdog(test))
+        log_wake(f"test the name: started ({sensitivity})")
+        await self.emit("wake.test.state", on=True, word=word, seconds=TEST_S)
+
+    async def _wake_test_watchdog(self, test: "NameTest") -> None:
+        await asyncio.sleep(TEST_S + TEST_WAIT_S)
+        if self.wake_test is test:
+            test.watchdog = None  # this task is ending: nothing to cancel
+            await self.wake_test_end(test.result())
+
+    async def wake_test_stop(self) -> None:
+        """`wake.test.stop`: the person closed the test (no result follows),
+        or the client closed its microphone after the result."""
+        await self.wake_test_end(None)
+        self._wake_test_tail_until = 0.0
+
+    def wake_test_stream(self) -> bool:
+        """Microphone audio belongs to the test: while it runs, and its tail."""
+        return self.wake_test is not None or _monotonic() < self._wake_test_tail_until
+
+    async def wake_test_audio(self, payload: bytes) -> None:
+        test = self.wake_test
+        if not payload or len(payload) > MAX_WAKE_CHUNK or not self._wake_budget(len(payload)):
+            self._wake_dropped += 1
+            if self._wake_dropped == 1:
+                log_wake("wake: audio over the bounds, dropped")
+            return
+        try:
+            hit = await asyncio.to_thread(test.detector.feed, payload)
+        except Exception as exc:
+            if self.wake_test is test:
+                log_wake(f"test the name: detector failed: {type(exc).__name__}")
+                await self.wake_test_end(None)
+                await self.emit("wake.test.state", on=False, error=wake_error(exc))
+            return
+        if self.wake_test is not test:
+            return
+        test.add(test.detector.take_hearing(), hit)
+        now = _monotonic()
+        if hit is None and test.seconds < TEST_S:
+            if now - test.level_t >= TEST_LEVEL_S:
+                test.level_t = now
+                await self.emit("wake.test.level", db=round(test.last_db), open=test.last_open)
+            return
+        await self.wake_test_end(test.result())
+
+    def wake_test_drop(self) -> None:
+        """Closing: the test goes without a word (nothing of it is kept)."""
+        test, self.wake_test = self.wake_test, None
+        if test is not None and test.watchdog is not None:
+            test.watchdog.cancel()
+
+    async def wake_test_end(self, result: dict | None) -> None:
+        """End the running test: send its result (None: ended without one)."""
+        test, self.wake_test = self.wake_test, None
+        if test is None:
+            return
+        self._wake_test_tail_until = _monotonic() + TEST_TAIL_S
+        if test.watchdog is not None and test.watchdog is not asyncio.current_task():
+            test.watchdog.cancel()
+        if self.wake is not None:
+            # Wake listening resumes from fresh: what was said to the test
+            # never reaches it, nor starts a request.
+            await asyncio.to_thread(self.wake.reset)
+        if result is not None:
+            log_wake(
+                f"test the name: {'heard' if result['heard'] else 'not heard'}"
+                f" ({result['hint']}, peak {result['level_db']} dBFS)"
+            )
+            await self.emit("wake.test.result", **result)
+        else:
+            log_wake("test the name: stopped")
+
     def wake_drop(self) -> None:
         """Forget the detector and any unfinished request: nothing of it is kept."""
         while self._wake_out:
@@ -154,6 +292,9 @@ class WakeListening:
         detector hears it on a worker thread, within the bounds (S23); any
         failure turns listening off with the reason instead of ending the
         session."""
+        if self.wake_test is not None and self.wake_request is None:
+            await self.wake_test_audio(payload)
+            return
         # The wire has one unnumbered sound report per utterance. Leave the
         # report and the frame timestamp with the pending transcription.
         if self.wake_request is None and self.transcription and not self.transcription.done():
@@ -163,7 +304,7 @@ class WakeListening:
         ):
             self._wake_dropped += 1
             if self._wake_dropped == 1:
-                log_wake("wake: audio over the bounds, dropped")
+                log_wake("audio over the bounds, dropped")
             return
         det = self.wake
         try:
@@ -176,6 +317,8 @@ class WakeListening:
                         self.wake_finish(pcm)
                 return
             hit = await asyncio.to_thread(det.feed, payload)
+            if self.wake is det:
+                self.wake_diag(det, hit)
             if hit is None or self.wake is not det or self.wake_request is not None:
                 return
             if _monotonic() < self._wake_quiet_until:
@@ -186,6 +329,20 @@ class WakeListening:
         except Exception as exc:
             if self.wake is det:
                 await self.wake_broke(exc)
+
+    def wake_diag(self, det, hit) -> None:
+        """The diagnostic line (DIAG_S apart, only after the gate was open):
+        level, gate, and per model how close the best match came."""
+        if hit is not None:
+            log_wake(f"heard the name ({hit.model} model)")
+        now = _monotonic()
+        take = getattr(det, "take_hearing", None)
+        if take is None or (hit is None and now - self._wake_diag_t < DIAG_S):
+            return
+        heard = take()
+        self._wake_diag_t = now
+        if heard.open_s > 0:
+            log_wake(heard.line(det.thresholds))
 
     def _wake_budget(self, n: int) -> bool:
         now = _monotonic()
@@ -362,6 +519,57 @@ class WakeListening:
         """Send what the audio just fed made happen (wake.detected, wake.ended), in order."""
         while self._wake_out:
             await self._wake_out.pop(0)
+
+
+@dataclass
+class NameTest:
+    """One "Test the name" run: the detector and what it heard (levels and
+    closeness only)."""
+
+    detector: object
+    word: str
+    sensitivity: str
+    seconds: float = 0.0
+    peak_db: float = -120.0
+    open_s: float = 0.0
+    best: dict = field(default_factory=dict)
+    heard_by: str | None = None
+    last_db: float = -120.0
+    last_open: bool = False
+    level_t: float = 0.0
+    watchdog: asyncio.Task | None = None
+
+    def add(self, h, hit) -> None:
+        self.seconds += h.seconds
+        self.peak_db = max(self.peak_db, h.peak_db)
+        self.open_s += h.open_s
+        self.last_db, self.last_open = h.peak_db, h.open_s > 0
+        for k, v in h.best.items():
+            self.best[k] = max(self.best.get(k, 0), v)
+        if hit is not None:
+            self.heard_by = hit.model
+
+    def result(self) -> dict:
+        """`wake.test.result`: heard or not, and one hint for the person."""
+        if self.heard_by:
+            hint = "none"
+        elif self.seconds < 1.0:
+            hint = "no_audio"
+        elif self.peak_db < QUIET_DB or self.open_s == 0:
+            hint = "quiet"
+        elif max(self.best.values(), default=0) >= wake.NEAR:
+            hint = "close_high" if self.sensitivity == "high" else "close"
+        else:
+            hint = "say" if self.sensitivity == "high" else "higher"
+        out = {
+            "heard": bool(self.heard_by),
+            "hint": hint,
+            "message": "Heard you." if self.heard_by else "Did not hear the name.",
+            "level_db": round(max(self.peak_db, -120.0)),
+        }
+        if hint != "none":
+            out["hint_text"] = TEST_HINTS[hint]
+        return out
 
 
 def wake_error(exc: Exception) -> str:

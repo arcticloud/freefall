@@ -213,8 +213,28 @@ is open, and not while the stream is muted for its own voice). Then:
   Listening, which a client takes as a denial). A client shows this
   question even after its own stop; its yes clears the stop.
 
+`task.updated {planned_by}` (optional) says how a task was planned once it
+started: `builtin` for an instant command and `routine` for a saved routine
+(no model was called for either), otherwise the planner's provider spec
+(`anthropic:claude-haiku-5-5`). Apps show it in History so a person can see
+whether a request reached a model. It carries no token count or price.
+
+The launch step of "Do it for me" (capability `open.launch`): a Windows
+client whose person picked Background but no app yet runs the session in
+dry-run and offers `open.launch`. The person's own instant `open` (typed,
+push to talk, or heard after the name) then goes out with
+`computer.commands` `launch: true`, and the client opens it for real: an
+app from its installed apps, a home folder, or an http or https link.
+Nothing else acts in that session, and the brain never sets `launch` on a
+line a model wrote, on a model-added task or on an MCP client's or Live's
+request. The gate checks that line as one that acts (it asks rather than
+reports). A History replay stays origin `model` and never launches;
+`input.text.append {replay: true, wake: true}` is the Do it for real of a
+request heard after the name, which starts as a wake request again.
+
 A task with origin `wake` (`task.updated {origin: "wake"}`) never takes an
-instant command or a routine, always runs with confirmations on whatever
+instant command or a routine, except an `open` in the launch step above (with
+the wake gate, after the same Heard question), always runs with confirmations on whatever
 `session.create {confirmations}` says, is not the user's for Memory or the
 planner's history ("heard after the wake word"), and the gate knows its
 origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
@@ -248,6 +268,33 @@ voice is queued, rendered or played, for the name and for the request
 after it alike, so the agent cannot wake itself or speak into a request. `wake.start` again with
 another name or sensitivity applies at once. Esc twice drops a request being
 said and keeps listening for the name.
+
+Test the name (Settings > Voice): a brain that says `wake_test: true` in
+`session.created` takes `wake.test.start {words: [name], sensitivity}`. It
+answers `wake.test.state {on: true, word, seconds}` (or `{on: false,
+error}`), and only then does the client open the microphone, with its
+indicator, and stream media kind 2 as for wake listening. The same local
+detector hears it, under the same bounds; nothing is transcribed, sent, kept
+or started, and while wake listening is on it hears nothing of the test (it
+starts fresh afterwards). During the test the brain sends `wake.test.level
+{db, open}` at most five times a second for a meter, and at the end (the
+name heard, 10 s of audio, or 15 s after the start) one `wake.test.result
+{heard, hint, message, hint_text, level_db}`: `message` is the line to show
+("Heard you." or "Did not hear the name.") and `hint_text` the one hint
+under it (too quiet; close but under the threshold, try the higher
+sensitivity; nothing close; no audio). The client closes the microphone on
+the result or on `wake.test.state {on: false}`, and then sends
+`wake.test.stop`; to end the test early it sends `wake.test.stop` too (no
+result follows). Until that stop, and at most 2 s after the result, chunks
+still on their way are dropped, never kept for push to talk. The test is refused while Live is on
+or a request after the name is being said.
+
+While wake listening is on, the brain's log gets at most one line every 5 s,
+and only after the detector's level gate was open: the loudest input level
+in dBFS, the room's floor, the level that opens the gate, how long it was
+open, and for each model whether its best match stayed under half its
+threshold, came between half and the threshold, or was heard. Never audio,
+words or partial transcripts.
 
 A client acts on `wake.detected` and `wake.ended` only while it listens
 itself: after the owner proof, after its own `wake.start` on this connection

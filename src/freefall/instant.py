@@ -37,7 +37,7 @@ from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
-from .open_links import instant_link, link_error
+from .open_links import SCHEME, instant_link, link_error
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -176,6 +176,38 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+
+
+# The client capability for the launch step (TASK-OPEN-APP): the person
+# picked Background ("Do it for me") but no app yet, so the session runs in
+# Dry-run, and the client opens for real what the person's own `open` asks.
+LAUNCH_CAPABILITY = "open.launch"
+# A file name the shell would run or follow, never an app name.
+_LAUNCH_SUFFIX = re.compile(
+    r"\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msc|msp|scr|pif|cpl|lnk|url|reg|appref-ms)$", re.I
+)
+
+
+def launchable(text: str) -> bool:
+    """What the launch step may open for real: an http or https link, or a
+    plain name the client looks up among the installed apps and the home
+    folders. Never a path (`C:\\...`, `~/...`, `\\\\server`), a file with a
+    program or shortcut suffix, a mail draft or any other scheme; the
+    client checks the same again."""
+    if not isinstance(text, str):
+        return False
+    t = text.strip()
+    if not t or len(t) > MAX_LINK_CHARS or not t.isprintable():
+        return False
+    if SCHEME.match(t):
+        return t.partition(":")[0].lower() in ("http", "https") and link_error(t) is None
+    return (
+        len(t) <= MAX_OPEN_CHARS
+        and _OPEN_NAME.match(t) is not None
+        and not any(c in t for c in "/\\~:")
+        and not t.startswith(("-", "."))
+        and _LAUNCH_SUFFIX.search(t) is None
+    )
 
 
 def _quoted(s: str) -> str | None:
