@@ -1734,8 +1734,8 @@ impl Controller {
                 self.brain_failures = 0;
                 self.connect();
             }
-            UiAction::RepairHomeAccess => {
-                if self.view.brain.state == BrainState::HomeAccessDenied {
+            UiAction::RepairHomeAccess { injected } => {
+                if !injected && self.view.brain.state == BrainState::HomeAccessDenied {
                     self.view.brain.state = BrainState::Starting;
                     self.view.brain.detail = Some("Heffy is waiting for Windows to restore access to its data folder.".into());
                     self.ports.brain.send(BrainReq::RepairHomeAccess { generation: self.generation });

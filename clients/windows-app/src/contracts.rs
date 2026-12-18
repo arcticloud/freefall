@@ -513,7 +513,10 @@ pub enum UiAction {
     DismissAnswer,
     Replay { task_id: String },
     RetryBrain,
-    RepairHomeAccess,
+    RepairHomeAccess {
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     InstallSpeechModel { spec: String },
     RemoveSpeechModel { spec: String },
     /// Stop the running download.

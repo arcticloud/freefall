@@ -14,7 +14,7 @@
   // The model step: picking the ChatGPT plan, signing in, forgetting a
   // server, and a check that carries a key or switches the model.
   const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
-    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates']);
+    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates', 'repair_home_access']);
   const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
@@ -1030,7 +1030,8 @@
     const probTitle = h('h2');
     const probText = h('p', { class: 'sel' });
     const retry = button('Retry', 'retry', () => send({ type: 'retry_brain' }));
-    const repair = button('Repair', 'primary', () => send({ type: 'repair_home_access' }));
+    const repair = answerButtons(() => V && V.brain.detail, () => V && V.brain.state === 'home_access_denied')(
+      'Repair', 'primary', () => ({ type: 'repair_home_access' }));
     // No model can run: one way back to the brain step.
     const connectBtn = button('Connect a brain', 'primary', () => send({ type: 'open_connect' }));
     // A model on this PC whose app is closed: start it and retry, or pick another.

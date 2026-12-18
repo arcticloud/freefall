@@ -1438,6 +1438,15 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::RepairHomeAccess { injected } = &mut a {
+                    if kind != PageKind::Panel
+                        || !self.panel_visible
+                        || self.view.brain.state != BrainState::HomeAccessDenied
+                        || !panel_click(self.hosts[i].hwnd, json)
+                    {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::CheckUpdates { injected } = &mut a {
                     // "Check now" reaches the network and can stage an update:
                     // the same rule as a question's Yes, in the Settings window
