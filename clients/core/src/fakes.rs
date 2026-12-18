@@ -103,9 +103,14 @@ pub struct FakeAccessibility {
     pub controls: Rc<RefCell<Option<Result<ActiveControls, String>>>>,
     pub control_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
     pub front: Rc<RefCell<Option<u64>>>,
+    /// How many times a fresh controls read was asked for.
+    pub control_forgets: Rc<RefCell<u32>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn forget_controls(&mut self) {
+        *self.control_forgets.borrow_mut() += 1;
+    }
     fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
         self.control_reads.borrow_mut().push(target);
         self.controls
@@ -171,12 +176,30 @@ pub struct FakeInput {
     /// pointer (`hands_off`, `observed.via` ax-press); every batch asked about.
     pub hands_off: Rc<RefCell<bool>>,
     pub hands_off_asks: Rc<RefCell<u32>>,
+    /// The control changed between the session's question and the post:
+    /// the post can no longer act without the pointer.
+    pub hands_off_gone: Rc<RefCell<bool>>,
+    /// `require_hands_off` as set for each post, in order.
+    pub hands_off_required: Rc<RefCell<Vec<bool>>>,
+    require: bool,
+}
+
+impl FakeInput {
+    fn can_hands_off(&self, events: &[PlannedEvent], mode: Mode) -> bool {
+        mode == Mode::Drive && *self.hands_off.borrow() && crate::plan::single_left_click(events).is_some() && self.held.borrow().is_empty()
+    }
 }
 
 impl Input for FakeInput {
     fn hands_off(&mut self, events: &[PlannedEvent], mode: Mode, _target: Option<TargetBinding>) -> bool {
         *self.hands_off_asks.borrow_mut() += 1;
-        mode == Mode::Drive && *self.hands_off.borrow() && crate::plan::single_left_click(events).is_some() && self.held.borrow().is_empty()
+        self.can_hands_off(events, mode)
+    }
+    fn require_hands_off(&mut self, on: bool) {
+        if on {
+            self.hands_off_required.borrow_mut().push(true);
+        }
+        self.require = on;
     }
     fn can_open(&self) -> bool {
         self.opener.borrow().is_some()
@@ -203,6 +226,11 @@ impl Input for FakeInput {
             !mode.posts_nothing(),
             "dry-run and guide must never reach an input backend"
         );
+        let hands_off = self.can_hands_off(events, mode) && !*self.hands_off_gone.borrow();
+        if self.require && !hands_off {
+            // Promised without the pointer: never the real pointer now.
+            return Err("not_hands_off: the control changed before it could be pressed (fake)".into());
+        }
         let cut = self.fail_after.borrow_mut().take();
         for e in events.iter().take(cut.unwrap_or(usize::MAX)) {
             self.posted.borrow_mut().push((mode, e.clone()));
@@ -212,7 +240,7 @@ impl Input for FakeInput {
             self.release_all()?;
             return Err("input: blocked part way (fake)".into());
         }
-        if self.hands_off(events, mode, target) {
+        if hands_off {
             return Ok("ax-press");
         }
         Ok(if mode == Mode::Background && target.is_some() {
@@ -279,8 +307,14 @@ pub struct FakeHandles {
     pub controls: Rc<RefCell<Option<Result<ActiveControls, String>>>>,
     pub control_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
     pub front: Rc<RefCell<Option<u64>>>,
+    pub control_forgets: Rc<RefCell<u32>>,
     pub hands_off: Rc<RefCell<bool>>,
     pub hands_off_asks: Rc<RefCell<u32>>,
+    /// The control changed between the session's question and the post:
+    /// the post can no longer act without the pointer.
+    pub hands_off_gone: Rc<RefCell<bool>>,
+    /// `require_hands_off` as set for each post, in order.
+    pub hands_off_required: Rc<RefCell<Vec<bool>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -320,8 +354,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         controls: ax.controls.clone(),
         control_reads: ax.control_reads.clone(),
         front: ax.front.clone(),
+        control_forgets: ax.control_forgets.clone(),
         hands_off: input.hands_off.clone(),
         hands_off_asks: input.hands_off_asks.clone(),
+        hands_off_gone: input.hands_off_gone.clone(),
+        hands_off_required: input.hands_off_required.clone(),
     };
     (
         Backends {

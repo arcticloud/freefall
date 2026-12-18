@@ -241,6 +241,7 @@ fn client_payloads_fit_the_spec() {
                 frame_seq: 5,
                 enabled: true,
                 n: Some(2),
+                content: Some(true),
             }),
             count: Some(1),
             why: Some("expired".into()),

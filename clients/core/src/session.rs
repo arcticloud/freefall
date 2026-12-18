@@ -129,6 +129,11 @@ pub enum SessionEvent {
         ink: InkDraw,
         mapping: Option<Mapping>,
     },
+    /// The command just announced runs without the person's pointer: their
+    /// mouse moves do not stop it, a key or Esc twice does.
+    HandsOff {
+        cmd_id: String,
+    },
     /// Show the confirmation pill; answer with `Client::answer_confirm`.
     ConfirmAsk(ConfirmAsk),
     /// The request was answered (by the user, the countdown or a stop): hide the pill.
@@ -265,6 +270,14 @@ struct InputRefusal {
 }
 
 /// Only attribute refusals when the plan identifies exactly one input family.
+/// An error after which the rest of the batch must not run: the step may
+/// have acted or the screen is not as planned (`backend::AX_UNCERTAIN`,
+/// `backend::NOT_HANDS_OFF`).
+fn uncertain_step(error: &str) -> bool {
+    let code = error.split(':').next().unwrap_or_default().trim();
+    code == crate::backend::AX_UNCERTAIN || code == crate::backend::NOT_HANDS_OFF
+}
+
 fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     let (mut pointer, mut keys) = (false, false);
     for e in events {
@@ -1353,6 +1366,10 @@ impl<T: Transport> Client<T> {
     /// results. It never sleeps: frames, queries and stop go on meanwhile.
     fn run_queue(&mut self) -> Result<(), String> {
         while let Some(c) = self.queue.front().cloned() {
+            // Whether this command acts without the person's pointer is
+            // asked here, before their input is read, never on the input
+            // path itself (`on_user_event` only reads the answer).
+            self.prepare_hands_off();
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
             if self.poll_user()? != Decision::Ignore {
@@ -1377,6 +1394,11 @@ impl<T: Transport> Client<T> {
                     at,
                     mapping,
                 });
+                if matches!(&self.hands_off_next, Some((id, true)) if *id == c.cmd_id) {
+                    self.emit(SessionEvent::HandsOff {
+                        cmd_id: c.cmd_id.clone(),
+                    });
+                }
             }
             let result = self.execute(&c);
             self.emit(SessionEvent::CommandDone {
@@ -1385,8 +1407,27 @@ impl<T: Transport> Client<T> {
                 error: result.error.clone(),
             });
             self.last_ran = Some((result.cmd_id.clone(), Instant::now()));
+            let unsure = result.error.as_deref().is_some_and(uncertain_step);
             self.finished.push(result);
             self.queue.pop_front();
+            if unsure {
+                // A step that may or may not have acted, or one that could no
+                // longer act as promised: the screen is not what the rest of
+                // the batch was planned on. The brain looks again.
+                let at = self.now();
+                let rest: Vec<CommandResult> = self
+                    .queue
+                    .drain(..)
+                    .map(|c| CommandResult {
+                        cmd_id: c.cmd_id,
+                        ok: false,
+                        at,
+                        error: Some("bad_command: not run after a step that needs a fresh look".into()),
+                        observed: None,
+                    })
+                    .collect();
+                self.finished.extend(rest);
+            }
         }
         self.send_results()
     }
@@ -1462,7 +1503,11 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        let promised = matches!(&self.hands_off_next, Some((id, true)) if *id == c.cmd_id);
+        self.b.input.require_hands_off(promised);
+        let posted = self.b.input.post(&events, self.cfg.mode, target);
+        self.b.input.require_hands_off(false);
+        match posted {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -1663,7 +1708,7 @@ impl<T: Transport> Client<T> {
         // A command that acts without the pointer (UI Automation presses the
         // control) lets the person keep moving the mouse; a key, a button
         // press or a scroll still takes over.
-        let moves_pass = interrupts && e.kind == safety::UserEventKind::MouseMove && self.next_hands_off();
+        let moves_pass = interrupts && e.kind == safety::UserEventKind::MouseMove && self.cached_hands_off();
         let busy = interrupts && !moves_pass && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         match d {
@@ -1778,23 +1823,37 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
-    /// Does the command at the front of the queue act without the person's
-    /// pointer? Drive mode only: an element line (`press #N` goes through UI
-    /// Automation) or a batch the input backend says it can do hands-off.
-    /// Asked once per command.
-    fn next_hands_off(&mut self) -> bool {
+    /// The answer [`prepare_hands_off`](Self::prepare_hands_off) gave for
+    /// the command at the front of the queue; false when there is none. Read
+    /// on the input path: never asks the backend.
+    fn cached_hands_off(&self) -> bool {
         if self.cfg.mode != Mode::Drive || !self.b.input.held().is_empty() {
             return false;
         }
+        match (self.queue.front(), &self.hands_off_next) {
+            (Some(c), Some((id, v))) => *id == c.cmd_id && *v,
+            _ => false,
+        }
+    }
+
+    /// Does the command at the front of the queue act without the person's
+    /// pointer? Drive mode only: an element line (`press #N` goes through UI
+    /// Automation) or a batch the input backend says it can do hands-off
+    /// (bounded in time by the backend). Asked once per command, before the
+    /// person's input is read. A yes is a promise: the post then never falls
+    /// back to the real pointer (`Input::require_hands_off`).
+    fn prepare_hands_off(&mut self) {
         let Some(c) = self.queue.front() else {
-            return false;
+            return;
         };
-        if let Some((id, v)) = &self.hands_off_next
-            && *id == c.cmd_id
-        {
-            return *v;
+        if matches!(&self.hands_off_next, Some((id, _)) if *id == c.cmd_id) {
+            return;
         }
         let id = c.cmd_id.clone();
+        if self.cfg.mode != Mode::Drive || !self.b.input.held().is_empty() {
+            self.hands_off_next = Some((id, false));
+            return;
+        }
         let line = lines::parse(&c.line).ok();
         let mapping = c
             .frame_seq
@@ -1812,7 +1871,6 @@ impl<T: Transport> Client<T> {
             _ => false,
         };
         self.hands_off_next = Some((id, v));
-        v
     }
 
     /// The numbers and a picked number's ring go from the overlay.
@@ -1877,6 +1935,7 @@ impl<T: Transport> Client<T> {
                 frame_seq: seq,
                 enabled: c.enabled,
                 n,
+                content: c.content.then_some(true),
             }
         };
         if let Some(how) = q.numbers.as_deref() {
@@ -1910,6 +1969,7 @@ impl<T: Transport> Client<T> {
                 return r;
             };
             let front = self.b.ax.front_window();
+            self.b.ax.forget_controls();
             let picked = nums
                 .valid(Instant::now(), front)
                 .map_err(str::to_string)

@@ -18,6 +18,15 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
 }
 
+/// A command result error: an action through UI Automation was called and
+/// did not answer cleanly (a timeout, a provider error), so it may or may
+/// not have acted. Never repeated with real input; the brain looks again.
+pub const AX_UNCERTAIN: &str = "ax_uncertain";
+/// A command result error: the batch was promised to run without the
+/// person's pointer (their mouse moves were let pass), and when it ran
+/// UI Automation could no longer do it. Never done with the real pointer.
+pub const NOT_HANDS_OFF: &str = "not_hands_off";
+
 pub trait Capture {
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
@@ -145,6 +154,10 @@ pub trait Accessibility {
     fn front_window(&mut self) -> Option<u64> {
         None
     }
+    /// The next [`controls`](Accessibility::controls) reads the window
+    /// again instead of reusing a recent read (a picked number is checked
+    /// against the window as it is now).
+    fn forget_controls(&mut self) {}
     /// Whether [`controls`](Accessibility::controls) works: the client then
     /// sends the `ax.find` capability.
     fn lists_controls(&self) -> bool {
@@ -191,6 +204,14 @@ pub trait Input {
     fn hands_off(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> bool {
         let _ = (events, mode, target);
         false
+    }
+    /// Set before [`post`](Input::post) when [`hands_off`](Input::hands_off)
+    /// promised this batch would not use the pointer (the session may have
+    /// let the person's mouse moves pass because of it): the backend then
+    /// never falls back to real input and fails with `not_hands_off` when it
+    /// can no longer act without the pointer. Cleared after the post.
+    fn require_hands_off(&mut self, on: bool) {
+        let _ = on;
     }
     /// Whether [`Input::open`] works: the session then advertises the
     /// `open` capability and the brain plans `open "Name"` lines.

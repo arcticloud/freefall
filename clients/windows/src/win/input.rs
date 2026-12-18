@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
+use crate::handsoff::Next;
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
 
@@ -37,6 +38,9 @@ pub struct WinInput {
     /// Drive mode clicks and typing through UI Automation where that is
     /// the same as real input (`crate::handsoff`).
     hands: super::handsoff::HandsOff,
+    /// The session let the person's mouse moves pass for the next post: it
+    /// must not use the pointer (`Input::require_hands_off`).
+    require: bool,
     /// Where `open` looks for apps; None: this backend does not open.
     pub opener: Option<super::open::OpenConfig>,
 }
@@ -255,17 +259,14 @@ impl WinInput {
         }
         // Every check of real input passed: where UI Automation does exactly
         // what this click or this typing would, it does it and the person's
-        // pointer and keyboard stay theirs (`crate::handsoff`).
-        if self.held.is_empty() {
-            let done = match events {
-                [PlannedEvent::Unicode { text }] => self.hands.type_text(text, target),
-                _ => plan::single_left_click(events).and_then(|(x, y)| self.hands.press(x, y, target)),
-            };
-            if let Some(done) = done {
-                return done;
-            }
+        // pointer and keyboard stay theirs (`crate::handsoff`). A pattern
+        // call that may have acted, or a promised step that now needs the
+        // pointer, stops here: never repeated with real input.
+        match crate::handsoff::step(&mut self.hands, events, target, self.held.is_empty(), self.require) {
+            Next::Done(via) => return Ok(via),
+            Next::Stop(why) => return Err(why),
+            Next::Real => {}
         }
-        self.hands.forget();
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
@@ -310,6 +311,10 @@ impl Input for WinInput {
             [PlannedEvent::Unicode { text }] => self.hands.would_type(text, target),
             _ => plan::single_left_click(events).is_some_and(|(x, y)| self.hands.would_press(x, y, target)),
         }
+    }
+
+    fn require_hands_off(&mut self, on: bool) {
+        self.require = on;
     }
 
     fn post(

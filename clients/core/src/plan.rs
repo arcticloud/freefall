@@ -177,7 +177,6 @@ impl Held {
     }
 }
 
-/// Events for a pixel line. Element lines go through accessibility instead.
 /// A single left click at one point (global points): the only batch an
 /// input backend may press without the pointer.
 pub fn single_left_click(events: &[PlannedEvent]) -> Option<(f64, f64)> {
@@ -191,6 +190,7 @@ pub fn single_left_click(events: &[PlannedEvent]) -> Option<(f64, f64)> {
     }
 }
 
+/// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
     let at = |x, y| map.to_global(x, y).map(|(x, y)| MouseMove { x, y });

@@ -329,6 +329,10 @@ pub struct AxFound {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
+    /// Inside a document (a web page, a mail body): named by whoever wrote
+    /// it, so the brain asks before a click found by name there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -14,12 +14,22 @@
 //! Everything else is clicked for real, as before.
 //!
 //! Typed text sets the focused field's value only where that equals typing:
-//! a plain one-line text field that is not read-only and not a password
-//! field, holding nothing yet or exactly the text this client set in it
+//! an edit field that is not read-only and not a password field and has a
+//! text pattern (so the caret can be put at the end afterwards, where typing
+//! leaves it), holding nothing yet or exactly the text this client set in it
 //! last, and text without control characters (a Tab or a Return moves focus
 //! or submits, which setting a value never does).
+//!
+//! Once a pattern call is made, it is never repeated with real input: a call
+//! that fails or times out may have acted (a slow handler, a modal dialog),
+//! so the step stops with `ax_uncertain` and the brain looks again. Real
+//! input stands in only when nothing was called, and never when the session
+//! promised the step would not use the pointer (`not_hands_off`).
 
+use freefall_client_core::backend::{AX_UNCERTAIN, NOT_HANDS_OFF};
 use freefall_client_core::controls::{self, Control};
+use freefall_client_core::plan::{self, PlannedEvent};
+use freefall_client_core::privacy::TargetBinding;
 
 use crate::uia::{Patterns, UiaAct, control, role};
 
@@ -34,6 +44,9 @@ pub struct HitElement {
     /// BoundingRectangle `[x, y, w, h]` in screen pixels.
     pub rect: [f64; 4],
     pub patterns: Patterns,
+    /// IsKeyboardFocusable: a real click would also give it the keyboard
+    /// focus, so pressing it without the pointer moves the focus there first.
+    pub focusable: bool,
 }
 
 /// Which element of `chain` a real click at `at` presses and the pattern
@@ -89,6 +102,8 @@ pub struct FocusField {
     pub read_only: bool,
     /// ValuePattern.Value (never read for a password field).
     pub current: Option<String>,
+    /// TextPattern: the caret can be put at the end after the value is set.
+    pub has_text: bool,
 }
 
 /// The longest value set by typing without the keyboard.
@@ -98,7 +113,7 @@ pub const MAX_SET_CHARS: usize = 2000;
 /// into `f`; None to type for real. `last_set` is the value this client set
 /// in this same element last (typing goes on at its end).
 pub fn type_text(f: &FocusField, text: &str, last_set: Option<&str>) -> Option<UiaAct> {
-    if f.control_type != control::EDIT || f.is_password || !f.has_value || f.read_only {
+    if f.control_type != control::EDIT || f.is_password || !f.has_value || f.read_only || !f.has_text {
         return None;
     }
     if text.is_empty() || text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
@@ -136,8 +151,10 @@ pub const MAX_CONTROLS: usize = 600;
 /// app's frame and content), on screen, with a role a click can choose.
 /// A password field and everything under it, another process's subtree and
 /// an offscreen subtree are left out whole. Never a value.
+/// A control under a Document (a web page, a mail body) is marked
+/// `content`: its name is whatever the page's author wrote.
 pub fn list(root: &Listed, pids: &[u32]) -> Vec<Control> {
-    fn walk(e: &Listed, pids: &[u32], out: &mut Vec<Control>) {
+    fn walk(e: &Listed, pids: &[u32], in_doc: bool, out: &mut Vec<Control>) {
         if out.len() >= MAX_CONTROLS || e.is_password || e.is_offscreen || !pids.contains(&e.process_id) {
             return;
         }
@@ -149,15 +166,108 @@ pub fn list(root: &Listed, pids: &[u32]) -> Vec<Control> {
                 name,
                 rect: e.rect,
                 enabled: e.is_enabled,
+                content: in_doc,
             });
         }
+        let in_doc = in_doc || e.control_type == control::DOCUMENT;
         for c in &e.children {
-            walk(c, pids, out);
+            walk(c, pids, in_doc, out);
         }
     }
     let mut out = Vec::new();
-    walk(root, pids, &mut out);
+    walk(root, pids, false, &mut out);
     out
+}
+
+/// The window the controls and numbers are about, from the root window in
+/// front (`front`), whether that is one of Heffy's own (`own`, judged by
+/// process only: cheap enough for every pump) and the last other window
+/// in front (`last`, kept here). While Heffy's panel is in front (the
+/// person typed the request there) it is still that last window, as long
+/// as it is `alive`.
+pub fn front_of(front: Option<isize>, own: bool, last: &mut Option<isize>, alive: impl Fn(isize) -> bool) -> Option<isize> {
+    match front {
+        Some(w) if !own => {
+            *last = Some(w);
+            Some(w)
+        }
+        Some(_) => last.filter(|w| alive(*w)),
+        None => None,
+    }
+}
+
+/// What one try at a step without the pointer came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Attempt {
+    /// Nothing was called: not a control a pattern presses the way a click
+    /// would, another app, a field whose caret cannot be placed, or no
+    /// answer within the time cap.
+    Skip,
+    /// Done through UI Automation; the `observed.via` it reports.
+    Done(&'static str),
+    /// A pattern call failed or timed out after it was made: it may have
+    /// acted. Never repeated.
+    Uncertain(String),
+}
+
+/// What `WinInput::drive` does with a batch after asking the hands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    /// Real input, as before.
+    Real,
+    /// Acted without the pointer.
+    Done(&'static str),
+    /// Stop with this recoverable error; nothing more is sent.
+    Stop(String),
+}
+
+/// The live side of [`step`]: `win/handsoff.rs` on Windows, a fake in tests.
+pub trait Hands {
+    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt;
+    fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt;
+    /// Typing no longer goes on where this client left it.
+    fn forget(&mut self);
+}
+
+/// A Drive batch, after every check of real input passed: a single left
+/// click or a typed text goes to `hands`; real input only when they called
+/// nothing, and never when `required` (the session promised this batch
+/// would not use the pointer and let the person's mouse moves pass).
+pub fn step(
+    hands: &mut impl Hands,
+    events: &[PlannedEvent],
+    target: Option<TargetBinding>,
+    nothing_held: bool,
+    required: bool,
+) -> Next {
+    let attempt = if !nothing_held {
+        Attempt::Skip
+    } else {
+        match events {
+            [PlannedEvent::Unicode { text }] => hands.type_text(text, target),
+            _ => match plan::single_left_click(events) {
+                Some((x, y)) => hands.press(x, y, target),
+                None => Attempt::Skip,
+            },
+        }
+    };
+    match attempt {
+        Attempt::Done(via) => Next::Done(via),
+        Attempt::Uncertain(why) => {
+            hands.forget();
+            Next::Stop(format!("{AX_UNCERTAIN}: {why}; it may have acted, look at the screen again"))
+        }
+        Attempt::Skip if required => {
+            hands.forget();
+            Next::Stop(format!(
+                "{NOT_HANDS_OFF}: the control changed before Heffy could press it without the pointer"
+            ))
+        }
+        Attempt::Skip => {
+            hands.forget();
+            Next::Real
+        }
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +282,7 @@ mod tests {
             is_enabled: true,
             rect,
             patterns: p,
+            focusable: true,
         }
     }
     const R: [f64; 4] = [100.0, 100.0, 80.0, 30.0];
@@ -245,7 +356,124 @@ mod tests {
             has_value: true,
             read_only: false,
             current: Some(current.into()),
+            has_text: true,
         }
+    }
+
+    #[test]
+    fn a_field_whose_caret_cannot_be_placed_is_typed_for_real() {
+        // Review 3: SetValue leaves the caret at the start in WinForms, WPF
+        // and Edit; without a text pattern it cannot be put at the end.
+        let mut f = field("");
+        f.has_text = false;
+        assert_eq!(type_text(&f, "Amount: ", None), None);
+    }
+
+    /// Hands that answer what a test says and record what they were asked.
+    struct FakeHands {
+        answer: Attempt,
+        asked: Vec<String>,
+        forgot: u32,
+    }
+    impl Hands for FakeHands {
+        fn press(&mut self, x: f64, y: f64, _t: Option<TargetBinding>) -> Attempt {
+            self.asked.push(format!("press {x} {y}"));
+            self.answer.clone()
+        }
+        fn type_text(&mut self, text: &str, _t: Option<TargetBinding>) -> Attempt {
+            self.asked.push(format!("type {text}"));
+            self.answer.clone()
+        }
+        fn forget(&mut self) {
+            self.forgot += 1;
+        }
+    }
+    fn hands(answer: Attempt) -> FakeHands {
+        FakeHands {
+            answer,
+            asked: Vec::new(),
+            forgot: 0,
+        }
+    }
+    fn click() -> Vec<PlannedEvent> {
+        use freefall_client_core::lines::Button;
+        vec![
+            PlannedEvent::MouseMove { x: 140.0, y: 115.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ]
+    }
+
+    #[test]
+    fn a_pattern_that_failed_is_never_repeated_with_real_input() {
+        // Review 1: Invoke timed out but the slow handler sent the mail.
+        let mut h = hands(Attempt::Uncertain("Invoke timed out".into()));
+        let next = step(&mut h, &click(), None, true, false);
+        let Next::Stop(e) = next else { panic!("{next:?}") };
+        assert!(e.starts_with("ax_uncertain: Invoke timed out"), "{e}");
+        assert_eq!(h.asked, ["press 140 115"]);
+        let mut h = hands(Attempt::Uncertain("SetValue timed out".into()));
+        let typed = [PlannedEvent::Unicode { text: "100".into() }];
+        assert!(matches!(step(&mut h, &typed, None, true, false), Next::Stop(e) if e.starts_with("ax_uncertain")));
+    }
+
+    #[test]
+    fn a_promised_step_that_can_no_longer_be_done_without_the_pointer_stops() {
+        // Review 4: the person's moves were let pass because of the promise.
+        let mut h = hands(Attempt::Skip);
+        assert!(matches!(step(&mut h, &click(), None, true, true), Next::Stop(e) if e.starts_with("not_hands_off")));
+        // Something held: the hands are not even asked, and still no real click.
+        let mut h = hands(Attempt::Done("ax-press"));
+        assert!(matches!(step(&mut h, &click(), None, false, true), Next::Stop(_)));
+        assert!(h.asked.is_empty());
+    }
+
+    #[test]
+    fn real_input_only_when_nothing_was_called_and_nothing_promised() {
+        let mut h = hands(Attempt::Skip);
+        assert_eq!(step(&mut h, &click(), None, true, false), Next::Real);
+        assert_eq!(h.forgot, 1);
+        let mut h = hands(Attempt::Done("ax-press"));
+        assert_eq!(step(&mut h, &click(), None, true, false), Next::Done("ax-press"));
+        // A double click or a drag is never for the hands.
+        let mut h = hands(Attempt::Done("ax-press"));
+        let mut two = click();
+        two.extend(click());
+        assert_eq!(step(&mut h, &two, None, true, false), Next::Real);
+        assert!(h.asked.is_empty());
+    }
+
+    #[test]
+    fn typing_the_request_in_the_panel_keeps_the_window_it_is_about() {
+        // Review 9: the panel comes to the front when the request is typed.
+        let mut last = None;
+        assert_eq!(front_of(Some(10), false, &mut last, |_| true), Some(10));
+        assert_eq!(front_of(Some(99), true, &mut last, |_| true), Some(10));
+        // Closed meanwhile: nothing.
+        assert_eq!(front_of(Some(99), true, &mut last, |_| false), None);
+        // Another app in front: that one.
+        assert_eq!(front_of(Some(20), false, &mut last, |_| true), Some(20));
+        assert_eq!(front_of(None, false, &mut last, |_| true), None);
+        // The panel first, before any other window: nothing.
+        assert_eq!(front_of(Some(99), true, &mut None, |_| true), None);
+    }
+
+    #[test]
+    fn controls_inside_a_document_are_marked_as_content() {
+        let el = |t: i32, name: &str| Listed {
+            control_type: t,
+            name: name.into(),
+            rect: [0.0, 0.0, 50.0, 20.0],
+            is_enabled: true,
+            process_id: 7,
+            ..Default::default()
+        };
+        let mut doc = el(DOCUMENT, "Inbox - Mail");
+        doc.children = vec![el(HYPERLINK, "Unsubscribe")];
+        let mut root = el(WINDOW, "Mail");
+        root.children = vec![el(BUTTON, "Reply"), doc];
+        let got: Vec<(String, bool)> = list(&root, &[7]).into_iter().map(|c| (c.name, c.content)).collect();
+        assert_eq!(got, [("Reply".to_string(), false), ("Unsubscribe".into(), true)]);
     }
 
     #[test]

@@ -30,7 +30,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow, WindowFromPoint};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint,
+};
 use windows::core::BSTR;
 use windows::core::Interface;
 
@@ -74,6 +76,8 @@ pub struct WinAx {
     /// while the same window stays in front.
     lister: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
     listed: Option<(isize, std::time::Instant, ActiveControls)>,
+    /// The last window in front that was not Heffy's (`front_root`).
+    last_front: Option<isize>,
 }
 
 /// UIA properties of the controls read: no value, ever.
@@ -152,16 +156,21 @@ fn listed(e: &IUIAutomationElement, depth: usize, nodes: &mut usize) -> crate::h
 }
 
 /// The top-level window in front, unless it is one of Heffy's own.
-fn front_root() -> Result<HWND, &'static str> {
+/// The window the controls are about (`handsoff::front_of`): the root
+/// window in front, or while Heffy's panel is there, the last other one.
+/// Only the process is checked here, cheap enough for every pump; `controls`
+/// adds the full own-window check (a folder of Heffy's own in Explorer).
+fn front_root(last: &mut Option<isize>) -> Option<HWND> {
     // SAFETY: plain window queries.
     let root = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
-    if root.0.is_null() {
-        return Err(controls::UNSUPPORTED);
-    }
-    if probe::is_own_window(root) {
-        return Err(controls::OWN_WINDOW);
-    }
-    Ok(root)
+    let front = (!root.0.is_null()).then_some(root.0 as isize);
+    let own = front.is_some() && probe::is_own_pid(probe::pid_of(root));
+    // SAFETY: plain window queries.
+    let alive = |w: isize| unsafe {
+        let h = HWND(w as *mut _);
+        IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+    };
+    crate::handsoff::front_of(front, own, last, alive).map(|w| HWND(w as *mut _))
 }
 
 impl WinAx {
@@ -187,6 +196,7 @@ impl WinAx {
                 quick: quick_client(),
                 lister: None,
                 listed: None,
+                last_front: None,
             })
         }
     }
@@ -441,9 +451,10 @@ impl Accessibility for WinAx {
         if !(at[0].is_finite() && at[1].is_finite()) {
             return None;
         }
+        // The pixel a real click lands on (`keys::absolute`), as hands off reads it.
         let pt = POINT {
-            x: at[0].round() as i32,
-            y: at[1].round() as i32,
+            x: at[0].floor() as i32,
+            y: at[1].floor() as i32,
         };
         // SAFETY: UIA client calls on this thread (COM initialized by win::init).
         unsafe {
@@ -472,7 +483,10 @@ impl Accessibility for WinAx {
     /// `LIST_TIMEOUT_MS`, then `handsoff::list` (no password field or
     /// anything under it, no offscreen part, no other process).
     fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
-        let root = front_root()?;
+        let root = front_root(&mut self.last_front).ok_or(controls::OWN_WINDOW)?;
+        if probe::is_own_window(root) {
+            return Err(controls::OWN_WINDOW.into());
+        }
         let (pid, (content, _)) = (probe::pid_of(root), probe::owner_of(root));
         if [pid, content].iter().any(|p| *p == 0 || probe::is_own_pid(*p)) {
             return Err(controls::OWN_WINDOW.into());
@@ -509,7 +523,11 @@ impl Accessibility for WinAx {
     }
 
     fn front_window(&mut self) -> Option<u64> {
-        front_root().ok().map(|h| h.0 as u64)
+        front_root(&mut self.last_front).map(|h| h.0 as u64)
+    }
+
+    fn forget_controls(&mut self) {
+        self.listed = None;
     }
 
     fn lists_controls(&self) -> bool {

@@ -3,49 +3,113 @@
 //! control under the point takes that pattern and the pattern does what the
 //! click would; typed text sets the focused field's value where that equals
 //! typing. The rules are in `crate::handsoff` (pure, tested on any OS); this
-//! reads the live elements and calls the pattern. Anything unsure returns
-//! None and the caller clicks or types for real, as before.
+//! reads the live elements and calls the pattern.
+//!
+//! What a click does besides pressing is done too: a control a click would
+//! focus gets the keyboard focus first (checked, else nothing is pressed),
+//! and after a value is set the caret goes to its end, where typing leaves it
+//! (checked, else the step stops). Before any pattern call: `Attempt::Skip`
+//! and the caller may click or type for real. After one that failed or timed
+//! out: `Attempt::Uncertain`, never repeated with real input.
+//!
+//! Reading what a click would hit is one cached request for the element and
+//! its two nearest ancestors, under a hard total deadline (`PLAN_MS`, each
+//! call capped at `READ_MS`): a hung app costs the step a few hundred
+//! milliseconds at most.
 //!
 //! Every safety check of a real click has already run when this is called
 //! (`WinInput::drive`): never Heffy's own windows or its pill, Private mode
 //! on the target only, no held modifier. Here the element must also belong
 //! to the window a real click would land on, in the app in front.
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, UIA_InvokePatternId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsInvokePatternAvailablePropertyId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
+    UIA_IsTextPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
+    UIA_TextPatternId, UIA_TogglePatternId, UIA_ValueIsReadOnlyPropertyId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::{BSTR, Interface};
+use windows::core::BSTR;
 
 use super::probe;
-use crate::handsoff::{self, FocusField, HitElement};
-use crate::uia::UiaAct;
+use crate::handsoff::{self, Attempt, FocusField, Hands, HitElement};
+use crate::uia::{Patterns, UiaAct};
 
-/// UIA calls give up after this long: a hung app falls back to real input
-/// within it instead of stalling the task.
-const CONNECT_MS: u32 = 300;
-const TRANSACTION_MS: u32 = 400;
+const CONNECT_MS: u32 = 100;
+/// One read gives up after this long.
+const READ_MS: u32 = 100;
+/// No read starts after this long from the first: with `READ_MS`, reading
+/// what a click would hit ends within about `PLAN_MS + READ_MS`.
+const PLAN_MS: u64 = 250;
+/// The pattern call itself: long enough for a slow handler, and a call that
+/// runs past it is `Uncertain`, never repeated.
+const ACT_MS: u32 = 1000;
+
+/// What the cached request holds for each element of the hit chain.
+const HIT_PROPS: [UIA_PROPERTY_ID; 9] = [
+    UIA_ControlTypePropertyId,
+    UIA_IsPasswordPropertyId,
+    UIA_IsEnabledPropertyId,
+    UIA_BoundingRectanglePropertyId,
+    UIA_ProcessIdPropertyId,
+    UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsInvokePatternAvailablePropertyId,
+    UIA_IsTogglePatternAvailablePropertyId,
+    UIA_IsSelectionItemPatternAvailablePropertyId,
+];
+/// What it holds for the focused field (never its value: that is read after,
+/// and never for a password field).
+const FIELD_PROPS: [UIA_PROPERTY_ID; 6] = [
+    UIA_ControlTypePropertyId,
+    UIA_IsPasswordPropertyId,
+    UIA_ProcessIdPropertyId,
+    UIA_IsValuePatternAvailablePropertyId,
+    UIA_ValueIsReadOnlyPropertyId,
+    UIA_IsTextPatternAvailablePropertyId,
+];
+
+struct Client {
+    uia: IUIAutomation2,
+    hit: IUIAutomationCacheRequest,
+    field: IUIAutomationCacheRequest,
+}
 
 #[derive(Default)]
 pub struct HandsOff {
-    uia: Option<IUIAutomation>,
+    client: Option<Client>,
     /// The field this client set by value last, and what it set: typing
     /// goes on at its end only while it still holds exactly that.
     last_set: Option<(IUIAutomationElement, String)>,
 }
 
-fn client() -> Option<IUIAutomation> {
+fn client() -> Option<Client> {
     // SAFETY: COM is initialized (MTA) on the session thread by win::init.
     unsafe {
         let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
         uia.SetConnectionTimeout(CONNECT_MS).ok()?;
-        uia.SetTransactionTimeout(TRANSACTION_MS).ok()?;
-        uia.cast().ok()
+        uia.SetTransactionTimeout(READ_MS).ok()?;
+        let request = |props: &[UIA_PROPERTY_ID]| -> Option<IUIAutomationCacheRequest> {
+            let c = uia.CreateCacheRequest().ok()?;
+            for p in props {
+                c.AddProperty(*p).ok()?;
+            }
+            Some(c)
+        };
+        Some(Client {
+            hit: request(&HIT_PROPS)?,
+            field: request(&FIELD_PROPS)?,
+            uia,
+        })
     }
 }
 
@@ -59,21 +123,72 @@ fn bound(pid: u32, target: Option<TargetBinding>) -> bool {
     target.is_none_or(|t| pid == t.pid && probe::start_time(pid) == Some(t.start_time))
 }
 
+/// A cached boolean; unreadable gives `unknown`.
+///
+/// # Safety
+/// A cached read on an element of this thread's client.
+unsafe fn cached_bool(e: &IUIAutomationElement, id: UIA_PROPERTY_ID, unknown: bool) -> bool {
+    unsafe { e.GetCachedPropertyValue(id) }
+        .ok()
+        .and_then(|v: VARIANT| bool::try_from(&v).ok())
+        .unwrap_or(unknown)
+}
+
+/// Before each read: None once the deadline has passed.
+fn in_time(deadline: Instant) -> Option<()> {
+    (Instant::now() < deadline).then_some(())
+}
+
+/// The element from one cached request, read as `handsoff::press` needs it.
+///
+/// # Safety
+/// Cached reads on an element of this thread's client.
+unsafe fn hit_of(e: &IUIAutomationElement) -> Option<HitElement> {
+    unsafe {
+        let r = e.CachedBoundingRectangle().ok()?;
+        Some(HitElement {
+            control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0),
+            is_password: e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true),
+            is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+            rect: [
+                r.left as f64,
+                r.top as f64,
+                (r.right - r.left) as f64,
+                (r.bottom - r.top) as f64,
+            ],
+            patterns: Patterns {
+                invoke: cached_bool(e, UIA_IsInvokePatternAvailablePropertyId, false),
+                toggle: cached_bool(e, UIA_IsTogglePatternAvailablePropertyId, false),
+                selection_item: cached_bool(e, UIA_IsSelectionItemPatternAvailablePropertyId, false),
+                ..Default::default()
+            },
+            // Unknown: treat as focusable, so the focus must be moved and checked.
+            focusable: cached_bool(e, UIA_IsKeyboardFocusablePropertyId, true),
+        })
+    }
+}
+
 impl HandsOff {
-    fn uia(&mut self) -> Option<IUIAutomation> {
-        if self.uia.is_none() {
-            self.uia = client();
+    fn client(&mut self) -> Option<&Client> {
+        if self.client.is_none() {
+            self.client = client();
         }
-        self.uia.clone()
+        self.client.as_ref()
     }
 
-    /// The element a real click at (x, y) presses and the pattern that does
-    /// the same, or None.
-    fn plan_press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Option<(IUIAutomationElement, UiaAct)> {
+    /// The element a real click at (x, y) presses, the pattern that does the
+    /// same, and whether the click would focus it; None when nothing should
+    /// be pressed without the pointer or the app does not answer in time.
+    fn plan_press(
+        &mut self,
+        x: f64,
+        y: f64,
+        target: Option<TargetBinding>,
+    ) -> Option<(IUIAutomationElement, UiaAct, bool)> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
-        let uia = self.uia()?;
+        // The pixel a real click lands on (`keys::absolute`).
         let pt = POINT {
             x: x.floor() as i32,
             y: y.floor() as i32,
@@ -90,39 +205,39 @@ impl HandsOff {
         if front.0.is_null() || probe::is_own_window(front) || !pids_of(front).iter().any(|p| pids.contains(p)) {
             return None;
         }
-        // SAFETY: UIA client calls on this thread; every result is checked.
+        let deadline = Instant::now() + Duration::from_millis(PLAN_MS);
+        let c = self.client()?;
+        // SAFETY: UIA client calls on this thread, each capped at READ_MS;
+        // every result is checked.
         unsafe {
-            let e = uia.ElementFromPoint(pt).ok()?;
-            let pid = e.CurrentProcessId().ok()? as u32;
+            let e = c.uia.ElementFromPointBuildCache(pt, &c.hit).ok()?;
+            let pid = e.CachedProcessId().ok()? as u32;
             if pid == 0 || !pids.contains(&pid) || probe::is_own_pid(pid) || !bound(pid, target) {
                 return None;
             }
-            let walker = uia.ControlViewWalker().ok()?;
-            let mut chain: Vec<(IUIAutomationElement, HitElement)> = Vec::new();
-            let mut at = Some(e);
-            while let Some(el) = at.take() {
-                if chain.len() >= 3 || el.CurrentProcessId().ok() != Some(pid as i32) {
-                    break;
+            let mut chain = vec![(e.clone(), hit_of(&e)?)];
+            // Ancestors only matter under a Text or an Image (`handsoff::press`).
+            let wrapped = |t: i32| [crate::uia::control::TEXT, crate::uia::control::IMAGE].contains(&t);
+            if wrapped(chain[0].1.control_type) {
+                in_time(deadline)?;
+                let walker = c.uia.ControlViewWalker().ok()?;
+                let mut at = e;
+                while chain.len() < 3 {
+                    in_time(deadline)?;
+                    let Ok(p) = walker.GetParentElementBuildCache(&at, &c.hit) else {
+                        break;
+                    };
+                    if p.CachedProcessId().ok() != Some(pid as i32) {
+                        break;
+                    }
+                    chain.push((p.clone(), hit_of(&p)?));
+                    at = p;
                 }
-                let r = el.CurrentBoundingRectangle().ok()?;
-                let hit = HitElement {
-                    control_type: el.CurrentControlType().map(|c| c.0).unwrap_or(0),
-                    is_password: el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true),
-                    is_enabled: el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
-                    rect: [
-                        r.left as f64,
-                        r.top as f64,
-                        (r.right - r.left) as f64,
-                        (r.bottom - r.top) as f64,
-                    ],
-                    patterns: super::ax::WinAx::patterns(&el),
-                };
-                at = walker.GetParentElement(&el).ok();
-                chain.push((el, hit));
             }
             let hits: Vec<HitElement> = chain.iter().map(|(_, h)| h.clone()).collect();
             let (i, act) = handsoff::press(&hits, (x, y))?;
-            Some((chain.swap_remove(i).0, act))
+            let (el, hit) = chain.swap_remove(i);
+            Some((el, act, hit.focusable))
         }
     }
 
@@ -131,80 +246,120 @@ impl HandsOff {
         self.plan_press(x, y, target).is_some()
     }
 
-    /// Press without the pointer, or None to click for real.
-    pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Option<Result<&'static str, String>> {
-        self.last_set = None;
-        let (e, act) = self.plan_press(x, y, target)?;
-        // SAFETY: pattern calls on a live element checked above.
-        let done = unsafe {
-            match act {
-                UiaAct::Invoke => e
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .and_then(|p| p.Invoke()),
-                UiaAct::Toggle => e
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .and_then(|p| p.Toggle()),
-                UiaAct::Select => e
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-                    .and_then(|p| p.Select()),
-                _ => return None,
-            }
+    /// Give `e` the keyboard focus, as a click would, and check it landed.
+    /// Nothing is pressed yet, so a miss lets a real click do it instead.
+    ///
+    /// # Safety
+    /// UIA client calls on this thread on a live element.
+    unsafe fn focus(&self, e: &IUIAutomationElement) -> bool {
+        let Some(c) = self.client.as_ref() else {
+            return false;
         };
-        // A pattern that failed did nothing: click for real instead.
-        done.ok().map(|_| Ok("ax-press"))
+        unsafe {
+            e.SetFocus().is_ok()
+                && c.uia
+                    .GetFocusedElement()
+                    .and_then(|f| c.uia.CompareElements(&f, e))
+                    .is_ok_and(|b| b.as_bool())
+        }
+    }
+
+    /// Run `call` with the longer `ACT_MS` cap, then back to `READ_MS`.
+    fn acting<T>(&self, call: impl FnOnce() -> T) -> T {
+        let uia = self.client.as_ref().map(|c| &c.uia);
+        // SAFETY: plain setters on this thread's client.
+        if let Some(u) = uia {
+            let _ = unsafe { u.SetTransactionTimeout(ACT_MS) };
+        }
+        let out = call();
+        if let Some(u) = uia {
+            let _ = unsafe { u.SetTransactionTimeout(READ_MS) };
+        }
+        out
+    }
+
+    /// Press without the pointer.
+    pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt {
+        self.last_set = None;
+        let Some((e, act, focusable)) = self.plan_press(x, y, target) else {
+            return Attempt::Skip;
+        };
+        // SAFETY: UIA calls on the live element checked above.
+        unsafe {
+            if focusable && !self.acting(|| self.focus(&e)) {
+                return Attempt::Skip;
+            }
+            // Getting the pattern does nothing yet; only a failed call may have acted.
+            macro_rules! call {
+                ($p:ty, $id:expr, $m:ident, $what:literal) => {
+                    match self.acting(|| e.GetCurrentPatternAs::<$p>($id)) {
+                        Err(_) => return Attempt::Skip,
+                        Ok(p) => self.acting(|| p.$m()).map_err(|err| format!("{} failed ({err})", $what)),
+                    }
+                };
+            }
+            let done = match act {
+                UiaAct::Invoke => call!(IUIAutomationInvokePattern, UIA_InvokePatternId, Invoke, "Invoke"),
+                UiaAct::Toggle => call!(IUIAutomationTogglePattern, UIA_TogglePatternId, Toggle, "Toggle"),
+                UiaAct::Select => call!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, Select, "Select"),
+                _ => return Attempt::Skip,
+            };
+            match done {
+                Ok(()) => Attempt::Done("ax-press"),
+                Err(why) => Attempt::Uncertain(why),
+            }
+        }
     }
 
     /// The focused field, read as `handsoff::type_text` needs it.
     fn focused(&mut self, target: Option<TargetBinding>) -> Option<(IUIAutomationElement, FocusField)> {
-        let uia = self.uia()?;
-        // SAFETY: plain reads and UIA client calls on this thread.
+        // SAFETY: plain reads and UIA client calls on this thread, each capped at READ_MS.
         unsafe {
             let front = GetForegroundWindow();
             if front.0.is_null() || probe::is_own_window(front) {
                 return None;
             }
-            let e = uia.GetFocusedElement().ok()?;
-            let pid = e.CurrentProcessId().ok()? as u32;
+            let c = self.client()?;
+            let e = c.uia.GetFocusedElementBuildCache(&c.field).ok()?;
+            let pid = e.CachedProcessId().ok()? as u32;
             if pid == 0 || !pids_of(front).contains(&pid) || probe::is_own_pid(pid) || !bound(pid, target) {
                 return None;
             }
-            let is_password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
-            let value = e
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .ok();
+            let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+            let has_value = cached_bool(&e, UIA_IsValuePatternAvailablePropertyId, false);
             let field = FocusField {
-                control_type: e.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0),
                 is_password,
-                has_value: value.is_some(),
-                read_only: value
-                    .as_ref()
-                    .and_then(|p| p.CurrentIsReadOnly().ok())
-                    .map(|b| b.as_bool())
-                    .unwrap_or(true),
+                has_value,
+                read_only: cached_bool(&e, UIA_ValueIsReadOnlyPropertyId, true),
                 // Never read from a password field.
-                current: if is_password {
+                current: if is_password || !has_value {
                     None
                 } else {
-                    value.as_ref().and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string())
+                    e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .and_then(|p| p.CurrentValue())
+                        .ok()
+                        .map(|v| v.to_string())
                 },
+                has_text: cached_bool(&e, UIA_IsTextPatternAvailablePropertyId, false),
             };
             Some((e, field))
         }
     }
 
     /// What this client set in `e` last, when `e` is that same element.
-    fn set_in(&self, uia: &IUIAutomation, e: &IUIAutomationElement) -> Option<String> {
+    fn set_in(&self, e: &IUIAutomationElement) -> Option<String> {
         let (last, value) = self.last_set.as_ref()?;
+        let c = self.client.as_ref()?;
         // SAFETY: a UIA comparison of two live elements.
-        unsafe { uia.CompareElements(last, e) }
+        unsafe { c.uia.CompareElements(last, e) }
             .is_ok_and(|b| b.as_bool())
             .then(|| value.clone())
     }
 
     fn plan_type(&mut self, text: &str, target: Option<TargetBinding>) -> Option<(IUIAutomationElement, String)> {
         let (e, field) = self.focused(target)?;
-        let uia = self.uia()?;
-        let last = self.set_in(&uia, &e);
+        let last = self.set_in(&e);
         match handsoff::type_text(&field, text, last.as_deref())? {
             UiaAct::SetValue(v) => Some((e, v)),
             _ => None,
@@ -216,31 +371,67 @@ impl HandsOff {
         self.plan_type(text, target).is_some()
     }
 
-    /// Set the value, or None to type for real.
-    pub fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Option<Result<&'static str, String>> {
+    /// Put the caret at the end of `e`'s text, where typing leaves it, and
+    /// check it is there.
+    ///
+    /// # Safety
+    /// UIA calls on this thread on a live element.
+    unsafe fn caret_to_end(e: &IUIAutomationElement) -> windows::core::Result<bool> {
+        unsafe {
+            let text = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+            let end = text.DocumentRange()?;
+            end.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &end, TextPatternRangeEndpoint_End)?;
+            end.Select()?;
+            let all = text.DocumentRange()?;
+            let sel = text.GetSelection()?;
+            if sel.Length()? != 1 {
+                return Ok(false);
+            }
+            let caret = sel.GetElement(0)?;
+            Ok(
+                caret.CompareEndpoints(TextPatternRangeEndpoint_Start, &all, TextPatternRangeEndpoint_End)? == 0
+                    && caret.CompareEndpoints(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End)? == 0,
+            )
+        }
+    }
+
+    /// Set the value and put the caret at its end.
+    pub fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt {
         let Some((e, value)) = self.plan_type(text, target) else {
             self.last_set = None;
-            return None;
+            return Attempt::Skip;
         };
-        // SAFETY: ValuePattern on the live, focused, non-password field checked above.
-        let done = unsafe {
-            e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .and_then(|p| p.SetValue(&BSTR::from(value.as_str())))
-        };
-        match done {
-            Ok(()) => {
-                self.last_set = Some((e, value));
-                Some(Ok("ax-value"))
+        self.last_set = None;
+        // SAFETY: ValuePattern and TextPattern on the live, focused, non-password field checked above.
+        unsafe {
+            let Ok(p) = self.acting(|| e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)) else {
+                return Attempt::Skip;
+            };
+            if let Err(err) = self.acting(|| p.SetValue(&BSTR::from(value.as_str()))) {
+                return Attempt::Uncertain(format!("SetValue failed ({err})"));
             }
-            Err(_) => {
-                self.last_set = None;
-                None
+            if !self.acting(|| Self::caret_to_end(&e)).unwrap_or(false) {
+                return Attempt::Uncertain("the text was set but the caret could not be put at its end".into());
             }
         }
+        self.last_set = Some((e, value));
+        Attempt::Done("ax-value")
     }
 
     /// Any other line ran: typing no longer goes on where this client left it.
     pub fn forget(&mut self) {
         self.last_set = None;
+    }
+}
+
+impl Hands for HandsOff {
+    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt {
+        HandsOff::press(self, x, y, target)
+    }
+    fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt {
+        HandsOff::type_text(self, text, target)
+    }
+    fn forget(&mut self) {
+        HandsOff::forget(self)
     }
 }

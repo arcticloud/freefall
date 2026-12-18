@@ -31,7 +31,7 @@ pub const BADGE_H: f64 = 20.0;
 const BADGE_GAP: f64 = 4.0;
 
 /// One control of the active window, as the backend read it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Control {
     /// The element table's role: button, link, tab, menuitem, checkbox,
     /// radio, row, cell, field, combobox.
@@ -40,6 +40,9 @@ pub struct Control {
     /// `[x, y, w, h]` in global screen units (physical pixels on Windows).
     pub rect: [f64; 4],
     pub enabled: bool,
+    /// Inside a document (a web page, a mail body): its names are written
+    /// by whoever wrote the page, so a click found by name there asks first.
+    pub content: bool,
 }
 
 /// What the backend read for the window in front.
@@ -157,26 +160,27 @@ fn distinct(found: Vec<&Control>) -> Vec<&Control> {
     out
 }
 
-/// "Search", "the Search button", "search box": one control whose name is
-/// exactly that (case, punctuation and spacing aside), else one whose name
-/// holds those words in that order. A kind word limits the roles. Anything
-/// else is unclear.
+/// "Search", "the Search button", "search box": the one control whose
+/// whole name is exactly that (case, punctuation and spacing aside). A kind
+/// word limits the roles. Part of a name never counts ("save" is not
+/// "Don't save"): anything but one whole-name match is unclear, and the
+/// model looks at the screen.
 pub fn find(controls: &[Control], said: &str) -> Found {
     let (want, roles) = query(said);
     if want.is_empty() || said.chars().count() > MAX_FIND_CHARS {
         return Found::Unclear(0);
     }
-    let fits = |c: &&Control| roles.as_ref().is_none_or(|r| r.contains(&c.role.as_str())) && c.rect[2] > 0.0 && c.rect[3] > 0.0;
-    let exact = distinct(controls.iter().filter(fits).filter(|c| words(&c.name) == want).collect());
-    let pick = if exact.is_empty() {
-        let holds = |c: &&Control| {
-            let have = words(&c.name);
-            have.windows(want.len()).any(|w| w == want.as_slice())
-        };
-        distinct(controls.iter().filter(fits).filter(holds).collect())
-    } else {
-        exact
+    // The kind word may be part of the name too: "the search box" is the
+    // field named "Search box" as well as a box named "Search".
+    let mut whole = words(said);
+    while whole.first().is_some_and(|f| matches!(f.as_str(), "the" | "a" | "an" | "my" | "this" | "that")) {
+        whole.remove(0);
+    }
+    let named = |c: &&Control| {
+        let have = words(&c.name);
+        have == whole || (have == want && roles.as_ref().is_none_or(|r| r.contains(&c.role.as_str())))
     };
+    let pick = distinct(controls.iter().filter(|c| c.rect[2] > 0.0 && c.rect[3] > 0.0).filter(named).collect());
     match pick.as_slice() {
         [one] => Found::One((*one).clone()),
         many => Found::Unclear(many.len()),
@@ -344,6 +348,7 @@ mod tests {
             name: name.into(),
             rect: [x, y, w, h],
             enabled: true,
+            content: false,
         }
     }
 
@@ -381,12 +386,17 @@ mod tests {
     }
 
     #[test]
-    fn words_inside_a_longer_name_match_only_when_one_holds_them() {
-        let w = window();
-        assert_eq!(find(&w, "signed in"), Found::One(w[6].clone()));
-        assert_eq!(find(&w, "the keep me signed in check box"), Found::One(w[6].clone()));
-        assert_eq!(find(&w, "later"), Found::One(w[3].clone()));
+    fn only_the_whole_name_matches() {
+        // Review 6: "click save" must never press "Don't save", and "later"
+        // is not "Send later": part of a name goes to the model.
+        let mut w = window();
+        w.push(c("button", "Don't save", 300.0, 300.0, 90.0, 30.0));
+        assert_eq!(find(&w, "save"), Found::Unclear(0));
+        assert_eq!(find(&w, "signed in"), Found::Unclear(0));
+        assert_eq!(find(&w, "later"), Found::Unclear(0));
         assert_eq!(find(&w, "se"), Found::Unclear(0), "no partial words");
+        assert_eq!(find(&w, "the keep me signed in check box"), Found::One(w[6].clone()));
+        assert_eq!(find(&w, "don't save"), Found::One(w[7].clone()));
     }
 
     #[test]
