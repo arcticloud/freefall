@@ -68,6 +68,9 @@ pub fn clamp_item(i: &mut HistoryItem) {
     if let Some(a) = i.answer.as_mut() {
         cut(a, MAX_ANSWER_CHARS);
     }
+    if let Some(h) = i.how.as_mut() {
+        cut(h, MAX_TITLE_CHARS);
+    }
     if i.steps.len() > MAX_STEPS {
         let extra = i.steps.len() - MAX_STEPS;
         i.steps.drain(..extra);
@@ -266,7 +269,8 @@ fn item(v: Value) -> Option<HistoryItem> {
     let obj = base.as_object_mut()?;
     for (k, v) in fields {
         // `origin` is left out of the defaults when absent; only "wake" means anything (S17).
-        let known = obj.contains_key(&k) || (k == "origin" && v == Value::from("wake"));
+        // `how` too, and only as words.
+        let known = obj.contains_key(&k) || (k == "origin" && v == Value::from("wake")) || (k == "how" && v.is_string());
         if known && !v.is_null() {
             obj.insert(k, v);
         }

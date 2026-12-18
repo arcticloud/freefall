@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "wake"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -200,6 +200,7 @@
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
+        "wake": {"type": "boolean", "description": "Only with replay: the request was heard after the name and the person pressed Do it for real on its Dry-run result. The brain starts it as a wake request again (origin wake, every wake rule but the Heard question, which that click answered)."},
         "pointer": {"$ref": "#/$defs/Pointer", "description": "Where a typed click lands. The apps leave it out: while the user types, the pointer is on the app's own panel."}
       },
       "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
@@ -496,6 +497,8 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
+        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in a dry-run session without a target app: the person picked Background but no app yet, and this `open` is the person's own instant request (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
+                   "type": "boolean"},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
@@ -565,7 +568,8 @@
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
-        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
+        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."},
+        "planned_by": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional. How the task was planned, once it started: builtin (an instant command, no model called), routine (a saved routine replayed, no model called), or the planner's provider spec (anthropic:claude-haiku-5-5). Absent for a task that has not started. For the app's History; never a token count or a price."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },

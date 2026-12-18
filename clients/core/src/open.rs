@@ -19,6 +19,11 @@ pub const OFF_TARGET: &str = "off_target_app";
 pub const UNSUPPORTED: &str = "bad_command: this client cannot open apps or folders yet";
 /// The longest `open` text (the line grammar allows 200 characters).
 pub const MAX_CHARS: usize = 200;
+/// A launch the launch step does not allow (`OpenRequest::launch`).
+pub const LAUNCH_REFUSED: &str = "open_launch_refused: with no app picked, Heffy opens only an installed app by its \
+     name, a home folder or a web link, and only when you ask for it yourself";
+/// The longest app or folder name the launch step looks up.
+pub const MAX_LAUNCH_NAME: usize = 60;
 
 /// What an `open` line opened, as `observed.open` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +66,11 @@ pub struct OpenRequest<'a> {
     /// The Private-mode target and its name: only that app may be opened
     /// (or, when it is a browser, a web link in it).
     pub target: Option<(TargetBinding, &'a str)>,
+    /// The launch step (dry-run session, no target): open it for real, but
+    /// only an installed app by its name, a home folder or a web link
+    /// ([`launch_name`] and an http or https [`Link`]), never a path, a file
+    /// or a mail draft. The session checks this before a backend sees it.
+    pub launch: bool,
 }
 
 /// What the backend did.
@@ -72,6 +82,31 @@ pub struct OpenOutcome {
     /// The opened app's name, for the brain to check that it came forward
     /// (Drive only).
     pub opened_app: Option<String>,
+    /// A launch only: the program file's name without `.exe` of the window
+    /// that came up (`msedge`), the name Private mode picks an app by.
+    pub exe: Option<String>,
+}
+
+/// A name the launch step may look up (TASK-OPEN-APP): an app or a home
+/// folder by its plain name. Never a path (`C:\...`, `\\server`, `~`), a
+/// scheme, a file with a program or shortcut suffix, a switch (`-x`, `/x`)
+/// or anything with quotes, wildcards, `%` or control characters.
+pub fn launch_name(text: &str) -> bool {
+    const SUFFIXES: [&str; 23] = [
+        "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msc",
+        "msp", "scr", "pif", "cpl", "lnk", "url", "reg", "appref-ms",
+    ];
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > MAX_LAUNCH_NAME || t.starts_with(['-', '.']) {
+        return false;
+    }
+    if t.chars().any(|c| {
+        c.is_control() || matches!(c, '\\' | '/' | ':' | '~' | '"' | '<' | '>' | '|' | '*' | '?' | '%' | '^' | '`' | '$' | ';' | '=' | ',')
+    }) {
+        return false;
+    }
+    let lower = t.to_lowercase();
+    !SUFFIXES.iter().any(|s| lower.ends_with(&format!(".{s}")))
 }
 
 /// The link `text` names, None for a plain app or folder name, or why it is
@@ -306,5 +341,36 @@ mod tests {
             .map(OpenKind::as_str)
             .to_vec();
         assert_eq!(names, ["app", "folder", "url", "draft"]);
+    }
+
+    #[test]
+    fn the_launch_step_looks_up_plain_names_only() {
+        for ok in ["Microsoft Edge", "Notepad", "Notepad++", "Paint.NET", "Visual Studio Code", "Downloads"] {
+            assert!(launch_name(ok), "{ok}");
+        }
+        for bad in [
+            "notepad.exe",
+            "NOTEPAD.EXE",
+            "setup.lnk",
+            "run.bat",
+            "x.cmd",
+            "script.ps1",
+            "app.appref-ms",
+            "C:\\Windows\\notepad.exe",
+            "\\\\server\\share",
+            "~",
+            "~/Documents",
+            "notepad /p secret.txt",
+            "-s",
+            ".hidden",
+            "ms-settings:",
+            "a\"b",
+            "%windir%",
+            "x*",
+            "",
+            &"x".repeat(61),
+        ] {
+            assert!(!launch_name(bad), "{bad}");
+        }
     }
 }

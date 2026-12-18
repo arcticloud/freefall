@@ -34,6 +34,7 @@ fn item(id: &str, title: &str, status: &str, mode: &str, ago: f64, seconds: f64,
         steps: steps.iter().map(|s| s.to_string()).collect(),
         answer: answer.map(str::to_string),
         origin: None,
+        how: None,
     }
 }
 
@@ -51,6 +52,9 @@ pub fn base_view() -> AppView {
     AppView {
         brain: BrainView { state: BrainState::Ready, detail: None },
         brain_unverified: false,
+        cant_think: None,
+        dry_run: None,
+        opened: None,
         settings_ask: None,
         buddy: BuddyState::Working,
         label: "Working".into(),
@@ -106,6 +110,7 @@ pub fn base_view() -> AppView {
             heard: false,
             heard_as: vec!["HEH-fee".into(), "\u{0445}\u{0435}\u{0444}\u{0444}\u{0438}".into()],
             error: None,
+            off: None,
             paused: false,
             audio_to: String::new(),
             cloud: false,

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::driver::Inbound;
+use freefall_client_core::open::OpenKind;
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{
@@ -25,6 +26,52 @@ use super::ports::*;
 use super::wakesound;
 use crate::contracts::*;
 use crate::history::History;
+
+/// What stopped the brain, as far as the app knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoBrain {
+    /// A program that is not our brain holds its port (and the ports it
+    /// moved to): its name when the TCP table says.
+    Port(Option<String>),
+    /// Our brain started and then exited: why.
+    Stopped(String),
+    /// It could not start: the line the host gave.
+    Failed(String),
+}
+
+/// What the pill says while a request ends because the brain went away.
+/// What a task that ended in Dry-run says, in the panel and the bubble.
+pub const DRY_RUN_LINE: &str = "I only showed what I would do. Nothing was clicked.";
+/// The status pill's form of it: one line of at most 260 pt. The bubble
+/// above the companion is not used, because it is marked "AI model" (S14d)
+/// and these are Heffy's own words; the panel has the whole line.
+pub const DRY_RUN_PILL: &str = "Dry run: nothing was clicked";
+
+/// What the launch step says once it opened something (TASK-OPEN-APP), and
+/// the pill's short form ("Opened Microsoft Edge").
+pub fn opened_line(kind: OpenKind, name: &str, can_pick: bool) -> String {
+    match kind {
+        OpenKind::App if can_pick => {
+            format!("Opened {name}. To let me work inside it, press Work in {name}.")
+        }
+        OpenKind::App => format!(
+            "Opened {name}. To let me work inside it, pick it in Settings \u{2192} General: set Share to Private: one app."
+        ),
+        OpenKind::Folder => format!("Opened your {name} folder."),
+        _ => format!("Opened {name} in your browser."),
+    }
+}
+
+/// The name a launch line shows: one line, no control characters, short.
+fn shown_name(name: &str) -> String {
+    let one: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    cap(one.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), 48)
+}
+
+/// "Do it for real" with no app picked for Background.
+pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
+
+const LOST_BRAIN: &str = "Lost my brain: ask again";
 
 /// `client` in session.create.
 pub const CLIENT_NAME: &str = concat!(
@@ -226,6 +273,32 @@ pub struct Controller {
     session_id: Option<String>,
     session_mode: String,
     brain_owned: bool,
+    /// The session URL of the brain this app started, this run (its port
+    /// may differ from `brain_url`), and why it moved there.
+    brain_at: Option<String>,
+    brain_moved: Option<String>,
+    /// Why the last start or session ended without a brain (for the panel's
+    /// reason and the talk key's answer); None while one runs or starts.
+    no_brain: Option<NoBrain>,
+    /// The Dry-run task on screen (`view.dry_run`) was the person's own,
+    /// typed or said with the talk key, not heard after the wake word: its
+    /// rerun is theirs too. A wake request reruns as a replay, which the
+    /// brain checks at least as strictly.
+    dry_run_user: bool,
+    /// Tasks that sent an `open` line (so "Do it for real" with no app
+    /// picked opens it in the launch step).
+    open_tasks: HashSet<String>,
+    /// What the launch step opened, by task, until the task ends.
+    launches: HashMap<String, (OpenKind, String, Option<String>)>,
+    /// The app "Work in" picks: (task, program file name), with the
+    /// `view.opened` line that offers it. Never taken from the page.
+    work_in: Option<(String, String)>,
+    /// The talk key is still held after its utterance ended with the
+    /// connection (`end_waiting`): its release still closes the utterance in
+    /// the driver, which otherwise keeps treating the next one as the lost
+    /// one's tail (`Talk::Interrupted`). The driver answers with its
+    /// `offline` error, which the screen shows.
+    talk_cut: bool,
     brain_failures: u32,
     pending: Vec<Inbound>,
     route: SharedRoute,
@@ -313,6 +386,8 @@ struct WakeWord {
     last_sound: Option<Sound>,
     /// Spoken stops heard lately (S17: the panel counts them).
     stops: Vec<Instant>,
+    /// What refused it last, in the header's words ("detector failed").
+    fail: Option<&'static str>,
 }
 
 /// Spoken stops are counted over this long (S17).
@@ -343,6 +418,19 @@ fn cap(text: &str, max: usize) -> String {
     format!("{cut}\u{2026}")
 }
 
+/// "Heffy has no key" -> "heffy has no key" is wrong for names, so only
+/// a leading article or pronoun word is lowered; anything else stays.
+fn lower_first(text: &str) -> String {
+    let t = text.trim();
+    let first = t.split_whitespace().next().unwrap_or("");
+    if ["The", "A", "An", "No", "It", "This", "That", "There", "Another", "Your", "Port", "Process"].contains(&first) {
+        let mut c = t.chars();
+        c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    } else {
+        t.to_string()
+    }
+}
+
 fn short(text: &str) -> String {
     let t = text.trim();
     if t.chars().count() <= SHORT {
@@ -363,7 +451,11 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
         ),
         Some(Mode::Background) if private_app(s).is_none() => (
             Mode::DryRun,
-            Some("Background acts on one app: pick it in Settings (Private mode). Heffy runs in Dry run.".into()),
+            Some(
+                "Background works inside one app you pick in Settings (Private mode). Until then Heffy opens the apps, \
+                 folders and links you ask for and only shows the other steps."
+                    .into(),
+            ),
         ),
         Some(m) => (m, None),
         None => (
@@ -616,6 +708,14 @@ impl Controller {
             session_id: None,
             session_mode: "dry-run".into(),
             brain_owned: false,
+            brain_at: None,
+            brain_moved: None,
+            no_brain: None,
+            dry_run_user: false,
+            open_tasks: HashSet::new(),
+            launches: HashMap::new(),
+            work_in: None,
+            talk_cut: false,
             brain_failures: 0,
             pending: Vec::new(),
             route: Arc::new(Mutex::new(Route::default())),
@@ -704,6 +804,14 @@ impl Controller {
     }
     pub fn view(&self) -> &AppView {
         &self.view
+    }
+    #[cfg(test)]
+    pub fn view_mut_for_test(&mut self) -> &mut AppView {
+        &mut self.view
+    }
+    #[cfg(test)]
+    pub fn mic_gen_for_test(&self) -> u64 {
+        self.mic_gen
     }
     pub fn conn(&self) -> &Conn {
         &self.conn
@@ -894,6 +1002,12 @@ impl Controller {
         self.view.settings_ask = self.ask_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
+        self.view.cant_think = self.cant_think();
+        let needs_app = private_app(&self.settings).is_none();
+        if let Some(d) = self.view.dry_run.as_mut() {
+            d.needs_app = needs_app && !d.opens;
+        }
+        self.view.wake.off = self.wake_off_reason();
         self.view.mode = self.settings.mode.clone();
         self.view.recent = self.history.recent(RECENT);
         self.view.task = self
@@ -938,11 +1052,172 @@ impl Controller {
     }
 
     fn fail_pending(&mut self, why: &str) {
-        if !self.pending.is_empty() {
+        let waiting = !self.pending.is_empty();
+        if waiting {
             log(&format!("dropped {} waiting requests: {why}", self.pending.len()));
         }
         self.pending.clear();
         lock(&self.route).buffer.clear();
+        let short = self.cant_think().map_or_else(|| why.to_string(), |c| c.short);
+        if self.end_waiting(&short) || waiting {
+            self.show_error(&short);
+        }
+    }
+
+    /// A request that was being said or waited for has no brain any more:
+    /// the microphone the talk key opened closes, a request said after the
+    /// name ends, and the screen stops saying Heffy listens or thinks. True
+    /// when something was waiting (the caller shows why, `short`).
+    fn end_waiting(&mut self, short: &str) -> bool {
+        let mut waiting = false;
+        if self.listening {
+            self.stop_mic();
+            self.listening = false;
+            self.talk_cut = self.session.is_some();
+            waiting = true;
+            log("talk: ended, no brain");
+        }
+        if self.wake_word.heard {
+            self.wake_word.heard = false;
+            self.view.wake.heard = false;
+            waiting = true;
+        }
+        if !self.live_on && matches!(self.view.buddy, BuddyState::Thinking | BuddyState::Listening | BuddyState::Working) {
+            waiting = true;
+        }
+        if waiting {
+            self.show_error(short);
+        }
+        waiting
+    }
+
+    /// Why Heffy cannot think now, from what it knows, or None while a
+    /// brain is connected or on its way.
+    fn cant_think(&self) -> Option<CantThink> {
+        let say = |short: &str, line: String, fix: &str| {
+            Some(CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {line}"), fix: fix.into() })
+        };
+        if !self.settings.disclosure_accepted {
+            return None;
+        }
+        let vendor = model_step::vendor_of(&self.settings.provider);
+        let refused = self.view.connect.checks.get(&vendor).filter(|c| {
+            !c.ok && c.problem.as_deref() == Some("key") && self.settings.provider.ends_with(&format!(":{}", c.model))
+        });
+        if let Some(c) = refused {
+            return say("My key was refused", format!("{} {}", lower_first(&c.message), "Paste a working key in Connect a brain."), "connect");
+        }
+        if let Some(n) = &self.view.connect.needed {
+            if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
+                return say("No brain connected", lower_first(n), "connect");
+            }
+        }
+        if !matches!(self.conn, Conn::Failed(_)) {
+            return None;
+        }
+        match &self.no_brain {
+            Some(NoBrain::Port(who)) => say(
+                "Another program has my port",
+                format!(
+                    "another program is using my port. Quit {}, or open Settings \u{2192} Brain.",
+                    who.as_deref().unwrap_or("it")
+                ),
+                "brain",
+            ),
+            Some(NoBrain::Stopped(why)) => say("My brain stopped", format!("my brain stopped. {why}"), "retry"),
+            Some(NoBrain::Failed(why)) => say("My brain is not running", lower_first(why), "retry"),
+            None => match &self.conn {
+                Conn::Failed(why) => say("My brain is not running", lower_first(why), "retry"),
+                _ => None,
+            },
+        }
+    }
+
+    /// Setup ends with speech to text on a cloud service that has no saved
+    /// key ("Skip voice for now" keeps the default, OpenAI): every talk would
+    /// fail at the brain. It moves to a model on this PC instead, one already
+    /// downloaded when there is one, and says so in a notice. Your own server
+    /// (its key is optional) and a DeepSeek brain that turns speech into text
+    /// itself (`speech_by_model`) are left alone.
+    fn speech_without_key(&mut self) {
+        let s = &self.settings;
+        let Some(stt) = crate::brainhost::stt_spec(s).filter(|_| !s.voice_local) else {
+            return;
+        };
+        let keys = &self.view.keys;
+        let has = |env: &str| keys.iter().any(|k| k.env == env && k.set);
+        if crate::brainhost::is_custom_stt(&stt) || crate::brainhost::speech_by_model(s, has) {
+            return;
+        }
+        let Some(env) = crate::brainhost::stt_key_env(&stt).filter(|e| !has(e)) else {
+            return;
+        };
+        let installed = self.view.speech_models.iter().find(|m| m.installed);
+        let spec = installed.map_or(crate::brainhost::DEFAULT_SPEECH_MODEL.to_string(), |m| m.spec.clone());
+        let model = self.view.speech_models.iter().find(|m| m.spec == spec);
+        let name = model.map_or(spec.clone(), |m| m.name.clone());
+        let after = if installed.is_some() {
+            "It is already downloaded.".to_string()
+        } else {
+            let size = model.and_then(|m| m.size_mb).map(|mb| format!(" ({mb:.0} MB)")).unwrap_or_default();
+            format!("Download it once{size} in Settings \u{2192} Voice before you talk.")
+        };
+        let line = format!(
+            "Speech to text was set to {}, but no {env} is saved, so I turn your voice into text on this PC with {name} instead. {after}",
+            stt_company(&stt)
+        );
+        log(&format!("setup: speech {stt} has no key, now {spec} on this PC"));
+        let mut new = self.settings.clone();
+        new.voice_local = true;
+        new.speech_model = Some(spec);
+        self.save_settings(new);
+        self.notice(line);
+    }
+
+    /// A model on this PC is chosen for speech to text, the first status
+    /// check is done, and the model is not there: the talk key says so at
+    /// once instead of recording speech nothing can read.
+    fn speech_model_missing(&self) -> Option<String> {
+        if !self.settings.voice_local {
+            return None;
+        }
+        let spec = crate::brainhost::stt_spec(&self.settings)?;
+        let m = self.view.speech_models.iter().find(|m| m.spec == spec)?;
+        if m.installed || m.checking {
+            return None;
+        }
+        Some(if m.progress.is_some() {
+            format!("I can\u{2019}t hear you yet: {} is still downloading.", m.name)
+        } else {
+            format!("I can\u{2019}t hear you yet: the speech model {} is not on this PC. Download it in Settings \u{2192} Voice.", m.name)
+        })
+    }
+
+    /// On in Settings, agreed to, but not listening now: the short reason.
+    fn wake_off_reason(&self) -> Option<String> {
+        let s = &self.settings;
+        if !s.wake_on || !self.wake_armed || !s.disclosure_accepted {
+            return None;
+        }
+        if self.view.wake.listening || self.wake_word.heard || self.listening || self.live_on {
+            return None;
+        }
+        let why = if self.desk_away {
+            return Some("Wake word paused: Windows is locked".into());
+        } else if self.conn != Conn::Connected || self.session.is_none() {
+            "no brain"
+        } else if !self.brain_owned || !self.brain_wake {
+            "this brain cannot"
+        } else if !self.view.wake.model.installed {
+            "no detector"
+        } else if self.wake_key().is_some_and(|k| self.wake_word.refused.as_ref() == Some(&k)) {
+            self.wake_word.fail.unwrap_or("detector failed")
+        } else if self.wake_word.asked.is_some() {
+            return None; // asked the brain; it says on in a moment
+        } else {
+            "microphone closed"
+        };
+        Some(format!("Wake word off: {why}"))
     }
 
     fn after(&mut self, d: Duration, t: Timer) {
@@ -1004,6 +1279,8 @@ impl Controller {
         self.timers.retain(|(_, t)| *t != Timer::Reconnect);
         self.generation += 1;
         self.close_session();
+        self.brain_at = None;
+        self.brain_moved = None;
         if !self.settings.disclosure_accepted {
             self.conn = Conn::Off;
             self.effects.push(Effect::ShowOnboarding);
@@ -1085,6 +1362,7 @@ impl Controller {
                 }
                 self.brain_owned = false;
                 self.brain_failures += 1;
+                self.no_brain = Some(NoBrain::Stopped(why.clone()));
                 self.brain_failed(why.clone());
                 if self.brain_failures <= BRAIN_RETRIES {
                     let wait = Duration::from_secs(2 * u64::from(self.brain_failures));
@@ -1122,12 +1400,17 @@ impl Controller {
             self.remove_model_now(spec);
         }
         match view.state {
-            BrainState::Ready => {}
+            BrainState::Ready => self.no_brain = None,
             _ => {
                 let why = view
                     .detail
                     .clone()
                     .unwrap_or_else(|| "The brain is not available.".into());
+                self.no_brain = Some(if view.state == BrainState::Foreign {
+                    NoBrain::Port(d.held_by.clone())
+                } else {
+                    NoBrain::Failed(why.clone())
+                });
                 self.brain_failed(why);
                 self.view.brain = view;
                 return;
@@ -1142,6 +1425,8 @@ impl Controller {
             }
         };
         self.brain_owned = d.owned;
+        self.brain_at = d.url.filter(|_| d.owned);
+        self.brain_moved = d.moved.filter(|_| d.owned);
         if d.owned {
             self.after(BRAIN_CHECK_EVERY, Timer::BrainCheck);
         }
@@ -1166,6 +1451,10 @@ impl Controller {
         cfg.confirmations = Some(s.confirm_risky);
         cfg.confirm_countdown = crate::seal::clamp_countdown(s.countdown);
         cfg.extra_capabilities = capabilities(&s);
+        // The launch step: Background picked, no app yet (effective_mode
+        // runs it in Dry-run); the person's own `open` opens for real.
+        cfg.open_launch =
+            mode == Mode::DryRun && Mode::parse(s.mode.trim()) == Some(Mode::Background) && private_app(&s).is_none();
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
                 display: t.display,
@@ -1185,7 +1474,12 @@ impl Controller {
             .then(|| super::drawing::hook(self.internal_tx.clone(), self.wake.clone(), serial));
         let plan = SessionPlan {
             cfg,
-            url: s.brain_url.trim().to_string(),
+            // Our own brain where it listens this run; else the URL in Settings.
+            url: self
+                .brain_at
+                .clone()
+                .filter(|_| self.brain_owned)
+                .unwrap_or_else(|| s.brain_url.trim().to_string()),
             background: mode == Mode::Background,
             target: target.as_ref().map(|t| t.binding),
             line_hook,
@@ -1232,6 +1526,9 @@ impl Controller {
                     self.set_mode(&mode)
                 }
             }
+            UiAction::ChooseStartMode { mode } => self.choose_start_mode(&mode),
+            UiAction::RunForReal { task_id, injected } => self.run_for_real(task_id, injected),
+            UiAction::WorkIn { task_id, injected } => self.work_in(task_id, injected),
             UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
                 Some(what) if self.busy() => self.refuse(what),
                 _ => self.save_settings(settings),
@@ -1304,6 +1601,7 @@ impl Controller {
             }
             UiAction::FinishOnboarding => {
                 self.settings.onboarded = true;
+                self.speech_without_key();
                 self.persist();
                 self.arm_wake();
                 self.effects.push(Effect::ShowPanel);
@@ -1655,7 +1953,106 @@ impl Controller {
             return;
         }
         self.settings.mode = mode.into();
+        self.view.dry_run = None;
+        self.view.opened = None;
+        self.work_in = None;
         self.persist();
+        if self.session.is_some() || self.conn != Conn::Off {
+            self.connect();
+        }
+    }
+
+    /// Setup's "do things for me, or only show me?". Only the two answers it
+    /// offers; Guide and Drive stay in the panel (Drive with its consent).
+    fn choose_start_mode(&mut self, mode: &str) {
+        if !matches!(mode, "background" | "dry-run") {
+            self.notice(format!("Unknown start mode {mode:?}"));
+            return;
+        }
+        self.set_mode(mode);
+        if self.settings.mode == mode && !self.settings.start_mode_chosen {
+            self.settings.start_mode_chosen = true;
+            self.persist();
+        }
+        log(&format!("setup: starts in {mode}"));
+    }
+
+    /// "Do it for real": Background, and the request on screen again. The
+    /// person's own click only (`injected` is set by the shell unless the
+    /// mouse hook saw a real click on the button), and only for the Dry-run
+    /// result the panel shows. `confirm_risky` is untouched, so a risky
+    /// step in the rerun still asks.
+    fn run_for_real(&mut self, task_id: String, injected: bool) {
+        if injected {
+            log("run for real: a synthetic click was ignored");
+            self.trace("run_for_real:injected".into());
+            return;
+        }
+        let Some(d) = self.view.dry_run.clone().filter(|d| d.task_id == task_id) else {
+            log("run for real: not the Dry-run result on screen");
+            self.trace("run_for_real:stale".into());
+            return;
+        };
+        if self.busy() {
+            self.refuse("the mode");
+            return;
+        }
+        if private_app(&self.settings).is_none() && !d.opens {
+            // Background would open as Dry-run again (effective_mode): the
+            // request is not rerun to show the same plan twice. An `open`
+            // is the exception: the launch step opens it with no app.
+            log("run for real: Background has no app to act on");
+            self.notice(NEEDS_APP_LINE);
+            return;
+        }
+        self.view.dry_run = None;
+        self.set_mode("background");
+        if self.settings.mode != "background" {
+            return;
+        }
+        log("run for real: Background, the same request again");
+        self.trace("run_for_real".into());
+        if self.dry_run_user {
+            // The person's request, as they made it; memory has it already.
+            self.replays.push(d.title.clone());
+            self.ask(&d.title, false);
+        } else {
+            // Heard after the name: the brain starts it as a wake request
+            // again, every wake rule but the Heard question this click answered.
+            self.ask_with(&d.title, Inbound::AskHeardAgain { text: d.title.clone() });
+        }
+    }
+
+    /// "Work in <app>": pick the app the launch step opened for Background
+    /// (Share: Private, one app), saved with the seal like any choice. The
+    /// person's own click only, on the line the panel shows, and only the app
+    /// the client reported: the page names none.
+    fn work_in(&mut self, task_id: String, injected: bool) {
+        if injected {
+            log("work in: a synthetic click was ignored");
+            self.trace("work_in:injected".into());
+            return;
+        }
+        let Some((_, exe)) = self.work_in.clone().filter(|(t, _)| *t == task_id) else {
+            log("work in: not the opened app on screen");
+            self.trace("work_in:stale".into());
+            return;
+        };
+        if self.busy() {
+            self.refuse("what Heffy shares");
+            return;
+        }
+        let name = self.view.opened.as_ref().map(|o| o.name.clone()).unwrap_or_else(|| exe.clone());
+        self.view.opened = None;
+        self.work_in = None;
+        self.view.dry_run = None;
+        self.settings.capture_mode = "private".into();
+        self.settings.private_app = Some(exe);
+        self.settings.mode = "background".into();
+        self.persist();
+        log("work in: Background in the opened app");
+        self.trace("work_in".into());
+        self.notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
         if self.session.is_some() || self.conn != Conn::Off {
             self.connect();
         }
@@ -1806,6 +2203,12 @@ impl Controller {
             t.chars().count(),
             if replay { ", replay" } else { "" }
         ));
+        if let Some(c) = self.cant_think() {
+            log("ask: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
+            return;
+        }
         if replay {
             self.replays.push(t.to_string());
         }
@@ -1813,6 +2216,21 @@ impl Controller {
             text: t.to_string(),
             replay,
         });
+    }
+
+    /// `ask`'s checks for another kind of request (`Inbound::AskHeardAgain`).
+    fn ask_with(&mut self, text: &str, msg: Inbound) {
+        if text.trim().is_empty() || !self.settings.disclosure_accepted {
+            return;
+        }
+        if let Some(c) = self.cant_think() {
+            log("ask: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
+            return;
+        }
+        self.replays.push(text.trim().to_string());
+        self.send_or_queue(msg);
     }
 
     // ------------------------------------------------------------ microphone
@@ -1888,6 +2306,7 @@ impl Controller {
                 MicMsg::Failed(why) => {
                     log(&format!("wake: microphone failed: {why}"));
                     self.wake_word.refused = self.wake_key();
+                    self.wake_word.fail = Some("microphone closed");
                     self.wake_off(true);
                     self.view.wake.error = Some(format!("The microphone stopped: {why}"));
                     self.notice("The microphone stopped, so Heffy no longer listens for its name.");
@@ -1915,6 +2334,7 @@ impl Controller {
                     self.show_error("Microphone stopped: Live is off");
                 } else if self.wake_word.heard {
                     self.wake_word.refused = self.wake_key();
+                    self.wake_word.fail = Some("microphone closed");
                     self.wake_off(true);
                     self.show_error("Microphone stopped: no sound");
                 } else {
@@ -1928,12 +2348,27 @@ impl Controller {
 
     /// Push to talk pressed: silence Freefall, resume after a stop, open the mic.
     pub fn talk_down(&mut self) {
+        self.talk_cut = false;
         self.ports.speech.stop();
         if self.listening || self.live_on {
             return;
         }
         if !self.settings.disclosure_accepted {
             self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        // No brain and none on its way: nothing is recorded and nothing says
+        // Heffy listens or thinks; the pill and the panel say why at once.
+        if let Some(c) = self.cant_think() {
+            log("talk: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
+            return;
+        }
+        if let Some(line) = self.speech_model_missing() {
+            log("talk: refused, no speech model");
+            self.show_error("No speech model yet");
+            self.notice(line);
             return;
         }
         if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
@@ -1959,6 +2394,13 @@ impl Controller {
     /// pointer (a spoken "click here" lands there). Like macOS, a short
     /// press still ends the utterance; the brain ignores an empty one.
     pub fn talk_up(&mut self) {
+        if std::mem::take(&mut self.talk_cut) && !self.listening {
+            // Only to the driver that lost the utterance, never queued.
+            let pointer = (self.ports.cursor)();
+            self.send(Inbound::AudioEnd { pointer });
+            log("talk: released after the connection dropped");
+            return;
+        }
         if !self.listening || self.live_on {
             return;
         }
@@ -1982,6 +2424,12 @@ impl Controller {
         if !self.settings.disclosure_accepted {
             self.wants_live = true;
             self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        if let Some(c) = self.cant_think() {
+            log("live: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
             return;
         }
         if self.settings.voice_local || self.voice_local_brain {
@@ -2115,6 +2563,7 @@ impl Controller {
                 // S20: no answer in time closes everything.
                 log("wake: the brain did not answer wake.start in time");
                 self.wake_word.refused = Some(key);
+                self.wake_word.fail = Some("detector did not start");
                 self.wake_off(true);
                 let why = "The brain did not start listening for the name in time.";
                 self.view.wake.error = Some(why.into());
@@ -2153,6 +2602,7 @@ impl Controller {
                 self.wake_word.was_speaking = false;
                 self.send(Inbound::WakeStop);
                 self.wake_word.refused = self.wake_word.sent.take();
+                self.wake_word.fail = Some("microphone closed");
                 self.view.wake.error = Some(format!("The microphone is not available: {e}"));
                 self.notice(e);
                 false
@@ -2345,6 +2795,7 @@ impl Controller {
                 self.view.wake.model.installed = false;
             }
             self.wake_word.refused = self.wake_word.sent.clone().or_else(|| self.wake_key());
+            self.wake_word.fail = Some("detector failed");
             self.wake_off(true);
             self.notice(format!("Heffy cannot listen for its name: {why}"));
             self.view.wake.error = Some(why);
@@ -2353,6 +2804,7 @@ impl Controller {
             // own wake.stop only once the microphone is closed): close it.
             log("wake: the brain stopped listening for the name");
             self.wake_word.refused = self.wake_word.sent.clone();
+            self.wake_word.fail = Some("detector stopped");
             self.wake_off(true);
             self.view.wake.error = Some("The brain stopped listening for the name.".into());
         }
@@ -2383,7 +2835,7 @@ impl Controller {
                 // the key, a model install or an explicit retry can restart it.
                 self.view.brain = BrainView {
                     state: BrainState::Ready,
-                    detail: (!self.brain_owned).then(|| BRAIN_NOT_VERIFIED.into()),
+                    detail: if self.brain_owned { self.brain_moved.clone() } else { Some(BRAIN_NOT_VERIFIED.into()) },
                 };
                 self.view.brain_unverified = !self.brain_owned;
                 if !self.brain_owned {
@@ -2441,6 +2893,9 @@ impl Controller {
                 if self.live_on {
                     self.end_live(false);
                 }
+                // A request being said or thought about ended with the
+                // socket: the screen says so now, not "thinking" (N1, S8).
+                self.end_waiting(LOST_BRAIN);
                 // The brain's side of an asked confirmation, and its task,
                 // ended with the socket.
                 self.drop_confirm();
@@ -2453,6 +2908,7 @@ impl Controller {
                 self.trace("closed".into());
                 if self.session.is_some() {
                     self.close_session();
+                    self.end_waiting(LOST_BRAIN);
                 }
             }
             SessionEvent::Label(l) => {
@@ -2503,6 +2959,11 @@ impl Controller {
                 let now = Instant::now();
                 if self.active_task.is_none() && !within(self.insert_pending, now, ACT_STUCK) {
                     self.act_seen = Some(now);
+                }
+                if verb == "open"
+                    && let Some(id) = &self.active_task
+                {
+                    self.open_tasks.insert(id.clone());
                 }
                 self.in_flight.insert(cmd.cmd_id.clone(), now);
                 self.cmd_lines.insert(cmd.cmd_id, cmd.line);
@@ -2718,6 +3179,18 @@ impl Controller {
                 self.buddy(if accepted { BuddyState::Thinking } else { BuddyState::Idle }, None);
             }
             SessionEvent::Log(line) => log(&format!("session: {line}")),
+            SessionEvent::Opened { kind, name, exe } => {
+                // The launch step opened it for real (the client checked it).
+                let Some(id) = self.active_task.clone() else {
+                    return;
+                };
+                log(&format!("launch step: opened {}", kind.as_str()));
+                self.trace(format!("opened:{}", kind.as_str()));
+                let exe = exe.filter(|e| {
+                    !e.is_empty() && e.len() <= 64 && e.chars().all(|c| c.is_ascii_alphanumeric() || "._-+ ".contains(c))
+                });
+                self.launches.insert(id, (kind, shown_name(&name), exe));
+            }
         }
     }
 
@@ -2741,10 +3214,14 @@ impl Controller {
             steps: Vec::new(),
             answer: None,
             origin: None,
+            planned_by: None,
         });
         rec.title = t.title.clone();
         if t.origin.is_some() {
             rec.origin = t.origin.clone();
+        }
+        if t.planned_by.is_some() {
+            rec.planned_by = t.planned_by.clone();
         }
         rec.status = t.state.clone();
         if rec.finished() && rec.seconds.is_none() {
@@ -2752,7 +3229,32 @@ impl Controller {
         }
         let finished = rec.finished();
         let item = rec.item();
+        // A Dry-run result says what happened, with "Do it for real" for a
+        // request the person made (typed, the talk key, or the wake word),
+        // never for one the model added.
+        let origin = rec.origin.clone();
+        let ours = matches!(origin.as_deref(), None | Some("user") | Some("wake"));
+        // The launch step opened it for real: that is what it says instead.
+        let launched = if finished { self.launches.remove(&key) } else { None };
+        let opens = self.open_tasks.contains(&key) && rec.planned_by.as_deref() == Some("builtin");
+        let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()).then(|| DryRunDone {
+            task_id: key.clone(),
+            title: rec.title.clone(),
+            line: DRY_RUN_LINE.into(),
+            needs_app: false,
+            opens,
+        });
+        if finished {
+            self.open_tasks.remove(&key);
+        }
         if t.state == "active" {
+            if self.view.dry_run.as_ref().is_some_and(|d| d.task_id != key) {
+                self.view.dry_run = None;
+            }
+            if self.view.opened.as_ref().is_some_and(|d| d.task_id != key) {
+                self.view.opened = None;
+                self.work_in = None;
+            }
             self.active_task = Some(key.clone());
         } else if finished && self.active_task.as_deref() == Some(key.as_str()) {
             self.active_task = None;
@@ -2772,8 +3274,25 @@ impl Controller {
         }
         self.history.upsert(item);
         self.history.mark();
+        if let Some(d) = dry {
+            self.dry_run_user = origin.as_deref() != Some("wake");
+            self.view.dry_run = Some(d);
+        }
+        let mut pill = None;
+        if let Some((kind, name, exe)) = launched.filter(|_| t.state == "done") {
+            let button = exe.as_ref().filter(|_| kind == OpenKind::App).map(|_| format!("Work in {name}"));
+            self.work_in = exe.filter(|_| button.is_some()).map(|e| (key.clone(), e));
+            self.view.opened = Some(OpenedDone {
+                task_id: key.clone(),
+                line: opened_line(kind, &name, button.is_some()),
+                name: name.clone(),
+                button,
+            });
+            pill = Some(cap(&format!("Opened {name}"), 40));
+        }
         if t.state == "done" && self.view.buddy != BuddyState::Error {
-            self.buddy(BuddyState::Done, None);
+            let dry = self.view.dry_run.as_ref().is_some_and(|d| d.task_id == key);
+            self.buddy(BuddyState::Done, pill.or_else(|| dry.then(|| DRY_RUN_PILL.into())));
         }
         if finished && self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);

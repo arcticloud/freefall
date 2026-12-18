@@ -702,7 +702,9 @@ mod tests {
         // which drawing shows; hiding it (`show_buddy`) is protected.
         // `text_size` and `font` only change the type: the pill shows the
         // whole question or hands over to the panel at every one of them.
-        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "text_size", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // `start_mode_chosen` only says setup's mode question was answered;
+        // the mode itself is protected.
+        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "start_mode_chosen", "text_size", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// A custom endpoint's address is in the copy: a file that moves it is

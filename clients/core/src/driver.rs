@@ -35,6 +35,12 @@ pub enum Inbound {
         text: String,
         replay: bool,
     },
+    /// Do it for real on the Dry-run result of a request heard after the
+    /// name: a replay the brain starts as a wake request again (every wake
+    /// rule but the Heard question, which the person's click answered).
+    AskHeardAgain {
+        text: String,
+    },
     /// One microphone chunk, PCM16 24 kHz mono.
     Audio(Vec<u8>),
     /// Push to talk released; `pointer` in global points.
@@ -831,6 +837,16 @@ fn request<T: Transport>(
                 c.send_text(&text)
             }
         }
+        Inbound::AskHeardAgain { text } => {
+            c.resume();
+            c.report_state(ui)?;
+            if let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                refuse(out, &why);
+                Ok(())
+            } else {
+                c.send_heard_replay(&text)
+            }
+        }
         Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
         Inbound::Audio(pcm) => {
             if matches!(kept.talk, Talk::Idle) {
@@ -1043,7 +1059,11 @@ fn offline<T: Transport>(
                     message: "Not connected to the brain yet. Try again in a moment.".into(),
                 });
             }
-            Inbound::Ask { .. } | Inbound::LiveStart { .. } | Inbound::InsertAnswer(_) | Inbound::Task { .. } => out
+            Inbound::Ask { .. }
+            | Inbound::AskHeardAgain { .. }
+            | Inbound::LiveStart { .. }
+            | Inbound::InsertAnswer(_)
+            | Inbound::Task { .. } => out
                 .send(SessionEvent::Error {
                     code: "offline".into(),
                     message: "Not connected to the brain yet. Try again in a moment.".into(),

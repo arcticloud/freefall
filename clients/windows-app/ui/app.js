@@ -482,7 +482,7 @@
 
   const MODES = [
     { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. Nothing is clicked.' },
-    { v: 'background', t: 'Background', note: 'Acts in the one app you share, while you keep working. Your pointer stays put.' },
+    { v: 'background', t: 'Background', note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.' },
     { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
@@ -604,13 +604,15 @@
   };
   // The mode a task really runs in, as the shell decides it
   // (`effective_mode` in src/controller/state.rs): Background acts only in
-  // the one app shared in Private mode, Drive needs its consent, and the
-  // Demo model is a scripted example (the brain's `scripted_ok`). `why`
-  // says what keeps the person's mode from running as they picked it.
+  // the one app shared in Private mode, and with none picked it runs as
+  // Dry-run with the launch step, which opens an app, a folder or a link for
+  // real; Drive needs its consent, and the Demo model is a scripted example
+  // (the brain's `scripted_ok`). `why` says what keeps the person's mode
+  // from running as they picked it.
   const sharedApp = (s) => (s.capture_mode === 'private' && String(s.private_app || '').trim()) || '';
   function runsAs(s) {
     const m = s.mode || 'dry-run';
-    if (m === 'background' && !sharedApp(s)) return { mode: 'dry-run', why: 'Background acts in one app you share in Private mode. Until you pick it in Settings, I only show what I would do.' };
+    if (m === 'background' && !sharedApp(s)) return { mode: 'launch', why: 'I open apps, folders and links for you. Inside an app I only show what I would do, until you let me work in it.' };
     if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run', why: 'Drive needs your consent in Settings. Until then, I only show what I would do.' };
     if (m !== 'dry-run' && m !== 'guide' && providerOf(s.provider || '').vendor === 'fake') return { mode: m, why: 'The Demo model is a scripted example, not a real model. Pick a real model before you ask me to do things.' };
     return { mode: m, why: '' };
@@ -620,12 +622,9 @@
     const name = s.wake_word || 'Heffy';
     const r = runsAs(s);
     const app = sharedApp(s);
-    if (r.mode === 'dry-run') {
-      const ask = s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d ' : 'Hold ' + talk + ' and ask for something. ';
-      return ask + 'I will show what I would do. ' + (app ? 'Switch to Background in the panel when you want me to do it.'
-        : s.mode === 'background' ? 'When you want me to do it, pick the app I work in, in Settings.'
-        : 'When you want me to do it, pick the app I work in, in Settings, and switch to Background in the panel.');
-    }
+    const ask = s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d ' : 'Hold ' + talk + ' and say \u201copen Notepad.\u201d ';
+    if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';
+    if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';
     if (r.mode === 'background') return 'In ' + app + ', ' + (s.wake_on ? 'say \u201c' + name + ', scroll down.\u201d Or hold ' + talk + ' and tell me what to do there.' : 'hold ' + talk + ' and tell me what to do there.');
     if (r.mode === 'guide') return (s.wake_on ? 'Say \u201c' + name + ', where is the search box?\u201d' : 'Hold ' + talk + ' and ask where something is.') + ' I will point, and you click.';
     return s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
@@ -921,11 +920,12 @@
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }));
+    const brainBtn = button('Open Settings', 'primary', () => send({ type: 'open_settings_at', tab: 'models:brain' }));
     const probMark = { el: mark(88) };
     const probPose = poseFigure(150, probMark);
     const probArt = h('div', { class: 'p-art' }, probPose.el);
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
-      h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink), retry);
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink), retry);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -1061,75 +1061,97 @@
     const lastGlyph = h('span');
     const lastTitle = h('span', { class: 't' });
     const lastWhen = h('span', { class: 'dur' });
+    // How it was done, on a quiet line of its own under the row, lined up
+    // with the title: a built-in command (no model) or the model that planned it.
+    const lastHow = h('div', { class: 'p-last-how sel' });
     const last = h('button', { class: 'recent-row p-last', type: 'button', title: 'Open History', onclick: () => send({ type: 'open_history' }) }, lastGlyph, lastTitle, lastWhen);
     const lastFresh = (v) => {
       const r = !v.task && (v.recent || [])[0];
       return r && r.status !== 'working' && r.status !== 'active' && nowS() - (r.started_at + (r.seconds || 0)) < LAST_FOR ? r : null;
     };
-    // A task that ran in Dry-run says so, with "Do it for real": the shell
-    // switches to Background and runs the same request again. Like Yes on a
-    // question, only a real click from the mouse presses it, and not before
-    // the line has been on screen for a moment.
-    let dryGen = 0, dryAt = Infinity;
-    function settleDry() {
-      const g = ++dryGen;
-      dryAt = Infinity;
+    // What the last request did, from the controller: it ran in Dry-run
+    // (nothing was clicked) with "Do it for real", or the launch step opened
+    // an app, a folder or a link, with "Work in <app>" for an app. One line
+    // and one button. Like Yes on a question, only a real click from the
+    // mouse presses it (answerButtons), not before the line has been on
+    // screen for a moment, and the shell checks it again. The app is the one
+    // Heffy reported, never one the page names.
+    let outGen = 0, outAt = Infinity;
+    function settleOut() {
+      const g = ++outGen;
+      outAt = Infinity;
       requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (g === dryGen && !document.hidden) dryAt = performance.now() + 600;
+        if (g === outGen && !document.hidden) outAt = performance.now() + 600;
       }));
     }
-    window.addEventListener('ff-shown', settleDry);
-    document.addEventListener('visibilitychange', settleDry);
-    const dryFor = (v) => {
-      const r = lastFresh(v);
-      return r && r.mode === 'dry-run' && r.status === 'done' && (r.steps || []).length ? r : null;
-    };
-    const dryReal = answerButtons(() => dryGen, (e) => e.timeStamp >= dryAt)('Do it for real', 'primary small', () => {
-      const r = dryFor(V);
-      return r ? { type: 'rerun_for_real', task_id: r.id } : null;
-    });
-    const dryWhy = h('span');
-    const dryFix = link('', () => {});
-    const dryNext = h('div', { class: 'p-dry-next' }, dryWhy, dryFix);
-    const dry = h('div', { class: 'p-dry', role: 'status' },
-      h('div', { class: 'p-dry-line' }, icon('eye'), h('span', null, 'I only showed what I would do. Nothing was clicked.')),
-      h('div', { class: 'p-dry-act' }, dryReal, dryNext));
-    function drawDry(v) {
-      const r = dryFor(v);
-      show(dry, !!r);
-      if (!r) { dry.dataset.sig = ''; return; }
-      // What stops a real run, when something does: the Demo model, or no
-      // app to act in (Background acts in the one app shared in Private mode).
+    window.addEventListener('ff-shown', settleOut);
+    document.addEventListener('visibilitychange', settleOut);
+    const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outAt);
+    const realBtn = oBtn('Do it for real', 'primary small', () => V && V.dry_run && !V.task ? { type: 'run_for_real', task_id: V.dry_run.task_id } : null);
+    const workBtn = oBtn('', 'primary small', () => V && V.opened && V.opened.button && !V.task ? { type: 'work_in', task_id: V.opened.task_id } : null);
+    const outIcon = h('span', { class: 'p-out-ic' });
+    const outText = h('span', { class: 'sel' });
+    const outWhy = h('span');
+    const outFix = link('', () => {});
+    const outNext = h('div', { class: 'p-out-next' }, outWhy, outFix);
+    const outActs = h('div', { class: 'p-out-act' }, outNext, realBtn, workBtn);
+    const outcome = h('div', { class: 'p-out hidden', role: 'status' },
+      h('div', { class: 'p-out-line' }, outIcon, outText), outActs);
+    function drawOutcome(v) {
+      const o = !v.task && v.opened;
+      const d = !v.task && !o && v.dry_run;
+      show(outcome, !!(o || d));
+      if (!o && !d) { outcome.dataset.sig = ''; return; }
+      // What stops "Do it for real", when something does: no app for
+      // Background to act in (the controller says so), or the Demo model,
+      // which runs only in Dry-run. An `open` needs neither: the launch
+      // step opens it with no app, and with no model.
       const s = v.settings;
       const fake = providerOf(s.provider || '').vendor === 'fake';
-      const app = sharedApp(s);
-      const why = fake ? ['The Demo model only shows. Pick a real model to do it for real.', 'Change model', () => send({ type: 'open_connect' })]
-        : !app ? ['To do it for real, I need one app to work in.', 'Pick the app', () => send({ type: 'open_settings_at', tab: 'general' })]
+      const why = !d || d.opens ? null
+        : d.needs_app ? ['To do it for real, I need one app to work in.', 'Pick the app', () => send({ type: 'open_settings_at', tab: 'general' })]
+        : fake ? ['The Demo model only shows. Pick a real model to do it for real.', 'Change model', () => send({ type: 'open_connect' })]
         : null;
-      show(dryReal, !why);
-      show(dryNext, !!why);
+      const sig = JSON.stringify([o, d, why && why[1]]);
+      if (outcome.dataset.sig === sig) return;
+      outcome.dataset.sig = sig;
+      outcome.classList.toggle('opened', !!o);
+      outIcon.replaceChildren(icon(o ? 'check' : 'eye'));
+      // With "Work in <app>" the button says the rest of the controller's
+      // line, so only its first sentence stays above it.
+      const PRESS = ' To let me work inside it, press ';
+      setText(outText, o ? (o.button && o.line.includes(PRESS) ? o.line.slice(0, o.line.indexOf(PRESS)) : o.line) : d.line);
+      show(realBtn, !!d && !why);
+      show(workBtn, !!(o && o.button));
+      setText(workBtn, (o && o.button) || '');
+      workBtn.title = o && o.button ? 'Lets me act inside ' + o.name + ' while you keep working. Settings → General changes it.' : '';
+      show(outNext, !!why);
       if (why) {
-        setText(dryWhy, why[0] + ' ');
-        setText(dryFix, why[1]);
-        dryFix.onclick = why[2];
+        setText(outWhy, why[0] + ' ');
+        setText(outFix, why[1]);
+        outFix.onclick = why[2];
       }
-      dryReal.title = app ? 'Switches to Background and does it in ' + app : '';
-      const sig = r.id + '|' + (why ? why[1] : app);
-      if (dry.dataset.sig !== sig) { dry.dataset.sig = sig; settleDry(); }
+      const app = sharedApp(s);
+      realBtn.title = d && d.opens && !app ? 'Switches to Background and opens it' : app ? 'Switches to Background and does it in ' + app : '';
+      show(outActs, !!(o ? o.button : d));
+      settleOut();
     }
     function drawLast(v) {
-      drawDry(v);
+      drawOutcome(v);
       const r = lastFresh(v);
       show(last, !!r);
+      show(lastHow, !!(r && r.how));
       if (!r) return;
-      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds]);
+      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds, r.how]);
       if (last.dataset.sig === sig) return;
       last.dataset.sig = sig;
       lastGlyph.replaceChildren(glyph(statusGlyph(r.status)));
       setText(lastTitle, r.title);
       setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
+      setText(lastHow, r.how || '');
     }
-    const actInner = h('div', null, now, answer, last, dry);
+    const actInner = h('div', null, now, answer, last, lastHow, outcome);
+
     const activity = h('div', { class: 'p-activity' }, actInner);
     // The foot: one grey line that says where things go, opening the whole
     // sentence, and History and Quit as icons. Settings is the gear above.
@@ -1203,6 +1225,10 @@
       } else if (v.listening) {
         word = 'Listening';
         full = 'Microphone on: listening while you hold the talk key.';
+      } else if (wk.off && (!ready || word === 'Ready')) {
+        // On in Settings, not listening: the short reason, never the name.
+        full = wk.off + '. ' + word;
+        word = wk.off;
       }
       statusText.classList.toggle('hot', micOpen);
       setText(statusWord, word);
@@ -1212,21 +1238,28 @@
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
       show(problem, !ready || unverified);
-      [connectBtn, retryBtn, otherLink, retry].forEach((x) => show(x, false));
+      [connectBtn, retryBtn, brainBtn, otherLink, retry].forEach((x) => show(x, false));
       problem.classList.toggle('slim', unverified || (b.state === 'starting' && !needs));
       if (unverified) {
         setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
       } else if (!ready) {
         const needed = (v.connect || {}).needed;
         const starting = b.state === 'starting' && !needed;
-        setText(probTitle, needed ? 'I can’t think without a brain.' : 'My brain is not running.');
-        setText(probText, needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
+        // The app's own reason and its one fix, when it knows one.
+        const ct = v.cant_think;
+        // The controller's line starts "I can't think right now: ": the
+        // heading says that once, and the cause follows as its own sentence.
+        const CT = 'I can’t think right now: ';
+        const ctOwn = !!ct && ct.line.startsWith(CT);
+        setText(probTitle, ctOwn ? 'I can’t think right now.' : needed || ct ? 'I can’t think without a brain.' : 'My brain is not running.');
+        setText(probText, ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
-        show(connectBtn, !!needed && !onPc);
+        show(connectBtn, ct ? ct.fix === 'connect' && !onPc : !!needed && !onPc);
         probPose.set(needed && !onPc ? 'sleeping' : null);
-        show(retryBtn, onPc);
+        show(retryBtn, ct ? ct.fix === 'retry' || onPc : onPc);
+        show(brainBtn, !!ct && ct.fix === 'brain');
         show(otherLink, onPc);
-        show(retry, !starting && !needed);
+        show(retry, !ct && !starting && !needed);
       }
       const sa = v.settings_ask;
       show(askCard, !!sa);
@@ -1315,7 +1348,7 @@
     setInterval(() => {
       if (V && V.task) drawSteps();
       if (V && V.confirm) drawConfirm();
-      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); report(); }
+      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); show(lastHow, false); report(); }
     }, 250);
 
     // The window follows the content's natural height, up to what fits a
@@ -1575,7 +1608,7 @@
       show(bDetail, !!v.brain.detail);
       setText(bDetail, v.brain.detail || '');
     });
-    const main = h('div', { class: 'group' }, h('div', { class: 'rows' }, brainRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
+    const main = h('div', { class: 'group', 'data-anchor': 'brain' }, h('div', { class: 'rows' }, brainRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
 
     const deciderSel = selectEl('Decider', () => {
       const opts = [['local', 'On this PC (no key)'], ['openai:gpt-6-luna', 'OpenAI gpt-6-luna'], ['structured:' + S().provider, 'The planner model']];
@@ -2209,6 +2242,9 @@
           t.origin === 'wake' ? h('span', { class: 'sep' }, '\u00B7') : null,
           t.origin === 'wake' ? h('span', { title: 'Heard after the wake word, not typed or said with the talk key. Any voice near the microphone can say the name.' }, 'Heard by voice') : null,
           h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds)),
+        // How it was done: a built-in command (no model) or the model that
+        // planned it, on a quiet line of its own.
+        t.how ? h('div', { class: 'how sel' }, icon(/no model/.test(t.how) ? 'command' : 'cpu'), t.how) : null,
         t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5' } }, t.answer) : null,
         h('div', { class: 'dsteps' }, t.steps.map((s, i) => h('div', { class: 'dstep' }, h('span', { class: 'n' }, String(i + 1)),
           glyph(i === t.steps.length - 1 && t.status !== 'done' ? 'failed' : 'done'), h('span', { class: 't sel' }, s)))),
@@ -2527,7 +2563,7 @@
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
     const TABS = ['Brain', 'Permissions', 'Voice', 'Companion'];
     // Every turn of the talk and the step it belongs to, in order.
-    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', actapp: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
+    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
     const FIRST = { agent: 'welcome', share: 'share', permissions: 'perm', voice: 'wake', companion: 'companion', practice: 'practice' };
     let turn = 'welcome';
     let trail = [];
@@ -3012,26 +3048,29 @@
           foot: () => ({ primary: { t: 'Continue', run: () => go('act', 'Continue') } }),
         };
       })(),
-      // One decision: act, or only show. Nothing is picked for the person;
-      // "Do it for me" is the recommended one. It is Background, which acts
-      // in the one app shared in Private mode, so without that app the next
-      // turn asks which one. Asking before risky steps is not touched here.
+      // One decision: act, or only show. Nothing is picked for the person
+      // until they answer (`start_mode_chosen`); "Do it for me" is the
+      // recommended one. The controller saves the answer as the mode the
+      // panel starts in (`choose_start_mode`). "Do it for me" is Background:
+      // with no app picked it opens apps, folders and links for real (the
+      // launch step) and "Work in <app>" then picks the app, so this turn
+      // asks for no app. Asking before risky steps is not touched here.
       act: (() => {
-        const toApp = () => !sharedApp(S());
-        const doIt = tile('hand', 'Do it for me', '', () => {
-          if (toApp()) { go('actapp', 'Do it for me'); return; }
-          send({ type: 'set_mode', mode: 'background' });
-          go('wake', 'Do it for me');
-        }, h('span', { class: 'note' }, 'Recommended'));
-        const showMe = tile('eye', 'Only show me', 'I show what I would do. Nothing is clicked.', () => {
-          send({ type: 'set_mode', mode: 'dry-run' });
-          go('wake', 'Only show me');
-        });
-        const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. Pick a real model before you ask me to do things.');
+        const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };
+        const doIt = tile('hand', 'Do it for me', '', () => choose('background', 'Do it for me'), h('span', { class: 'note' }, 'Recommended'));
+        const showMe = tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.', () => choose('dry-run', 'Only show me'));
+        doIt.setAttribute('role', 'radio');
+        showMe.setAttribute('role', 'radio');
+        const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. It can open apps, but pick a real model before you ask me to do anything else.');
         on(() => {
-          const app = sharedApp(S());
-          setText(doIt.querySelector('.d'), 'I work in ' + (app || 'one app you pick') + ' without taking your mouse' + (S().confirm_risky ? ', and I still ask before anything risky.' : '.'));
-          show(demo, providerOf(S().provider || '').vendor === 'fake');
+          const s = S();
+          const app = sharedApp(s);
+          setText(doIt.querySelector('.d'), (app ? 'I work in ' + app + ' without taking your mouse' : 'I open apps for you and work inside the one you let me, without taking your mouse')
+            + (s.confirm_risky ? ', and I still ask before anything risky.' : '.'));
+          const chosen = s.start_mode_chosen ? s.mode : '';
+          doIt.setAttribute('aria-checked', String(chosen === 'background'));
+          showMe.setAttribute('aria-checked', String(chosen === 'dry-run'));
+          show(demo, providerOf(s.provider || '').vendor === 'fake');
         });
         return {
           body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Mode' }, doIt, showMe), demo),
@@ -3039,29 +3078,6 @@
           lede: () => 'You can switch any time in the panel.',
           mood: () => 'idle',
           foot: () => ({ primary: null }),
-        };
-      })(),
-      // Background acts in one app, the one shared in Private mode: which?
-      actapp: (() => {
-        let pick = '';
-        const appSel = selectEl('App I work in', () => {
-          const apps = ((V && V.ui && V.ui.apps) || []).slice();
-          if (pick && !apps.includes(pick)) apps.unshift(pick);
-          return [['', 'Pick an app']].concat(apps.map((a) => [a, a]));
-        }, () => pick, (a) => { pick = a; render(); });
-        const appRow = h('div', { class: 'inline' }, appSel, link('Refresh', () => send({ type: 'ui_apps' }), 'quiet'));
-        return {
-          body: h('div', null, h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'The app I work in'), appRow,
-            h('div', { class: 'ob-hint', style: { 'margin-top': '12px' } }, 'I see only this app, and everything else is blacked out. You can pick another one in Settings, or switch to Drive there to let me use your mouse in any app.')),
-          say: () => 'Which app should I work in?',
-          lede: () => 'In Background I act in one app at a time, without taking your mouse.',
-          mood: () => 'idle',
-          enter: () => { pick = S().private_app || ''; send({ type: 'ui_apps' }); },
-          foot: () => ({ primary: { t: 'Continue', off: !pick, run: () => {
-            save({ capture_mode: 'private', private_app: pick });
-            send({ type: 'set_mode', mode: 'background' });
-            go('wake', pick);
-          } }, note: pick ? '' : 'Pick an app to continue' }),
         };
       })(),
       wake: (() => {

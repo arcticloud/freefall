@@ -1071,57 +1071,75 @@ mod tests {
         &JS[a..b]
     }
 
-    /// First run, part 2 (A): setup asks once whether to act or only show,
-    /// with nothing picked for the person; "Do it for me" is Background, so
-    /// it needs the one app Private mode shares, as the shell's
-    /// `effective_mode` does; "All set" says what the mode will do; a task
-    /// that ran in Dry-run says so, and its "Do it for real" goes only from
-    /// a real mouse click, like Yes on a question.
+    /// First run, part 2 (A) and the controller's lines: setup asks once
+    /// whether to act or only show and sends the answer as
+    /// `choose_start_mode`, showing it picked only once the controller says
+    /// it was chosen; "Do it for me" asks for no app, because with none the
+    /// launch step opens apps and "Work in <app>" picks one; "All set" says
+    /// what the mode will do; the panel shows the controller's Dry-run and
+    /// "Opened" lines, and their one button goes only from a real mouse
+    /// click, like Yes on a question.
     #[test]
     fn the_person_picks_the_mode_and_a_dry_run_says_so() {
-        assert!(JS.contains("perm: 'permissions', act: 'permissions', actapp: 'permissions'"));
+        assert!(JS.contains("perm: 'permissions', act: 'permissions', wake: 'voice'"));
+        assert!(!JS.contains("actapp"));
         let perm = js_part("      perm: (() => {", "      act: (() => {");
         assert!(perm.contains("go('act', 'Continue')") && !perm.contains("go('wake'"));
-        let act = js_part("      act: (() => {", "      actapp: (() => {");
+        let act = js_part("      act: (() => {", "      wake: (() => {");
         assert!(act.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
         assert!(act.contains("tile('hand', 'Do it for me'") && act.contains("h('span', { class: 'note' }, 'Recommended')"));
-        assert!(act.contains("tile('eye', 'Only show me', 'I show what I would do. Nothing is clicked.'"));
-        assert!(act.contains("without taking your mouse") && act.contains("S().confirm_risky ? ', and I still ask before anything risky.'"));
-        // Nothing is picked before the person picks, and the safety setting is
-        // only read here.
-        assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("aria-checked") && !act.contains("save("));
-        assert_eq!(act.matches("send({ type: 'set_mode', mode: 'background' })").count(), 1);
-        assert_eq!(act.matches("send({ type: 'set_mode', mode: 'dry-run' })").count(), 1);
-        assert!(act.contains("if (toApp()) { go('actapp', 'Do it for me'); return; }"));
-        let app = js_part("      actapp: (() => {", "      wake: (() => {");
-        assert!(app.contains("save({ capture_mode: 'private', private_app: pick })") && app.contains("off: !pick"));
-        assert!(!app.contains("confirm_risky") && !app.contains("drive_consent"));
+        assert!(act.contains("tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.'"));
+        assert!(act.contains("without taking your mouse") && act.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
+        // The answer goes to the controller, which saves it; the page shows a
+        // pick only when the controller says one was made.
+        assert!(act.contains("const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };"));
+        assert!(act.contains("choose('background', 'Do it for me')") && act.contains("choose('dry-run', 'Only show me')"));
+        assert!(act.contains("const chosen = s.start_mode_chosen ? s.mode : '';"));
+        assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
+        assert!(act.contains("foot: () => ({ primary: null })") && !act.contains("save(") && !act.contains("set_mode"));
+        let contracts = include_str!("../contracts.rs");
+        assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
+        let state = include_str!("../controller/state.rs");
+        assert!(state.contains("if !matches!(mode, \"background\" | \"dry-run\") {"));
         // The practice screen no longer sets a mode on the side.
         let practice = js_part("      practice: (() => {", "      ready: (() => {");
         assert!(!practice.contains("set_mode") && !practice.contains("How should I help?"));
         // The rule the page mirrors is the shell's.
-        let state = include_str!("../controller/state.rs");
         assert!(state.contains("Some(Mode::Background) if private_app(s).is_none() => (") && state.contains("Some(Mode::Drive) if !s.drive_consent => ("));
-        assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'dry-run'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
-        assert!(JS.contains("note: 'Acts in the one app you share, while you keep working. Your pointer stays put.'"));
+        assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'launch'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
+        assert!(JS.contains("note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.'"));
         assert!(JS.contains("note: 'Shows what it would do. Nothing is clicked.'"));
         // "All set" per mode.
         let ready = js_part("  function readyLine(s, talk) {", "\n  }\n");
-        assert!(ready.contains("'I will show what I would do. ' + (app ? 'Switch to Background in the panel when you want me to do it.'"));
+        assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
+        assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';"));
         assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
         assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
-        // The panel after a Dry-run task: the line, and the button only from a
-        // real click once the line has been seen.
-        let dry = js_part("    let dryGen = 0, dryAt = Infinity;", "    function drawLast(v) {");
-        assert!(dry.contains("'I only showed what I would do. Nothing was clicked.'"));
-        assert!(dry.contains("r && r.mode === 'dry-run' && r.status === 'done' && (r.steps || []).length ? r : null"));
-        assert!(dry.contains("const dryReal = answerButtons(() => dryGen, (e) => e.timeStamp >= dryAt)('Do it for real', 'primary small', () => {"));
-        assert!(dry.contains("return r ? { type: 'rerun_for_real', task_id: r.id } : null;"));
-        assert_eq!(JS.matches("rerun_for_real").count(), 1, "sent from that button only");
-        assert!(dry.contains("window.addEventListener('ff-shown', settleDry);") && dry.contains("dryAt = performance.now() + 600;"));
-        // No button where it could not do it for real.
-        assert!(dry.contains("show(dryReal, !why);") && dry.contains("const fake = providerOf(s.provider || '').vendor === 'fake';") && dry.contains("!app ? ['To do it for real, I need one app to work in.'"));
-        assert!(JS.contains("const actInner = h('div', null, now, answer, last, dry);"));
+        // The panel's last outcome: the controller's line, and its one button
+        // only from a real click once the line has been seen, with the names
+        // the controller and the shell read.
+        let out = js_part("    let outGen = 0, outAt = Infinity;", "    function drawLast(v) {");
+        assert!(out.contains("const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outAt);"));
+        assert!(out.contains("{ type: 'run_for_real', task_id: V.dry_run.task_id }") && out.contains("{ type: 'work_in', task_id: V.opened.task_id }"));
+        assert_eq!(JS.matches("type: 'run_for_real'").count(), 1, "sent from that button only");
+        assert_eq!(JS.matches("type: 'work_in'").count(), 1, "sent from that button only");
+        assert!(!JS.contains("rerun_for_real"));
+        assert!(contracts.contains("RunForReal {\n        task_id: String,") && contracts.contains("WorkIn {\n        task_id: String,"));
+        assert!(out.contains("window.addEventListener('ff-shown', settleOut);") && out.contains("outAt = performance.now() + 600;"));
+        assert!(out.contains("setText(outText, o ? (o.button && o.line.includes(PRESS) ? o.line.slice(0, o.line.indexOf(PRESS)) : o.line) : d.line);") && out.contains("setText(workBtn, (o && o.button) || '');"));
+        // No button where it could not do it for real: no app (the
+        // controller's needs_app), or the Demo model for anything but an open.
+        assert!(out.contains("const why = !d || d.opens ? null") && out.contains(": d.needs_app ? ['To do it for real, I need one app to work in.'"));
+        assert!(out.contains("show(realBtn, !!d && !why);") && out.contains("show(workBtn, !!(o && o.button));"));
+        assert!(JS.contains("const actInner = h('div', null, now, answer, last, lastHow, outcome);"));
+        // A long app name wraps between words, never inside one.
+        let css = include_str!("../../ui/style.css");
+        assert!(css.contains(".p-out-act { display: flex; align-items: flex-end; justify-content: flex-end;"));
+        assert!(css.contains("white-space: normal; overflow-wrap: normal; word-break: normal; text-wrap: balance;"));
+        // The cant-think card says "I can't think right now" once, then the cause.
+        assert!(JS.contains("const CT = 'I can\u{2019}t think right now: ';") && state.contains("line: format!(\"I can\\u{2019}t think right now: {line}\")"));
+        // The cant-think card's "brain" fix opens Settings on the brain.
+        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:brain' })") && JS.contains("h('div', { class: 'group', 'data-anchor': 'brain' }"));
     }
 
     /// First run, part 2 (B): Live is its own block in Models, named and in

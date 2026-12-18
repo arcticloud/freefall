@@ -169,6 +169,14 @@ pub enum SessionEvent {
     Resumed,
     /// A local diagnostic line (never sent to the brain or a model).
     Log(String),
+    /// The launch step opened something for real (`WireCommand::launch`):
+    /// what (`name`: the app's description, the folder or the link) and,
+    /// for an app whose window came up, its program file's name (`exe`).
+    Opened {
+        kind: open::OpenKind,
+        name: String,
+        exe: Option<String>,
+    },
 }
 
 /// Receives [`SessionEvent`]s on the session thread.
@@ -218,6 +226,10 @@ pub struct ClientConfig {
     pub confirm_countdown: f64,
     /// The owner proof for the next connection (see [`OwnerAuth`]).
     pub owner: Option<OwnerAuth>,
+    /// The launch step: the person picked Background but no app yet, so
+    /// this session runs in dry-run and offers `open.launch`. Only with a
+    /// dry-run mode, the full screen and an input backend that can open.
+    pub open_launch: bool,
 }
 
 impl ClientConfig {
@@ -234,6 +246,7 @@ impl ClientConfig {
             app_notes: None,
             confirm_countdown: 10.0,
             owner: None,
+            open_launch: false,
         }
     }
 }
@@ -340,6 +353,9 @@ pub struct Client<T: Transport> {
     live: bool,
     /// Tasks the brain reports as active or queued (frames go on meanwhile).
     tasks: HashSet<String>,
+    /// Active tasks that may launch (the launch step): the person's own
+    /// (origin user or wake) instant commands (`planned_by` builtin).
+    launch_tasks: HashSet<String>,
     /// The transport failed: the connection is gone, not just one command.
     broken: bool,
     /// The last command run (not withdrawn), and when it finished: a focus
@@ -419,6 +435,7 @@ impl<T: Transport> Client<T> {
             audio_seq: 0,
             live: false,
             tasks: HashSet::new(),
+            launch_tasks: HashSet::new(),
             broken: false,
             last_ran: None,
             state_sent: None,
@@ -608,6 +625,9 @@ impl<T: Transport> Client<T> {
         }
         if self.b.input.can_open() {
             capabilities.push(CAP_OPEN.to_string());
+            if self.launch_step() {
+                capabilities.push(CAP_OPEN_LAUNCH.to_string());
+            }
         }
         if self.b.ax.names_points() {
             capabilities.push(CAP_AX_AT.to_string());
@@ -668,6 +688,13 @@ impl<T: Transport> Client<T> {
     pub fn send_replay(&mut self, text: &str) -> Result<(), String> {
         self.resume();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+    }
+
+    /// Do it for real on the Dry-run result of a request heard after the
+    /// name: a replay the brain starts with origin wake again.
+    pub fn send_heard_replay(&mut self, text: &str) -> Result<(), String> {
+        self.resume();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true, "wake": true }))
     }
 
     /// Esc twice (or Stop) is over: commands run again. Like Swift
@@ -1244,9 +1271,15 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(t) => {
                 let key = t.task_id.to_string();
                 if matches!(t.state.as_str(), "active" | "queued") {
-                    self.tasks.insert(key);
+                    self.tasks.insert(key.clone());
                 } else {
                     self.tasks.remove(&key);
+                }
+                let persons = matches!(t.origin.as_deref(), Some("user" | "wake"));
+                if t.state == "active" && persons && t.planned_by.as_deref() == Some("builtin") {
+                    self.launch_tasks.insert(key);
+                } else {
+                    self.launch_tasks.remove(&key);
                 }
                 self.emit(SessionEvent::Task(t.clone()));
             }
@@ -1414,7 +1447,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target);
+            return self.open(target, c.launch == Some(true));
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -1508,13 +1541,16 @@ impl<T: Transport> Client<T> {
     /// resolves the rest: dry-run only resolves, Background brings nothing
     /// forward, Drive brings what it opened forward and names it
     /// (`opened_app`, which the brain checks against the app in front).
-    fn open(&mut self, text: &str) -> Result<Value, String> {
+    fn open(&mut self, text: &str, launch: bool) -> Result<Value, String> {
         let text = text.trim();
         let link = open::link(text)?;
         let target = match &self.cfg.scope {
             CaptureScope::Private { binding, name, .. } => Some((*binding, name.as_str())),
             CaptureScope::FullScreen { .. } => None,
         };
+        if launch {
+            return self.launch(text, link.as_ref());
+        }
         if target.is_some() && link.as_ref().is_some_and(|l| l.mailto) {
             return Err(open::OFF_TARGET.into());
         }
@@ -1536,6 +1572,7 @@ impl<T: Transport> Client<T> {
             link: link.as_ref(),
             mode: self.cfg.mode,
             target,
+            launch: false,
         })?;
         let mut observed = json!({ "via": out.via, "open": out.kind.as_str() });
         if self.cfg.mode == Mode::Drive
@@ -1544,6 +1581,52 @@ impl<T: Transport> Client<T> {
             observed["opened_app"] = json!(app);
         }
         Ok(observed)
+    }
+
+    /// This session is the launch step: offered `open.launch`, may launch.
+    fn launch_step(&self) -> bool {
+        self.cfg.open_launch
+            && self.cfg.mode == Mode::DryRun
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && self.b.input.can_open()
+    }
+
+    /// The launch step's real `open` (TASK-OPEN-APP). The client checks it
+    /// again, whatever the brain says: only in the launch step, only while
+    /// one of the person's own instant commands runs, and only an installed
+    /// app by its plain name, a home folder or an http or https link. A mail
+    /// draft, a path, a file, an argument or another scheme is refused, and
+    /// so is everything else in this session: clicks, keys, scrolls and
+    /// typing stay a plan (`run` handles them as dry-run).
+    fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
+        if !self.launch_step() || self.launch_tasks.is_empty() {
+            return Err(open::LAUNCH_REFUSED.into());
+        }
+        let ok = match link {
+            Some(l) => !l.mailto,
+            None => open::launch_name(text),
+        };
+        if !ok {
+            return Err(open::LAUNCH_REFUSED.into());
+        }
+        let out = self.b.input.open(&open::OpenRequest {
+            text,
+            link,
+            mode: Mode::DryRun,
+            target: None,
+            launch: true,
+        })?;
+        let launched = out.via != "dry-run";
+        if launched {
+            let name = out.opened_app.clone().unwrap_or_else(|| text.to_string());
+            self.note(format!("launch step: opened {} {name:?}", out.kind.as_str()));
+            self.emit(SessionEvent::Opened {
+                kind: out.kind,
+                name,
+                exe: out.exe.clone(),
+            });
+        }
+        Ok(json!({ "via": out.via, "open": out.kind.as_str(), "launched": launched }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

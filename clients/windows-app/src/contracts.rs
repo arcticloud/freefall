@@ -174,6 +174,10 @@ pub struct Settings {
     /// The custom OpenAI-compatible endpoints the person added, to switch
     /// between them. Only `provider_base_url` decides where frames go.
     pub custom_providers: Vec<CustomProvider>,
+    /// The person answered setup's "do things for me, or only show me?":
+    /// `mode` is then their choice, and setup shows it selected. False on a
+    /// fresh install, so nothing looks chosen that they did not choose.
+    pub start_mode_chosen: bool,
 }
 
 pub const TEXT_SIZE_DEFAULT: &str = "default";
@@ -252,6 +256,7 @@ impl Default for Settings {
             wake_chime: true,
             provider_base_url: String::new(),
             custom_providers: Vec::new(),
+            start_mode_chosen: false,
         }
     }
 }
@@ -319,6 +324,10 @@ pub struct WakeView {
     pub heard_as: Vec<String>,
     /// Why it does not listen.
     pub error: Option<String>,
+    /// On in Settings but not listening now: the header's short reason
+    /// ("Wake word off: no brain"); None while it listens, while it is off
+    /// in Settings, or while the talk key or Live has the microphone.
+    pub off: Option<String>,
     /// Paused: Windows is locked, disconnected or on the secure desktop (S21).
     pub paused: bool,
     /// Who gets the audio after the name, in plain words (S22); empty while off.
@@ -419,6 +428,31 @@ pub enum UiAction {
     /// ones. `injected` as for `ConfirmReply`.
     SettingsAnswer { keep: bool, injected: bool },
     SetMode { mode: String },
+    /// Setup's answer to "do things for me, or only show me?": `background`
+    /// or `dry-run`, saved as the mode the panel starts in. Leaves
+    /// `confirm_risky` as it is.
+    ChooseStartMode { mode: String },
+    /// "Do it for real" under a Dry-run result: Background, and the same
+    /// request again. Only the person's own click on the panel's button
+    /// counts: the shell sets `injected` unless the mouse hook saw a real
+    /// click there (as for `ConfirmReply`), and a missing flag counts as
+    /// synthetic. Nothing else sends it: not the model, not a wake request,
+    /// not a timer.
+    RunForReal {
+        task_id: String,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
+    /// "Work in <app>" under the line that says the launch step opened it:
+    /// pick that app for Background (Share: Private, one app) and save it
+    /// with the seal. The same rule as `RunForReal`: only the person's own
+    /// click on the panel's button, never the model, a wake request or a
+    /// timer; the app is the one the panel shows, never one the page names.
+    WorkIn {
+        task_id: String,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     SaveSettings { settings: Settings },
     SaveKey { env: String, value: Secret },
     DeleteKey { env: String },
@@ -603,6 +637,11 @@ pub struct HistoryItem {
     /// key (S17). Absent from items saved before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// How it was done, in words: "Done by a built-in command, no model
+    /// used" or "Planned by Claude Haiku 5.5" (`book::how_done`). Absent from
+    /// items saved before and from tasks an older brain ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -677,6 +716,57 @@ pub struct SettingsAsk {
     pub changes: Vec<(String, String, String)>,
 }
 
+fn synthetic() -> bool {
+    true
+}
+
+/// A task that ended in Dry-run: what the panel and the bubble say, and the
+/// task "Do it for real" runs again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DryRunDone {
+    pub task_id: String,
+    /// The request, as History shows it.
+    pub title: String,
+    /// "I only showed what I would do. Nothing was clicked."
+    pub line: String,
+    /// Background acts on one app on Windows (Private mode with an app):
+    /// none is picked, so "Do it for real" cannot run it yet and says so.
+    /// False for an `open`, which the launch step opens with no app picked.
+    pub needs_app: bool,
+    /// The request was an `open` (an instant command): "Do it for real"
+    /// opens it for real even with no app picked.
+    pub opens: bool,
+}
+
+/// The launch step opened something for real ("Do it for me" with no app
+/// picked): what the panel says, and the app "Work in" picks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenedDone {
+    pub task_id: String,
+    /// What came up: the app's name ("Microsoft Edge"), the folder or the link.
+    pub name: String,
+    /// "Opened Microsoft Edge. To let me work inside it, press Work in Microsoft Edge."
+    pub line: String,
+    /// The button's words ("Work in Microsoft Edge"), when the app's window
+    /// came up and Private mode can pick it; None for a folder or a link.
+    pub button: Option<String>,
+}
+
+/// Why Heffy cannot think now, in plain words, and the one thing that fixes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CantThink {
+    /// What the pill and the header say ("Another program is using my port").
+    pub short: String,
+    /// The card's second line: the cause and what to do.
+    pub line: String,
+    /// The button that fixes it: `connect` (Connect a brain), `retry`
+    /// (start the brain again) or `brain` (Settings > Brain).
+    pub fix: String,
+}
+
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON
 /// (`{"type":"view", ...}`) whenever it changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -686,6 +776,20 @@ pub struct AppView {
     /// whose it is; the panel says so (S7b).
     #[serde(default)]
     pub brain_unverified: bool,
+    /// Why Heffy cannot think now, from what the app knows (a program on
+    /// its port, no key, a key the provider refused, a brain that stopped):
+    /// the panel's "I can't think" card and the pill say it. None while a
+    /// brain is connected or on its way.
+    #[serde(default)]
+    pub cant_think: Option<CantThink>,
+    /// The last task ended in Dry-run: the line and the "Do it for real"
+    /// button. None once anything else starts or the mode changes.
+    #[serde(default)]
+    pub dry_run: Option<DryRunDone>,
+    /// The last task opened something for real in the launch step: the line
+    /// and the "Work in" button. None once anything else starts.
+    #[serde(default)]
+    pub opened: Option<OpenedDone>,
     pub buddy: BuddyState,
     /// Brain label as sent (`Thinking`), for the status line.
     pub label: String,

@@ -389,13 +389,21 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-live-need .icon { color: var(--ink-2); }
 .p-live-need > span { flex: 1 1 auto; min-width: 0; }
 .p-live-need .link { white-space: nowrap; }
-/* A task that ran in Dry-run: what happened, and "Do it for real". */
-.p-dry { margin-top: 8px; padding: 10px 12px 12px; border-radius: 10px; border: 1px solid var(--stroke); background: var(--pill); }
-.p-dry-line { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 18px; color: var(--ink); }
-.p-dry-line .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; color: var(--ink-2); }
-.p-dry-act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; padding-left: 22px; }
-.p-dry-next { font-size: 12px; line-height: 17px; color: var(--ink-2); }
-.p-dry-next .link { font-size: 12px; white-space: nowrap; }
+/* What the last request did: it ran in Dry-run, or the launch step opened
+   something. Heffy's own line in the panel's type, its one button at the
+   bottom right like Stop; a long app name wraps between words. */
+.p-out { margin-top: 8px; padding: 10px 12px 12px; border-radius: 10px; border: 1px solid var(--stroke); background: var(--pill); }
+.p-out-line { display: flex; align-items: flex-start; gap: 8px; font-family: var(--pf); font-size: var(--p-body); line-height: var(--p-lh); color: var(--ink); }
+.p-out-line > .sel { flex: 1 1 auto; min-width: 0; }
+.p-out-ic { flex: none; display: flex; align-items: center; height: var(--p-lh); color: var(--ink-2); }
+.p-out-ic .icon { width: 14px; height: 14px; }
+.p-out.opened .p-out-ic { color: var(--ok); }
+.p-out-act { display: flex; align-items: flex-end; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
+.p-out-act .btn { height: auto; min-height: calc(var(--p-bh) - 8px); max-width: 100%; padding: 5px 14px; font-family: var(--pf); font-size: calc(var(--p-btn) - 1px); line-height: 1.25; white-space: normal; overflow-wrap: normal; word-break: normal; text-wrap: balance; text-align: center; }
+.p-out-next { flex: 1 1 auto; min-width: 0; font-size: var(--p-sm); line-height: 1.4; color: var(--ink-2); }
+.p-out-next .link { font-size: inherit; white-space: nowrap; }
+/* How the last task was done, quiet, under its row and lined up with its title. */
+.p-last-how { margin: -6px 0 0; padding-left: 28px; font-size: var(--p-sm); line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
 
 /* Not connected, starting, not verified. */
 .p-problem { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 8px 10px; }
@@ -607,6 +615,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 .hrow .mono { color: var(--ink-2); font: 12px var(--font); white-space: nowrap; }
 .detail { flex: 1 1 auto; overflow-y: auto; padding: 24px 30px 30px; }
 .detail h1 { margin: 0; font: 600 24px/32px var(--display); }
+.detail .how { margin-top: 6px; display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.detail .how .icon { flex: none; width: 14px; height: 14px; }
 .detail .meta { margin-top: 8px; font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .dsteps { margin-top: 16px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
 .dstep { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 16px; }

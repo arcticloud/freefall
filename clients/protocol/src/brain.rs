@@ -84,6 +84,10 @@ pub struct InputTextAppend {
     /// The explicit Run button: the text names a routine, never a new prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_only: Option<bool>,
+    /// Only with `replay`: Do it for real on the Dry-run result of a request
+    /// heard after the name; the brain starts it as a wake request again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
     /// Where a typed "click" lands (global points). The brain reads it; the
     /// apps send it only with push to talk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
