@@ -374,6 +374,11 @@ RUST_ALLOW = [
         r"freefall owner (?:app|brain)\\n",
         "the HMAC label of the owner proof between the app and its brain",
     ),
+    (
+        "clients/windows-app/src/update/install_tests.rs",
+        r"FREEFALL",
+        "the prefix of the brain's own variables, which the test says the update waiter never receives",
+    ),
     ("clients/windows/src/lib.rs", r"freefall-windows/", "the command-line client's protocol label"),
     ("clients/protocol/src/lib.rs", r"freefall-(?:windows|linux)", "protocol labels of the clients"),
 ]
