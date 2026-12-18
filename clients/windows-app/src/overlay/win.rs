@@ -287,8 +287,12 @@ impl Overlay {
             let target = match self.gfx.target(hwnd, r.w as u32, r.h as u32) {
                 Ok(t) => t,
                 Err(e) => {
-                    crate::ui::shield::forget(hwnd.0 as isize);
+                    let was_visible = IsWindowVisible(hwnd).as_bool();
                     let _ = DestroyWindow(hwnd);
+                    if was_visible {
+                        crate::ui::shield::note_changed();
+                    }
+                    crate::ui::shield::forget(hwnd.0 as isize);
                     return Err(format!("swap chain: {e}"));
                 }
             };
@@ -321,10 +325,14 @@ impl Overlay {
         self.press = None;
         self.top_press = None;
         for s in self.surfaces.drain(..) {
-            crate::ui::shield::forget(s.hwnd.0 as isize);
+            let was_visible = unsafe { IsWindowVisible(s.hwnd).as_bool() };
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
             }
+            if was_visible {
+                crate::ui::shield::note_changed();
+            }
+            crate::ui::shield::forget(s.hwnd.0 as isize);
         }
         for m in monitors() {
             match self.create_surface(&m) {
@@ -759,10 +767,14 @@ impl Overlay {
         let secs = started.elapsed().as_secs_f64();
         self.log(&format!("{} frames in {:.1} s", self.frames, secs));
         for s in self.surfaces.drain(..) {
-            crate::ui::shield::forget(s.hwnd.0 as isize);
+            let was_visible = unsafe { IsWindowVisible(s.hwnd).as_bool() };
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
             }
+            if was_visible {
+                crate::ui::shield::note_changed();
+            }
+            crate::ui::shield::forget(s.hwnd.0 as isize);
         }
     }
 }

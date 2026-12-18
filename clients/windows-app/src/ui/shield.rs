@@ -62,6 +62,10 @@ pub struct Shield {
     windows: HashMap<isize, bool>,
     /// Windows currently out of capture, as Windows applied it.
     hidden: HashSet<isize>,
+    /// Windows whose `forget` was asked while the HWND may still exist
+    /// (before `DestroyWindow` returned). They stay tracked and keep any
+    /// refusal until a visibility check confirms they are gone.
+    closing: HashSet<isize>,
     /// Grabs in progress (normally 0 or 1).
     grabbing: usize,
     /// The last moment a Heffy window was shown, hidden or destroyed, as
@@ -106,25 +110,44 @@ impl Shield {
     /// may not see Heffy).
     pub fn track(&mut self, hwnd: isize, visible_to_model: bool) -> bool {
         self.bump();
-        self.windows.insert(hwnd, visible_to_model);
-        // A new window (or a reused handle) has no known screen visibility
-        // yet; its first change is stamped by note_changed or begin_grab.
+        let new = self.windows.insert(hwnd, visible_to_model).is_none();
+        if new {
+            // A new window (or a reused handle) has no state left over from
+            // a closing window with the same handle.
+            self.closing.remove(&hwnd);
+            self.hidden.remove(&hwnd);
+            self.open.remove(&hwnd);
+        }
+        // A new window has no known screen visibility yet; its first change
+        // is stamped by note_changed or begin_grab.
         self.seen_visible.remove(&hwnd);
         self.should_hide(visible_to_model)
     }
 
-    /// Forgets a window Heffy destroyed, so a reused handle is never taken
-    /// for one of ours. A refusal recorded for the closing window stays
-    /// until the end of a grab running now: the HWND can still be visible
-    /// until `DestroyWindow` returns, and the grab must keep holding it.
+    /// Forgets a window Heffy is closing, so a reused handle is never taken
+    /// for one of ours. The HWND can still be visible until `DestroyWindow`
+    /// returns: keep it tracked (and its refusal) until a grab or `held`
+    /// confirms it is gone, so a grab starting during the close still hides
+    /// it and cannot take a frame with it on screen.
     pub fn forget(&mut self, hwnd: isize) {
+        self.seen_visible.remove(&hwnd);
+        if self.windows.contains_key(&hwnd) {
+            self.bump();
+            self.closing.insert(hwnd);
+        } else {
+            self.forget_gone(hwnd);
+        }
+    }
+
+    /// Forgets a window only once it is confirmed gone (after
+    /// `DestroyWindow`).
+    fn forget_gone(&mut self, hwnd: isize) {
         self.bump();
         self.windows.remove(&hwnd);
         self.hidden.remove(&hwnd);
-        if self.grabbing == 0 {
-            self.open.remove(&hwnd);
-        }
+        self.open.remove(&hwnd);
         self.seen_visible.remove(&hwnd);
+        self.closing.remove(&hwnd);
     }
 
     /// Records that one of Heffy's windows changed on screen at `at` (shown,
@@ -149,6 +172,17 @@ impl Shield {
         let mut changed_at = self.changed_at.take();
         for h in hide {
             let was_visible = visible(h);
+            if self.closing.contains(&h) && !was_visible {
+                // The closing window is confirmed gone; drop it and its
+                // refusal so a reused handle cannot inherit either.
+                self.bump();
+                self.windows.remove(&h);
+                self.hidden.remove(&h);
+                self.open.remove(&h);
+                self.seen_visible.remove(&h);
+                self.closing.remove(&h);
+                continue;
+            }
             let already_hidden = self.hidden.contains(&h);
             let seen = self.seen_visible.insert(h, was_visible);
             apply(self, h);
@@ -202,6 +236,22 @@ impl Shield {
     /// Why frames must be held now: a window that should be out of capture
     /// is not and shows. `shows(hwnd)` is None for a window that is gone.
     pub fn held(&mut self, shows: impl Fn(isize) -> Option<bool>) -> Option<&'static str> {
+        let gone: Vec<isize> = self
+            .closing
+            .iter()
+            .copied()
+            .filter(|h| shows(*h).is_none())
+            .collect();
+        for h in gone {
+            // Confirmed gone: no refusal is needed, and a reused handle will
+            // start clean. Do not bump the generation here: `held` is a read
+            // check, and a frame taken before this cleanup is still safe.
+            self.closing.remove(&h);
+            self.windows.remove(&h);
+            self.hidden.remove(&h);
+            self.open.remove(&h);
+            self.seen_visible.remove(&h);
+        }
         let mut held = false;
         self.open.retain(|h| match shows(*h) {
             None => false,
@@ -286,9 +336,29 @@ pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result
     result
 }
 
-/// Forgets a window Heffy destroyed.
+#[cfg(windows)]
+fn window_alive(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    // SAFETY: plain read; a stale handle reads as gone.
+    unsafe { IsWindow(Some(HWND(hwnd as *mut _))).as_bool() }
+}
+
+#[cfg(not(windows))]
+fn window_alive(_: isize) -> bool {
+    false
+}
+
+/// Forgets a window Heffy destroyed. Call it after `DestroyWindow`; if a
+/// caller forgets while the HWND still exists, the shield keeps it until a
+/// visibility check confirms it is gone.
 pub fn forget(hwnd: isize) {
-    lock().forget(hwnd);
+    let mut s = lock();
+    if window_alive(hwnd) {
+        s.forget(hwnd);
+    } else {
+        s.forget_gone(hwnd);
+    }
 }
 
 /// Restores every Heffy window to ordinary visibility when it drops.
@@ -526,7 +596,7 @@ mod tests {
         assert_eq!(s.held(|_| Some(true)), None);
         // A destroyed window is forgotten: only the window the model may see
         // is left, so nothing needs hiding.
-        s.forget(7);
+        s.forget_gone(7);
         assert!(s.start_grab().is_empty(), "no stale handle left over");
         s.end_grab();
     }
@@ -709,6 +779,64 @@ mod tests {
         assert_eq!(s.held(|_| Some(true)), None);
     }
 
+    /// S8/S11c: closing a window starts before `DestroyWindow` returns.
+    /// Even if `forget` was called before the window disappeared, the next
+    /// grab must still treat the HWND as tracked: a grab starting while the
+    /// window is still closing must try to hide it and hold a refusal, not
+    /// hand the model a frame with it on screen.
+    #[test]
+    fn a_window_still_closing_when_a_grab_starts_is_still_hidden() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        // Closing began and `forget` was called while the HWND still exists.
+        s.forget(7);
+        let hide = s.start_grab();
+        assert_eq!(hide, vec![7], "a grab during the close still sees the HWND");
+        let t = Instant::now();
+        assert_eq!(
+            s.begin(hide, |_| true, |s, h| s.report(h, true, false), || t),
+            Some(t),
+            "the still visible closing window changes capture"
+        );
+        assert_eq!(
+            s.held(|_| Some(true)),
+            Some(HELD),
+            "the refusal holds the frame taken while the window closes"
+        );
+        // DestroyWindow has now returned and a visibility check confirms it
+        // is gone; neither the handle nor its refusal may linger.
+        assert_eq!(s.held(|_| None), None);
+        s.end_grab();
+        assert!(s.start_grab().is_empty(), "confirmed gone leaves no handle");
+        s.end_grab();
+    }
+
+    /// S8/S11c: a window that closes during a grab keeps its handle and
+    /// refusal until the visibility check confirms it gone, so the frame
+    /// spanning the close is held, and the next clean grab flows.
+    #[test]
+    fn a_window_closing_during_a_grab_keeps_its_refusal_until_confirmed_gone() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        let hide = s.start_grab();
+        let t = Instant::now();
+        assert_eq!(
+            s.begin(hide, |_| true, |s, h| s.report(h, true, false), || t),
+            Some(t)
+        );
+        s.forget(7);
+        assert_eq!(
+            s.held(|_| Some(true)),
+            Some(HELD),
+            "the refusal stays while DestroyWindow may not have returned yet"
+        );
+        assert_eq!(s.held(|_| None), None, "gone: nothing left to hold");
+        s.end_grab();
+        assert!(s.open.is_empty(), "the end of the grab clears the refusal");
+        assert!(s.start_grab().is_empty(), "the confirmed gone handle is gone");
+        s.end_grab();
+    }
+
     /// Every window-side mutation (track, affinity report, forget, note)
     /// bumps the shield generation used to reject a frame taken across it.
     #[test]
@@ -803,6 +931,31 @@ mod tests {
         let (d, plan) = plan_for(&g);
         assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
         assert!(g.grab(d, &plan).is_ok());
+    }
+
+    /// S8/S11c: the exact close sequence of the panel/overlay — destroy the
+    /// window, note the screen change, then forget the HWND — landing while
+    /// the frame is being taken must still hold that frame, not just a
+    /// plain forget with no screen change.
+    #[test]
+    fn a_window_destroyed_and_noted_during_a_grab_holds_that_frame() {
+        let _guard = guard_lock();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        let action = move || {
+            if !d.replace(true) {
+                note_changed();
+                forget(0x4321);
+            }
+        };
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let mut g = Guarded::new(
+            Box::new(Mutating(b.capture, Box::new(action))),
+            Box::new(|| None),
+        );
+        let (d, plan) = plan_for(&g);
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        assert!(g.grab(d, &plan).is_ok(), "the next grab is clean again");
     }
 
     /// S8/S11c: a window whose exclusion Windows refuses (WDA fails) that

@@ -1806,7 +1806,6 @@ impl Shell {
         self.drop_controller(i);
         let host = self.hosts.remove(i);
         let key = host.hwnd.0 as isize;
-        super::shield::forget(key);
         MIN_SIZE.with(|m| m.borrow_mut().retain(|(h, _)| *h != key));
         let was_visible = unsafe { IsWindowVisible(host.hwnd).as_bool() };
         unsafe {
@@ -1817,6 +1816,10 @@ impl Shell {
             // the close may still show it.
             super::shield::note_changed();
         }
+        // Forget only after DestroyWindow: a grab that starts while the
+        // window is closing must still try to hide it. If DestroyWindow
+        // failed and the HWND still exists, the shield keeps it until gone.
+        super::shield::forget(key);
     }
 
     fn tray_menu(&mut self) {
@@ -1962,12 +1965,17 @@ impl Shell {
             self.close_host(i);
         }
         self.drop_controller(0);
-        super::shield::forget(self.hosts[0].hwnd.0 as isize);
+        let panel = self.hosts[0].hwnd;
+        let was_visible = unsafe { IsWindowVisible(panel).as_bool() };
         unsafe {
-            let _ = DestroyWindow(self.hosts[0].hwnd);
+            let _ = DestroyWindow(panel);
             let _ = DestroyWindow(self.tray_hwnd);
             let _ = DestroyWindow(self.msg_hwnd);
         }
+        if was_visible {
+            super::shield::note_changed();
+        }
+        super::shield::forget(panel.0 as isize);
     }
 
     /// The panel window (for UI automation in tests and the demo).
