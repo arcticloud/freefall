@@ -771,11 +771,11 @@ mod tests {
         clock.base = t0;
         let qinst = clock.instant_at(1_100_000);
         assert_eq!(qinst, t0 + Duration::from_millis(100));
-        // Two 960-sample chunks from a 48 kHz packet whose first frame is at
-        // qinst: output samples sit at 24 kHz on the same clock.
+        // Two 960-sample (40 ms) chunks from an 80 ms packet whose first
+        // frame is at qinst: output samples sit at 24 kHz on the same clock.
         let fmt = Format { rate: 48_000, channels: 1, kind: super::super::convert::SampleKind::I16, block_align: 2 };
         let mut times = VecDeque::new();
-        stamp_packet(&fmt, 0, 0, 960, &mut times, &clock, 1_100_000);
+        stamp_packet(&fmt, 0, 0, 1920, &mut times, &clock, 1_100_000);
         let mut pending = times.clone();
         let a = timed_chunk(&mut pending, vec![0u8; 1920]);
         let b = timed_chunk(&mut pending, vec![0u8; 1920]);

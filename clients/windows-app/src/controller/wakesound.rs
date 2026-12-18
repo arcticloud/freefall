@@ -152,7 +152,7 @@ mod tests {
     fn coverage_ends_at_the_last_actual_reading() {
         let t0 = Instant::now();
         let readings = steady(t0, 1.0, 0.0);
-        let now = t0 + Duration::from_millis(1500);
+        let now = t0 + Duration::from_millis(1250);
         assert_eq!(verdict(Some(&readings), t0, now, &[]), Sound::Silent);
         assert_eq!(measure_end(Some(&readings), t0, now), Some(t0 + Duration::from_millis(1000)));
         assert_eq!(measure_end(Some(&[]), t0, now), None);
