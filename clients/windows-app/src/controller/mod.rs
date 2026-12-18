@@ -20,11 +20,13 @@
 pub mod applog;
 pub mod book;
 pub mod brain;
+pub mod clipboard;
 pub mod connect;
 pub mod drawing;
 pub mod headless;
 pub mod platform;
 pub mod ports;
+pub mod routines;
 pub mod session;
 pub mod speech;
 pub mod state;

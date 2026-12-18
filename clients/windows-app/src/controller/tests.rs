@@ -356,6 +356,7 @@ fn created() -> SessionCreated {
         wake: Some(true),
         voice_local: None,
         owner_proof: None,
+        local_routines: None,
     }
 }
 
@@ -808,7 +809,8 @@ fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     h.act(UiAction::SaveSettings { settings: s });
     h.brain_ready();
     let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
-    assert!(!caps.iter().any(|c| c.starts_with("draw")) && !hook, "{caps:?}");
+    // The line hook stays for `copy` (a screenshot to the clipboard).
+    assert!(!caps.iter().any(|c| c.starts_with("draw")) && hook, "{caps:?}");
 }
 
 #[test]
@@ -885,6 +887,8 @@ fn task(id: i64, state: &str, title: &str) -> SessionEvent {
         notes: None,
         routine: None,
         origin: Some("user".into()),
+        local: None,
+        secret: None,
     })
 }
 
@@ -902,6 +906,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
             mode: None,
             target: None,
             element: None,
+            image: None,
         },
         at: Some([100.0, 200.0]),
         mapping: None,
@@ -954,6 +959,7 @@ fn history_keeps_how_much_was_typed_never_the_text() {
             mode: None,
             target: None,
             element: None,
+            image: None,
         },
         at: None,
         mapping: None,
@@ -1588,6 +1594,7 @@ fn command(id: &str, line: &str) -> SessionEvent {
             mode: None,
             target: None,
             element: None,
+            image: None,
         },
         at: None,
         mapping: None,
@@ -2409,6 +2416,8 @@ fn a_wake_task_is_marked_in_history_and_not_remembered() {
         notes: None,
         routine: None,
         origin: Some("wake".into()),
+        local: None,
+        secret: None,
     }));
     h.ctl.flush_history();
     let hist = crate::history::History::load_from(&h.local);
@@ -3007,4 +3016,97 @@ fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ routines of local commands
+
+fn local_task(id: i64, state: &str, title: &str, local: Option<&str>, secret: bool, origin: &str) -> SessionEvent {
+    SessionEvent::Task(TaskUpdated {
+        task_id: json!(id),
+        state: state.into(),
+        title: title.into(),
+        notes: None,
+        routine: None,
+        origin: Some(origin.into()),
+        local: local.map(str::to_string),
+        secret: secret.then_some(true),
+    })
+}
+
+fn routines_sent(h: &Harness) -> Vec<Vec<freefall_client_core::protocol::brain::LocalRoutine>> {
+    h.sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            Inbound::LocalRoutines(list) => Some(list),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn typed_save_keeps_the_last_local_commands_and_never_asks_the_brain() {
+    let mut h = Harness::connected(accepted());
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    // A model's task, a typed secret, a local answer and a stopped command are never saved.
+    h.event(local_task(2, "done", "book a table for two", None, false, "user"));
+    h.event(local_task(3, "done", "type \"hunter2\"", Some("command"), true, "user"));
+    h.event(local_task(4, "done", "what can I say", Some("answer"), false, "user"));
+    h.event(local_task(5, "stopped", "next tab", Some("command"), false, "user"));
+    h.event(local_task(6, "done", "next tab", Some("command"), false, "wake"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 2 as two down".into() });
+    let sent = h.sent();
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::Ask { .. })), "{sent:?}");
+    let lists: Vec<_> = sent
+        .into_iter()
+        .filter_map(|m| match m {
+            Inbound::LocalRoutines(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0][0].name, "two down");
+    assert_eq!(lists[0][0].steps, vec!["scroll down".to_string(), "next tab".to_string()]);
+    let v = h.ctl.view();
+    assert!(v.answer.as_deref().unwrap().starts_with("Saved"), "{:?}", v.answer);
+    assert!(v.answer_local);
+    // Kept as a DPAPI blob next to memory, never as readable text.
+    let bytes = std::fs::read(h.local.join(super::routines::ROUTINES_FILE)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("scroll down"));
+    // Three is more than Heffy has: nothing changes, nothing is sent.
+    h.act(UiAction::Ask { text: "save last 3 as more".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().contains("last 2"));
+}
+
+#[test]
+fn saved_routines_go_to_every_new_brain_and_a_delete_is_sent_too() {
+    let mut h = Harness::connected(accepted());
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 1 as down".into() });
+    assert_eq!(routines_sent(&h).len(), 1);
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    let sent = h.sent();
+    let at = sent.iter().position(|m| matches!(m, Inbound::LocalRoutines(l) if l.len() == 1)).expect("sent again");
+    assert!(matches!(sent[0], Inbound::Memory(_)) && at > 0, "{sent:?}");
+    h.act(UiAction::Ask { text: "delete routine down".into() });
+    assert_eq!(routines_sent(&h), vec![vec![]]);
+    assert!(h.ctl.view().answer.as_deref().unwrap().contains("Deleted"));
+}
+
+#[test]
+fn a_replayed_command_is_not_saved_and_history_marks_local_tasks() {
+    let mut h = Harness::connected(accepted());
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.ctl.flush_history();
+    let hist = crate::history::History::load_from(&h.local);
+    let item = hist.items().iter().find(|i| i.title == "scroll down").unwrap().clone();
+    assert_eq!(item.local.as_deref(), Some("command"));
+    // A model's answer is not Heffy's own.
+    h.event(local_task(2, "active", "book a table", None, false, "user"));
+    h.event(SessionEvent::Say("Booked.".into()));
+    assert!(!h.ctl.view().answer_local);
+    h.event(local_task(3, "active", "what can I say", Some("answer"), false, "user"));
+    h.event(SessionEvent::Say("Heffy runs these by itself".into()));
+    assert!(h.ctl.view().answer_local);
 }

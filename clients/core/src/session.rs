@@ -22,7 +22,7 @@ use crate::media::{self, MediaKind};
 use crate::open;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
-use crate::protocol::brain::{AnswerInsert, LiveStart, MemorySet, TaskAction};
+use crate::protocol::brain::{AnswerInsert, LiveStart, LocalRoutine, LocalRoutinesSet, MemorySet, TaskAction};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -313,6 +313,8 @@ pub struct Client<T: Transport> {
     wake_requests: u64,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
+    /// The brain said in session.created that it takes `local_routines.set`.
+    brain_local_routines: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -404,6 +406,7 @@ impl<T: Transport> Client<T> {
             wake_request: false,
             wake_requests: 0,
             brain_wake: false,
+            brain_local_routines: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -516,6 +519,7 @@ impl<T: Transport> Client<T> {
         self.wake_heard = false;
         self.wake_request = false;
         self.brain_wake = false;
+        self.brain_local_routines = false;
         self.frames.clear();
         self.tables.clear();
         self.last_table = None;
@@ -808,6 +812,15 @@ impl<T: Transport> Client<T> {
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
         let text: String = text.chars().take(MAX_MEMORY_CHARS).collect();
         self.send(ev::MEMORY_SET, &MemorySet { text })
+    }
+
+    /// The routines of instant commands the app saved. Not sent (and Ok) to a
+    /// brain that did not say in session.created that it takes them.
+    pub fn set_local_routines(&mut self, routines: &[LocalRoutine]) -> Result<(), String> {
+        if !self.brain_local_routines {
+            return Ok(());
+        }
+        self.send(ev::LOCAL_ROUTINES_SET, &LocalRoutinesSet { routines: routines.to_vec() })
     }
 
     /// Activate, dismiss or finish a task by the brain's id.
@@ -1117,6 +1130,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.session = Some(c.session.clone());
                 self.brain_wake = c.wake == Some(true);
+                self.brain_local_routines = c.local_routines == Some(true);
                 self.emit(SessionEvent::Connected(c.clone()));
             }
             BrainEvent::Label(l) => {

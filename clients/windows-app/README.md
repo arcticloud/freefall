@@ -18,6 +18,30 @@ code, so its MSI never upgrades or removes another product's MSI. The Cargo
 package keeps the name `freefall-app` (`cargo -p freefall-app`); only the
 binary is called `heffy`.
 
+Commands that need no model. Short requests like "scroll down", "next tab",
+"open Downloads", "screenshot" or "what can I say" run on this PC without
+the AI model, in English, Russian, Spanish, Portuguese, German, French,
+Chinese, Japanese, Korean, Arabic and Hindi (the phrase tables are in
+`src/freefall/instant_phrases`). The whole request has to be the command, so
+"open the settings and turn on dark mode" still goes to the model. History
+marks these tasks "On this PC", and the answer card says "From Heffy" when
+Heffy wrote the answer itself. "Screenshot" puts the frame Heffy sees on the
+clipboard (password fields are already blacked out in it), as a bitmap and
+as PNG. "Label Look here" draws a note at the pointer when Settings > Let
+Heffy draw on my screen is on.
+
+Routines. Type "save last 2 as search" in the panel (in Russian, "сохрани
+последние 2 как поиск") and Heffy saves the last two commands it ran without
+a model under that name; "delete routine search" removes it. With "with a
+blank" at the end, the one "type" command among them takes the words you
+say later: "run search with ferry tickets". Only what you type in the panel
+changes the list. The brain and web pages have no message that writes a
+routine, and a command that typed into a password field, or into a field
+Heffy could not read, is never saved. The list is a DPAPI blob of this
+Windows user (`routines.json`, next to memory). It goes to the brain with
+`local_routines.set` after every connect and every change, and the brain
+runs each step through the safety gate and the mode like a typed command.
+
 ## What each module does
 
 | Module | What it does |

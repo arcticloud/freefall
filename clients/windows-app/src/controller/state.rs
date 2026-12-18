@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::applog::{self, log};
 use super::book::{self, Memory, StepRec, TaskRec};
+use super::routines::{self, Recent, Routines};
 use super::ports::*;
 use super::wakesound;
 use crate::contracts::*;
@@ -210,6 +211,12 @@ pub struct Controller {
     settings: Settings,
     history: History,
     memory: Memory,
+    /// Routines of instant commands the person saved by typing in the panel.
+    routines: Routines,
+    /// The last instant commands of this run (what "save last N" saves).
+    recent_local: Recent,
+    /// Tasks already counted in `recent_local`.
+    recent_ids: HashSet<String>,
     actions: Receiver<UiAction>,
     internal_rx: Receiver<Internal>,
     internal_tx: Sender<Internal>,
@@ -576,6 +583,7 @@ impl Controller {
         history.prune(now_unix());
         let _ = history.flush();
         let memory = Memory::load(&ports.local_dir);
+        let routines = Routines::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),
             mode: settings.mode.clone(),
@@ -595,6 +603,10 @@ impl Controller {
             log("memory: the file was not written by Heffy; memory starts empty");
             view.notices.push("Heffy's memory file was not written by this Heffy (changed outside it, or kept by an older version), so memory starts empty.".into());
         }
+        if routines.untrusted {
+            log("routines: the file was not written by Heffy; no routines");
+            view.notices.push("Heffy's routines file was not written by this Heffy, so your saved routines start empty.".into());
+        }
         let mut ctl = Controller {
             settings_ask,
             ports,
@@ -602,6 +614,9 @@ impl Controller {
             settings,
             history,
             memory,
+            routines,
+            recent_local: Recent::default(),
+            recent_ids: HashSet::new(),
             actions,
             internal_rx,
             internal_tx,
@@ -1180,9 +1195,11 @@ impl Controller {
         };
         // The serial this session gets below: its draw lines carry it.
         let serial = self.session_serial + 1;
-        let line_hook = s
+        let drawing = s
             .drawing_on
             .then(|| super::drawing::hook(self.internal_tx.clone(), self.wake.clone(), serial));
+        // `copy` (a screenshot to the clipboard) always; drawing when it is on.
+        let line_hook = Some(super::clipboard::hook(drawing));
         let plan = SessionPlan {
             cfg,
             url: s.brain_url.trim().to_string(),
@@ -1808,11 +1825,35 @@ impl Controller {
         ));
         if replay {
             self.replays.push(t.to_string());
+        } else if let Some(cmd) = routines::parse(t) {
+            // Only typed here: the brain and a web page cannot save a routine.
+            self.routine_command(&cmd);
+            return;
         }
         self.send_or_queue(Inbound::Ask {
             text: t.to_string(),
             replay,
         });
+    }
+
+    fn routine_command(&mut self, cmd: &routines::Typed) {
+        let (msg, changed) = routines::apply(&mut self.routines, &self.recent_local, cmd);
+        log(&format!("routine command: changed {changed}, {} saved", self.routines.list.len()));
+        if changed {
+            if let Err(e) = self.routines.save() {
+                log(&format!("routines: not saved ({})", applog::kind(&e)));
+            }
+            self.send_local_routines();
+        }
+        self.view.answer = Some(msg);
+        self.view.answer_local = true;
+    }
+
+    fn send_local_routines(&mut self) {
+        if self.conn == Conn::Connected {
+            let list = self.routines.list.clone();
+            self.send(Inbound::LocalRoutines(list));
+        }
     }
 
     // ------------------------------------------------------------ microphone
@@ -2392,6 +2433,10 @@ impl Controller {
                 let tx = self.session.as_ref().map(|s| s.sender());
                 let m = self.memory_context();
                 self.send(Inbound::Memory(m));
+                // A new brain knows none: an empty list needs no message.
+                if !self.routines.list.is_empty() {
+                    self.send_local_routines();
+                }
                 // Audio captured while connecting first, then what waited.
                 {
                     let mut r = lock(&self.route);
@@ -2472,6 +2517,12 @@ impl Controller {
                     return;
                 }
                 self.view.answer = Some(t.clone());
+                // A local task's answer is Heffy's own words, not the model's.
+                self.view.answer_local = self
+                    .active_task
+                    .as_ref()
+                    .and_then(|id| self.tasks.get(id))
+                    .is_some_and(|task| task.local.is_some());
                 self.overlay(OverlayCmd::Say { text: t.clone() });
                 if let Some(id) = self.active_task.clone()
                     && let Some(task) = self.tasks.get_mut(&id)
@@ -2741,10 +2792,14 @@ impl Controller {
             steps: Vec::new(),
             answer: None,
             origin: None,
+            local: None,
         });
         rec.title = t.title.clone();
         if t.origin.is_some() {
             rec.origin = t.origin.clone();
+        }
+        if t.local.is_some() {
+            rec.local = t.local.clone();
         }
         rec.status = t.state.clone();
         if rec.finished() && rec.seconds.is_none() {
@@ -2760,6 +2815,18 @@ impl Controller {
         // Memory keeps what the user asked, never model or replayed titles.
         let by_user = t.origin.as_deref().is_none_or(|o| o == "user");
         let replayed = self.replays.contains(&t.title);
+        // "save last 2 as NAME" saves instant commands the person gave that
+        // ran: never a model's task, a replay, nor one that typed where a
+        // password may be.
+        if t.state == "done"
+            && t.local.as_deref() == Some("command")
+            && t.secret != Some(true)
+            && t.origin.as_deref().is_none_or(|o| o == "user" || o == "wake")
+            && !replayed
+            && self.recent_ids.insert(key.clone())
+        {
+            self.recent_local.push(&t.title);
+        }
         if self.settings.memory_enabled
             && by_user
             && !replayed

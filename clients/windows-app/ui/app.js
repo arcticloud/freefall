@@ -645,6 +645,13 @@
     return g;
   }
   const modeTitle = (m) => (MODES.find((x) => x.v === m) || { t: m }).t;
+  // Tasks that ran on this PC with no AI model (task.updated `local`): the
+  // History line and its tooltip.
+  const LOCAL_KIND = {
+    command: ['On this PC', 'Heffy ran this command itself. No AI model was asked.'],
+    routine: ['Saved routine', 'A routine you saved. Heffy ran its commands itself, with no AI model.'],
+    answer: ['Heffy\u2019s answer', 'Heffy answered this itself. No AI model was asked.'],
+  };
 
   // ---------------------------------------------------------------- controls
 
@@ -906,11 +913,14 @@
     // Activity: the task, the answer, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
     const copied = h('span', { class: 'note' });
+    // Heffy's own words (a command list, a saved routine) or the model's.
+    const answerHead = h('span', { title: 'Written by the AI model, not by Heffy' }, 'Answer from the AI model');
+    const insertBtn = button('Insert', 'small', () => send({ type: 'insert_answer' }), { title: 'Types the answer into the field you were in, through the safety checks, in the current mode.' });
     const answer = h('section', { class: 'p-sec' },
-      h('div', { class: 'sec-head' }, h('span', { title: 'Written by the AI model, not by Heffy' }, 'Answer from the AI model'), link('Dismiss', () => send({ type: 'dismiss_answer' }), 'quiet')),
+      h('div', { class: 'sec-head' }, answerHead, link('Dismiss', () => send({ type: 'dismiss_answer' }), 'quiet')),
       h('div', { class: 'card' }, answerText, h('div', { class: 'answer-actions' },
         button('Copy', 'small', () => { send({ type: 'copy_answer' }); setText(copied, 'Copied'); setTimeout(() => setText(copied, ''), 1600); }),
-        button('Insert', 'small', () => send({ type: 'insert_answer' }), { title: 'Types the answer into the field you were in, through the safety checks, in the current mode.' }),
+        insertBtn,
         copied)));
 
     const nowTitle = h('div', { class: 'title' });
@@ -1116,6 +1126,10 @@
       show(foot, !asking);
       show(answer, !!v.answer);
       setText(answerText, v.answer || '');
+      setText(answerHead, v.answer_local ? 'From Heffy' : 'Answer from the AI model');
+      answerHead.title = v.answer_local ? 'Heffy wrote this on this PC. No AI model was asked.' : 'Written by the AI model, not by Heffy';
+      answerText.classList.toggle('full', !!v.answer_local);
+      show(insertBtn, !v.answer_local);
 
       const waiting = !!v.task && (v.task.status === 'waiting' || v.buddy === 'waiting');
       trackSteps(v.task, waiting);
@@ -1962,7 +1976,7 @@
       list.replaceChildren(...(items.length ? groups.flatMap((g) => [h('h4', null, g.name)].concat(g.items.map((t) =>
         h('button', { class: 'hrow', type: 'button', role: 'option', 'aria-selected': String(t.id === selected), onclick: () => { selected = t.id; render(); } },
           glyph(statusGlyph(t.status)),
-          h('div', { class: 'tt' }, h('div', { class: 't' }, t.title), h('div', { class: 's' }, clock(t.started_at) + ' \u00B7 ' + modeTitle(t.mode) + (t.origin === 'wake' ? ' \u00B7 Heard by voice' : ''))),
+          h('div', { class: 'tt' }, h('div', { class: 't' }, t.title), h('div', { class: 's' }, clock(t.started_at) + ' \u00B7 ' + modeTitle(t.mode) + (t.origin === 'wake' ? ' \u00B7 Heard by voice' : '') + (LOCAL_KIND[t.local] ? ' \u00B7 ' + LOCAL_KIND[t.local][0] : ''))),
           h('span', { class: 'mono' }, duration(t.seconds)))))) : [h('div', { class: 'empty', style: { padding: '12px 10px' } }, query ? 'No tasks match your search' : 'No tasks yet')]));
       const t = items.find((x) => x.id === selected);
       if (!t) {
@@ -1977,8 +1991,10 @@
         h('div', { class: 'meta' }, statusTag, dayOf(t.started_at) + ' ' + clock(t.started_at), h('span', { class: 'sep' }, '\u00B7'), modeTitle(t.mode),
           t.origin === 'wake' ? h('span', { class: 'sep' }, '\u00B7') : null,
           t.origin === 'wake' ? h('span', { title: 'Heard after the wake word, not typed or said with the talk key. Any voice near the microphone can say the name.' }, 'Heard by voice') : null,
+          LOCAL_KIND[t.local] ? h('span', { class: 'sep' }, '\u00B7') : null,
+          LOCAL_KIND[t.local] ? h('span', { title: LOCAL_KIND[t.local][1] }, LOCAL_KIND[t.local][0]) : null,
           h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds)),
-        t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5' } }, t.answer) : null,
+        t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5', 'white-space': 'pre-line' } }, t.answer) : null,
         h('div', { class: 'dsteps' }, t.steps.map((s, i) => h('div', { class: 'dstep' }, h('span', { class: 'n' }, String(i + 1)),
           glyph(i === t.steps.length - 1 && t.status !== 'done' ? 'failed' : 'done'), h('span', { class: 't sel' }, s)))),
         h('div', { class: 'actions' },

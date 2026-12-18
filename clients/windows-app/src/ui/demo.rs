@@ -34,6 +34,7 @@ fn item(id: &str, title: &str, status: &str, mode: &str, ago: f64, seconds: f64,
         steps: steps.iter().map(|s| s.to_string()).collect(),
         answer: answer.map(str::to_string),
         origin: None,
+        local: None,
     }
 }
 
@@ -67,6 +68,7 @@ pub fn base_view() -> AppView {
         }),
         confirm: None,
         answer: None,
+        answer_local: false,
         transcript: None,
         recent: vec![
             item("t1", "Rename the March invoices to the new pattern", "done", "background", 540.0, 38.2,

@@ -437,6 +437,8 @@ input[type="range"]:disabled { opacity: 0.4; }
 .sec-head .link { font-size: 12px; }
 .card { background: var(--layer); border: 1px solid var(--stroke); border-radius: var(--r-card); padding: 12px 14px; }
 .answer-text { font-family: var(--pf); font-size: var(--p-body); line-height: var(--p-lh); color: var(--ink); max-height: calc(var(--p-lh) * 6); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; white-space: pre-wrap; }
+/* Heffy's own answer (the command list) is read whole: it scrolls, no clamp. */
+.answer-text.full { display: block; -webkit-line-clamp: unset; max-height: calc(var(--p-lh) * 14); overflow-y: auto; }
 .answer-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .answer-actions .note { margin-left: auto; font-size: 12px; color: var(--ok); }
 
