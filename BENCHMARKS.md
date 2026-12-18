@@ -88,6 +88,38 @@ Find, back, forward, reload and new tab run locally only in a known browser. The
 - `find` success: 30/30 before, 30/30 now.
 - `find` action p50: 838 ms before, 2075 ms now.
 
+### Instant voice commands with on-device speech
+
+"Scroll down" said with push to talk, transcribed on this computer by Parakeet v3 (int8, ONNX Runtime on the CPU), with no model call. Unlike the tables above, the speech-to-text here is the real model, not a stand-in. The clock runs from the last voiced 20 ms of the recording to the moment the brain sends the scroll command to the client (dry run, so nothing is posted). Three generated recordings: `scroll.wav` (macOS `say`), `scroll-en-windows.wav` and `scroll-ru-windows.wav` (Windows speech synthesis, Zira and Irina; Parakeet hears the Russian one as "Прокрутим вниз"). Each series is 20 runs after 2 warm-up runs, with early transcription (`stt_early`) on and off.
+
+`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --runs 20 --warmup 2 --release-ms 300 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav` (and `--release-ms 600`). Intel Core i5-12400F, Windows 11 Pro 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release300.json`](benchmarks/instant-voice-release300.json), [`instant-voice-release600.json`](benchmarks/instant-voice-release600.json).
+
+Talk keys released 300 ms after the end of speech:
+
+| recording | early transcription | release | first action: median (min-max) | success |
+|---|---|---:|---:|---:|
+| scroll.wav | on | 266 ms | 357 ms (344-499) | 20/20 |
+| scroll.wav | off | 266 ms | 355 ms (348-404) | 20/20 |
+| scroll-en-windows.wav | on | 290 ms | 390 ms (374-403) | 20/20 |
+| scroll-en-windows.wav | off | 288 ms | 388 ms (373-431) | 20/20 |
+| scroll-ru-windows.wav | on | 287 ms | 419 ms (386-733) | 20/20 |
+| scroll-ru-windows.wav | off | 287 ms | 412 ms (386-542) | 20/20 |
+
+Talk keys released 600 ms after the end of speech:
+
+| recording | early transcription | release | first action: median (min-max) | success |
+|---|---|---:|---:|---:|
+| scroll.wav | on | 592 ms | 594 ms (583-600) | 20/20 |
+| scroll.wav | off | 590 ms | 686 ms (673-720) | 20/20 |
+| scroll-en-windows.wav | on | 571 ms | 574 ms (568-593) | 20/20 |
+| scroll-en-windows.wav | off | 569 ms | 695 ms (669-774) | 20/20 |
+| scroll-ru-windows.wav | on | 569 ms | 571 ms (565-577) | 20/20 |
+| scroll-ru-windows.wav | off | 568 ms | 686 ms (668-747) | 20/20 |
+
+- Parakeet needs about 100 ms for this request. Early transcription starts after 250 ms of quiet, so it finishes about 350 ms after the end of speech.
+- When the keys go up later than that, the scroll goes out 2 to 5 ms after the release instead of about 110 ms after it.
+- When they go up sooner, as in the 300 ms table, both ways wait for the same transcription.
+
 ## Speed with the Codex planner: first request after launch
 
 The same requests with the Codex planner, on a stand-in for the Codex CLI (no model, no network). Every run starts a fresh app-server that waits the injected start time before it answers, like the first request after the app launches. The stand-in answers at once, so these runs carry no model time.
