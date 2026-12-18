@@ -480,6 +480,15 @@ pub enum UiAction {
     },
     /// Forget a custom endpoint and its key.
     RemoveCustom { base_url: String },
+    /// "Keep it on this PC": what it would download (for the panel's size line).
+    OnThisPcPlan,
+    /// Download the vision and speech models (or continue a stopped
+    /// download), test them, and switch Heffy to them.
+    KeepOnThisPc,
+    /// Pause the download; the next KeepOnThisPc continues it.
+    CancelOnThisPc,
+    /// Delete the vision model and its runner (not while Heffy uses them).
+    RemoveOnThisPc,
     /// The panel lost focus / Esc in the panel.
     HidePanel,
     Quit,
@@ -487,6 +496,35 @@ pub enum UiAction {
 
 fn yes() -> bool {
     true
+}
+
+/// "Keep it on this PC" as the panel shows it (`controller/offline.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnThisPcView {
+    /// `checking`, `unavailable`, `missing` (nothing or part downloaded),
+    /// `downloading`, `testing`, `ready` (downloaded and tested), `removing`.
+    pub state: String,
+    /// `Qwen3-VL 2B`.
+    pub vision_name: String,
+    /// The speech model it brings (`gigaam:v4`) and its name.
+    pub speech: String,
+    pub speech_name: String,
+    /// Megabytes still to download, and in all.
+    pub need_mb: f64,
+    pub total_mb: f64,
+    /// Megabytes downloaded in this run's progress.
+    pub done_mb: f64,
+    /// `vision`, `speech` or `test` while installing.
+    pub step: String,
+    /// Why the last download or test failed, or why it cannot run here.
+    pub error: Option<String>,
+    /// The setup test: how long pointing took, and on what.
+    pub test_ms: Option<f64>,
+    /// `gpu` or `cpu`.
+    pub device: String,
+    /// Heffy's planner is the model on this PC now.
+    pub active: bool,
 }
 
 /// One model in a provider's list (`freefall connect check`).
@@ -718,6 +756,9 @@ pub struct AppView {
     /// The model step (onboarding, Settings > Models, the panel's button).
     #[serde(default)]
     pub connect: ConnectView,
+    /// "Keep it on this PC".
+    #[serde(default)]
+    pub on_this_pc: OnThisPcView,
     pub settings: Settings,
     /// Short notices (shortcut taken, update ready, mic blocked).
     pub notices: Vec<String>,

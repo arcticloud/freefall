@@ -23,6 +23,7 @@ pub mod brain;
 pub mod connect;
 pub mod drawing;
 pub mod headless;
+pub mod offline;
 pub mod platform;
 pub mod ports;
 pub mod session;

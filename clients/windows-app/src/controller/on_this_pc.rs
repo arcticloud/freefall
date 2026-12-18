@@ -1,0 +1,213 @@
+//! "Keep it on this PC" in the controller (a child of `state`, so it works
+//! on the controller's own fields). The worker side is `offline.rs`.
+//!
+//! - Settings and onboarding ask for the plan when they open: which speech
+//!   model fits the person's language and how much is still to download.
+//! - Download runs on the speech-model worker under the marker
+//!   [`ON_THIS_PC`], so no speech model is fetched or removed beside it.
+//! - Only a passed test switches Heffy: the planner becomes `local:<model>`,
+//!   speech the model on this PC, the safety check the offline one and the
+//!   voice the Windows one. `brainhost` keeps keys and cloud speech away
+//!   from such a brain, and `set_live` keeps Live off.
+
+use crate::controller::offline::{self, OfflineMsg, OfflineReq, VISION_NAME, mb};
+use super::*;
+
+/// What `Models::installing` / `removing` hold while this runs.
+pub(super) const ON_THIS_PC: &str = "on-this-pc";
+
+/// A settings change that leaves the planner on this PC keeps everything
+/// else here too: the offline safety check and the Windows voice.
+pub(super) fn keep_local(s: &mut Settings) {
+    if offline::on_this_pc(&s.provider) {
+        s.decider = "local".into();
+        s.voice_engine = "system".into();
+    }
+}
+
+impl Controller {
+    pub(super) fn on_this_pc_action(&mut self, a: UiAction) {
+        match a {
+            UiAction::OnThisPcPlan => self.on_this_pc_plan(),
+            UiAction::KeepOnThisPc => self.keep_on_this_pc(),
+            UiAction::CancelOnThisPc => {
+                if self.models.installing.as_deref() == Some(ON_THIS_PC) {
+                    self.trace("on_this_pc_cancel".into());
+                    self.ports.speech_models.send(SpeechReq::Cancel);
+                }
+            }
+            UiAction::RemoveOnThisPc => self.remove_on_this_pc(),
+            _ => {}
+        }
+    }
+
+    /// Asks what would be downloaded (not while something is downloaded or
+    /// removed: the worker runs one request at a time).
+    pub(super) fn on_this_pc_plan(&mut self) {
+        if self.models.on_this_pc_plan || self.models.installing.is_some() || self.models.removing.is_some() {
+            return;
+        }
+        self.models.on_this_pc_plan = true;
+        let v = &mut self.view.on_this_pc;
+        v.vision_name = VISION_NAME.into();
+        if v.state.is_empty() || v.state == "missing" && v.speech.is_empty() {
+            v.state = "checking".into();
+        }
+        let language = self.settings.voice_language.clone();
+        self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Plan { language }));
+    }
+
+    fn keep_on_this_pc(&mut self) {
+        if self.busy() {
+            self.refuse("the model");
+            return;
+        }
+        if self.models.installing.is_some() || self.models.removing.is_some() {
+            if self.models.installing.as_deref() != Some(ON_THIS_PC) {
+                self.notice("Wait for the speech model being downloaded or removed first.");
+            }
+            return;
+        }
+        let v = &self.view.on_this_pc;
+        if v.state == "unavailable" {
+            let why = v.error.clone().unwrap_or_else(|| "This PC cannot run the model.".into());
+            self.notice(why);
+            return;
+        }
+        if v.speech.is_empty() {
+            // The plan has not come yet: it decides the speech model.
+            self.on_this_pc_plan();
+            return;
+        }
+        let speech = v.speech.clone();
+        self.models.installing = Some(ON_THIS_PC.into());
+        let v = &mut self.view.on_this_pc;
+        v.state = "downloading".into();
+        v.step = "vision".into();
+        v.error = None;
+        v.test_ms = None;
+        v.done_mb = (v.total_mb - v.need_mb).max(0.0);
+        self.trace(format!("on_this_pc_install:{speech}"));
+        self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Install { speech }));
+    }
+
+    fn remove_on_this_pc(&mut self) {
+        if offline::on_this_pc(&self.settings.provider) {
+            self.notice("Heffy uses the model on this PC now. Pick another brain in Settings, then remove it.");
+            return;
+        }
+        if self.models.installing.is_some() || self.models.removing.is_some() {
+            self.notice("Wait for the speech model being downloaded or removed first.");
+            return;
+        }
+        self.models.removing = Some(ON_THIS_PC.into());
+        self.view.on_this_pc.state = "removing".into();
+        self.view.on_this_pc.error = None;
+        self.trace("on_this_pc_remove".into());
+        self.ports.speech_models.send(SpeechReq::Offline(OfflineReq::Remove));
+    }
+
+    pub(super) fn on_offline(&mut self, m: OfflineMsg) {
+        let active = offline::on_this_pc(&self.settings.provider);
+        match m {
+            OfflineMsg::Plan { vision: _, speech, need, total, ready, problem } => {
+                self.models.on_this_pc_plan = false;
+                let busy = self.models.installing.as_deref() == Some(ON_THIS_PC)
+                    || self.models.removing.as_deref() == Some(ON_THIS_PC);
+                let v = &mut self.view.on_this_pc;
+                v.vision_name = VISION_NAME.into();
+                v.speech_name = crate::controller::speech::info(&speech).map(|i| i.name.to_string()).unwrap_or_default();
+                v.speech = speech;
+                v.need_mb = mb(need);
+                v.total_mb = mb(total);
+                if !busy {
+                    v.state = match (&problem, ready, active) {
+                        (Some(_), _, _) => "unavailable",
+                        (None, true, true) => "ready",
+                        (None, true, false) => "downloaded",
+                        (None, false, _) => "missing",
+                    }
+                    .into();
+                }
+                if let Some(p) = problem {
+                    v.error = Some(short(&p));
+                }
+                self.trace(format!("on_this_pc_plan:{}", self.view.on_this_pc.state));
+                if active && !ready {
+                    self.view.connect.needed = Some(
+                        "The model on this PC is not fully downloaded. Open Settings > Models and press Download.".into(),
+                    );
+                }
+            }
+            OfflineMsg::Step(step) => {
+                if self.models.installing.as_deref() == Some(ON_THIS_PC) {
+                    let v = &mut self.view.on_this_pc;
+                    v.state = if step == "test" { "testing" } else { "downloading" }.into();
+                    v.step = step;
+                }
+            }
+            OfflineMsg::Progress { done, total } => {
+                if self.models.installing.as_deref() == Some(ON_THIS_PC) {
+                    let v = &mut self.view.on_this_pc;
+                    v.done_mb = mb(done);
+                    v.total_mb = mb(total);
+                }
+            }
+            OfflineMsg::Ready { vision, speech, ms, device } => {
+                self.models.installing = None;
+                self.trace(format!("on_this_pc_ready:{device}"));
+                let v = &mut self.view.on_this_pc;
+                v.state = "ready".into();
+                v.step.clear();
+                v.need_mb = 0.0;
+                v.done_mb = v.total_mb;
+                v.test_ms = Some(ms);
+                v.device = device;
+                v.error = None;
+                v.active = true;
+                let mut s = self.settings.clone();
+                s.provider = vision;
+                s.provider_base_url = String::new();
+                s.voice_local = true;
+                s.speech_model = Some(speech);
+                keep_local(&mut s);
+                self.view.connect.verified = Some(s.provider.clone());
+                self.view.connect.needed = None;
+                log(&format!("on this pc: switched to {}", s.provider));
+                if self.live_on {
+                    self.end_live(true);
+                }
+                self.save_settings(s);
+                // The speech model it brought shows as downloaded.
+                self.check_models();
+            }
+            OfflineMsg::Failed(why) => {
+                self.trace("on_this_pc_failed".into());
+                log(&format!("on this pc: {}", short(&why)));
+                let removing = self.models.removing.as_deref() == Some(ON_THIS_PC);
+                self.models.installing = None;
+                self.models.removing = None;
+                let v = &mut self.view.on_this_pc;
+                v.step.clear();
+                v.state = "missing".into();
+                v.error = Some(if removing { format!("Not removed: {}", short(&why)) } else { short(&why) });
+                self.on_this_pc_plan();
+            }
+            OfflineMsg::Cancelled => {
+                self.trace("on_this_pc_paused".into());
+                self.models.installing = None;
+                let v = &mut self.view.on_this_pc;
+                v.step.clear();
+                v.state = "missing".into();
+                self.on_this_pc_plan();
+            }
+            OfflineMsg::Removed => {
+                self.trace("on_this_pc_removed".into());
+                self.models.removing = None;
+                self.view.on_this_pc.state = "missing".into();
+                self.view.on_this_pc.test_ms = None;
+                self.on_this_pc_plan();
+            }
+        }
+    }
+}

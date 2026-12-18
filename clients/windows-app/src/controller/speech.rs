@@ -142,6 +142,8 @@ pub enum SpeechReq {
         base_url: String,
         key: Option<(String, crate::contracts::Secret)>,
     },
+    /// "Keep it on this PC" (`offline.rs`), on this same worker.
+    Offline(super::offline::OfflineReq),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +182,8 @@ pub enum SpeechMsg {
         ok: bool,
         message: String,
     },
+    /// "Keep it on this PC": a plan, progress or the end of one request.
+    Offline(super::offline::OfflineMsg),
 }
 
 pub trait SpeechPort {
@@ -301,6 +305,11 @@ impl SpeechWorker {
                             send(m);
                         }
                         SpeechReq::Remove(spec) => send(remove(&spec, &run)),
+                        SpeechReq::Offline(r) => {
+                            cancel.store(false, Ordering::SeqCst);
+                            let m = super::offline::work(r, &run, &cancel, &send);
+                            send(SpeechMsg::Offline(m));
+                        }
                         SpeechReq::Cancel => {}
                         SpeechReq::Check { spec, base_url, key } => {
                             // Beside a download, on its own thread.
@@ -377,7 +386,7 @@ fn speech_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsSt
 }
 
 /// Runs `args`, calling `each` per output line. Returns whether it exited 0.
-fn run(args: &[String], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)) -> Result<bool, String> {
+pub(super) fn run(args: &[String], running: &Mutex<Option<Child>>, mut each: impl FnMut(&str)) -> Result<bool, String> {
     // The job kills the process if the app goes away; it is dropped only
     // after the process has been waited for.
     let (mut child, _job) = start(args)?;

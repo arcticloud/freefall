@@ -735,6 +735,8 @@ pub fn foreign_line(port: u16) -> String {
 
 // ------------------------------------------------------------------ arguments
 
+use crate::controller::offline::on_this_pc;
+
 /// `serve` arguments for these settings. Every value is checked so a stored
 /// setting can never become another flag.
 pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String> {
@@ -744,7 +746,8 @@ pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String>
     args.push(addr.port().to_string());
     args.push("--provider".into());
     args.push(spec_arg("model", &s.provider)?);
-    let decider = if s.decider.trim().is_empty() {
+    // "Keep it on this PC": the offline checker, whatever the file says.
+    let decider = if s.decider.trim().is_empty() || on_this_pc(&s.provider) {
         "local"
     } else {
         s.decider.trim()
@@ -869,11 +872,15 @@ pub fn stt_base_url_arg(url: &str) -> Result<String, String> {
 }
 
 /// Speech-to-text: a model on this computer when `voice_local`, else the
-/// cloud spec.
+/// cloud spec. A planner Heffy runs itself never gets cloud speech: without
+/// a model on this computer push to talk is `off`.
 pub fn stt_spec(s: &Settings) -> Option<String> {
     if s.voice_local {
         let m = s.speech_model.as_deref().map(str::trim).filter(|m| !m.is_empty());
         return Some(m.unwrap_or(DEFAULT_SPEECH_MODEL).to_string());
+    }
+    if on_this_pc(&s.provider) {
+        return Some("off".into());
     }
     Some(s.stt.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -987,6 +994,10 @@ fn vendor_name(vendor: &str) -> &str {
 /// Credential Manager.
 pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if on_this_pc(&s.provider) {
+        // "Keep it on this PC": nothing it runs needs a key, so none goes.
+        return out;
+    }
     let specs = [
         Some(s.provider.clone()),
         Some(s.decider.clone()),
@@ -1486,6 +1497,30 @@ mod tests {
         assert!(serve_args(&s, addr()).is_err());
         s.provider = "openai:gpt 5".into();
         assert!(serve_args(&s, addr()).is_err());
+    }
+
+    #[test]
+    fn on_this_pc_sends_no_key_and_no_voice_off_the_computer() {
+        let mut s = Settings::default();
+        s.provider = "local:qwen3-vl-2b".into();
+        s.decider = "openai:gpt-4.1-mini".into();
+        s.stt = "openai:gpt-4o-mini-transcribe".into();
+        s.live_provider = "gemini-live:gemini-4-live".into();
+        s.voice_local = false;
+        let a = serve_args(&s, addr()).unwrap();
+        let after = |flag: &str| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
+        assert_eq!(after("--provider").as_deref(), Some("local:qwen3-vl-2b"));
+        assert_eq!(after("--decider").as_deref(), Some("local"));
+        assert_eq!(after("--stt").as_deref(), Some("off"));
+        assert!(key_envs_for(&s).is_empty(), "{:?}", key_envs_for(&s));
+        s.voice_local = true;
+        s.speech_model = Some("gigaam:v4".into());
+        let a = serve_args(&s, addr()).unwrap();
+        assert!(a.ends_with(&["--stt".into(), "gigaam:v4".into()]));
+        assert!(key_envs_for(&s).is_empty());
+        // Any other planner keeps its keys as before.
+        s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+        assert!(key_envs_for(&s).contains(&"OPENROUTER_API_KEY"));
     }
 
     /// TASK-VOICE 2: your own speech server goes to the brain as
