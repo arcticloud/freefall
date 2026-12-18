@@ -949,7 +949,33 @@
       setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
       setText(lastHow, r.how || '');
     }
-    const actInner = h('div', null, now, answer, last, lastHow);
+    // What the last request did with nothing clicked (Dry-run) or what the
+    // launch step opened, with its one button: "Do it for real" or "Work in
+    // <app>". Only a real mouse click counts (answerButtons), and the shell
+    // checks it again; the app is the one Heffy reported, never the page's.
+    let outGen = 0, outReady = Infinity;
+    const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outReady);
+    const outLine = h('div', { class: 'sel', style: { 'font-size': '13px', margin: '8px 0 0 28px' } });
+    const realBtn = oBtn('Do it for real', 'primary', () => V && V.dry_run && ({ type: 'run_for_real', task_id: V.dry_run.task_id }));
+    const workBtn = oBtn('', 'primary', () => V && V.opened && V.opened.button && ({ type: 'work_in', task_id: V.opened.task_id }));
+    const outActions = h('div', { class: 'c-actions', style: { 'grid-template-columns': '1fr', 'margin-top': '8px', 'margin-left': '28px' } }, realBtn, workBtn);
+    const outcome = h('div', { class: 'p-outcome hidden' }, outLine, outActions);
+    function drawOutcome(v) {
+      const o = !v.task && v.opened;
+      const d = !v.task && !o && v.dry_run;
+      show(outcome, !!(o || d));
+      if (!o && !d) return;
+      const sig = JSON.stringify([o, d]);
+      if (outcome.dataset.sig === sig) return;
+      outcome.dataset.sig = sig;
+      outGen++;
+      outReady = performance.now() + 600;
+      setText(outLine, o ? o.line : d.line);
+      show(realBtn, !!d);
+      show(workBtn, !!(o && o.button));
+      if (o && o.button) setText(workBtn, o.button);
+    }
+    const actInner = h('div', null, now, answer, last, lastHow, outcome);
     const activity = h('div', { class: 'p-activity' }, actInner);
     // The foot: one grey line that says where things go, opening the whole
     // sentence, and History and Quit as icons. Settings is the gear above.
@@ -1136,6 +1162,7 @@
       if (v.task) { setText(nowTitle, v.task.title); drawSteps(); }
 
       drawLast(v);
+      drawOutcome(v);
       requestAnimationFrame(() => { drawRead(); fitButtons(cActions); fitButtons(aActions); report(); });
     });
     setInterval(() => {
