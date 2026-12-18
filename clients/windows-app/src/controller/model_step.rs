@@ -364,7 +364,7 @@ impl Controller {
     pub(super) fn model_needed(&self, s: &Settings, keys: &[(String, String)]) -> Option<String> {
         let vendor = vendor_of(&s.provider);
         if s.provider.trim().is_empty() {
-            return Some("No brain is connected yet.".into());
+            return Some("No model is connected yet.".into());
         }
         if let Some(line) = missing_key_line(&s.provider, keys) {
             return Some(line);

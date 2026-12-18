@@ -566,7 +566,7 @@ pub enum UiAction {
     OpenSettingsAt { tab: String },
     OpenHistory,
     OpenOnboarding,
-    /// The model step on its own ("Connect a brain" in the panel, or the
+    /// The model step on its own ("Connect a model" in the panel, or the
     /// model name there): the onboarding window on that step.
     OpenConnect,
     /// Check a provider and list its models (the model step). `key`: one
@@ -757,7 +757,7 @@ pub struct ConnectView {
     /// ChatGPT plan, signed in): the model step may end.
     pub verified: Option<String>,
     /// No model can run: no key, no sign-in, nothing picked, or the server
-    /// on this PC is not running. The panel offers "Connect a brain".
+    /// on this PC is not running. The panel offers "Connect a model".
     pub needed: Option<String>,
     /// Custom endpoints (their base URLs) with a key saved.
     pub custom_keys: Vec<String>,
@@ -942,9 +942,13 @@ pub struct CantThink {
     pub short: String,
     /// The card's second line: the cause and what to do.
     pub line: String,
-    /// The button that fixes it: `connect` (Connect a brain), `retry`
-    /// (start the brain again) or `brain` (Settings > Models).
+    /// The button that fixes it: `connect` (Connect a model), `retry`
+    /// (start Heffy again) or `brain` (Settings > Models).
     pub fix: String,
+    /// True when the person's typed request was kept and will be sent as
+    /// soon as Heffy can think again.
+    #[serde(default)]
+    pub saved: bool,
 }
 
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON

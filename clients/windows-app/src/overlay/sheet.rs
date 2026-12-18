@@ -339,8 +339,8 @@ fn asking(look: Appearance, q: &str, s: f64) -> Model {
 /// What the plane says when Heffy cannot do what was asked, and after a
 /// Dry-run: the words the controller sends (`controller::state`).
 const SAID: [(&str, BuddyState, &str); 6] = [
-    ("cant-think-port", BuddyState::Error, "Another program has my port"),
-    ("lost-brain", BuddyState::Error, "Lost my brain: ask again"),
+    ("cant-think-port", BuddyState::Error, "Port taken by another program"),
+    ("lost-brain", BuddyState::Error, "Lost the connection: ask again"),
     ("no-speech-model", BuddyState::Error, "No speech model yet"),
     ("dry-run-done", BuddyState::Done, "Dry run: nothing was clicked"),
     // The launch step (TASK-OPEN-APP): the name is cut at 40 characters.

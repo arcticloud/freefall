@@ -184,7 +184,7 @@ pub fn phase_view(base: &AppView, phase: usize, started: f64) -> AppView {
             v.label = String::new();
             v.brain = BrainView {
                 state: BrainState::Failed,
-                detail: Some("The brain stopped: another program uses port 8765. Close it, or change the brain URL in Settings.".into()),
+                detail: Some("Heffy stopped: another program uses port 8765. Close it, or change the address in Settings.".into()),
             };
         }
         _ => {

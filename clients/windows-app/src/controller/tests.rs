@@ -3218,7 +3218,7 @@ fn the_panel_knows_when_no_model_can_run() {
     s.provider = String::new();
     let mut h = harness_with(s);
     h.ctl.start();
-    assert_eq!(h.ctl.view().connect.needed.as_deref(), Some("No brain is connected yet."));
+    assert_eq!(h.ctl.view().connect.needed.as_deref(), Some("No model is connected yet."));
 
     let mut s = accepted();
     s.provider = "lmstudio:qwen2.5-vl-7b-instruct".into();
@@ -3923,9 +3923,9 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     h.overlay();
     h.act(UiAction::TalkDown);
     assert_eq!(h.rec.borrow().mic_starts, 0, "nothing is recorded without a brain");
-    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Another program has my port".into()))));
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Port taken by another program".into()))));
     let ct = h.ctl.view().cant_think.clone().expect("a reason");
-    assert_eq!(ct.line, "I can\u{2019}t think right now: another program is using my port. Quit python.exe, or open Settings \u{2192} Models.");
+    assert_eq!(ct.line, "Heffy can\u{2019}t think right now: another program is using the port Heffy needs. Quit python.exe, or open Settings \u{2192} Models.");
     assert_eq!(ct.fix, "brain");
     assert!(h.ctl.view().notices.contains(&ct.line), "{:?}", h.ctl.view().notices);
     h.act(UiAction::TalkUp);
@@ -3962,7 +3962,7 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     let mut h = harness_with(keyless());
     h.ctl.start();
     h.act(UiAction::Ask { text: "open edge".into() });
-    brain_result(&mut h, BrainState::Failed, "Heffy has no OpenRouter key yet. Connect a brain to start.", None);
+    brain_result(&mut h, BrainState::Failed, "Heffy has no OpenRouter key yet. Connect a model to start.", None);
     assert_nothing_waits(&mut h, "a typed request and no key");
 
     // 5. Connected, said, thinking; the connection drops.
@@ -3972,7 +3972,7 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
     h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
     assert_nothing_waits(&mut h, "thinking when the connection dropped");
-    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Lost my brain: ask again".into()))));
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Lost the connection: ask again".into()))));
 
     // 6. The talk key held when the connection drops.
     let mut h = Harness::connected(keyless());
@@ -4007,11 +4007,11 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     let mut h = Harness::connected(keyless());
     h.event(SessionEvent::Label(LabelUpdated { label: "Working".into(), detail: None }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Working);
-    h.internal.send(Internal::BrainExited("The brain stopped (code 1).".into())).unwrap();
+    h.internal.send(Internal::BrainExited("Heffy stopped (code 1).".into())).unwrap();
     h.ctl.tick();
     assert_nothing_waits(&mut h, "working when the brain exited");
     let ct = h.ctl.view().cant_think.clone().expect("a reason");
-    assert!(ct.line.contains("my brain stopped") && ct.fix == "retry", "{ct:?}");
+    assert!(ct.line.contains("Heffy stopped (code 1)") && ct.fix == "retry", "{ct:?}");
 
     // 10. Live when the connection drops.
     let mut h = Harness::connected(keyless());
@@ -4026,6 +4026,33 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     h.overlay();
     h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
     assert!(!matches!(pill_says(&mut h), Some((BuddyState::Error, _))), "an idle reconnect is not an error");
+}
+
+/// A typed request refused because Heffy cannot think is kept, the card
+/// says so, and the request goes as soon as Heffy can think again.
+#[test]
+fn a_request_refused_without_a_model_is_saved_and_sent_after_retry() {
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    brain_result(&mut h, BrainState::Foreign, PORT_LINE, Some("python.exe"));
+    h.act(UiAction::Ask { text: "open edge".into() });
+    let ct = h.ctl.view().cant_think.clone().expect("a reason");
+    assert!(ct.saved, "the card says the request is saved: {ct:?}");
+    assert!(h.ctl.view().notices.contains(&ct.line));
+    // A voice request has no words yet: nothing is saved.
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    assert!(h.ctl.view().cant_think.as_ref().expect("a reason").saved, "the typed request is still saved");
+    // Retry starts Heffy again; the saved request goes once it is connected.
+    h.act(UiAction::RetryBrain);
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    let sent = h.sent();
+    assert!(
+        sent.iter().any(|m| matches!(m, Inbound::Ask { text, replay: false } if text == "open edge")),
+        "{sent:?}"
+    );
+    assert_eq!(h.ctl.view().cant_think, None);
 }
 
 /// The "I can't think" card gets the real cause and the one button that
@@ -4044,10 +4071,10 @@ fn the_cant_think_card_says_the_real_cause_with_its_one_fix() {
     let mut h = harness_with(Settings { provider: "anthropic:claude-haiku-5-5".into(), ..accepted() });
     h.ctl.start();
     assert!(h.ctl.view().connect.needed.is_some(), "no Anthropic key");
-    brain_result(&mut h, BrainState::Failed, "Heffy has no Anthropic key yet. Connect a brain to start.", None);
+    brain_result(&mut h, BrainState::Failed, "Heffy has no Anthropic key yet. Connect a model to start.", None);
     let ct = h.ctl.view().cant_think.clone().unwrap();
     assert_eq!(ct.fix, "connect");
-    assert!(ct.line.starts_with("I can\u{2019}t think right now: ") && ct.line.contains("Anthropic"), "{ct:?}");
+    assert!(ct.line.starts_with("Heffy can\u{2019}t think right now: ") && ct.line.contains("Anthropic"), "{ct:?}");
 
     // The provider refused the saved key at its check.
     h.ctl.view_mut_for_test().connect.checks.insert(
@@ -4063,15 +4090,15 @@ fn the_cant_think_card_says_the_real_cause_with_its_one_fix() {
     );
     h.ctl.tick();
     let ct = h.ctl.view().cant_think.clone().unwrap();
-    assert_eq!(ct.short, "My key was refused");
+    assert_eq!(ct.short, "Key not accepted");
     assert!(ct.line.contains("Anthropic did not accept this key.") && ct.fix == "connect", "{ct:?}");
 
     let mut h = Harness::connected(keyless());
     assert_eq!(h.ctl.view().cant_think, None, "connected");
-    h.internal.send(Internal::BrainExited("The brain exited (code 3). Details: brain.log".into())).unwrap();
+    h.internal.send(Internal::BrainExited("Heffy exited (code 3). Details: brain.log".into())).unwrap();
     h.ctl.tick();
     let ct = h.ctl.view().cant_think.clone().unwrap();
-    assert_eq!((ct.short.as_str(), ct.fix.as_str()), ("My brain stopped", "retry"));
+    assert_eq!((ct.short.as_str(), ct.fix.as_str()), ("Heffy stopped", "retry"));
 }
 
 /// S20 and the owner's "it does not answer to its name": with the wake word
