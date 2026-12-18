@@ -438,6 +438,9 @@ class Session(WakeListening):
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        voice = kind == "confirm.request" and data.get("voice") is True
+        if voice:
+            self.voice_answer_begin(key)
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -446,6 +449,8 @@ class Session(WakeListening):
             return None
         finally:
             self.pending.pop(key, None)
+            if voice:
+                self.voice_answer_done(key)
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -860,6 +865,8 @@ class Session(WakeListening):
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
+            case "confirm.voice":
+                self.confirm_voice_reported(d)
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":

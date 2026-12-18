@@ -174,6 +174,15 @@ fn client_payloads_fit_the_spec() {
     );
     keys_fit(
         &s,
+        "ConfirmVoice",
+        &ConfirmVoice {
+            confirm_id: "c".into(),
+            ready: true,
+            sound: Sound::Silent,
+        },
+    );
+    keys_fit(
+        &s,
         "ClientState",
         &ClientState {
             held: vec![],

@@ -212,6 +212,7 @@ fn an_asked_confirmation_waits_for_the_user_and_sends_the_answer() {
             summary: "press return (send)".into(),
             seconds: 8.0,
             wake: false,
+            voice: false,
             detail: None,
         })]
     );

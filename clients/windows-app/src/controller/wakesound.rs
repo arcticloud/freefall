@@ -19,6 +19,9 @@ pub const PLAYING_PEAK: f32 = 0.004;
 pub const LOOKBACK: Duration = Duration::from_millis(2500);
 /// Readings further apart than this leave a hole.
 pub const MAX_GAP: Duration = Duration::from_millis(300);
+/// B2: a spoken answer to a question looks at the real output level over
+/// this recent window (the meter itself, not that the stream is open).
+pub const NOW_WINDOW: Duration = Duration::from_millis(500);
 
 /// The output meter as the controller uses it.
 pub trait SoundMeter {
@@ -146,6 +149,26 @@ mod tests {
         assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing);
         let still = [(t0 + Duration::from_millis(990), None)];
         assert_eq!(verdict(Some(&r), t0, to, &still), Sound::Silent);
+    }
+
+    #[test]
+    fn the_threshold_looks_at_the_real_peak_not_at_an_open_stream() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(1);
+        // A quiet browser stream, Heffy's own monitor, a notification: below
+        // the peak threshold is silent; one real sample at the threshold is playing.
+        let mut r = steady(t0, 1.0, 0.0);
+        r[20].1 = PLAYING_PEAK * 0.9;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Silent);
+        r[20].1 = PLAYING_PEAK;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing);
+        // A current window works the same as the wake lookback.
+        let mut now = steady(t0, 1.0, 0.0);
+        let to = t0 + Duration::from_millis(1000);
+        let from = to - NOW_WINDOW;
+        assert_eq!(verdict(Some(&now), from, to, &[]), Sound::Silent);
+        now[39].1 = 0.02;
+        assert_eq!(verdict(Some(&now), from, to, &[]), Sound::Playing);
     }
 
     #[test]

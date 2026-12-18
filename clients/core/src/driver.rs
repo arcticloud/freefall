@@ -80,6 +80,14 @@ pub enum Inbound {
         id: String,
         ok: bool,
     },
+    /// B2: the client's voice answer readiness and real output-level verdict
+    /// for an open confirmation (`confirm.voice`). `ready` listening only when
+    /// the brain allowed a spoken answer and the question finished playing.
+    ConfirmVoice {
+        id: String,
+        ready: bool,
+        sound: Sound,
+    },
     /// The Stop button: like Esc twice.
     Stop,
     /// Clear a stop without a new request.
@@ -962,6 +970,20 @@ fn request<T: Transport>(
             c.answer_confirm(&id, true).map(drop)
         }
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
+        Inbound::ConfirmVoice { id, ready, mut sound } => {
+            // S17: a spoken yes to a wake question needs a frame from after
+            // the request, just like a click. Without one, report the output
+            // level as unknown so the brain does not take the answer.
+            if ready
+                && sound == Sound::Silent
+                && kept.wake_unframed.is_some()
+                && let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)?
+            {
+                kept.wake_unframed = Some(why);
+                sound = Sound::Unknown;
+            }
+            c.send_confirm_voice(&id, ready, sound)
+        }
         Inbound::Stop => c.user_stop(),
         Inbound::Resume => {
             c.resume();
@@ -1051,6 +1073,7 @@ fn offline<T: Transport>(
             // brain says it can (S20): nothing of it is kept here.
             Inbound::LiveStop
             | Inbound::Confirm { .. }
+            | Inbound::ConfirmVoice { .. }
             | Inbound::WakeAudio(_)
             | Inbound::WakeSound(_)
             | Inbound::WakeStart { .. }
