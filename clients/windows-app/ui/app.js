@@ -1042,7 +1042,7 @@
       const wk = v.wake || {};
       const name = (v.settings && v.settings.wake_word) || 'Heffy';
       const wt = v.wake_test || {};
-      const micOpen = !!wk.listening || !!v.listening || !!wt.on;
+      const micOpen = !!wk.listening || !!v.listening;
       let full = word;
       if (wt.on) {
         word = 'Testing the name';
@@ -1059,6 +1059,8 @@
         word = wk.off;
       }
       statusText.classList.toggle('hot', micOpen);
+      // The test of the name holds the microphone too: the same red dot.
+      if (wt.on) statusText.classList.add('hot');
       setText(statusWord, word);
       statusText.title = full;
       statusText.setAttribute('aria-label', full);
