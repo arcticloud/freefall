@@ -41,7 +41,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
-use super::probe;
+use super::{monitor, probe};
 use crate::handsoff::{self, Attempt, FocusField, Guard, Hands, HitElement, PressOps, TypeOps};
 use crate::uia::{Patterns, UiaAct};
 
@@ -89,7 +89,7 @@ pub struct HandsOff {
     client: Option<Client>,
     /// The field this client set by value last, and what it set: typing
     /// goes on at its end only while it still holds exactly that.
-    last_set: Option<(IUIAutomationElement, String)>,
+    last_set: Option<(IUIAutomationElement, String, u64)>,
 }
 
 fn client() -> Option<Client> {
@@ -324,14 +324,40 @@ impl HandsOff {
                         .map(|v| v.to_string())
                 },
                 has_text: cached_bool(&e, UIA_IsTextPatternAvailablePropertyId, false),
+                caret_at_end: !is_password && Self::caret_is_at_end(&e).unwrap_or(false),
             };
             Some((e, field))
         }
     }
 
+    /// The caret is in the text with nothing selected, at its end: where
+    /// typing would put the next character.
+    ///
+    /// # Safety
+    /// UIA calls on this thread on a live element.
+    unsafe fn caret_is_at_end(e: &IUIAutomationElement) -> windows::core::Result<bool> {
+        unsafe {
+            let text = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+            let sel = text.GetSelection()?;
+            if sel.Length()? != 1 {
+                return Ok(false);
+            }
+            let caret = sel.GetElement(0)?;
+            let all = text.DocumentRange()?;
+            Ok(
+                caret.CompareEndpoints(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End)? == 0
+                    && caret.CompareEndpoints(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End)? == 0,
+            )
+        }
+    }
+
     /// What this client set in `e` last, when `e` is that same element.
     fn set_in(&self, e: &IUIAutomationElement) -> Option<String> {
-        let (last, value) = self.last_set.as_ref()?;
+        let (last, value, input) = self.last_set.as_ref()?;
+        // The person typed, clicked or scrolled since: where the caret is now is unknown.
+        if !handsoff::last_set_stands(*input, monitor::user_input_count()) {
+            return None;
+        }
         let c = self.client.as_ref()?;
         // SAFETY: a UIA comparison of two live elements.
         unsafe { c.uia.CompareElements(last, e) }
@@ -402,7 +428,7 @@ impl HandsOff {
         };
         let done = handsoff::type_sequence(&mut ops, guard);
         if done == Attempt::Done("ax-value") {
-            self.last_set = Some((e, value));
+            self.last_set = Some((e, value, monitor::user_input_count()));
         }
         done
     }

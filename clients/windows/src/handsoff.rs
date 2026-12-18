@@ -110,6 +110,17 @@ pub struct FocusField {
     pub current: Option<String>,
     /// TextPattern: the caret can be put at the end after the value is set.
     pub has_text: bool,
+    /// The caret is in the field with nothing selected, at the end of its
+    /// text (read from the text pattern; unreadable counts as false). A
+    /// value set there goes on where typing would.
+    pub caret_at_end: bool,
+}
+
+/// What this client set in a field last stands only while the person has not
+/// pressed a key, clicked or scrolled since (`recorded` and `now` are the
+/// hooks' counts; `u64::MAX` is lost hooks).
+pub fn last_set_stands(recorded: u64, now: u64) -> bool {
+    now != u64::MAX && recorded == now
 }
 
 /// The longest value set by typing without the keyboard.
@@ -123,6 +134,11 @@ pub fn type_text(f: &FocusField, text: &str, last_set: Option<&str>) -> Option<U
         return None;
     }
     if text.is_empty() || text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return None;
+    }
+    // Typing replaces a selection and goes in at the caret; a set value goes
+    // after the old text only when the caret is there and nothing is selected.
+    if !f.caret_at_end {
         return None;
     }
     let current = f.current.as_deref()?;
@@ -514,7 +530,29 @@ mod tests {
             read_only: false,
             current: Some(current.into()),
             has_text: true,
+            caret_at_end: true,
         }
+    }
+
+    #[test]
+    fn a_selection_or_a_caret_elsewhere_is_typed_for_real() {
+        // SOL-7: Heffy typed 100, the person selected it and asked for 20:
+        // setting "10020" is not what typing 20 over the selection does.
+        let mut f = field("100");
+        f.caret_at_end = false;
+        assert_eq!(type_text(&f, "20", Some("100")), None);
+        let mut empty = field("");
+        empty.caret_at_end = false;
+        assert_eq!(type_text(&empty, "x", None), None);
+        assert_eq!(type_text(&field("100"), "20", Some("100")), Some(UiaAct::SetValue("10020".into())));
+    }
+
+    #[test]
+    fn what_was_set_stops_standing_after_the_person_types_or_the_hooks_are_lost() {
+        assert!(last_set_stands(5, 5));
+        assert!(!last_set_stands(5, 6), "a key since");
+        assert!(!last_set_stands(u64::MAX, u64::MAX), "hooks lost");
+        assert!(!last_set_stands(5, u64::MAX));
     }
 
     #[test]
