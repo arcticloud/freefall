@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "wake", "voice.mode"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "open.launch.direct", "wake", "voice.mode"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -592,7 +592,7 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
-        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in any mode, when the request is the person's own instant open (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
+        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in any mode (clients that also include open.launch.direct accept the 0.2.4 direct-launch contract: a silent paired wake open and a talk-key open start without a confirmation question, and a wake task title keeps the spoken name; older open.launch clients keep the confirmed transcript and exact stripped task title), when the request is the person's own instant open (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
                    "type": "boolean"},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},

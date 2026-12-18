@@ -68,6 +68,14 @@ _ACCESS_ALLOWED_ACE = 0x00
 _ACCESS_ALLOWED_CALLBACK_ACE = 0x09
 _DENIED_TYPES = {0x01, 0x06, 0x0A, 0x0C}  # access denied, object, callback, callback object
 _AUDIT_TYPES = {0x02, 0x03, 0x07, 0x08, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13}  # system audit and alarm, labels
+# Rights that let a holder read the folder or its children (the control
+# endpoint's token is there), plus [_WRITE_RIGHTS] above. Traverse (0x20)
+# and synchronize (0x100000) alone grant no data access: Windows profiles
+# carry those for packaged-app capability SIDs.
+_READ_RIGHTS = 0x1 | 0x8 | 0x20_000 | 0x8000_0000 | 0x1000_0000
+_CREATOR_OWNER = "S-1-3-0"
+# The home directory itself belongs to this user, SYSTEM and Administrators.
+_HOME_SYSTEM_SIDS = frozenset({"S-1-5-18", "S-1-5-32-544"})
 
 
 def _sid_string(advapi32, kernel32, psid) -> str | None:
@@ -260,3 +268,103 @@ def trusted_security(owner: str | None, aces, user_sid: str) -> bool:
         if mask & _WRITE_RIGHTS and (sid is None or (sid != _OWNER_RIGHTS and sid not in trusted)):
             return False
     return True
+
+
+def private_home_security(owner: str | None, aces, user_sid: str) -> bool:
+    """The privacy rule for an existing ~/.heffy directory, on a read
+    security descriptor (`owner` SID and DACL entries as in
+    `trusted_security`). The owner and every entry that can read or change
+    the folder or its children must be this user, SYSTEM or Administrators.
+    Inherited entries count, so a broad parent or a stale inheritance rule
+    makes the folder non-private. OWNER RIGHTS (the owner) and CREATOR OWNER
+    (inherit-only, for whoever creates a child: that user could already write
+    there) are accepted, as are entries that only grant traverse/synchronize."""
+    if not user_sid or owner not in (_HOME_SYSTEM_SIDS | {user_sid}) or aces is None:
+        return False
+    allowed = _HOME_SYSTEM_SIDS | {user_sid}
+    for kind, flags, mask, sid in aces:
+        if kind in _DENIED_TYPES or kind in _AUDIT_TYPES:
+            continue
+        if kind not in _ALLOWED_TYPES:
+            return False
+        if not mask & (_READ_RIGHTS | _WRITE_RIGHTS):
+            continue  # traverse/synchronize only: no data access
+        if sid == _OWNER_RIGHTS:
+            continue
+        if sid == _CREATOR_OWNER and flags & _INHERIT_ONLY_ACE:
+            continue
+        if sid is None or sid not in allowed:
+            return False
+    return True
+
+
+def home_directory_problem(path: str, user_sid: str | None = None) -> str | None:
+    """None when `path` (an existing folder) has the private home ACL:
+    owned by this user, SYSTEM or Administrators, and its DACL (explicit and
+    inherited entries) grants read or change access only to those three.
+    Otherwise a short reason a person can read. A missing/unreadable ACL is
+    not private. Off Windows only a message."""
+    if sys.platform != "win32":
+        return "Windows did not check the folder permissions."
+    from ctypes import wintypes
+
+    user_sid = user_sid or current_user_sid()
+    if not user_sid:
+        return "Windows did not report the current account's SID."
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    err = advapi32.GetNamedSecurityInfoW(
+        str(path), 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(sd)
+    )
+    if err != 0:
+        return "Windows could not read the folder's permissions."
+    try:
+        owner_sid = _sid_string(advapi32, kernel32, owner) if owner.value else None
+        if not dacl.value:
+            return "the folder has no access list, so anyone may enter it."
+        count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        aces = []
+        for i in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)):
+                return "Windows could not read the folder's access list."
+            kind = ctypes.c_ubyte.from_address(ace.value).value
+            flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+            mask = ctypes.c_uint32.from_address(ace.value + 4).value
+            sid = _sid_string(advapi32, kernel32, ace.value + 8) if kind in _ALLOWED_TYPES else None
+            aces.append((kind, flags, mask, sid))
+        if private_home_security(owner_sid, aces, user_sid):
+            return None
+        allowed = _HOME_SYSTEM_SIDS | {user_sid}
+        if owner_sid not in allowed:
+            return f"the folder is owned by {owner_sid or 'an unknown account'}."
+        for kind, flags, mask, sid in aces:
+            if kind in _DENIED_TYPES or kind in _AUDIT_TYPES or kind not in _ALLOWED_TYPES:
+                if kind not in _DENIED_TYPES and kind not in _AUDIT_TYPES:
+                    return "the folder has an unknown access entry."
+                continue
+            if not mask & (_READ_RIGHTS | _WRITE_RIGHTS):
+                continue
+            if sid == _OWNER_RIGHTS or (sid == _CREATOR_OWNER and flags & _INHERIT_ONLY_ACE):
+                continue
+            if sid not in allowed:
+                return f"the folder grants access to {sid or 'an unknown account'}."
+        return "the folder's access list is too broad."
+    finally:
+        kernel32.LocalFree(sd)

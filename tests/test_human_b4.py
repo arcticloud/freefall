@@ -21,7 +21,8 @@ from test_server import ack, client, frame, send
 from test_wake import QUIET, SPEECH, ScriptedDetector, mic
 
 
-LAUNCH = ["wake", "open", "open.launch", "voice.mode"]
+LAUNCH = ["wake", "open", "open.launch", "open.launch.direct", "voice.mode"]
+OLD_LAUNCH = ["wake", "open", "open.launch"]
 NAME = "Хеффи"
 PHRASE = "Хеффи, открой Edge"
 HEARD = "открой Edge"
@@ -85,7 +86,7 @@ async def say_name_and_request(ws, wire):
     return wire
 
 
-async def finish_launch(ws, wire, *, ok=True):
+async def finish_launch(ws, wire, *, ok=True, title=PHRASE):
     """The client acknowledges the one-use open (the fake launch) and returns
     the task's final event and every command it saw."""
     command = await wire.until(lambda e: e["type"] == "computer.commands", "computer.commands")
@@ -104,7 +105,7 @@ async def finish_launch(ws, wire, *, ok=True):
         await wire.until(lambda e: e["type"] == "error" and e["data"].get("code") == "instant", "instant error")
     final = await wire.until(
         lambda e: e["type"] == "task.updated"
-        and e["data"]["title"] == PHRASE
+        and e["data"]["title"] == title
         and e["data"]["state"] in ("done", "stopped"),
         "task finished",
     )
@@ -269,3 +270,38 @@ def test_russian_edge_with_microsoft_comma_is_one_edge_launch(monkeypatch):
     assert cmds[0]["launch"] is True
     assert task["title"] == "Хеффи, Открой Эдж, Майкрософт"
     assert task["origin"] == "wake"
+
+
+def test_an_older_client_gets_the_confirmed_launch_and_the_stripped_task_title(monkeypatch):
+    """A 0.2.3 client offers only `open.launch`: the brain asks before the
+    silent wake open and uses the heard words without the name as the exact
+    task title its launcher compares against."""
+    as_brain_host(monkeypatch, "windows")
+    left = scripted_stt(monkeypatch, [PHRASE])
+    model = FakeProvider(script=['done "should not be used"'])
+    monkeypatch.setattr(session_mod, "get_provider", lambda *_: model)
+
+    async def run():
+        async with client(
+            "dry-run",
+            platform="windows",
+            capabilities=OLD_LAUNCH,
+            modes=["dry-run", "background", "guide", "drive"],
+            drive_consent=True,
+        ) as (ws, s):
+            s.wake_factory = ScriptedDetector
+            wire = Wire(ws)
+            await say_name_and_request(ws, wire)
+            await send(ws, "wake.sound", sound="silent")
+            question = await wire.until(lambda e: e["type"] == "confirm.request", "confirm.request")
+            assert question["data"]["summary"] == f"Heard: {HEARD}"
+            assert question["data"]["wake"] is True
+            await send(ws, "confirm.reply", confirm_id=question["data"]["confirm_id"], approved=True)
+            cmd, task = await finish_launch(ws, wire, title=HEARD)
+            return cmd, task, wire
+
+    cmd, task, wire = asyncio.run(run())
+    assert left == []
+    assert cmd["line"] == 'open "Edge"' and cmd["launch"] is True
+    assert task["title"] == HEARD and task["state"] == "done" and task["origin"] == "wake"
+    assert not any(e["type"] == "error" for e in wire.events)

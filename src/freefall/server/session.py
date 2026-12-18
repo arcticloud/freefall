@@ -671,7 +671,9 @@ class Session(WakeListening):
             title = text
             if text and wake_word:
                 # Heard after the name: "Heffy, open mail" asks to open mail.
-                # The task title keeps what was heard, name included.
+                # The task title keeps what was heard, name included, for
+                # clients that advertise `open.launch.direct`; an older client
+                # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
@@ -690,10 +692,18 @@ class Session(WakeListening):
             if wake_word:
                 # Not a key the person pressed: origin "wake", asked first
                 # unless this computer was silent (S17, wake_listen.py).
-                await self.wake_heard_request(text, title=title)
+                await self.wake_heard_request(text, title=title if self.launch_direct() else None)
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True, voice=True)
+                if self.launch_request(text) and not self.launch_direct():
+                    # An older client requires a confirmed transcript before a
+                    # spoken direct open, and its task title must be exactly
+                    # the confirmed words.
+                    self.idle()
+                    await self.withdraw_wake_question()
+                    self.wake_question = asyncio.create_task(self.wake_ask(text, "talk key", user=True))
+                else:
+                    await self.start(text, user=True, voice=True)
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1020,6 +1030,15 @@ class Session(WakeListening):
         """The client offers a separate, one-use launcher for direct requests.
         Capture, model commands and normal input stay in their session mode."""
         return not self.local and "open.launch" in self.capabilities and "open" in self.capabilities
+
+    def launch_direct(self):
+        """The client accepts the 0.2.4 direct-launch contract (no question
+        for a silent paired wake open or a talk-key open, and a wake title
+        that keeps the spoken name). Older clients keep `open.launch` alone."""
+        # Keep the capability name literal: test_protocol_spec checks that
+        # every capability the brain reads is listed in the protocol spec.
+        assert instant.DIRECT_LAUNCH_CAPABILITY == "open.launch.direct"
+        return self.launch_stage() and "open.launch.direct" in self.capabilities
 
     def launch_request(self, text):
         """Does the complete request match a direct open?"""

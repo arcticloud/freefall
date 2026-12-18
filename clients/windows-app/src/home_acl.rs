@@ -209,6 +209,16 @@ mod win {
         })
     }
 
+    fn repairable_acl(sd: &Security, protected: bool, user: &str) -> bool {
+        // The old elevated-mkdir folder has the exact protected Administrators
+        // ACL. A folder made by hand or by an older layout may instead be
+        // owned by this user (or SYSTEM/Administrators) with a broader,
+        // inherited ACL; repairing is safe once the profile and whole path
+        // are checked, so accept those too.
+        legacy_acl(sd, protected)
+            || sd.owner.as_deref().is_some_and(|owner| owner == user || SYSTEM_SIDS.contains(&owner))
+    }
+
     /// Rights that let a holder read the folder, its children or its
     /// permissions. A Windows profile also carries capability SIDs (for
     /// packaged apps) with only traverse and synchronize rights; those grant
@@ -256,7 +266,7 @@ mod win {
         held.push(open_directory(&home, 0x0200_0000).map_err(|_| REFUSED)?);
         let dir = held.last().ok_or(REFUSED)?;
         let (security, protected) = trust::file_security(dir).ok_or(REFUSED)?;
-        if !crate::update::folder::chain_whole(&held) || !legacy_acl(&security, protected) {
+        if !crate::update::folder::chain_whole(&held) || !repairable_acl(&security, protected, &user) {
             return Err(REFUSED.into());
         }
         if trust::current_user_sid().as_deref() != Some(&user) {
@@ -336,6 +346,14 @@ mod win {
             assert!(!legacy_acl(&sd, true));
             assert!(private_profile(&sd, "S-1-5-21-123"), "OWNER RIGHTS now names that owner");
             assert!(!private_profile(&sd, "S-1-5-21-999"), "another user owns the profile");
+            // A pre-existing broad folder owned by the user (or by
+            // Administrators) is repairable, but not one owned by a stranger.
+            assert!(repairable_acl(&sd, false, "S-1-5-21-123"));
+            assert!(!repairable_acl(&sd, false, "S-1-5-21-999"));
+            let admin_owned = Security { owner: Some(SYSTEM_SIDS[1].into()), dacl: Some(acl.to_vec()) };
+            assert!(repairable_acl(&admin_owned, false, "S-1-5-21-123"));
+            let stranger = Security { owner: Some("S-1-5-21-999".into()), dacl: Some(acl.to_vec()) };
+            assert!(!repairable_acl(&stranger, false, "S-1-5-21-123"));
         }
 
         #[test]

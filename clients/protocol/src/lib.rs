@@ -147,6 +147,12 @@ pub const CAP_OPEN: &str = "open";
 /// (`WireCommand::launch`) opens for real. Sent only with [`CAP_OPEN`] and
 /// only when `ClientConfig::open_launch` is set.
 pub const CAP_OPEN_LAUNCH: &str = "open.launch";
+/// The 0.2.4 direct-launch contract, sent with [`CAP_OPEN_LAUNCH`]. The brain
+/// may start a silent paired wake open or a talk-key open without a question,
+/// and a wake task title may keep the spoken name. A client that offers only
+/// `open.launch` keeps the older contract: a confirmed transcript before a
+/// spoken launch and the stripped request as the exact task title.
+pub const CAP_OPEN_LAUNCH_DIRECT: &str = "open.launch.direct";
 /// Live mode (`live.start`, continuous audio and frames).
 pub const CAP_LIVE: &str = "live";
 /// The brain may send the Live model's voice (media kind 3).

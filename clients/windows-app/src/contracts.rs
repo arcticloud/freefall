@@ -165,6 +165,12 @@ pub struct Settings {
     pub disclosure_accepted: bool,
     pub onboarded: bool,
     pub launch_at_login: bool,
+    /// The installer run whose sign-in choice was already sealed (the
+    /// installer's ChoiceStamp value). A new value is a one-time transfer of
+    /// the installer's page answer; changing only the unprotected
+    /// StartWithWindows marker later keeps this stamp and changes nothing.
+    #[serde(default)]
+    pub installer_stamp: Option<String>,
     /// Listen for the assistant's name ("Heffy, open the browser"). Off by
     /// default; the brain's local detector hears the name, nothing leaves the
     /// PC before it.
@@ -261,6 +267,7 @@ impl Default for Settings {
             disclosure_accepted: false,
             onboarded: false,
             launch_at_login: false,
+            installer_stamp: None,
             wake_on: false,
             wake_word: WAKE_WORD_DEFAULT.into(),
             wake_sensitivity: "normal".into(),

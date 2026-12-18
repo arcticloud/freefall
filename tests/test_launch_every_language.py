@@ -23,7 +23,7 @@ import pytest
 
 from freefall import instant, instant_lang
 from freefall.server import session as session_mod
-from test_open_launch import LAUNCH, run_typed
+from test_open_launch import DIRECT, LAUNCH, run_typed
 from test_wake import SPEECH, new_session, settle
 
 OTHER = [c for c in instant_lang.LANGS if c != "en"]
@@ -161,7 +161,7 @@ def test_a_talk_key_open_in_any_language_starts_immediately(monkeypatch, code):
     spoken = say(form, name)
 
     async def run():
-        s, ws = await new_session(monkeypatch, capabilities=LAUNCH)
+        s, ws = await new_session(monkeypatch, capabilities=DIRECT)
         s.mode = "dry-run"
         started = []
 

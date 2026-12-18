@@ -197,6 +197,18 @@
                   Impersonate="yes"
                   Return="ignore" />
     <SetProperty Id="CustomActionData"
+                 Action="SetSaveChoiceStampData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v ChoiceStamp /t REG_SZ /d &quot;[ProductCode]&quot; /f"
+                 Before="SaveChoiceStamp"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveChoiceStamp"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="CustomActionData"
                  Action="SetSaveDesktopShortcutData"
                  Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v DesktopShortcut /t REG_SZ /d [DESKTOPSHORTCUT] /f"
                  Before="SaveDesktopShortcut"
@@ -289,6 +301,7 @@
     <InstallExecuteSequence>
       <Custom Action="EndHeffyApp" Before="InstallValidate" />
       <Custom Action="SaveStartWithWindows" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveChoiceStamp" After="SaveStartWithWindows" Before="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveDesktopShortcut" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />

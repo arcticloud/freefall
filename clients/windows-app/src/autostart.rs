@@ -18,6 +18,8 @@ pub const VALUE_NAME: &str = "Heffy";
 /// Written by the installer and by [`apply`], read by [`installed_choice`].
 pub const INSTALL_KEY: &str = r"Software\Heffy\Installer";
 pub const INSTALL_CHOICE_VALUE: &str = "StartWithWindows";
+/// Written by each installer run; the app seals the value it has consumed.
+pub const INSTALL_STAMP_VALUE: &str = "ChoiceStamp";
 
 /// What the Run value holds: the exe, quoted, no arguments.
 pub fn command(exe: &Path) -> String {
@@ -32,15 +34,14 @@ fn parse_choice(text: &str) -> Option<bool> {
     }
 }
 
-/// The sign-in choice the installer last wrote for this user, if any.
 #[cfg(windows)]
-pub fn installed_choice() -> Option<bool> {
+fn read_install_string(name: &str) -> Option<String> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::HSTRING;
 
     let key = HSTRING::from(INSTALL_KEY);
-    let name = HSTRING::from(INSTALL_CHOICE_VALUE);
-    let mut buf = [0u16; 32];
+    let name = HSTRING::from(name);
+    let mut buf = [0u16; 128];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe {
         RegGetValueW(
@@ -55,15 +56,52 @@ pub fn installed_choice() -> Option<bool> {
     };
     if r.is_ok() {
         let n = (size as usize / 2).saturating_sub(1);
-        parse_choice(&String::from_utf16_lossy(&buf[..n]))
+        Some(String::from_utf16_lossy(&buf[..n]))
     } else {
         None
     }
 }
 
+/// The installer's choice and the stamp of the install run that wrote it.
+#[cfg(windows)]
+pub fn installed_transfer() -> Option<(bool, Option<String>)> {
+    let choice = parse_choice(&read_install_string(INSTALL_CHOICE_VALUE)?)?;
+    Some((choice, read_install_string(INSTALL_STAMP_VALUE)))
+}
+
+/// The sign-in choice the installer last wrote for this user, if any.
+#[cfg(windows)]
+pub fn installed_choice() -> Option<bool> {
+    installed_transfer().map(|(on, _)| on)
+}
+
+#[cfg(not(windows))]
+pub fn installed_transfer() -> Option<(bool, Option<String>)> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn installed_choice() -> Option<bool> {
     None
+}
+
+/// Whether this marker value is a fresh installer handoff rather than a
+/// later edit of the unprotected key. The first start (no sealed copy) takes
+/// it as initial setup. Once a copy is sealed, only a new installer stamp
+/// (a protected one-time transfer) can change the choice; a marker value with
+/// the already consumed stamp or with no stamp is ignored.
+pub fn installer_choice_is_fresh(
+    had_protected_copy: bool,
+    stored_stamp: Option<&str>,
+    marker_stamp: Option<&str>,
+) -> bool {
+    if !had_protected_copy {
+        return true;
+    }
+    match (stored_stamp, marker_stamp) {
+        (stored, Some(marker)) => stored != Some(marker),
+        (_, None) => false,
+    }
 }
 
 /// Keeps the installer's own record in step with the app's setting.
@@ -148,6 +186,7 @@ mod tests {
         assert_eq!(VALUE_NAME, "Heffy");
         assert_eq!(INSTALL_KEY, r"Software\Heffy\Installer");
         assert_eq!(INSTALL_CHOICE_VALUE, "StartWithWindows");
+        assert_eq!(INSTALL_STAMP_VALUE, "ChoiceStamp");
     }
 
     #[test]
@@ -156,5 +195,21 @@ mod tests {
         assert_eq!(parse_choice("0"), Some(false));
         assert_eq!(parse_choice(" yes "), None);
         assert_eq!(parse_choice(""), None);
+    }
+
+    #[test]
+    fn only_a_first_install_or_a_new_installer_stamp_may_change_the_sealed_choice() {
+        // First setup (no protected copy) takes the installer's answer even
+        // with no stamp from an older MSI.
+        assert!(installer_choice_is_fresh(false, None, None));
+        assert!(installer_choice_is_fresh(false, Some("A"), Some("A")));
+        // After sealing, an arbitrary 0/1 in HKCU with the same stamp or no
+        // stamp at all changes nothing.
+        assert!(!installer_choice_is_fresh(true, Some("A"), Some("A")));
+        assert!(!installer_choice_is_fresh(true, Some("A"), None));
+        assert!(!installer_choice_is_fresh(true, None, None));
+        // A new install run writes a new stamp: a one-time transfer.
+        assert!(installer_choice_is_fresh(true, Some("A"), Some("B")));
+        assert!(installer_choice_is_fresh(true, None, Some("B")));
     }
 }

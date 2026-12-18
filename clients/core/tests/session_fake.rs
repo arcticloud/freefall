@@ -1451,6 +1451,7 @@ fn the_launch_step_opens_the_persons_own_open_for_real_and_says_what() {
     let (mut c, mut brain, h, create, seen) = launch_session(true);
     let caps = create["capabilities"].as_array().unwrap();
     assert!(caps.contains(&json!("open")) && caps.contains(&json!("open.launch")));
+    assert!(caps.contains(&json!("open.launch.direct")));
     assert_eq!(create["mode"], json!("dry-run"));
     c.send_text("open Microsoft Edge").unwrap();
     brain.expect(ev::INPUT_TEXT_APPEND);

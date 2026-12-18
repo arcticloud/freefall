@@ -693,6 +693,7 @@ impl<T: Transport> Client<T> {
             capabilities.push(CAP_OPEN.to_string());
             if self.launch_step() {
                 capabilities.push(CAP_OPEN_LAUNCH.to_string());
+                capabilities.push(CAP_OPEN_LAUNCH_DIRECT.to_string());
             }
         }
         if self.b.ax.names_points() {

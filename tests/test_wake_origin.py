@@ -174,16 +174,30 @@ def test_silent_starts_hands_free_with_origin_wake(monkeypatch):
 
 def test_a_paired_wake_launch_with_a_silent_pc_starts_hands_free(monkeypatch):
     events, started, _ = say_after_name(
-        monkeypatch, "Открой Эдж", "silent", capabilities=["wake", "open", "open.launch"]
+        monkeypatch, "Открой Эдж", "silent",
+        capabilities=["wake", "open", "open.launch", "open.launch.direct"],
     )
     assert not asked(events)
+    assert started == [("Открой Эдж", {"origin": "wake"})]
+
+
+def test_an_older_open_launch_client_asks_even_on_a_silent_pc(monkeypatch):
+    """A client offering only `open.launch` needs a confirmed transcript;
+    silence alone must not skip its question."""
+    events, started, _ = say_after_name(
+        monkeypatch, "Открой Эдж", "silent", answer=True,
+        capabilities=["wake", "open", "open.launch"],
+    )
+    (question,) = asked(events)
+    assert question["summary"] == "Heard: Открой Эдж" and question["wake"] is True
     assert started == [("Открой Эдж", {"origin": "wake"})]
 
 
 @pytest.mark.parametrize("answer", [False, True])
 def test_a_wake_launch_with_sound_still_needs_a_persons_yes(monkeypatch, answer):
     events, started, _ = say_after_name(
-        monkeypatch, "open Notepad", "playing", answer=answer, capabilities=["wake", "open", "open.launch"]
+        monkeypatch, "open Notepad", "playing", answer=answer,
+        capabilities=["wake", "open", "open.launch", "open.launch.direct"],
     )
     (question,) = asked(events)
     assert question["summary"] == "Heard: open Notepad" and question["wake"] is True
@@ -315,6 +329,7 @@ def test_a_wake_task_keeps_the_name_as_heard_in_its_title(monkeypatch):
         "silent",
         recorded=recorded,
         planned=planned,
+        capabilities=["wake", "open", "open.launch", "open.launch.direct"],
     )
     assert recorded and planned
     assert recorded[0].tasks.list()[-1].title == "\u0425\u044d\u0444\u0444\u0438 \u044d\u0442\u043e \u0442\u0443\u0442. \u041e\u0442\u043a\u0440\u043e\u0439 \u042d\u0434\u0436, \u041c\u0430\u0439\u043a\u0440\u043e\u0441\u043e\u0444\u0442."
