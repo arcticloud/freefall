@@ -143,7 +143,7 @@ def test_a_spoken_click_by_name_on_the_right_control_still_runs_unasked(monkeypa
 
     async def go():
         async with client(capabilities=FIND) as (ws, s):
-            at = {"role": "button", "title": "Search"}
+            at = {"role": "button", "title": "Search", "context": "Search the web"}
             sent, asked, _, _ = await say(
                 ws, "click Search", controls=lambda q: {"found": found("Search")}, at=at, start=spoken(s)
             )
@@ -512,27 +512,6 @@ def test_a_retry_a_few_pixels_off_after_an_uncertain_step_also_asks(monkeypatch)
     run(go())
 
 
-# ---------------------------------------------------------------- G4
-def test_a_proceed_button_found_locally_with_no_text_around_it_asks(monkeypatch):
-    """G4: with no screenshot the risk checker has only text. "Continue" in a
-    window the client could read no warning around (no dialog) may sit under
-    any text at all, so it asks; a plain name still goes unasked."""
-    Model(monkeypatch)
-    checker = Watching()
-    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_a, **_k: checker)
-
-    async def go():
-        async with client(capabilities=FIND) as (ws, s):
-            bare = {"role": "button", "title": "Continue"}
-            sent, asked, _, _ = await say(ws, "click Continue", controls=lambda q: {"found": found("Continue")}, at=bare)
-            assert len(asked) == 1, (sent, asked)
-            plain = {"role": "button", "title": "Search"}
-            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=plain)
-            assert asked == [] and sent == ["click 55 16"], (sent, asked)
-
-    run(go())
-
-
 # ---------------------------------------------------------------- G2-2
 def test_a_click_found_locally_in_a_dialog_whose_text_was_cut_asks(monkeypatch):
     """G2-2: the dialog text the client sent is not whole (`context_cut`), so
@@ -549,6 +528,32 @@ def test_a_click_found_locally_in_a_dialog_whose_text_was_cut_asks(monkeypatch):
             assert len(asked) == 1, (sent, asked)
             whole = {"role": "button", "title": "Search", "context": "Notice"}
             sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=whole)
+            assert asked == [] and sent == ["click 55 16"], (sent, asked)
+
+    run(go())
+
+
+# ---------------------------------------------------------------- G2-3
+def test_a_button_found_locally_asks_unless_the_dialog_around_it_was_read_in_full(monkeypatch):
+    """G2-3: no screenshot goes to a model, so the checker cannot see a
+    warning outside a dialog, or one that is not text. Whatever the button is
+    called, it asks unless the client read the whole text of its dialog; other
+    controls (a link, a tab) are not the ones that commit things."""
+    Model(monkeypatch)
+    checker = Watching()
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_a, **_k: checker)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            for name in ("Finish", "I agree", "Continue anyway", "Turn off", "Weiter"):
+                bare = {"role": "button", "title": name}
+                sent, asked, _, _ = await say(ws, f"click {name}", controls=lambda q, n=name: {"found": found(n)}, at=bare)
+                assert len(asked) == 1, (name, sent, asked)
+            whole = {"role": "button", "title": "Finish", "context": "Setup is complete."}
+            sent, asked, _, _ = await say(ws, "click Finish", controls=lambda q: {"found": found("Finish")}, at=whole)
+            assert asked == [] and sent == ["click 55 16"], (sent, asked)
+            link = {"role": "link", "title": "Docs"}
+            sent, asked, _, _ = await say(ws, "click Docs", controls=lambda q: {"found": found("Docs", role="link")}, at=link)
             assert asked == [] and sent == ["click 55 16"], (sent, asked)
 
     run(go())

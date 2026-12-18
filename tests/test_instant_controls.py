@@ -182,7 +182,10 @@ def test_one_clear_match_is_clicked_without_the_model(monkeypatch):
     async def go():
         async with client(capabilities=FIND) as (ws, s):
             sent, asked, queries, errors = await say(
-                ws, "click Search", controls=lambda q: {"found": found("Search")}, at={"role": "button", "title": "Search"}
+                ws,
+                "click Search",
+                controls=lambda q: {"found": found("Search")},
+                at={"role": "button", "title": "Search", "context": "Search the web"},
             )
             assert queries == [{"find": "Search"}]
             assert sent == ["click 55 16"] and asked == [] and errors == []
@@ -518,7 +521,7 @@ def test_a_hands_off_step_that_stopped_is_said_plainly(monkeypatch, error):
                     if e["type"] == "ax.query" and "find" in d:
                         await send(ws, "ax.result", query_id=d["query_id"], app=None, elements=[], found=found("Search"))
                     elif e["type"] == "ax.query" and "at" in d:
-                        at = {"role": "button", "title": "Search"}
+                        at = {"role": "button", "title": "Search", "context": "Search the web"}
                         await send(ws, "ax.result", query_id=d["query_id"], app=None, elements=[], at=at)
                     elif e["type"] == "computer.commands":
                         r = [dict(cmd_id=c["cmd_id"], at=1, ok=False, error=f"{error}: detail") for c in d["cmds"]]

@@ -374,7 +374,9 @@ pub fn focus_report(
             // Text the brain would not see: more nodes than were read, or
             // text longer than what is sent. Whatever the cut text was made
             // of, the dialog is then marked as not read in full.
-            context_cut = a.texts.len() > FOCUS_DIALOG_TEXTS;
+            // A dialog with no text of its own (only its title) may warn in
+            // something that is not text: not read in full either.
+            context_cut = a.texts.len() > FOCUS_DIALOG_TEXTS || a.texts.is_empty();
             for t in std::iter::once(&a.name).chain(a.texts.iter().take(FOCUS_DIALOG_TEXTS)) {
                 context_cut |= clean(t).chars().count() > FOCUS_CONTEXT_CHARS;
                 let t = clip(t, FOCUS_CONTEXT_CHARS);

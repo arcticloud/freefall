@@ -163,3 +163,16 @@ def test_text_only_decider_can_raise_risk_over_the_offline_check():
     gate = SafetyGate(_TextOnlyDecider([risk(4)]), platform="macos")
     v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
     assert v.action == "confirm" and v.backend == "stub"
+
+
+# ------------------------------------------------ no screenshot: a vision decider is blind too
+def test_a_vision_decider_that_is_sent_no_screenshot_never_scores_below_the_offline_check():
+    # G2-3: with `screenshots` off the checker reads only text, like a text-only
+    # one: a pixel click in "reply to Bob" must not run unasked on its 0 score.
+    gate = SafetyGate(_StubDecider([risk(0)]), platform="macos")
+    gate.screenshots = False
+    v = asyncio.run(gate.check(parse_line("click 812 640"), None, "Task: reply to Bob that I'm coming at 8"))
+    assert v.action == "confirm"
+    seeing = SafetyGate(_StubDecider([risk(0)]), platform="macos")
+    v = asyncio.run(seeing.check(parse_line("click 812 640"), None, "Task: reply to Bob that I'm coming at 8"))
+    assert v.action == "allow", "with a screenshot the checker's own score stands"

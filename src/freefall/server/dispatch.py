@@ -2,7 +2,6 @@
 
 import base64
 import math
-import re
 import unicodedata
 import uuid
 from contextlib import suppress
@@ -398,14 +397,6 @@ NAMED_ROLES = frozenset(
 )
 
 
-# Buttons that go on with whatever the text around them says: with no
-# screenshot and no text read around them, a click on one asks (G4).
-PROCEED_NAMES = frozenset(
-    {"continue", "ok", "yes", "next", "confirm", "accept", "apply", "allow", "proceed", "agree", "done", "reset", "install"}
-    | {"продолжить", "далее", "да", "ок", "подтвердить", "принять", "применить", "разрешить", "согласен"}
-)
-
-
 def names_control(report) -> bool:
     """Does a client's `ax.result.at` report name the control itself: a role
     in NAMED_ROLES, a name with a letter in it, and the name its own
@@ -642,15 +633,21 @@ class WireGate(SafetyGate):
                         action="confirm",
                         reason=f"target is {element_describe(el)}, in a dialog whose text could not be read in full",
                     )
+                ask = getattr(self.s, "ask_first", None)
                 if (
                     not self.screenshots
+                    and el["role"] == "button"
                     and not el.get("dialog")
-                    and re.sub(r"[^\w ]+", "", el.get("title", "").lower()).strip() in PROCEED_NAMES
+                    and not (ask and not ask.get("verify"))  # a numbered pick asks anyway
                 ):
-                    # Nobody saw the screen and no text around the button was
-                    # read: what it goes on with is unknown.
+                    # A button commits whatever the screen around it says, and
+                    # nobody saw the screen: with no dialog text read around it
+                    # (no dialog, or one with no text of its own), it asks,
+                    # whatever it is called.
                     return replace(
-                        v, action="confirm", reason=f"target is {element_describe(el)}, with no text around it read"
+                        v,
+                        action="confirm",
+                        reason=f"target is {element_describe(el)}, with no dialog text read around it",
                     )
                 return v
             if _clean_text(report.get("named_by")) == "cut":

@@ -1554,7 +1554,7 @@ class Session(WakeListening):
                         if launch:
                             await b.raw(lines, frame=frame, task=request)
                         else:
-                            await b.raw(lines, frame=frame)
+                            await b.raw(lines, frame=frame, task=t.title)
                     finally:
                         self.ask_first = None
             if to_model:

@@ -3115,7 +3115,10 @@ class SafetyGate:
             if score is None:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
-            if score is None or not getattr(self.decider, "text_only", False):
+            # A checker that was sent no screenshot reads only text, like a
+            # text-only one: it never scores below the offline check.
+            blind = getattr(self.decider, "text_only", False) or not self.screenshots
+            if score is None or not blind:
                 ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
         # The keyword heuristic cannot see the screen. With an element it
