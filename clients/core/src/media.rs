@@ -14,23 +14,29 @@ pub const AUDIO_RATE: u32 = 24_000;
 /// One PCM16 chunk and the wall-clock bounds of its captured samples. `from`
 /// is the capture time of the first sample; `to` is the end of the last
 /// sample (exclusive boundary). Both must be on the same `Instant` clock as
-/// media timestamps and the output meter.
+/// media timestamps and the output meter. `reliable` is false when the
+/// capture device gave a missing, invalid or errored timestamp; such audio
+/// must not be able to approve a voice confirmation.
 #[derive(Debug, Clone)]
 pub struct CapturedAudio {
     pub pcm: Vec<u8>,
     pub from: Instant,
     pub to: Instant,
+    pub reliable: bool,
 }
 
 impl CapturedAudio {
     pub fn new(pcm: Vec<u8>, from: Instant, to: Instant) -> Self {
-        Self { pcm, from, to }
+        Self { pcm, from, to, reliable: true }
+    }
+    pub fn with_reliability(pcm: Vec<u8>, from: Instant, to: Instant, reliable: bool) -> Self {
+        Self { pcm, from, to, reliable }
     }
     pub fn from_pcm_now(pcm: Vec<u8>) -> Self {
         let to = Instant::now();
         let dur = Duration::from_secs_f64((pcm.len() / 2) as f64 / AUDIO_RATE as f64);
         let from = to.checked_sub(dur).unwrap_or(to);
-        Self { pcm, from, to }
+        Self::new(pcm, from, to)
     }
 }
 

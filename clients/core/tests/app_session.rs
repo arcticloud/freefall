@@ -1479,6 +1479,26 @@ fn confirm_voice_reports_its_measured_interval_on_the_media_clock() {
 }
 
 #[test]
+fn unreliable_capture_audio_cannot_fall_inside_a_silent_cover() {
+    let (h, mut brain, _) = held_wake_driver(i32::MAX);
+    let t = Instant::now();
+    h.send(Inbound::WakeAudio(CapturedAudio::with_reliability(
+        vec![1; 960],
+        t,
+        t + Duration::from_millis(40),
+        false,
+    )));
+    let media = sent_within(&mut brain, T, "media");
+    let ts = media
+        .iter()
+        .find(|(k, d)| k == "media" && d["kind"] == json!(2))
+        .and_then(|(_, d)| d["ts"].as_f64())
+        .expect("audio media timestamp");
+    assert!(ts >= 1.0e11, "unreliable audio must not fit a real silence interval: {ts}");
+    h.shutdown();
+}
+
+#[test]
 fn the_wake_stream_never_waits_in_the_talk_key_buffer() {
     let (h, mut brain, _) = held_wake_driver(i32::MAX);
     h.send(Inbound::WakeAudio(vec![1; 960].into()));

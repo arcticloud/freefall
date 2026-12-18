@@ -21,9 +21,10 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient,
-    IMMDevice, IMMDeviceEnumerator, WAVEFORMATEX, eCapture,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, WAVEFORMATEX, eCapture,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -196,10 +197,11 @@ struct Pipeline {
     chunker: Chunker,
     meter: LevelMeter,
     samples: Vec<i16>,
-    /// Capture time of each sample in `samples`.
-    times: VecDeque<Instant>,
+    /// Capture time of each sample in `samples`; `None` means the device
+    /// timestamp was missing, invalid or carried `TIMESTAMP_ERROR`.
+    times: VecDeque<Option<Instant>>,
     /// Capture time of each sample already waiting in `chunker`.
-    pending: VecDeque<Instant>,
+    pending: VecDeque<Option<Instant>>,
 }
 
 impl Pipeline {
@@ -233,28 +235,56 @@ fn sample_dur() -> Duration {
 }
 
 /// Bounds a newly emitted chunk from the capture times of its samples: the
-/// first sample's time and the end of the last sample's period. Missing
-/// samples from the clock fall back to the previous time so a gap never
-/// shrinks the claimed interval.
-fn timed_chunk(pending: &mut VecDeque<Instant>, bytes: Vec<u8>) -> CapturedAudio {
+/// first sample's time and the end of the last sample's period. A missing
+/// or unreliable sample marks the whole chunk unreliable so it cannot
+/// approve a voice confirmation.
+fn timed_chunk(pending: &mut VecDeque<Option<Instant>>, bytes: Vec<u8>) -> CapturedAudio {
     let n = (bytes.len() / 2).max(1);
-    let mut last = pending.pop_front().unwrap_or_else(Instant::now);
-    let from = last;
-    for _ in 1..n {
-        if let Some(t) = pending.pop_front() {
-            last = t;
+    let mut reliable = true;
+    let mut from: Option<Instant> = None;
+    let mut last: Option<Instant> = None;
+    for _ in 0..n {
+        match pending.pop_front() {
+            Some(Some(t)) => {
+                if from.is_none() {
+                    from = Some(t);
+                }
+                last = Some(t);
+            }
+            Some(None) | None => reliable = false,
         }
     }
+    let fallback = Instant::now();
+    let from = from.unwrap_or(fallback);
+    let last = last.unwrap_or(from);
     let to = last.checked_add(sample_dur()).unwrap_or(last);
-    CapturedAudio::new(bytes, from, to)
+    CapturedAudio::with_reliability(bytes, from, to, reliable)
 }
 
-/// Maps WASAPI packet QPC timestamps onto the same `Instant` clock the
-/// output meter and confirmation reports use. On Windows `Instant` is QPC,
-/// so a pair sampled around `Instant::now()` is an exact translation.
+/// WASAPI's `GetBuffer` QPC position is always in units of 100 ns, while
+/// `QueryPerformanceCounter`/`QueryPerformanceFrequency` use raw counter
+/// ticks. Convert raw QPC ticks to the shared 100 ns scale with the actual
+/// counter frequency, then map them onto the same `Instant` clock the output
+/// meter and confirmation reports use.
+const WASAPI_UNITS_PER_SEC: i128 = 10_000_000;
+
+fn qpc_to_100ns(raw_qpc: i64, freq: i64) -> Option<i64> {
+    if freq <= 0 {
+        return None;
+    }
+    let product = i128::from(raw_qpc) * WASAPI_UNITS_PER_SEC;
+    let f = i128::from(freq);
+    let mut q = product / f;
+    let rem = product % f;
+    if rem.abs() * 2 >= f {
+        q += if product < 0 { -1 } else { 1 };
+    }
+    i64::try_from(q).ok()
+}
+
 struct CaptureClock {
-    base_qpc: i64,
     base: Instant,
+    base_100ns: i64,
     freq: i64,
 }
 
@@ -267,24 +297,32 @@ impl CaptureClock {
         let _ = unsafe { QueryPerformanceCounter(&mut q1) };
         let base = Instant::now();
         let _ = unsafe { QueryPerformanceCounter(&mut q2) };
-        Self {
-            base_qpc: q1 / 2 + q2 / 2,
-            base,
-            freq,
-        }
+        let raw = q1 / 2 + q2 / 2;
+        let base_100ns = qpc_to_100ns(raw, freq).unwrap_or(0);
+        Self { base, base_100ns, freq }
     }
 
-    fn instant_at(&self, qpc: i64) -> Instant {
-        if self.freq <= 0 || qpc <= 0 {
-            return Instant::now();
+    #[cfg(test)]
+    fn from_raw_qpc(base: Instant, raw_qpc: i64, freq: i64) -> Option<Self> {
+        let base_100ns = qpc_to_100ns(raw_qpc, freq)?;
+        Some(Self { base, base_100ns, freq })
+    }
+
+    /// Maps a WASAPI 100 ns timestamp (not raw QPC ticks) to `Instant`.
+    /// Missing/zero timestamps or an unknown counter frequency return None,
+    /// which makes the audio unreliable.
+    fn instant_at_wasapi(&self, qpc_100ns: u64) -> Option<Instant> {
+        if self.freq <= 0 || self.base_100ns <= 0 || qpc_100ns == 0 {
+            return None;
         }
-        let delta = qpc as i128 - self.base_qpc as i128;
-        if delta >= 0 {
-            let ns = (delta * 1_000_000_000i128 / self.freq as i128) as u64;
-            self.base + Duration::from_nanos(ns)
+        let delta = i128::from(qpc_100ns) - i128::from(self.base_100ns);
+        let ns = delta.checked_mul(100)?;
+        if ns >= 0 {
+            let dur = Duration::from_nanos(u64::try_from(ns).ok()?);
+            self.base.checked_add(dur)
         } else {
-            let ns = ((-delta) * 1_000_000_000i128 / self.freq as i128) as u64;
-            self.base.checked_sub(Duration::from_nanos(ns)).unwrap_or(self.base)
+            let dur = Duration::from_nanos(u64::try_from(-ns).ok()?);
+            self.base.checked_sub(dur)
         }
     }
 }
@@ -305,19 +343,19 @@ fn stamp_packet(
     out_before: u64,
     in_before: u64,
     produced: usize,
-    times: &mut VecDeque<Instant>,
+    times: &mut VecDeque<Option<Instant>>,
     clock: &CaptureClock,
-    qpc: u64,
+    qpc_100ns: u64,
 ) -> Option<Instant> {
     if produced == 0 {
         return None;
     }
     let in_rate = f64::from(input.rate);
-    let qinst = clock.instant_at(qpc as i64);
+    let qinst = clock.instant_at_wasapi(qpc_100ns)?;
     let offset = out_before as f64 / f64::from(AUDIO_RATE) - in_before as f64 / in_rate;
     let t0 = shift(qinst, offset);
     for i in 0..produced {
-        times.push_back(t0 + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE)));
+        times.push_back(Some(t0 + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE))));
     }
     Some(t0)
 }
@@ -365,7 +403,7 @@ impl Session {
     fn drain(
         &mut self,
         out: &mut Vec<i16>,
-        times: &mut VecDeque<Instant>,
+        times: &mut VecDeque<Option<Instant>>,
         clock: &CaptureClock,
     ) -> windows::core::Result<usize> {
         let mut total = 0;
@@ -381,6 +419,7 @@ impl Session {
             unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))? };
             let frames_us = frames as usize;
             let before = out.len();
+            let timestamp_ok = flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32) == 0;
             if frames_us > 0 {
                 if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
                     self.conv.push_silence(frames_us, out);
@@ -389,7 +428,7 @@ impl Session {
                     self.conv.push(bytes, out);
                 }
                 let produced = out.len() - before;
-                self.stamp(produced, times, clock, qpc);
+                self.stamp(produced, times, clock, qpc, timestamp_ok);
             }
             self.in_samples += frames_us as u64;
             unsafe { self.capture.ReleaseBuffer(frames)? };
@@ -399,32 +438,57 @@ impl Session {
 
     /// Gives `produced` new output samples the capture times of the packet
     /// that produced them. Output sample `k` sits at input time `k/out_rate`
-    /// (no resampler group delay), so the packet's QPC position fixes the
-    /// whole stream on the shared clock.
-    fn stamp(&mut self, produced: usize, times: &mut VecDeque<Instant>, clock: &CaptureClock, qpc: u64) {
+    /// (no resampler group delay), so the packet's QPC position (in 100 ns
+    /// WASAPI units) fixes the whole stream on the shared clock. A missing,
+    /// invalid or errored timestamp marks these samples unreliable.
+    fn stamp(
+        &mut self,
+        produced: usize,
+        times: &mut VecDeque<Option<Instant>>,
+        clock: &CaptureClock,
+        qpc_100ns: u64,
+        timestamp_ok: bool,
+    ) {
+        if produced == 0 {
+            return;
+        }
         let fmt = self.conv.format();
-        let t0 = stamp_packet(&fmt, self.out_samples, self.in_samples, produced, times, clock, qpc);
-        if let Some(t0) = t0 {
-            self.out_samples += produced as u64;
-            self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
+        let t0 = if timestamp_ok {
+            stamp_packet(&fmt, self.out_samples, self.in_samples, produced, times, clock, qpc_100ns)
+        } else {
+            None
+        };
+        self.out_samples += produced as u64;
+        match t0 {
+            Some(t0) => {
+                self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
+            }
+            None => {
+                for _ in 0..produced {
+                    times.push_back(None);
+                }
+                self.next_time = None;
+            }
         }
     }
 
     /// Flushes the converter look-ahead at stop or device change, giving the
     /// samples it still owes the times that follow the last stamped sample.
-    fn flush_converter(&mut self, out: &mut Vec<i16>, times: &mut VecDeque<Instant>) {
+    fn flush_converter(&mut self, out: &mut Vec<i16>, times: &mut VecDeque<Option<Instant>>) {
         let before = out.len();
         self.conv.finish(out);
         let produced = out.len() - before;
         if produced == 0 {
             return;
         }
-        let t0 = self.next_time.unwrap_or_else(Instant::now);
+        let t0 = self.next_time;
         for i in 0..produced {
-            times.push_back(t0 + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE)));
+            times.push_back(t0.map(|t| t + Duration::from_secs_f64(i as f64 / f64::from(AUDIO_RATE))));
         }
         self.out_samples += produced as u64;
-        self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
+        if let Some(t0) = t0 {
+            self.next_time = Some(t0 + Duration::from_secs_f64(produced as f64 / f64::from(AUDIO_RATE)));
+        }
     }
 }
 
@@ -761,28 +825,32 @@ mod tests {
     use crate::contracts::CHUNK_BYTES;
 
     #[test]
-    fn capture_times_are_sample_bounds_not_send_time() {
+    fn capture_times_use_wasapi_100ns_units_at_any_qpc_frequency() {
         let t0 = Instant::now();
-        let mut clock = CaptureClock {
-            base: t0,
-            base_qpc: 1_000_000,
-            freq: 1_000_000, // 1 tick per microsecond
-        };
-        clock.base = t0;
-        let qinst = clock.instant_at(1_100_000);
-        assert_eq!(qinst, t0 + Duration::from_millis(100));
+        // 24 MHz QPC, not 10 MHz: raw ticks are 41.67 ns while WASAPI gives
+        // 100 ns units. Base raw QPC 48,000,000 ticks = 2 s = 20,000,000
+        // WASAPI units; 22,000,000 units is 200 ms later.
+        let clock = CaptureClock::from_raw_qpc(t0, 48_000_000, 24_000_000).unwrap();
+        let qinst = clock.instant_at_wasapi(22_000_000).unwrap();
+        assert_eq!(qinst, t0 + Duration::from_millis(200));
+        assert_eq!(clock.instant_at_wasapi(0), None);
         // Two 960-sample (40 ms) chunks from an 80 ms packet whose first
         // frame is at qinst: output samples sit at 24 kHz on the same clock.
         let fmt = Format { rate: 48_000, channels: 1, kind: super::super::convert::SampleKind::I16, block_align: 2 };
         let mut times = VecDeque::new();
-        stamp_packet(&fmt, 0, 0, 1920, &mut times, &clock, 1_100_000);
+        stamp_packet(&fmt, 0, 0, 1920, &mut times, &clock, 22_000_000);
         let mut pending = times.clone();
         let a = timed_chunk(&mut pending, vec![0u8; 1920]);
         let b = timed_chunk(&mut pending, vec![0u8; 1920]);
+        assert!(a.reliable && b.reliable);
+        assert_eq!(a.from, t0 + Duration::from_millis(200));
         assert_eq!(b.from, a.from + Duration::from_millis(40));
         assert_eq!(a.to, a.from + Duration::from_millis(40));
         assert_eq!(b.to, b.from + Duration::from_millis(40));
-        assert!(a.from >= t0 + Duration::from_millis(100));
+        // Missing/errored timestamps mark the chunk unreliable.
+        let mut bad = VecDeque::from(vec![None; 960]);
+        let c = timed_chunk(&mut bad, vec![0u8; 1920]);
+        assert!(!c.reliable);
     }
 
     /// Real microphone: `FREEFALL_AUDIO_E2E=1 cargo test -p freefall-app e2e`.
