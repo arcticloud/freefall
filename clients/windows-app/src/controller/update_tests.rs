@@ -126,7 +126,7 @@ fn a_check_downloads_a_verified_update_and_the_panel_offers_restart() {
     assert!(rec(|r| r.launches.is_empty()));
     assert!(!h.ctl.quitting());
     // Restart installs it and opens Heffy again.
-    h.act(UiAction::RestartToUpdate);
+    h.act(UiAction::RestartToUpdate { injected: false });
     assert_eq!(rec(|r| r.launches.clone()), vec![(h.local.clone(), s, true)]);
     assert!(h.ctl.quitting());
     assert!(h.ctl.take_effects().contains(&Effect::Quit));
@@ -136,7 +136,7 @@ fn a_check_downloads_a_verified_update_and_the_panel_offers_restart() {
 fn a_downloaded_update_installs_when_the_person_quits() {
     let mut h = Harness::connected(accepted());
     let s = to_ready(&mut h);
-    h.act(UiAction::Quit);
+    h.act(UiAction::Quit { injected: false });
     assert_eq!(
         rec(|r| r.launches.clone()),
         vec![(h.local.clone(), s, false)],
@@ -144,10 +144,27 @@ fn a_downloaded_update_installs_when_the_person_quits() {
     );
 }
 
+/// R1-6: a click a program made (the shell marks it `injected`) installs nothing.
+#[test]
+fn a_synthetic_restart_or_quit_installs_nothing() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    h.act(UiAction::RestartToUpdate { injected: true });
+    assert!(rec(|r| r.launches.is_empty()) && !h.ctl.quitting());
+    assert_eq!(h.ctl.view().update.phase, "ready");
+    // Quit still quits (it always may), and installs nothing.
+    h.act(UiAction::Quit { injected: true });
+    assert!(rec(|r| r.launches.is_empty()), "no installer was started");
+    assert!(h.ctl.quitting() && h.ctl.take_effects().contains(&Effect::Quit));
+    // The same request without the flag from a page counts as synthetic.
+    let a: UiAction = serde_json::from_str(r#"{"type":"quit"}"#).unwrap();
+    assert_eq!(a, UiAction::Quit { injected: true });
+}
+
 #[test]
 fn quitting_without_an_update_starts_nothing() {
     let mut h = Harness::connected(accepted());
-    h.act(UiAction::Quit);
+    h.act(UiAction::Quit { injected: false });
     assert!(rec(|r| r.launches.is_empty()));
 }
 
@@ -156,7 +173,7 @@ fn restart_waits_until_the_task_ends() {
     let mut h = Harness::connected(accepted());
     to_ready(&mut h);
     h.event(super::task(1, "active", "read the page"));
-    h.act(UiAction::RestartToUpdate);
+    h.act(UiAction::RestartToUpdate { injected: false });
     assert!(rec(|r| r.launches.is_empty()) && !h.ctl.quitting());
     assert!(h.ctl.view().notices.iter().any(|n| n == crate::update::STOP_TASK_FIRST));
     assert_eq!(h.ctl.view().update.phase, "ready");
@@ -167,7 +184,7 @@ fn an_installer_that_fails_its_last_check_is_dropped_and_said() {
     let mut h = Harness::connected(accepted());
     to_ready(&mut h);
     rec(|r| r.launch_fails = true);
-    h.act(UiAction::RestartToUpdate);
+    h.act(UiAction::RestartToUpdate { injected: false });
     assert!(!h.ctl.quitting(), "Heffy keeps running");
     let v = h.ctl.view().update.clone();
     assert_eq!(v.phase, "idle");
@@ -230,7 +247,7 @@ fn a_download_the_brain_puts_elsewhere_or_for_another_release_is_refused() {
     };
     update(&mut h, UpdateMsg::Downloaded(Outcome::Downloaded(other)));
     assert_eq!(h.ctl.view().update.phase, "idle");
-    h.act(UiAction::RestartToUpdate);
+    h.act(UiAction::RestartToUpdate { injected: false });
     assert!(rec(|r| r.launches.is_empty()));
 }
 
@@ -314,7 +331,7 @@ fn a_ready_update_is_verified_again_at_the_next_start() {
             local: again.local.clone()
         })
     );
-    again.act(UiAction::RestartToUpdate);
+    again.act(UiAction::RestartToUpdate { injected: false });
     assert!(rec(|r| r.launches.is_empty()), "nothing installs while it is checked");
     let path = updates_dir(&again).join(&s.name);
     update(
@@ -353,7 +370,7 @@ fn a_planted_update_that_does_not_verify_is_removed_quietly() {
         "the person did not ask: nothing to say"
     );
     assert!(!dir.join("Heffy-windows-x64.msi").exists() && !dir.join(crate::update::MANIFEST).exists());
-    h.act(UiAction::Quit);
+    h.act(UiAction::Quit { injected: false });
     assert!(rec(|r| r.launches.is_empty()));
 }
 
@@ -419,7 +436,7 @@ fn a_declined_prompt_is_not_asked_again_at_quit() {
     );
     let v = again.ctl.view().update.clone();
     assert!(v.phase == "ready" && v.declined);
-    again.act(UiAction::RestartToUpdate);
+    again.act(UiAction::RestartToUpdate { injected: false });
     assert_eq!(rec(|r| r.launches.clone()), vec![(again.local.clone(), s, true)]);
     assert!(!updates_dir(&again).join(crate::update::DECLINED_FILE).exists());
 }
@@ -445,7 +462,7 @@ fn a_declined_prompt_keeps_quit_from_installing() {
             ..offer("0.9.0")
         })),
     );
-    again.act(UiAction::Quit);
+    again.act(UiAction::Quit { injected: false });
     assert!(rec(|r| r.launches.is_empty()), "no prompt loop at every quit");
 }
 

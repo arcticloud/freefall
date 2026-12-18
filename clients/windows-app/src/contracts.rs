@@ -587,7 +587,13 @@ pub enum UiAction {
     /// and download a verified newer release.
     CheckUpdates,
     /// "Restart" on a downloaded update: install it now and open Heffy again.
-    RestartToUpdate,
+    /// It starts an installer, so only the person's own click counts: the
+    /// shell sets `injected` unless the mouse hook saw a real click on the
+    /// button, and a missing flag counts as synthetic (R1-6).
+    RestartToUpdate {
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     /// The panel showed the first-check notice (sent by the shell while the
     /// panel is visible): automatic updates start unless turned off.
     UpdateNoticeShown,
@@ -595,7 +601,14 @@ pub enum UiAction {
     UpdateNotice { keep: bool },
     /// The panel lost focus / Esc in the panel.
     HidePanel,
-    Quit,
+    /// Quit Heffy. With a downloaded update this also installs it, so that
+    /// part needs the person's own click: the shell sets `injected` unless
+    /// the mouse hook saw a real click on Quit, and a missing flag counts as
+    /// synthetic. A synthetic Quit still quits, and installs nothing (R1-6).
+    Quit {
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
 }
 
 fn yes() -> bool {

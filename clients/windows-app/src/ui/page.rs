@@ -1258,7 +1258,7 @@ mod tests {
         // sends itself.
         for a in &actions {
             assert!(
-                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit"].contains(&a.as_str()),
+                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit", "update_notice_shown"].contains(&a.as_str()),
                 "{a}: nothing sends it"
             );
         }

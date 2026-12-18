@@ -282,7 +282,7 @@ pub fn demo() -> Result<(), String> {
             log(&format!("action: {}", serde_json::to_string(&a).unwrap_or_default()));
             apply(&mut base, &a);
             match &a {
-                UiAction::Quit => shell.quit(),
+                UiAction::Quit { .. } => shell.quit(),
                 UiAction::SaveSettings { settings } => {
                     if let Err(e) = shell.set_shortcuts(settings.talk_shortcut, settings.open_shortcut) {
                         log(&format!("shortcuts: {e}"));

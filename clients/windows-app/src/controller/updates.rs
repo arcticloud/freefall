@@ -263,7 +263,7 @@ impl Controller {
     pub(super) fn on_update_action(&mut self, a: UiAction) {
         match a {
             UiAction::CheckUpdates => self.check_updates(true),
-            UiAction::RestartToUpdate => self.restart_to_update(),
+            UiAction::RestartToUpdate { injected } => self.restart_to_update(injected),
             UiAction::UpdateNoticeShown => {
                 // Showing the notice is the moment automatic updates start,
                 // unless the person turns them off on it (or in Settings).
@@ -302,7 +302,12 @@ impl Controller {
 
     /// Restart: never while the agent acts. The waiter is started now (it
     /// checks the installer before anything runs), then Heffy quits.
-    fn restart_to_update(&mut self) {
+    fn restart_to_update(&mut self, injected: bool) {
+        if injected {
+            log("update: a synthetic Restart was ignored");
+            self.trace("restart_to_update:injected".into());
+            return;
+        }
         let Some(s) = self.upd.staged.clone().filter(|_| self.upd.phase == Phase::Ready) else {
             return;
         };
@@ -350,6 +355,14 @@ impl Controller {
                 self.upd.phase = Phase::Installing;
             }
             Err(_) => log("update: the installer could not be started at quit"),
+        }
+    }
+
+    /// Quit without a real click: nothing is installed, and the person can
+    /// still press Restart on the card later.
+    pub(super) fn update_quit_ignored(&self) {
+        if self.upd.phase == Phase::Ready {
+            log("update: Quit without a real click does not install the update");
         }
     }
 

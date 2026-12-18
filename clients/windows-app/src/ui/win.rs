@@ -1386,6 +1386,27 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::RestartToUpdate { injected } = &mut a {
+                    // "Restart" starts the installer: the same rule as a
+                    // question's Yes, in the visible panel or the Settings
+                    // window, while an update is waiting.
+                    let shown = self.view.update.phase == "ready";
+                    let here = match kind {
+                        PageKind::Panel => self.panel_visible,
+                        PageKind::Settings => true,
+                        _ => false,
+                    };
+                    if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::Quit { injected } = &mut a {
+                    // Quit installs a downloaded update: only a real click on
+                    // the panel's Quit counts for that; Quit itself always works.
+                    if kind != PageKind::Panel || !self.panel_visible || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::SettingsAnswer { injected, .. } = &mut a {
                     // U3-2: the same rule for "keep the file's settings?":
                     // the panel shows it, and one real click answers.
@@ -1739,7 +1760,11 @@ impl Shell {
                     self.show_page(PageKind::Settings, Some("about:updates"));
                 }
                 MENU_QUIT => {
-                    let _ = self.actions.send(UiAction::Quit);
+                    // Quit installs a downloaded update, so it must be the
+                    // person's own pick: a real click on the item or a real key.
+                    let real = super::clicks::take_real_click(super::clicks::Button::Left, None)
+                        || crate::hotkeys::recent_real_key(super::clicks::MAX_AGE);
+                    let _ = self.actions.send(UiAction::Quit { injected: !real });
                 }
                 _ => {}
             }

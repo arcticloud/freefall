@@ -1242,7 +1242,8 @@ mod page_tests {
     fn the_pages_update_messages_parse() {
         let p = |s: &str| serde_json::from_str::<UiAction>(s).unwrap();
         assert_eq!(p(r#"{"type":"check_updates"}"#), UiAction::CheckUpdates);
-        assert_eq!(p(r#"{"type":"restart_to_update"}"#), UiAction::RestartToUpdate);
+        assert_eq!(p(r#"{"type":"restart_to_update"}"#), UiAction::RestartToUpdate { injected: true });
+        assert_eq!(p(r#"{"type":"quit"}"#), UiAction::Quit { injected: true });
         assert_eq!(
             p(r#"{"type":"update_notice","keep":false}"#),
             UiAction::UpdateNotice { keep: false }

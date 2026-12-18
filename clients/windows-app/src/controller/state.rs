@@ -1704,13 +1704,18 @@ impl Controller {
             | UiAction::UseSubscription { .. }
             | UiAction::RemoveCustom { .. }) => self.on_connect_action(a),
             a @ (UiAction::CheckUpdates
-            | UiAction::RestartToUpdate
+            | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
             | UiAction::UpdateNotice { .. }) => self.on_update_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
-            UiAction::Quit => {
+            UiAction::Quit { injected } => {
                 log("quit");
-                self.update_on_quit();
+                if injected {
+                    // Quitting is always allowed; installing needs a real click.
+                    self.update_quit_ignored();
+                } else {
+                    self.update_on_quit();
+                }
                 self.shutdown();
                 self.quit = true;
                 self.effects.push(Effect::Quit);
