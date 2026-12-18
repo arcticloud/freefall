@@ -480,7 +480,7 @@ def list_models(
             models = parse_ollama(body)
             _ollama_vision(models, root, transport)
         else:
-            models = parse_plain(body, chat_only=vendor != "openai-compatible")
+            models = parse_plain(body, chat_only=vendor not in ("openai-compatible", "vllm"))
     except ConnectError:
         raise problem("url" if vendor == "openai-compatible" else "other", vendor, detail="no model list in the answer") from None
     except (TypeError, ValueError, KeyError):

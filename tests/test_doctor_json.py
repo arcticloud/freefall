@@ -345,3 +345,18 @@ def test_a_provider_that_cannot_be_checked_is_not_ready():
     model = r["checks"]["model"]
     assert model["status"] == "unchecked" and model["ok"] is False and model["fix"]
     assert r["ok"] is False
+
+
+
+def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
+    """vLLM serves whatever the person loaded: no chat-name filter (G5)."""
+    import httpx
+
+    def up(request):
+        return httpx.Response(200, json={"data": [{"id": "/models/qwen3-vl-image-v2"}]})
+
+    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
+    from freefall import connect
+
+    models = connect.list_models("vllm", Config(), transport=httpx.MockTransport(up))
+    assert [m.id for m in models] == ["/models/qwen3-vl-image-v2"]
