@@ -104,7 +104,8 @@ pub struct Settings {
     pub private_app: Option<String>,
     pub drive_consent: bool,
     pub confirm_risky: bool,
-    /// Seconds the confirmation pill waits before it denies.
+    /// Seconds the confirmation pill waits before it denies (12 by default;
+    /// a question that carries its whole text gets up to 15).
     pub countdown: f64,
     pub show_buddy: bool,
     /// Which companion the overlay draws (`paper-plane`, ...: the built-in
@@ -233,7 +234,7 @@ impl Default for Settings {
             private_app: None,
             drive_consent: false,
             confirm_risky: true,
-            countdown: 8.0,
+            countdown: 12.0,
             show_buddy: true,
             companion: crate::companion::DEFAULT_ID.into(),
             text_size: TEXT_SIZE_DEFAULT.into(),

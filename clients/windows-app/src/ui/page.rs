@@ -987,6 +987,23 @@ mod tests {
         assert!(css.split('}').next().unwrap().contains("grid-template-columns: 1fr"));
     }
 
+    /// UX-5: the confirmation's buttons read “Don’t send” and “Allow” in the
+    /// panel, the Appearance preview and (in `overlay/layout.rs`) the pill.
+    /// The card says that only a click can answer when voice cannot, and the
+    /// countdown stepper goes up to 15 seconds.
+    #[test]
+    fn the_confirmation_offers_dont_send_and_allow() {
+        assert!(JS.contains("confirmBtn('Don’t send', false, 'no')"));
+        assert!(JS.contains("confirmBtn('Allow', true, 'primary yes')"));
+        assert!(JS.contains("h('button', { class: 'btn no', type: 'button', tabindex: '-1' }, 'Don’t send')"));
+        assert!(JS.contains("h('button', { class: 'btn primary yes', type: 'button', tabindex: '-1' }, 'Allow')"));
+        assert!(JS.contains("Click Allow. Voice can’t approve this."));
+        assert!(JS.contains("'No answer counts as No.'"));
+        assert!(JS.contains("Math.min(15, Math.max(1, Math.round(S().countdown) + d))"));
+        let rule = CSS.split(".c-note").nth(1).expect("the note style").split('}').next().unwrap();
+        assert!(rule.contains("white-space: pre-line"), "{rule}");
+    }
+
     /// Round 2's rule, kept in round 3: the panel is quiet. Idle shows the
     /// request line and the mode; everything else is one step away and still
     /// there. S20: while the microphone is open the header says so, with the

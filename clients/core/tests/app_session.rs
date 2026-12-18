@@ -198,6 +198,39 @@ fn a_confirmation_carries_the_whole_text_its_summary_clipped() {
     assert!(matches!(&take(&events)[..], [SessionEvent::ConfirmAsk(a)] if a.detail.is_none()));
 }
 
+/// UX-5: the default countdown is 12 s, and a question with its whole long
+/// text (`detail`) gets 15 s so it can be read to the end; a short one keeps
+/// the person's limit.
+#[test]
+fn a_long_question_gets_fifteen_seconds_and_a_short_one_twelve() {
+    let mut cfg = app_config();
+    cfg.confirm_countdown = 12.0;
+    let (mut c, mut brain, events) = app_session(cfg);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "u1", "cmd_id": "c1", "summary": "type: 851 characters", "countdown_s": 60, "detail": "a long text"}),
+    );
+    c.pump(T).unwrap();
+    let asked = take(&events);
+    assert!(
+        matches!(&asked[..], [SessionEvent::ConfirmAsk(a)] if (a.seconds - 15.0).abs() < 1e-9 && a.detail.is_some()),
+        "{asked:?}"
+    );
+    assert!(c.answer_confirm("u1", false).unwrap());
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "u1", "approved": false}));
+    take(&events);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "u2", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    let asked = take(&events);
+    assert!(
+        matches!(&asked[..], [SessionEvent::ConfirmAsk(a)] if (a.seconds - 12.0).abs() < 1e-9 && a.detail.is_none()),
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn an_asked_confirmation_waits_for_the_user_and_sends_the_answer() {
     let (mut c, mut brain, events) = app_session(app_config());

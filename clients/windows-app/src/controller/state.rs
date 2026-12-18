@@ -3666,7 +3666,7 @@ impl Controller {
                 self.trace(format!("confirm_ask:{}", a.confirm_id));
                 self.buddy(BuddyState::Waiting, None);
                 let now = Instant::now();
-                let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 10.0 };
+                let secs = if a.seconds.is_finite() { a.seconds.clamp(0.0, 3600.0) } else { 12.0 };
                 let asked = confirm_summary(&a.summary);
                 let mut summary = asked.clone();
                 if a.wake {

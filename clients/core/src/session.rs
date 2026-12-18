@@ -275,7 +275,7 @@ impl ClientConfig {
             extra_capabilities: Vec::new(),
             confirmations: None,
             app_notes: None,
-            confirm_countdown: 10.0,
+            confirm_countdown: 12.0,
             owner: None,
             open_launch: false,
         }
@@ -1339,7 +1339,8 @@ impl<T: Transport> Client<T> {
             BrainEvent::ConfirmRequest(r)
                 if self.cfg.confirm == ConfirmPolicy::Ask && (!self.stopped || r.wake == Some(true)) =>
             {
-                let seconds = safety::confirm_wait(r.countdown_s, self.cfg.confirm_countdown);
+                let detail = r.detail.as_deref().is_some_and(|d| !d.is_empty());
+                let seconds = safety::confirm_wait_detail(r.countdown_s, self.cfg.confirm_countdown, detail);
                 let deadline = Instant::now() + Duration::from_secs_f64(seconds);
                 self.confirms.retain(|(id, _)| *id != r.confirm_id);
                 self.confirms.push((r.confirm_id.clone(), deadline));

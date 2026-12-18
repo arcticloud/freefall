@@ -2051,12 +2051,14 @@ mod tests {
             }
         }
         assert!(seen.0 > 100 && seen.1 > 100, "both forms were tried: {seen:?}");
-        // The prototype's case: the short question fits at every size, face
-        // and scale on a 1366 x 768 screen; the long one never does.
+        // The prototype's case: a short question fits at every size, face
+        // and scale on a 1366 x 768 screen; the long one never does. The two
+        // wide buttons (“Don’t send”, “Allow”) take more room, so the
+        // prototype's 32-character question may hand over at the largest size.
         for look in Appearance::all() {
             for s in SCALES {
                 let b = Rect::new(-683.0 / s, -300.0 / s, 1366.0 / s, 768.0 / s);
-                assert!(confirm_pill(&text, QUESTIONS[0], true, look, s, &b).fits, "{look:?} {s}");
+                assert!(confirm_pill(&text, "Send it?", true, look, s, &b).fits, "{look:?} {s}");
                 assert!(!confirm_pill(&text, QUESTIONS[5], true, look, s, &b).fits, "{look:?} {s}");
             }
         }
@@ -2115,13 +2117,15 @@ mod tests {
         for look in Appearance::all() {
             for s in SCALES {
                 let b = Rect::new(-960.0 / s, -400.0 / s, 1920.0 / s, 1080.0 / s);
-                let fit = confirm_pill(&g.text, QUESTIONS[0], true, look, s, &b);
-                let cyr = confirm_pill(&g.text, QUESTIONS[4], true, look, s, &b);
+                let short = "Send it?";
+                let cyr_q = "\u{041e}\u{0442}\u{043f}\u{0440}\u{0430}\u{0432}\u{0438}\u{0442}\u{044c} \u{043f}\u{0438}\u{0441}\u{044c}\u{043c}\u{043e}?";
+                let fit = confirm_pill(&g.text, short, true, look, s, &b);
+                let cyr = confirm_pill(&g.text, cyr_q, true, look, s, &b);
                 let hand = confirm_pill(&g.text, QUESTIONS[5], true, look, s, &b);
                 assert!(fit.fits && cyr.fits && !hand.fits);
                 let runs = [
-                    (QUESTIONS[0], fit.text),
-                    (QUESTIONS[4], cyr.text),
+                    (short, fit.text),
+                    (cyr_q, cyr.text),
                     (NO, fit.no_text.unwrap()),
                     (YES, fit.yes_text),
                     (HANDOVER, hand.text),
@@ -2138,7 +2142,7 @@ mod tests {
                         .unwrap()
                     };
                     // As the pill draws it (`confirm`: the box width) ...
-                    let boxed = draw(&mut g, r.w + if words == QUESTIONS[0] || words == QUESTIONS[4] || words == HANDOVER { 0.0 } else { 2.0 });
+                    let boxed = draw(&mut g, r.w + if words == short || words == cyr_q || words == HANDOVER { 0.0 } else { 2.0 });
                     // ... and with all the room in the world.
                     let free = draw(&mut g, UNBOUNDED);
                     assert!(boxed == free, "{words:?} drawn cut at {look:?} {s}x");
