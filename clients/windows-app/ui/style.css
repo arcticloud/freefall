@@ -389,7 +389,15 @@ input[type="range"]:disabled { opacity: 0.4; }
 .ask .wave i { display: block; width: 3px; height: 8px; border-radius: 2px; background: var(--rec); transition: height 0.08s linear; }
 
 .p-mode { margin-top: 16px; }
-.p-mode .segments { display: grid; grid-template-columns: repeat(4, 1fr); }
+.p-mode .segments { display: grid; grid-template-columns: repeat(2, 1fr); }
+.p-more-toggle { margin-top: 8px; padding: 0 2px; font-size: 12px; gap: 4px; }
+.p-more-toggle .chev { width: 14px; height: 14px; transition: transform 0.2s var(--ease); }
+.p-more-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.p-more-modes { margin-top: 6px; }
+.p-more-modes .segments { gap: 6px; padding: 0; background: transparent; }
+.p-more-modes .segments button { height: 28px; border: 1px solid var(--stroke); border-radius: 7px; background: var(--pill); font-size: 12px; }
+.p-more-modes .segments button:hover:not([aria-checked="true"]):not(:disabled) { background: var(--hover); }
+.p-more-modes .segments button[aria-checked="true"] { background: var(--fill); border-color: var(--fill); color: var(--on-fill); box-shadow: none; }
 .p-mode-line { display: flex; align-items: flex-start; gap: 12px; margin-top: 10px; }
 .p-mode-note { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 18px; color: var(--ink-2); padding: 0 2px; min-height: 18px; }
 /* Live: a small switch next to the mode's line. */

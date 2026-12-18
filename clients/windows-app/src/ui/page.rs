@@ -962,6 +962,33 @@ mod tests {
         assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox)");
     }
 
+    /// UX-3a: the panel shows the two everyday modes as Show me (dry-run)
+    /// and Do it (background), and folds Drive and Guide into a compact
+    /// More modes disclosure that opens itself while one of them is picked.
+    /// Settings keeps its four-way Mode control, and the values sent stay
+    /// dry-run, background, drive and guide.
+    #[test]
+    fn the_panel_shows_two_main_modes_and_folds_the_rest() {
+        let panel = &JS[JS.find("function Panel()").unwrap()..JS.find("// ---------------------------------------------------------------- History").unwrap()];
+        assert!(panel.contains("{ v: 'dry-run', t: 'Show me'"), "Show me is one of the two main choices");
+        assert!(panel.contains("{ v: 'background', t: 'Do it'"), "Do it is one of the two main choices");
+        assert!(panel.contains("const PANEL_MORE_MODES = [") && panel.contains("{ v: 'drive', t: 'Drive'") && panel.contains("{ v: 'guide', t: 'Guide'"));
+        assert!(panel.contains("'More modes'") && panel.contains("'aria-expanded': 'false'") && panel.contains("'aria-controls': 'p-more-modes'"));
+        assert!(panel.contains("const extra = V.mode === 'drive' || V.mode === 'guide';"));
+        assert!(panel.contains("const open = moreOpen || extra;"), "Drive or Guide opens More modes");
+        assert!(panel.contains("moreBtn.setAttribute('aria-expanded', String(open));"));
+        assert!(panel.contains("send({ type: 'set_mode', mode: m })"), "the mode values are unchanged");
+        assert!(panel.contains("modeLine(Object.assign({}, v.settings, { mode: v.mode }))"), "the mode line stays");
+        assert!(panel.contains("const modeBox = h('div', { class: 'p-mode' }, modeSeg, moreBtn, moreModes"));
+        // Settings still offers all four modes in its own control.
+        assert!(JS.contains("segments('Mode', MODES, () => V.mode, (m) => { send({ type: 'set_mode', mode: m }); }, (m) => m === 'drive' && !S().drive_consent)"));
+        let css = CSS.split(".p-mode {").nth(1).expect("the panel's mode styles");
+        let css = &css[..css.find('}').unwrap()];
+        assert!(!css.contains("repeat(4, 1fr)"), "no four equal modes on the panel");
+        assert!(CSS.contains(".p-mode .segments { display: grid; grid-template-columns: repeat(2, 1fr); }"));
+        assert!(CSS.contains(".p-more-modes .segments button[aria-checked=\"true\"]"));
+    }
+
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
     /// than 2 MB, and the page becomes a base64 `data:` URL (4/3 the size).
     /// The companions ride inline in Settings and the onboarding, so a heavy
