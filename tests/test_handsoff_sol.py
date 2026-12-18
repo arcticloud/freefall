@@ -169,3 +169,47 @@ def test_a_numbered_ok_asks_with_the_dialog_text_also_when_the_risk_check_alread
             assert sent == ["click 55 16"]
 
     run(go())
+
+
+# ---------------------------------------------------------------- SOL-5
+def test_a_long_name_cut_by_the_client_never_matches_a_longer_one(monkeypatch):
+    """SOL-5: the client cuts the names it reports. Two buttons whose names
+    share their first hundred characters (one ends in Archive, the other in
+    Delete) cannot be told apart from the cut name, so nothing is pressed."""
+    Model(monkeypatch)
+    shown = "Move this message to the folder named " + "x" * 70 + " Archive"
+    cut = shown[:100]
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": cut}
+            sent, asked, _, errors = await say(
+                ws, "click 3", controls=picks({"found": found(shown, n=3)}), at=el, approve=True
+            )
+            assert sent == [] and asked == [], (sent, asked)
+
+    run(go())
+
+
+def test_a_pick_with_no_name_is_refused_not_a_crash(monkeypatch):
+    Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "Archive"}
+            sent, asked, _, errors = await say(ws, "click 3", controls=picks({"found": found("", n=3)}), at=el)
+            assert sent == [], sent
+
+    run(go())
+
+
+def test_the_same_whole_name_still_matches(monkeypatch):
+    Model(monkeypatch)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "Archive  "}
+            sent, asked, _, _ = await say(ws, "click 3", controls=picks({"found": found("archive", n=3)}), at=el)
+            assert sent == ["click 55 16"] and len(asked) == 1
+
+    run(go())

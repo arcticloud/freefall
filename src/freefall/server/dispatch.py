@@ -418,17 +418,22 @@ def _reported_name(name: str) -> str:
 # The lines a session's `ask_first` question stops (session.control_lines).
 POINTER_ASKS = frozenset({"click", "double"})
 # Names this long are cut by the client (MAX_NAME_CHARS, FOCUS_NAME_CHARS):
-# past it, one name may be the start of the other.
+# from this length on, two names that agree may differ past the cut.
 CUT_NAME_CHARS = 100
 
 
 def same_control(el: dict, ask: dict) -> bool:
     """Does the control `ax.at` names under the point (`reported_element`)
-    have the role and name of the one the person was shown or named?"""
-    a = " ".join(_clean_text(el.get("title")).split()).casefold()
-    b = " ".join(_clean_text(ask.get("title")).split()).casefold()
-    same_name = a == b or (min(len(a), len(b)) >= CUT_NAME_CHARS and (a.startswith(b) or b.startswith(a)))
-    return bool(a) and el.get("role") == ask.get("role") and same_name
+    have the role and the whole name of the one the person was shown or
+    named? The client cuts the names it reports (CUT_NAME_CHARS), so a name
+    that long cannot be compared: two controls may differ only past the cut.
+    Nothing then counts as the same, and neither does an empty name."""
+
+    def one_line(v) -> str:
+        return " ".join((_clean_text(v) or "").split()).casefold()
+
+    a, b = one_line(el.get("title")), one_line(ask.get("title"))
+    return bool(a) and len(a) < CUT_NAME_CHARS and a == b and el.get("role") == ask.get("role")
 
 
 class WireGate(SafetyGate):

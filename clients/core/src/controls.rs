@@ -317,6 +317,11 @@ impl Numbers {
             return Err(WINDOW_CHANGED);
         }
         let b = self.badges.iter().find(|b| b.n == n).ok_or(NO_SUCH_NUMBER)?;
+        // A name this long was cut ([`clean_name`]): two controls may differ
+        // only past the cut, so it cannot say that this is the same control.
+        if b.control.name.chars().count() >= MAX_NAME_CHARS {
+            return Err(CONTROL_GONE);
+        }
         let near = |a: [f64; 4], c: [f64; 4]| (0..4).all(|i| (a[i] - c[i]).abs() <= 2.0);
         fresh
             .controls
@@ -521,6 +526,26 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(n.pick(3, &other), Err(WINDOW_CHANGED));
+    }
+
+    #[test]
+    fn a_pick_whose_name_was_cut_is_refused() {
+        // SOL-5: two controls that share their first 120 characters read the
+        // same after the cut, so a fresh read cannot tell them apart.
+        let long = "m".repeat(MAX_NAME_CHARS);
+        let w = vec![c("button", &long, 10.0, 10.0, 80.0, 28.0), c("button", "Open", 200.0, 10.0, 60.0, 28.0)];
+        let n = Numbers {
+            window: 7,
+            shown: Instant::now(),
+            badges: number(&w, [0.0, 0.0, 1280.0, 800.0], 1.0),
+        };
+        let fresh = ActiveControls { window: 7, controls: w, scale: 1.0 };
+        let (long_n, open_n) = (
+            n.badges.iter().find(|b| b.control.name == long).unwrap().n,
+            n.badges.iter().find(|b| b.control.name == "Open").unwrap().n,
+        );
+        assert_eq!(n.pick(long_n, &fresh), Err(CONTROL_GONE));
+        assert!(n.pick(open_n, &fresh).is_ok());
     }
 
     #[test]
