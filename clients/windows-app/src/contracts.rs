@@ -19,6 +19,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use freefall_client_core::media::CapturedAudio;
+
 /// Microphone format the brain expects (protocol `x-media` kind 2).
 pub const AUDIO_RATE: u32 = 24_000;
 /// One chunk is 40 ms: 960 samples, 1920 bytes of little-endian PCM16.
@@ -1125,11 +1127,12 @@ pub enum OverlayCmd {
 pub trait MicSource: Send {
     /// Starts capture from `device` (an endpoint id, `None` = default). Calls
     /// `on_chunk` with exactly [`CHUNK_BYTES`] of 24 kHz mono PCM16 every 40 ms
-    /// and `on_level` with 0..1 about 20 times a second, from an audio thread.
+    /// plus the capture times of its first and last sample, and `on_level`
+    /// with 0..1 about 20 times a second, from an audio thread.
     fn start(
         &mut self,
         device: Option<&str>,
-        on_chunk: Box<dyn FnMut(Vec<u8>) + Send>,
+        on_chunk: Box<dyn FnMut(CapturedAudio) + Send>,
         on_level: Box<dyn FnMut(f32) + Send>,
     ) -> Result<(), String>;
     /// Stops capture; the last partial chunk is delivered (zero-padded is not

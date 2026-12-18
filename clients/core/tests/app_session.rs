@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::driver::{DriverOptions, Inbound, spawn_session_with};
 use freefall_client_core::fakes;
-use freefall_client_core::media::{self, MediaKind};
+use freefall_client_core::media::{self, CapturedAudio, MediaKind};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::session::{OwnerAuth, SessionEvent, TaskOp, UNVERIFIED_BRAIN};
@@ -928,7 +928,7 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     );
 
     // Push to talk.
-    h.send(Inbound::Audio(vec![0; 1920]));
+    h.send(Inbound::Audio(vec![0; 1920].into()));
     h.send(Inbound::AudioEnd {
         pointer: Some(Point { x: 1.0, y: 2.0 }),
     });
@@ -1178,7 +1178,7 @@ fn reconnecting_driver(
 // N1: the first connection's picture and sound belong to that connection.
 fn interrupted_talk(held: i32) {
     let (h, mut first, capture, brains) = reconnecting_driver(held);
-    h.send(Inbound::Audio(vec![1; 960]));
+    h.send(Inbound::Audio(vec![1; 960].into()));
     // A marker after the chunk, even if the driver had to buffer it.
     h.send(Inbound::Memory("ready".into()));
     first.until("memory.set");
@@ -1190,7 +1190,7 @@ fn interrupted_talk(held: i32) {
     next.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
     next.expect("memory.set");
 
-    h.send(Inbound::Audio(vec![2; 960]));
+    h.send(Inbound::Audio(vec![2; 960].into()));
     h.send(Inbound::AudioEnd { pointer: None });
     h.send(Inbound::Memory("ended".into()));
     loop {
@@ -1209,7 +1209,7 @@ fn interrupted_talk(held: i32) {
         |e| matches!(e, SessionEvent::Error { code, .. } if code == "offline"),
     );
 
-    h.send(Inbound::Audio(vec![3; 480]));
+    h.send(Inbound::Audio(vec![3; 480].into()));
     h.send(Inbound::AudioEnd { pointer: None });
     assert_eq!(next.until("media")["kind"], 1);
     let sound = next.until("media");
@@ -1235,7 +1235,7 @@ fn reconnect_discards_partially_streamed_talk() {
 #[test]
 fn an_utterance_without_a_frame_is_dropped_whole() {
     let (h, mut brain, held) = held_driver_with(i32::MAX);
-    h.send(Inbound::Audio(vec![1; 1920]));
+    h.send(Inbound::Audio(vec![1; 1920].into()));
     h.send(Inbound::AudioEnd { pointer: None });
     wait_for(
         &h.rx,
@@ -1249,7 +1249,7 @@ fn an_utterance_without_a_frame_is_dropped_whole() {
         }
     }
     held.store(0, std::sync::atomic::Ordering::SeqCst);
-    h.send(Inbound::Audio(vec![2; 960]));
+    h.send(Inbound::Audio(vec![2; 960].into()));
     h.send(Inbound::AudioEnd { pointer: None });
     let mut seen = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1293,7 +1293,7 @@ fn an_utterance_without_a_frame_is_dropped_whole() {
 
     // A frame at the start but none at the end: the sound already went out
     // after that frame, so the utterance ends; it is not left hanging.
-    h.send(Inbound::Audio(vec![3; 960]));
+    h.send(Inbound::Audio(vec![3; 960].into()));
     assert_eq!(brain.until("media")["kind"], json!(1));
     held.store(i32::MAX, std::sync::atomic::Ordering::SeqCst);
     h.send(Inbound::AudioEnd { pointer: None });
@@ -1434,21 +1434,30 @@ fn sent_within(brain: &mut Brain, wait: Duration, until: &str) -> Vec<(String, V
 #[test]
 fn confirm_voice_reports_its_measured_interval_on_the_media_clock() {
     let (h, mut brain, _) = held_wake_driver(i32::MAX);
-    let before = Instant::now();
-    h.send(Inbound::WakeAudio(vec![1; 960]));
+    let capture_from = Instant::now()
+        .checked_sub(Duration::from_millis(120))
+        .unwrap();
+    let capture_to = capture_from + Duration::from_millis(40);
+    // Send much later than capture: the media timestamp must still be the
+    // first sample's capture time, not the time the chunk left the queue.
+    std::thread::sleep(Duration::from_millis(80));
+    h.send(Inbound::WakeAudio(CapturedAudio::new(
+        vec![1; 960],
+        capture_from,
+        capture_to,
+    )));
     let media = sent_within(&mut brain, T, "media");
     let audio_ts = media
         .iter()
         .find(|(k, d)| k == "media" && d["kind"] == json!(2))
         .and_then(|(_, d)| d["ts"].as_f64())
         .expect("audio media timestamp");
-    let after = Instant::now();
     h.send(Inbound::ConfirmVoice {
         id: "v1".into(),
         ready: true,
         sound: Sound::Silent,
-        sound_from: Some(before),
-        sound_to: Some(after),
+        sound_from: Some(capture_from),
+        sound_to: Some(capture_to),
     });
     let seen = sent_within(&mut brain, T, "confirm.voice");
     let report = seen
@@ -1459,6 +1468,10 @@ fn confirm_voice_reports_its_measured_interval_on_the_media_clock() {
     let from = report["sound_from"].as_f64().expect("sound_from");
     let to = report["sound_to"].as_f64().expect("sound_to");
     assert!(from <= to, "{report}");
+    assert!(
+        (audio_ts - from).abs() < 1e-6,
+        "audio ts must be the first sample's capture time, not its send time: {audio_ts} vs {from}"
+    );
     assert!(from <= audio_ts && audio_ts <= to, "{report} vs audio ts {audio_ts}");
     assert_eq!(report["ready"], json!(true));
     assert_eq!(report["sound"], json!("silent"));
@@ -1468,13 +1481,13 @@ fn confirm_voice_reports_its_measured_interval_on_the_media_clock() {
 #[test]
 fn the_wake_stream_never_waits_in_the_talk_key_buffer() {
     let (h, mut brain, _) = held_wake_driver(i32::MAX);
-    h.send(Inbound::WakeAudio(vec![1; 960]));
+    h.send(Inbound::WakeAudio(vec![1; 960].into()));
     let seen = sent_within(&mut brain, T, "media");
     assert_eq!(kinds(&seen), ["media"]);
     assert_eq!(seen[0].1["kind"], json!(2));
     h.send(Inbound::WakeStop);
     brain.until("wake.stop");
-    h.send(Inbound::WakeAudio(vec![2; 960]));
+    h.send(Inbound::WakeAudio(vec![2; 960].into()));
     assert!(sent_within(&mut brain, Duration::from_millis(150), "media").is_empty());
     h.shutdown();
 }
@@ -1647,20 +1660,20 @@ fn a_wake_request_ends_with_the_connection_and_leaves_the_talk_key_free() {
     first.say("wake.state", json!({"on": true, "word": "Heffy"}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeState(_)));
     first.say("wake.detected", json!({"word": "Heffy", "at": 1.0}));
-    h.send(Inbound::WakeAudio(vec![1; 960]));
+    h.send(Inbound::WakeAudio(vec![1; 960].into()));
     assert_eq!(first.until("media")["kind"], json!(2));
 
     first.0.close();
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Disconnected { .. }));
     // Offline, the rest of the sentence and its sound report go nowhere.
-    h.send(Inbound::WakeAudio(vec![2; 960]));
+    h.send(Inbound::WakeAudio(vec![2; 960].into()));
     h.send(Inbound::WakeSound(Sound::Silent));
 
     let mut next = Brain(brains.recv_timeout(Duration::from_secs(3)).unwrap());
     next.expect("session.create");
     next.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2", "wake": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
-    h.send(Inbound::Audio(vec![3; 480]));
+    h.send(Inbound::Audio(vec![3; 480].into()));
     h.send(Inbound::AudioEnd { pointer: None });
     let seen = sent_within(&mut next, Duration::from_secs(5), "input.audio.end");
     assert_eq!(kinds(&seen).last(), Some(&"input.audio.end"), "{seen:?}");

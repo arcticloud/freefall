@@ -1,7 +1,52 @@
 //! Binary media frames: `[1 byte kind][8 bytes float64 ts][4 bytes uint32 seq][payload]`,
 //! header big endian (struct `>BdI`, 13 bytes).
+//!
+//! For audio (kind 2) `ts` is the client-clock capture time of the first
+//! PCM sample in the payload; the chunk's duration follows from its length
+//! at 24 kHz, so its last sample is bounded on the same clock.
+
+use std::time::{Duration, Instant};
 
 pub const HEADER_BYTES: usize = 13;
+/// Captured audio always arrives at this rate and is PCM16 mono.
+pub const AUDIO_RATE: u32 = 24_000;
+
+/// One PCM16 chunk and the wall-clock bounds of its captured samples. `from`
+/// is the capture time of the first sample; `to` is the end of the last
+/// sample (exclusive boundary). Both must be on the same `Instant` clock as
+/// media timestamps and the output meter.
+#[derive(Debug, Clone)]
+pub struct CapturedAudio {
+    pub pcm: Vec<u8>,
+    pub from: Instant,
+    pub to: Instant,
+}
+
+impl CapturedAudio {
+    pub fn new(pcm: Vec<u8>, from: Instant, to: Instant) -> Self {
+        Self { pcm, from, to }
+    }
+    pub fn from_pcm_now(pcm: Vec<u8>) -> Self {
+        let to = Instant::now();
+        let dur = Duration::from_secs_f64((pcm.len() / 2) as f64 / AUDIO_RATE as f64);
+        let from = to.checked_sub(dur).unwrap_or(to);
+        Self { pcm, from, to }
+    }
+}
+
+impl From<Vec<u8>> for CapturedAudio {
+    fn from(pcm: Vec<u8>) -> Self {
+        Self::from_pcm_now(pcm)
+    }
+}
+
+/// Equality for tests compares what was captured; timestamps are checked
+/// explicitly where they matter.
+impl PartialEq for CapturedAudio {
+    fn eq(&self, other: &Self) -> bool {
+        self.pcm == other.pcm
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

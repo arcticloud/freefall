@@ -57,6 +57,18 @@ pub fn verdict(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant, 
     if covered { Sound::Silent } else { Sound::Unknown }
 }
 
+/// The latest actual meter reading inside `[from, to]`. This is the real
+/// limit of what a verdict can certify: `now` may be up to `MAX_GAP` after
+/// the last poll, and the brain must not treat the unreported gap as
+/// measured silence.
+pub fn measure_end(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant) -> Option<Instant> {
+    readings?
+        .iter()
+        .filter(|(t, _)| *t >= from && *t <= to)
+        .map(|(t, _)| *t)
+        .max()
+}
+
 /// What the panel says about the sound with the heard request.
 pub fn said(s: Sound) -> &'static str {
     match s {
@@ -134,6 +146,16 @@ mod tests {
         }
         r[10].1 = 0.2;
         assert_eq!(verdict(Some(&r), t, t + Duration::from_secs(1), &[]), Sound::Playing);
+    }
+
+    #[test]
+    fn coverage_ends_at_the_last_actual_reading() {
+        let t0 = Instant::now();
+        let readings = steady(t0, 1.0, 0.0);
+        let now = t0 + Duration::from_millis(1250);
+        assert_eq!(verdict(Some(&readings), t0, now, &[]), Sound::Silent);
+        assert_eq!(measure_end(Some(&readings), t0, now), Some(t0 + Duration::from_millis(1000)));
+        assert_eq!(measure_end(Some(&[]), t0, now), None);
     }
 
     #[test]

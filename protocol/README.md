@@ -254,12 +254,17 @@ commands, saved routines, History replays, MCP and Live still use the
 session's normal mode and scope. A replay the person explicitly starts from
 a preview of a wake request keeps its wake origin.
 
-A client's `confirm.voice` may carry `sound_from` and `sound_to`, the
-client-clock interval its peak-meter verdict covers (the same clock as media
-`ts`). While silent, the Windows client repeats this report so the interval
-reaches the answer audio. A spoken yes or no counts only when the silent
-interval covers the media timestamps of that answer's audio; a stale silent
-sent before the audio ended, or a client without coverage, cannot approve it.
+For audio media (kind 2) `ts` is the capture time of the chunk's first PCM
+sample, not when the client later sent it; the end of the last sample is
+`ts` plus payload bytes / 2 / 24000. A client's `confirm.voice` may carry
+`sound_from` and `sound_to`, the client-clock interval its peak-meter
+verdict covers (the same clock as media `ts`). `sound_to` is the time of the
+last actual meter reading, not `now` while the meter could be behind it.
+While silent, the Windows client repeats this report so the interval reaches
+the latest captured audio. A spoken yes or no counts only when the silent
+interval covers the answer audio from its first sample through the end of its
+last sample; a stale silent sent before the audio ended, or a client without
+coverage, cannot approve it.
 
 A paired wake request can open directly when the client reports silence
 and has a fresh frame. When playback is present or unknown, the Heard

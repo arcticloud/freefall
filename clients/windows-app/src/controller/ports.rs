@@ -15,7 +15,7 @@ use freefall_client_core::session::LineHook;
 
 pub use super::connect::{ConnectMsg, ConnectPort, ConnectReq};
 pub use super::speech::{SpeechMsg, SpeechPort, SpeechReq};
-use crate::contracts::{BrainView, KeyStatus, MicSource, OverlayCmd, Settings};
+use crate::contracts::{BrainView, CapturedAudio, KeyStatus, MicSource, OverlayCmd, Settings};
 
 /// Wakes the UI thread (the core driver's waker type).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -204,7 +204,7 @@ impl KeyPort for crate::keys::KeyStore {
 pub struct Route {
     pub generation: u64,
     pub tx: Option<Sender<Inbound>>,
-    pub buffer: Vec<Vec<u8>>,
+    pub buffer: Vec<CapturedAudio>,
     /// Wake word listening while a reply plays: chunks are dropped here, so
     /// Heffy does not hear its own voice say its name.
     pub muted: bool,

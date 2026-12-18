@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::backend::Backends;
+use crate::media::CapturedAudio;
 use crate::privacy::TargetBinding;
 use crate::protocol::{Point, Sound, WakeSensitivity, WakeStart, WakeTestStart};
 use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
@@ -41,8 +42,8 @@ pub enum Inbound {
     AskHeardAgain {
         text: String,
     },
-    /// One microphone chunk, PCM16 24 kHz mono.
-    Audio(Vec<u8>),
+    /// One microphone chunk, PCM16 24 kHz mono, with its captured sample bounds.
+    Audio(CapturedAudio),
     /// Push to talk released; `pointer` in global points.
     AudioEnd {
         pointer: Option<Point>,
@@ -61,7 +62,7 @@ pub enum Inbound {
         sensitivity: WakeSensitivity,
     },
     WakeStop,
-    WakeAudio(Vec<u8>),
+    WakeAudio(CapturedAudio),
     /// After `wake.ended {heard: true}`: was this computer playing sound
     /// while the name and the request were heard (`wake.sound`, S17).
     WakeSound(Sound),
@@ -561,7 +562,7 @@ enum Talk {
     #[default]
     Idle,
     Streaming,
-    Buffered(Vec<Vec<u8>>),
+    Buffered(Vec<CapturedAudio>),
     /// Part of the sentence was lost offline. Ignore the tail until release.
     Interrupted,
 }
@@ -870,8 +871,8 @@ fn request<T: Transport>(
                 c.send_heard_replay(&text)
             }
         }
-        Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
-        Inbound::Audio(pcm) => {
+        Inbound::Audio(audio) if c.live_on() => c.send_audio_at(&audio),
+        Inbound::Audio(audio) => {
             if matches!(kept.talk, Talk::Idle) {
                 kept.talk = Talk::Buffered(Vec::new());
                 if try_fresh(c, kept, out, last_frame, Duration::ZERO)?.is_none() {
@@ -879,9 +880,9 @@ fn request<T: Transport>(
                 }
             }
             match &mut kept.talk {
-                Talk::Streaming => c.send_audio(&pcm),
+                Talk::Streaming => c.send_audio_at(&audio),
                 Talk::Buffered(chunks) => {
-                    chunks.push(pcm);
+                    chunks.push(audio);
                     Ok(())
                 }
                 Talk::Idle | Talk::Interrupted => Ok(()),
@@ -911,8 +912,8 @@ fn request<T: Transport>(
                 }
             }
             if let Talk::Buffered(chunks) = talk {
-                for pcm in chunks {
-                    c.send_audio(&pcm)?;
+                for audio in chunks {
+                    c.send_audio_at(&audio)?;
                 }
             }
             c.end_audio(pointer)
@@ -933,7 +934,7 @@ fn request<T: Transport>(
             sensitivity: Some(sensitivity),
         }),
         Inbound::WakeStop => c.stop_wake(),
-        Inbound::WakeAudio(pcm) => c.send_wake_audio(&pcm),
+        Inbound::WakeAudio(audio) => c.send_wake_audio_at(&audio),
         Inbound::WakeTestStart { words, sensitivity } => c.start_wake_test(&WakeTestStart {
             words,
             sensitivity: Some(sensitivity),
@@ -1133,7 +1134,7 @@ mod tests {
         let (events, rx) = std::sync::mpsc::channel();
         let out = Out { tx: events, waker: None };
         let mut kept = Kept::default();
-        tx.send(Inbound::Audio(vec![1; 960])).unwrap();
+        tx.send(Inbound::Audio(vec![1; 960].into())).unwrap();
         tx.send(Inbound::Shutdown).unwrap();
         assert!(offline::<crate::transport::MemTransport>(Duration::from_secs(1), &inbound, None, &mut kept, &out));
         assert!(matches!(kept.talk, Talk::Interrupted));

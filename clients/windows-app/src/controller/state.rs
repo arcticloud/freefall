@@ -2615,7 +2615,7 @@ impl Controller {
             r.buffer.clear();
         }
         let route = self.route.clone();
-        let on_chunk = Box::new(move |chunk: Vec<u8>| {
+        let on_chunk = Box::new(move |chunk: crate::contracts::CapturedAudio| {
             let mut r = lock(&route);
             if r.generation != generation || r.muted {
                 return;
@@ -3332,8 +3332,11 @@ impl Controller {
             };
             let readings = self.ports.sound.readings(from);
             let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
+            // B2 third review: report only what the meter actually saw, not
+            // `now` while the last poll may be up to MAX_GAP older.
+            let measured_to = wakesound::measure_end(readings.as_deref(), from, now);
             want = (true, sound);
-            cover = Some((from, now));
+            cover = measured_to.map(|to| (from, to));
         } else if can && sent.is_some() && (speaking || mute_left || muted) {
             // Already listening, but Heffy is speaking now (or muted): pause
             // answers until the stream is unmuted again.
