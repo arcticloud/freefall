@@ -613,6 +613,34 @@ mod tests {
         assert!(JS.contains("save({ text_size: ") && JS.contains("save({ font: "), "Appearance saves both");
     }
 
+    /// The seam between the pages and the overlay: the Appearance page offers
+    /// exactly the values the overlay and the controller accept
+    /// (`overlay::theme`), in the same order, and an unknown value falls back
+    /// to the same default on both sides.
+    #[test]
+    fn the_appearance_page_and_the_overlay_take_the_same_values_and_defaults() {
+        use crate::overlay::theme::{FontChoice, TextSize};
+        let values = |list: &str| -> Vec<String> {
+            let at = JS.find(list).unwrap_or_else(|| panic!("{list}"));
+            let body = &JS[at..at + JS[at..].find("];").unwrap()];
+            body.split("v: '").skip(1).map(|s| s[..s.find('\'').unwrap()].to_string()).collect()
+        };
+        let sizes: Vec<String> = TextSize::ALL.iter().map(|t| t.key().to_string()).collect();
+        let fonts: Vec<String> = FontChoice::ALL.iter().map(|f| f.key().to_string()).collect();
+        assert_eq!(values("const TEXT_SIZES = ["), sizes, "the page's sizes are the overlay's");
+        assert_eq!(values("const FONTS = ["), fonts, "the page's fonts are the overlay's");
+        // An unknown value: the page shows the default, the overlay and the
+        // settings file use the same one.
+        let (ds, df) = (TextSize::default().key(), FontChoice::default().key());
+        assert_eq!((ds, df), ("default", "system"));
+        assert!(JS.contains(&format!("? s.text_size : '{ds}')")), "the page falls back to {ds}");
+        assert!(JS.contains(&format!("? s.font : '{df}')")), "the page falls back to {df}");
+        let s = crate::contracts::Settings::default();
+        assert_eq!((s.text_size.as_str(), s.font.as_str()), (ds, df), "a new settings file starts on the same default");
+        let a = crate::overlay::theme::Appearance::of("huge", "comic-sans");
+        assert_eq!((a.size, a.font), (TextSize::default(), FontChoice::default()), "the overlay falls back too");
+    }
+
     /// N4, round 3: a long question grows the panel up to what fits on a
     /// 1366x768 screen above the taskbar, then its text scrolls in its own
     /// box. Yes waits for the settle time and for the text read to the end,
