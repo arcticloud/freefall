@@ -142,7 +142,29 @@ fn done(kind: OpenKind, mode: Mode, opened_app: Option<String>) -> OpenOutcome {
     }
 }
 
+#[test]
+fn private_open_requires_the_bound_process_instance() {
+    let pid = std::process::id();
+    let start_time = probe::start_time(pid).unwrap();
+    let cfg = OpenConfig::only(Vec::new());
+    let job = |time, mode| Job {
+        text: "Shared app".into(),
+        link: None,
+        mode,
+        target: Some((TargetBinding { pid, start_time: time }, "Shared app".into())),
+    };
+    for mode in [Mode::DryRun, Mode::Background] {
+        assert!(run(&cfg, &job(start_time, mode)).is_ok());
+        assert_eq!(run(&cfg, &job(start_time + 1, mode)).unwrap_err(), OFF_TARGET);
+    }
+}
+
 fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
+    if let Some((binding, _)) = &job.target
+        && probe::start_time(binding.pid) != Some(binding.start_time)
+    {
+        return Err(OFF_TARGET.into());
+    }
     if let Some(link) = &job.link {
         return open_link(link, job);
     }
@@ -150,6 +172,9 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
         // Private mode: the target, or one and the same error for anything
         // else, installed or not (S11b).
         let image = probe::image_path(binding.pid);
+        if probe::start_time(binding.pid) != Some(binding.start_time) {
+            return Err(OFF_TARGET.into());
+        }
         let named = rules::is_target(&job.text, None, name, image.as_deref(), None);
         let resolved = if named { None } else { resolve(cfg, &job.text) };
         let description = image.as_deref().and_then(file_description);
@@ -212,7 +237,7 @@ fn open_link(link: &Link, job: &Job) -> Result<OpenOutcome, String> {
     let kind = if link.mailto { OpenKind::Draft } else { OpenKind::Url };
     if let Some((binding, _)) = &job.target {
         let image = probe::image_path(binding.pid).ok_or(OFF_TARGET)?;
-        if link.mailto || !rules::is_browser(&image) {
+        if probe::start_time(binding.pid) != Some(binding.start_time) || link.mailto || !rules::is_browser(&image) {
             return Err(OFF_TARGET.into());
         }
         match job.mode {
