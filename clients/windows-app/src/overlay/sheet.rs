@@ -47,6 +47,10 @@ fn sources(files: &[String]) -> Result<(Vec<&'static Companion>, &'static str), 
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--handsoff") {
+        let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --handsoff")?;
+        return handsoff(Path::new(dir));
+    }
     if args.iter().any(|a| a == "--pills") {
         let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --pills")?;
         return pills(Path::new(dir));
@@ -366,6 +370,116 @@ fn desk(g: &mut Gfx, kind: &str, look: Appearance, s: f64, dark: bool, back: Rgb
     let sc = build_scene(&m, &g.text, Palette::new(dark), vec![(mon, s)], ptr, None);
     let px = g.offscreen(w, h, back, |g| g.scene(&sc, mon)).map_err(|e| e.to_string())?;
     write_png(out, w, h, &px, false)
+}
+
+/// The mock Mail window of the hands-off scenes, in points from the
+/// desk's top-left: `(x, y, w, h, role, name)`.
+const MAIL: [(f64, f64, f64, f64, &str, &str); 20] = [
+    (76.0, 98.0, 118.0, 30.0, "button", "New message"),
+    (202.0, 98.0, 70.0, 30.0, "button", "Reply"),
+    (280.0, 98.0, 82.0, 30.0, "button", "Forward"),
+    (370.0, 98.0, 80.0, 30.0, "button", "Archive"),
+    (458.0, 98.0, 74.0, 30.0, "button", "Delete"),
+    (742.0, 98.0, 220.0, 30.0, "field", "Search mail"),
+    (970.0, 98.0, 74.0, 30.0, "button", "Search"),
+    (76.0, 150.0, 180.0, 34.0, "row", "Inbox"),
+    (76.0, 188.0, 180.0, 34.0, "row", "Drafts"),
+    (76.0, 226.0, 180.0, 34.0, "row", "Sent"),
+    (76.0, 264.0, 180.0, 34.0, "row", "Junk"),
+    (284.0, 150.0, 760.0, 46.0, "row", "Grace Lin: Contract draft for Tuesday"),
+    (284.0, 200.0, 760.0, 46.0, "row", "Anna Petrova: March invoice"),
+    (284.0, 250.0, 760.0, 46.0, "row", "Team: Weekly notes"),
+    (284.0, 300.0, 760.0, 46.0, "row", "Jev Lindqvist: Design review at 3"),
+    (284.0, 350.0, 760.0, 46.0, "row", "Ravi Shah: Flights for the offsite"),
+    (284.0, 588.0, 200.0, 24.0, "checkbox", "Mark as read when opened"),
+    (880.0, 584.0, 82.0, 30.0, "button", "Settings"),
+    (978.0, 589.0, 40.0, 22.0, "link", "Help"),
+    (76.0, 584.0, 118.0, 30.0, "button", "Empty junk"),
+];
+
+/// `heffy --companion-sheet DIR --handsoff`: `show numbers` over a Mail
+/// window, `click N` (the ring and the question), and a hands-off click
+/// (the companion at Reply, the person's own pointer where it was), at 1x
+/// and 2x on light and dark. The badges come from `controls::number`, the
+/// same placement the session uses.
+fn handsoff(dir: &Path) -> Result<(), String> {
+    use freefall_client_core::controls::{self, Control};
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut g = Gfx::new().map_err(|e| e.to_string())?;
+    let mut index = String::new();
+    for (bg, back) in DESKS {
+        let dark = bg == "dark";
+        for s in [1.0, 2.0] {
+            let (w, h) = ((1120.0 * s) as u32, (680.0 * s) as u32);
+            let mon = Rect::new(0.0, 0.0, w as f64, h as f64);
+            let px = |r: (f64, f64, f64, f64)| Rect::new(r.0 * s, r.1 * s, r.2 * s, r.3 * s);
+            let list: Vec<Control> = MAIL
+                .iter()
+                .map(|&(x, y, cw, ch, role, name)| Control {
+                    role: role.into(),
+                    name: name.into(),
+                    rect: [x * s, y * s, cw * s, ch * s],
+                    enabled: true,
+                })
+                .collect();
+            let badges = controls::number(&list, [0.0, 0.0, w as f64, h as f64], s);
+            let delete = badges.iter().find(|b| b.control.name == "Delete").ok_or("no Delete badge")?;
+            let reply = MAIL.iter().find(|c| c.5 == "Reply").ok_or("no Reply")?;
+            for kind in ["numbers", "pick", "handsoff"] {
+                // The person's pointer: over the message list for the
+                // numbers, far from Reply while Heffy clicks it.
+                let ptr = if kind == "handsoff" { Vec2::new(760.0 * s, 470.0 * s) } else { Vec2::new(640.0 * s, 460.0 * s) };
+                let mut m = Model::new();
+                m.fixed_place = Some((0.62, 0.72));
+                let mut now = 100.0;
+                let run = |m: &mut Model, cmd: Option<OverlayCmd>, secs: f64, now: &mut f64| {
+                    if let Some(cmd) = cmd {
+                        m.apply(cmd, *now, ptr, s);
+                    }
+                    let end = *now + secs;
+                    while *now < end {
+                        *now += 1.0 / 60.0;
+                        m.advance(ptr, s, *now);
+                    }
+                };
+                run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
+                let numbers = OverlayCmd::Numbers { badges: badges.iter().map(|b| (b.n, b.at[0], b.at[1])).collect() };
+                match kind {
+                    "numbers" => run(&mut m, Some(numbers), 1.0, &mut now),
+                    "pick" => {
+                        run(&mut m, Some(numbers), 1.0, &mut now);
+                        let r = delete.control.rect;
+                        run(&mut m, Some(OverlayCmd::NumberRing { n: delete.n, rect: r }), 0.2, &mut now);
+                        let (cx, cy) = ((r[0] + r[2] / 2.0) / s, (r[1] + r[3] / 2.0) / s);
+                        let q = format!("click {} {} (button \"Delete\", number {})", cx.round(), cy.round(), delete.n);
+                        run(&mut m, Some(OverlayCmd::Point { x: (r[0] + r[2] / 2.0), y: r[1] + r[3] / 2.0 }), 1.2, &mut now);
+                        run(&mut m, Some(OverlayCmd::Confirm { id: "c1".into(), summary: q, seconds: 60.0, more: false }), 1.6, &mut now);
+                    }
+                    _ => {
+                        let st = OverlayCmd::State { state: BuddyState::Working, text: Some("Clicking Reply".into()) };
+                        run(&mut m, Some(st), 0.2, &mut now);
+                        let at = (reply.0 + reply.2 / 2.0, reply.1 + reply.3 / 2.0);
+                        run(&mut m, Some(OverlayCmd::Point { x: at.0 * s, y: at.1 * s }), 1.4, &mut now);
+                    }
+                }
+                let app: Vec<(Rect, &str, &str)> = MAIL.iter().map(|&(x, y, cw, ch, role, name)| (px((x, y, cw, ch)), role, name)).collect();
+                let sc = build_scene(&m, &g.text, Palette::new(dark), vec![(mon, s)], ptr, None);
+                let shot = g
+                    .offscreen(w, h, back, |g| {
+                        g.mock_app(px((60.0, 50.0, 1000.0, 580.0)), "Mail", &app, s, dark);
+                        g.scene(&sc, mon);
+                        g.arrow_pointer(ptr, s);
+                    })
+                    .map_err(|e| e.to_string())?;
+                let name = format!("{kind}_{bg}_{s}x.png");
+                write_png(&dir.join(&name), w, h, &shot, false)?;
+                index.push_str(&format!("{kind} {bg} {s} {name} badges={}\n", badges.len()));
+            }
+        }
+    }
+    std::fs::write(dir.join("index.txt"), index).map_err(|e| e.to_string())?;
+    println!("wrote {}", dir.display());
+    Ok(())
 }
 
 /// PNG with stored (uncompressed) deflate blocks: tiny and dependency-free.

@@ -2604,6 +2604,19 @@ impl Controller {
                     self.buddy(BuddyState::Listening, None);
                 }
             }
+            SessionEvent::Numbers(badges) => {
+                self.trace(format!("numbers:{}", badges.len()));
+                let badges = badges.into_iter().map(|b| (b.n, b.at[0], b.at[1])).collect();
+                self.overlay(OverlayCmd::Numbers { badges });
+            }
+            SessionEvent::NumbersGone => {
+                self.trace("numbers_gone".into());
+                self.overlay(OverlayCmd::NumbersClear);
+            }
+            SessionEvent::NumberPicked { n, rect } => {
+                self.trace(format!("number_picked:{n}"));
+                self.overlay(OverlayCmd::NumberRing { n, rect });
+            }
             SessionEvent::SafetyStarted { at, .. } => {
                 if let Some([x, y]) = at {
                     self.overlay(OverlayCmd::Point { x, y });

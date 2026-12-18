@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Focused, Frame, Input};
+use crate::controls::ActiveControls;
 use crate::open::{OpenOutcome, OpenRequest};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -97,9 +98,27 @@ pub struct FakeAccessibility {
     pub under: Rc<RefCell<Option<Focused>>>,
     pub under_reads: PointReads,
     pub points: Rc<RefCell<bool>>,
+    /// What `controls` answers (None: unsupported, no `ax.find`), every
+    /// target it was asked for, and what `front_window` answers.
+    pub controls: Rc<RefCell<Option<Result<ActiveControls, String>>>>,
+    pub control_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    pub front: Rc<RefCell<Option<u64>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
+        self.control_reads.borrow_mut().push(target);
+        self.controls
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Err(crate::controls::UNSUPPORTED.into()))
+    }
+    fn front_window(&mut self) -> Option<u64> {
+        *self.front.borrow()
+    }
+    fn lists_controls(&self) -> bool {
+        self.controls.borrow().is_some()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -148,9 +167,17 @@ pub struct FakeInput {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub opener: FakeOpener,
     pub opened: FakeOpened,
+    /// Drive mode: a single left click counts as acted on without the
+    /// pointer (`hands_off`, `observed.via` ax-press); every batch asked about.
+    pub hands_off: Rc<RefCell<bool>>,
+    pub hands_off_asks: Rc<RefCell<u32>>,
 }
 
 impl Input for FakeInput {
+    fn hands_off(&mut self, events: &[PlannedEvent], mode: Mode, _target: Option<TargetBinding>) -> bool {
+        *self.hands_off_asks.borrow_mut() += 1;
+        mode == Mode::Drive && *self.hands_off.borrow() && crate::plan::single_left_click(events).is_some() && self.held.borrow().is_empty()
+    }
     fn can_open(&self) -> bool {
         self.opener.borrow().is_some()
     }
@@ -184,6 +211,9 @@ impl Input for FakeInput {
         if cut.is_some_and(|n| n < events.len()) {
             self.release_all()?;
             return Err("input: blocked part way (fake)".into());
+        }
+        if self.hands_off(events, mode, target) {
+            return Ok("ax-press");
         }
         Ok(if mode == Mode::Background && target.is_some() {
             "pid-events"
@@ -246,6 +276,11 @@ pub struct FakeHandles {
     pub opened: FakeOpened,
     /// What the fake capture reports as the pointer (None: no state of its own).
     pub pointer: Rc<RefCell<Option<[f64; 2]>>>,
+    pub controls: Rc<RefCell<Option<Result<ActiveControls, String>>>>,
+    pub control_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    pub front: Rc<RefCell<Option<u64>>>,
+    pub hands_off: Rc<RefCell<bool>>,
+    pub hands_off_asks: Rc<RefCell<u32>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -282,6 +317,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         opener: input.opener.clone(),
         opened: input.opened.clone(),
         pointer: capture.pointer.clone(),
+        controls: ax.controls.clone(),
+        control_reads: ax.control_reads.clone(),
+        front: ax.front.clone(),
+        hands_off: input.hands_off.clone(),
+        hands_off_asks: input.hands_off_asks.clone(),
     };
     (
         Backends {

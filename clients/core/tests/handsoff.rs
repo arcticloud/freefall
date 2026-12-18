@@ -1,0 +1,315 @@
+//! Acting without the person's pointer, the local target check and the
+//! numbers, against a scripted brain with the fake backends. Nothing on
+//! this machine is captured or touched.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use freefall_client_core::controls::{ActiveControls, Control};
+use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::privacy::{CaptureScope, TargetBinding};
+use freefall_client_core::protocol::*;
+use freefall_client_core::safety::{UserEvent, UserEventKind};
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freefall_client_core::{Client, ClientConfig, SessionEvent};
+use serde_json::{Value, json};
+
+const T: Duration = Duration::from_millis(200);
+const APP: TargetBinding = TargetBinding {
+    pid: 4242,
+    start_time: 1,
+};
+
+struct Brain(MemTransport);
+
+impl Brain {
+    fn say(&mut self, kind: &str, data: Value) {
+        let env = json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        self.0.send_text(env.to_string()).unwrap();
+    }
+    fn next(&mut self) -> (String, Value) {
+        loop {
+            match self.0.recv(T).unwrap().expect("client sent nothing") {
+                Incoming::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    return (v["type"].as_str().unwrap().to_string(), v["data"].clone());
+                }
+                Incoming::Binary(_) => continue,
+                Incoming::Closed => panic!("closed"),
+            }
+        }
+    }
+    fn expect(&mut self, kind: &str) -> Value {
+        loop {
+            let (k, d) = self.next();
+            if k == ev::FRAME_META || k == ev::CLIENT_STATE {
+                continue;
+            }
+            assert_eq!(k, kind, "{d}");
+            return d;
+        }
+    }
+    fn idle(&mut self) -> bool {
+        self.0.recv(Duration::from_millis(20)).unwrap().is_none()
+    }
+}
+
+type Events = Rc<RefCell<Vec<SessionEvent>>>;
+
+/// A session in `mode`; `controls` is what the window in front holds (None:
+/// the backend cannot list controls).
+fn session(mode: Mode, private: bool, controls: Option<Vec<Control>>) -> (Client<MemTransport>, Brain, FakeHandles, Events, Value) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(private.then_some(APP));
+    if let Some(c) = controls {
+        *h.controls.borrow_mut() = Some(Ok(ActiveControls { window: 7, controls: c, scale: 1.0 }));
+        *h.front.borrow_mut() = Some(7);
+    }
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = mode;
+    cfg.drive_consent = true;
+    if private {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+    }
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    (c, brain, h, events, create)
+}
+
+fn cmd(id: &str, line: &str) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
+}
+
+fn monitor(polls: Vec<Vec<UserEvent>>) -> Box<dyn FnMut() -> Vec<UserEvent>> {
+    let mut polls = polls.into_iter();
+    Box::new(move || polls.next().unwrap_or_default())
+}
+
+/// The person moves the mouse: three moves within a quarter second, which
+/// takes over real input.
+fn wiggle() -> Vec<UserEvent> {
+    (0..4)
+        .map(|i| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t: 1.0 + i as f64 * 0.05,
+        })
+        .collect()
+}
+
+fn key() -> Vec<UserEvent> {
+    vec![UserEvent {
+        kind: UserEventKind::KeyDown { escape: false },
+        tag: 0,
+        t: 2.0,
+    }]
+}
+
+fn run(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> (Option<Value>, Vec<Value>) {
+    brain.say(ev::COMMANDS, json!({ "cmds": cmds }));
+    c.pump(T).unwrap();
+    let (k, d) = brain.next();
+    let (nack, results) = if k == ev::INPUT_NACK {
+        (Some(d), brain.expect(ev::COMMAND_RESULTS))
+    } else {
+        assert_eq!(k, ev::COMMAND_RESULTS, "{d}");
+        (None, d)
+    };
+    (nack, results["results"].as_array().unwrap().clone())
+}
+
+#[test]
+fn moving_the_mouse_does_not_stop_clicks_done_without_the_pointer() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    // The person moves the mouse before c2 and before c3.
+    c.set_user_monitor(monitor(vec![vec![], wiggle(), wiggle()]));
+    let (nack, results) = run(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "click 100 100"), cmd("c2", "click 200 200"), cmd("c3", "click 300 300")]),
+    );
+    assert_eq!(nack, None);
+    for r in &results {
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["observed"]["via"], "ax-press");
+    }
+    assert!(*h.hands_off_asks.borrow() >= 3);
+}
+
+#[test]
+fn a_key_press_still_takes_over_a_hands_off_click() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    c.set_user_monitor(monitor(vec![vec![], key()]));
+    let (nack, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", "click 200 200")]));
+    assert_eq!(nack.unwrap()["cmd_ids"], json!(["c2"]));
+    assert_eq!(results[1]["error"], "bad_command: interrupted by the user");
+}
+
+#[test]
+fn moving_the_mouse_still_takes_over_real_input() {
+    // A click the backend can not do without the pointer moves the real one.
+    let (mut c, mut brain, _h, _, _) = session(Mode::Drive, false, None);
+    c.set_user_monitor(monitor(vec![vec![], wiggle()]));
+    let (nack, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", "click 200 200")]));
+    assert_eq!(nack.unwrap()["cmd_ids"], json!(["c2"]));
+    assert_eq!(results[0]["observed"]["via"], "hid-events");
+}
+
+#[test]
+fn moving_the_mouse_takes_over_before_real_typing_after_a_hands_off_click() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    c.set_user_monitor(monitor(vec![vec![], wiggle()]));
+    let (nack, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100"), cmd("c2", "type \"hello\"")]));
+    assert_eq!(nack.unwrap()["cmd_ids"], json!(["c2"]), "typing uses the real keyboard: takeover as before");
+    assert_eq!(results[0]["observed"]["via"], "ax-press");
+}
+
+fn controls() -> Vec<Control> {
+    let c = |role: &str, name: &str, r: [f64; 4]| Control {
+        role: role.into(),
+        name: name.into(),
+        rect: r,
+        enabled: true,
+    };
+    vec![
+        c("button", "Search", [600.0, 100.0, 80.0, 28.0]),
+        c("field", "Search box", [100.0, 100.0, 480.0, 28.0]),
+        c("button", "Help", [700.0, 500.0, 60.0, 28.0]),
+        c("link", "Help", [700.0, 20.0, 40.0, 18.0]),
+        c("button", "Send", [100.0, 400.0, 70.0, 28.0]),
+    ]
+}
+
+fn ask(brain: &mut Brain, c: &mut Client<MemTransport>, q: Value) -> Value {
+    brain.say(ev::AX_QUERY, q);
+    c.pump(T).unwrap();
+    brain.expect(ev::AX_RESULT)
+}
+
+#[test]
+fn a_client_that_lists_controls_says_so_and_one_clear_match_comes_back_in_frame_pixels() {
+    let (mut c, mut brain, h, _, create) = session(Mode::Drive, false, Some(controls()));
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("ax.find")), "{create}");
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f1", "find": "the Search button"}));
+    assert_eq!(
+        r,
+        json!({"query_id": "f1", "app": null, "elements": [],
+               "found": {"role": "button", "title": "Search", "x": 600, "y": 100, "w": 80, "h": 28, "frame_seq": 1, "enabled": true}})
+    );
+    // Several, or none: only how many, never their names.
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f2", "find": "help"}));
+    assert_eq!(r["count"], 2);
+    assert!(r.get("found").is_none());
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f3", "find": "Delete"}));
+    assert_eq!(r["count"], 0);
+    assert_eq!(*h.control_reads.borrow(), vec![None, None, None], "full screen: the window in front");
+}
+
+#[test]
+fn without_a_controls_reader_there_is_no_capability_and_no_answer() {
+    let (mut c, mut brain, _h, _, create) = session(Mode::Drive, false, None);
+    assert!(!create["capabilities"].as_array().unwrap().contains(&json!("ax.find")));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f1", "find": "Search"}));
+    assert_eq!(r["why"], "unsupported");
+}
+
+#[test]
+fn private_mode_reads_only_the_target_and_passes_its_refusal_on() {
+    let (mut c, mut brain, h, _, _) = session(Mode::Background, true, Some(controls()));
+    *h.controls.borrow_mut() = Some(Err("off_target_app".into()));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f1", "find": "Search"}));
+    assert_eq!(r["why"], "off_target_app");
+    assert_eq!(*h.control_reads.borrow(), vec![Some(APP)]);
+}
+
+#[test]
+fn a_control_outside_the_frame_is_not_found() {
+    let mut far = controls();
+    far.push(Control {
+        role: "button".into(),
+        name: "Elsewhere".into(),
+        rect: [3000.0, 100.0, 80.0, 28.0],
+        enabled: true,
+    });
+    let (mut c, mut brain, _h, _, _) = session(Mode::Drive, false, Some(far));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "f1", "find": "Elsewhere"}));
+    assert_eq!(r["count"], 0, "on another monitor than the frame: the model looks instead");
+}
+
+#[test]
+fn numbers_show_then_one_pick_rings_it_and_uses_them_up() {
+    let (mut c, mut brain, _h, events, _) = session(Mode::Drive, false, Some(controls()));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    assert_eq!(r["count"], 5);
+    let badges = events
+        .borrow()
+        .iter()
+        .find_map(|e| if let SessionEvent::Numbers(b) = e { Some(b.clone()) } else { None })
+        .unwrap();
+    assert_eq!(badges.len(), 5);
+    let two = badges.iter().find(|b| b.n == 2).unwrap().control.clone();
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p1", "pick": 2}));
+    assert_eq!(r["found"]["n"], 2);
+    assert_eq!(r["found"]["title"], json!(two.name));
+    assert!(events.borrow().contains(&SessionEvent::NumberPicked { n: 2, rect: two.rect }));
+    // Used up: another pick has nothing to pick from.
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p2", "pick": 3}));
+    assert_eq!(r["why"], "no_numbers");
+    assert!(r.get("found").is_none());
+}
+
+#[test]
+fn numbers_go_when_another_window_comes_to_the_front() {
+    let (mut c, mut brain, h, events, _) = session(Mode::Drive, false, Some(controls()));
+    ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    *h.front.borrow_mut() = Some(8);
+    c.pump(Duration::from_millis(5)).unwrap();
+    assert_eq!(events.borrow().last(), Some(&SessionEvent::NumbersGone));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p1", "pick": 1}));
+    assert_eq!(r["why"], "no_numbers");
+}
+
+#[test]
+fn a_pick_after_the_control_changed_is_refused() {
+    let (mut c, mut brain, h, events, _) = session(Mode::Drive, false, Some(controls()));
+    ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    // The same window now holds other controls where the numbers were.
+    let mut moved = controls();
+    moved.iter_mut().for_each(|c| c.name = format!("Delete {}", c.name));
+    *h.controls.borrow_mut() = Some(Ok(ActiveControls { window: 7, controls: moved, scale: 1.0 }));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p1", "pick": 1}));
+    assert_eq!(r["why"], "gone");
+    assert_eq!(events.borrow().last(), Some(&SessionEvent::NumbersGone));
+}
+
+#[test]
+fn stop_and_hide_take_the_numbers_away() {
+    let (mut c, mut brain, _h, events, _) = session(Mode::Drive, false, Some(controls()));
+    ask(&mut brain, &mut c, json!({"query_id": "n1", "numbers": "show"}));
+    let r = ask(&mut brain, &mut c, json!({"query_id": "n2", "numbers": "hide"}));
+    assert_eq!(r["count"], 0);
+    assert_eq!(events.borrow().last(), Some(&SessionEvent::NumbersGone));
+    ask(&mut brain, &mut c, json!({"query_id": "n3", "numbers": "show"}));
+    events.borrow_mut().clear();
+    c.user_stop().unwrap();
+    assert!(events.borrow().contains(&SessionEvent::NumbersGone));
+    while !brain.idle() {} // the stop's nack
+    let r = ask(&mut brain, &mut c, json!({"query_id": "p1", "pick": 1}));
+    assert_eq!(r["why"], "no_numbers");
+}

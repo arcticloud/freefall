@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::controls::{self, Badge, Numbers};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::open;
@@ -169,6 +170,14 @@ pub enum SessionEvent {
     Resumed,
     /// A local diagnostic line (never sent to the brain or a model).
     Log(String),
+    /// `show numbers`: put these numbers on the overlay (global points).
+    Numbers(Vec<Badge>),
+    /// The numbers (and a picked number's ring) go: hidden, used, out of
+    /// time, another window in front, or a stop.
+    NumbersGone,
+    /// Number `n` was picked: the other numbers go and a ring marks this
+    /// control (`[x, y, w, h]`, global points) while the person is asked.
+    NumberPicked { n: u32, rect: [f64; 4] },
 }
 
 /// Receives [`SessionEvent`]s on the session thread.
@@ -347,6 +356,14 @@ pub struct Client<T: Transport> {
     last_ran: Option<(String, Instant)>,
     /// What the last `client.state` from [`Client::report_state`] said, and when.
     state_sent: Option<(StateKey, Instant)>,
+    /// The numbers on the overlay (`show numbers`), until used, hidden, out
+    /// of time, another window comes to the front, or a stop.
+    numbers: Option<Numbers>,
+    /// A picked number's ring is on the overlay.
+    ring: bool,
+    /// Whether the command at the front of the queue acts without the
+    /// person's pointer (asked once per command).
+    hands_off_next: Option<(String, bool)>,
 }
 
 /// `client.state` as compared between reports: the pointer only coarsely.
@@ -422,6 +439,9 @@ impl<T: Transport> Client<T> {
             broken: false,
             last_ran: None,
             state_sent: None,
+            numbers: None,
+            ring: false,
+            hands_off_next: None,
         }
     }
 
@@ -611,6 +631,9 @@ impl<T: Transport> Client<T> {
         }
         if self.b.ax.names_points() {
             capabilities.push(CAP_AX_AT.to_string());
+        }
+        if self.b.ax.lists_controls() {
+            capabilities.push(CAP_AX_FIND.to_string());
         }
         for c in &self.cfg.extra_capabilities {
             if !capabilities.contains(c) {
@@ -1034,6 +1057,7 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.expire_confirms()?;
+        self.check_numbers();
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let mut timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         if let Some(first) = self.confirms.iter().map(|(_, d)| *d).min() {
@@ -1189,6 +1213,10 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            BrainEvent::AxQuery(q) if q.find.is_some() || q.numbers.is_some() || q.pick.is_some() => {
+                let r = self.find_controls(q);
+                self.send(ev::AX_RESULT, &r)?;
+            }
             BrainEvent::AxQuery(q) if q.at.is_some() => {
                 // S12: the control under the point of a pixel click, for the
                 // gate (never a value; only the target's when one is bound).
@@ -1214,6 +1242,9 @@ impl<T: Transport> Client<T> {
                         elements: Vec::new(),
                         frame: None,
                         at,
+                        found: None,
+                        count: None,
+                        why: None,
                     },
                 )?;
             }
@@ -1238,6 +1269,9 @@ impl<T: Transport> Client<T> {
                         elements,
                         frame,
                         at: None,
+                        found: None,
+                        count: None,
+                        why: None,
                     },
                 )?;
             }
@@ -1626,7 +1660,11 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // A command that acts without the pointer (UI Automation presses the
+        // control) lets the person keep moving the mouse; a key, a button
+        // press or a scroll still takes over.
+        let moves_pass = interrupts && e.kind == safety::UserEventKind::MouseMove && self.next_hands_off();
+        let busy = interrupts && !moves_pass && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         match d {
             Decision::Ignore => {}
@@ -1638,6 +1676,7 @@ impl<T: Transport> Client<T> {
 
     /// Withdraw what is queued, let go of held input, and tell the brain.
     fn halt(&mut self, scope: NackScope) -> Result<(), String> {
+        self.hide_numbers();
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -1737,6 +1776,172 @@ impl<T: Transport> Client<T> {
         self.send(ev::CLIENT_STATE, &state)?;
         self.state_sent = Some((key, now));
         Ok(true)
+    }
+
+    /// Does the command at the front of the queue act without the person's
+    /// pointer? Drive mode only: an element line (`press #N` goes through UI
+    /// Automation) or a batch the input backend says it can do hands-off.
+    /// Asked once per command.
+    fn next_hands_off(&mut self) -> bool {
+        if self.cfg.mode != Mode::Drive || !self.b.input.held().is_empty() {
+            return false;
+        }
+        let Some(c) = self.queue.front() else {
+            return false;
+        };
+        if let Some((id, v)) = &self.hands_off_next
+            && *id == c.cmd_id
+        {
+            return *v;
+        }
+        let id = c.cmd_id.clone();
+        let line = lines::parse(&c.line).ok();
+        let mapping = c
+            .frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m));
+        let v = match line {
+            Some(l) if l.is_element() => true,
+            Some(l) if l.posts_input() => match mapping.and_then(|m| plan::plan(&l, &m).ok()) {
+                Some(events) if !events.is_empty() => {
+                    let target = self.binding();
+                    self.b.input.hands_off(&events, self.cfg.mode, target)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        self.hands_off_next = Some((id, v));
+        v
+    }
+
+    /// The numbers and a picked number's ring go from the overlay.
+    fn hide_numbers(&mut self) {
+        if self.numbers.take().is_some() | std::mem::take(&mut self.ring) {
+            self.emit(SessionEvent::NumbersGone);
+        }
+    }
+
+    /// The numbers go once they are out of time or another window is in front.
+    fn check_numbers(&mut self) {
+        let Some(n) = &self.numbers else { return };
+        let (window, shown) = (n.window, n.shown);
+        let now = Instant::now();
+        let expired = now.saturating_duration_since(shown) >= controls::NUMBERS_LIFE;
+        if expired || self.b.ax.front_window() != Some(window) {
+            self.hide_numbers();
+        }
+    }
+
+    /// `ax.query` with `find`, `numbers` or `pick` (capability `ax.find`):
+    /// the controls of the window in front, read here, matched or numbered
+    /// here. Only the one control a name or a number names leaves the
+    /// client, in pixels of the newest frame; never a value, never one of
+    /// the client's own windows, never another app than the bound target.
+    fn find_controls(&mut self, q: &AxQuery) -> AxResult {
+        let mut r = AxResult {
+            query_id: q.query_id.clone(),
+            app: None,
+            elements: Vec::new(),
+            frame: None,
+            at: None,
+            found: None,
+            count: None,
+            why: None,
+        };
+        let why = |r: &mut AxResult, w: &str| r.why = Some(w.to_string());
+        if !self.b.ax.lists_controls() {
+            why(&mut r, controls::UNSUPPORTED);
+            return r;
+        }
+        let Some((seq, m)) = self.frames.back().copied() else {
+            why(&mut r, "no_frame_mapping");
+            return r;
+        };
+        let target = self.binding();
+        let in_frame = |c: &controls::Control| {
+            let (x, y) = (c.rect[0] + c.rect[2] / 2.0, c.rect[1] + c.rect[3] / 2.0);
+            x >= m.region[0] && y >= m.region[1] && x < m.region[0] + m.region[2] && y < m.region[1] + m.region[3]
+        };
+        let found = |c: &controls::Control, n: Option<u32>| {
+            let sx = m.frame[0] as f64 / m.region[2];
+            let sy = m.frame[1] as f64 / m.region[3];
+            let px = |v: f64, o: f64, s: f64| ((v - o) * s).round() as i64;
+            brain::AxFound {
+                role: c.role.clone(),
+                title: controls::clean_name(&c.name),
+                x: px(c.rect[0], m.region[0], sx),
+                y: px(c.rect[1], m.region[1], sy),
+                w: (c.rect[2] * sx).round() as i64,
+                h: (c.rect[3] * sy).round() as i64,
+                frame_seq: seq,
+                enabled: c.enabled,
+                n,
+            }
+        };
+        if let Some(how) = q.numbers.as_deref() {
+            self.hide_numbers();
+            if how != "show" {
+                r.count = Some(0);
+                return r;
+            }
+            match self.b.ax.controls(target) {
+                Ok(read) => {
+                    let badges = controls::number(&read.controls, m.region, read.scale);
+                    r.count = Some(badges.len() as u32);
+                    if !badges.is_empty() {
+                        self.emit(SessionEvent::Numbers(badges.clone()));
+                        self.numbers = Some(Numbers {
+                            window: read.window,
+                            shown: Instant::now(),
+                            badges,
+                        });
+                    }
+                }
+                Err(e) => why(&mut r, &e),
+            }
+            return r;
+        }
+        if let Some(n) = q.pick {
+            // Used up whether or not it still names a control.
+            let Some(nums) = self.numbers.take() else {
+                self.hide_numbers();
+                why(&mut r, controls::NO_NUMBERS);
+                return r;
+            };
+            let front = self.b.ax.front_window();
+            let picked = nums
+                .valid(Instant::now(), front)
+                .map_err(str::to_string)
+                .and_then(|_| self.b.ax.controls(target))
+                .and_then(|fresh| nums.pick(n, &fresh).map_err(str::to_string))
+                .and_then(|c| if in_frame(&c) { Ok(c) } else { Err(controls::CONTROL_GONE.to_string()) });
+            match picked {
+                Ok(c) => {
+                    self.ring = true;
+                    self.emit(SessionEvent::NumberPicked { n, rect: c.rect });
+                    r.found = Some(found(&c, Some(n)));
+                }
+                Err(e) => {
+                    self.ring = true; // NumbersGone below takes the badges away
+                    self.hide_numbers();
+                    why(&mut r, &e);
+                }
+            }
+            return r;
+        }
+        let said = q.find.as_deref().unwrap_or_default();
+        match self.b.ax.controls(target) {
+            Ok(read) => {
+                let visible: Vec<controls::Control> = read.controls.into_iter().filter(|c| in_frame(c)).collect();
+                match controls::find(&visible, said) {
+                    controls::Found::One(c) => r.found = Some(found(&c, None)),
+                    controls::Found::Unclear(n) => r.count = Some(n as u32),
+                }
+            }
+            Err(e) => why(&mut r, &e),
+        }
+        r
     }
 
     /// The CLI prints these once at exit, after releasing input.

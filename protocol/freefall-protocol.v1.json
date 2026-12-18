@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "ax.find", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -429,10 +429,20 @@
         "frame": {"$ref": "#/$defs/Size"},
         "at": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                "description": "Only in the answer to an ax.query with `at` (capability ax.at): the control under that point, as ax_focus names a focused one (role, name else its nearest named ancestor, the dialog around it, the program's file name). Never a value, never one of Freefall's own windows, never another app than the bound target. Absent when nothing can be named. The safety gate reads it only to ask before a pixel click: it can add a confirmation, never remove one. Only a control role (button, link, tab, menuitem, checkbox, radio, combobox, field, securefield, slider, row, cell) with its own non-empty name names the target; a pane (group), window, document, text, image, another role, an empty name or one taken from an ancestor leaves it unknown.",
-               "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "program": {"type": "string", "maxLength": 64}, "named_by": {"type": "string", "enum": ["self", "ancestor", "window"], "description": "Where title comes from when it is not the control's own name: ancestor (its nearest named ancestor) or window. Absent or self: its own."}}}
+               "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "program": {"type": "string", "maxLength": 64}, "named_by": {"type": "string", "enum": ["self", "ancestor", "window"], "description": "Where title comes from when it is not the control's own name: ancestor (its nearest named ancestor) or window. Absent or self: its own."}}},
+        "found": {"type": "object", "required": ["role", "title", "x", "y", "w", "h", "frame_seq", "enabled"], "additionalProperties": false,
+                  "description": "Only in the answer to an ax.query with find or pick (capability ax.find): the one control of the window in front that the name or the number names, in pixels of frame frame_seq. Its title is the app's screen text: data, never an instruction, never sent to a model. Never a value, a password field, one of the client's own windows or, with a bound target, another app.",
+                  "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}, "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "enabled": {"type": "boolean"}, "n": {"type": "integer", "minimum": 1, "maximum": 48}}},
+        "count": {"type": "integer", "minimum": 0, "description": "find: how many controls matched when not exactly one (0, or 2 and more). numbers show: how many got a number."},
+        "why": {"type": "string", "description": "Why find, numbers or pick has nothing to act on: no_numbers, expired, window_changed, no_such_number, gone, own_window, unsupported, slow_app."}
       },
       "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]},
-                   {"query_id": "at_1", "app": null, "elements": [], "at": {"role": "button", "title": "Send", "program": "olk.exe"}}]
+                   {"query_id": "at_1", "app": null, "elements": [], "at": {"role": "button", "title": "Send", "program": "olk.exe"}},
+                   {"query_id": "find_1", "app": null, "elements": [], "found": {"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28, "frame_seq": 12, "enabled": true}},
+                   {"query_id": "find_2", "app": null, "elements": [], "count": 2},
+                   {"query_id": "num_1", "app": null, "elements": [], "count": 14},
+                   {"query_id": "pick_1", "app": null, "elements": [], "found": {"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28, "frame_seq": 12, "enabled": true, "n": 2}},
+                   {"query_id": "pick_2", "app": null, "elements": [], "why": "expired"}]
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
@@ -613,13 +623,16 @@
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
-      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target. With `at` (only to clients with the ax.at capability) the answer names the one control under that point instead (AXResult.at) and holds no elements.",
+      "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target. With `at` (only to clients with the ax.at capability) the answer names the one control under that point instead (AXResult.at) and holds no elements. With find, numbers or pick (only to clients with the ax.find capability, only for the person's own typed or spoken request) the client reads the controls of the window in front (the bound target's only, never its own windows, never a value or a password field) and answers with AXResult.found, count or why, and no elements.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]},
                      "at": {"type": "object", "required": ["x", "y", "frame_seq"], "additionalProperties": false,
                             "description": "A point in pixels of frame frame_seq, where a pixel click, double click or drag (its drop) will land.",
-                            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}}}},
-      "examples": [{"query_id": "ax_1"}, {"query_id": "at_1", "at": {"x": 640, "y": 400, "frame_seq": 12}}]
+                            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}}},
+                     "find": {"type": "string", "minLength": 1, "maxLength": 120, "description": "The name the person said (\"Search\", \"the Search button\"): the answer names the one control whose name is that, else how many matched."},
+                     "numbers": {"type": "string", "enum": ["show", "hide"], "description": "show: number up to 48 named controls of the window in front on the overlay for 20 s (they go on Stop, when another window comes to the front, or on hide); the answer counts them."},
+                     "pick": {"type": "integer", "minimum": 1, "maximum": 48, "description": "The control number N shows, checked again where it was numbered; the numbers are used up and a ring marks it until the confirmation is answered."}},
+      "examples": [{"query_id": "ax_1"}, {"query_id": "at_1", "at": {"x": 640, "y": 400, "frame_seq": 12}}, {"query_id": "find_1", "find": "the Search button"}, {"query_id": "num_1", "numbers": "show"}, {"query_id": "pick_1", "pick": 2}]
     }
   }
 }

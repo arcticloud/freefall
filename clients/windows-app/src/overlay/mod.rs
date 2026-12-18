@@ -14,6 +14,7 @@ pub mod draw;
 pub(crate) mod fonts;
 mod layout;
 pub(crate) mod model;
+pub(crate) mod numbers;
 pub(crate) mod theme;
 
 #[cfg(windows)]

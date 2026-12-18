@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::controls::ActiveControls;
 use crate::open::{self, OpenOutcome, OpenRequest};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -128,6 +129,27 @@ pub trait Accessibility {
     fn names_points(&self) -> bool {
         false
     }
+    /// The controls of the window in front, rects in global points, for the
+    /// local target check and the numbers (`ax.find`). Names, roles, places
+    /// and whether each is enabled; never a value, never a password field
+    /// or anything under one, never one of the client's own windows
+    /// (`Err(OWN_WINDOW)`); with a `target`, only its window (another app in
+    /// front is `Err(OFF_TARGET)`). A read takes a bounded time: a slow app
+    /// is `Err(SLOW_APP)`. Unsupported by default.
+    fn controls(&mut self, target: Option<TargetBinding>) -> Result<ActiveControls, String> {
+        let _ = target;
+        Err(crate::controls::UNSUPPORTED.into())
+    }
+    /// The window in front, as [`ActiveControls::window`] names it; None
+    /// for one of the client's own windows or when the backend cannot tell.
+    fn front_window(&mut self) -> Option<u64> {
+        None
+    }
+    /// Whether [`controls`](Accessibility::controls) works: the client then
+    /// sends the `ax.find` capability.
+    fn lists_controls(&self) -> bool {
+        false
+    }
 }
 
 pub trait Input {
@@ -160,6 +182,15 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// Drive mode: would this batch act without the person's pointer (a
+    /// single left click that UI Automation presses on the control under
+    /// it, typing that sets the value of the focused field)? The session
+    /// then lets the person's mouse moves pass while it runs; a key, a
+    /// button press or a scroll still takes over. False by default.
+    fn hands_off(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> bool {
+        let _ = (events, mode, target);
+        false
     }
     /// Whether [`Input::open`] works: the session then advertises the
     /// `open` capability and the brain plans `open "Name"` lines.

@@ -298,6 +298,37 @@ pub struct AxResult {
     /// The control under the point of an `ax.query` with `at` (S12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<AxFocus>,
+    /// `ax.query` with `find` or `pick` (capability `ax.find`): the one
+    /// control in the window in front that it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<AxFound>,
+    /// `find`: how many controls matched when not exactly one (0, or 2 and
+    /// more). `numbers: "show"`: how many got a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// `pick`, `numbers` or `find` that found nothing to act on: why
+    /// (`no_numbers`, `expired`, `window_changed`, `no_such_number`, `gone`,
+    /// `own_window`, `unsupported`, `slow_app`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// One control of the window in front (`ax.result.found`): its role, its
+/// name (screen text, data only), where it is in pixels of frame
+/// `frame_seq`, and the number it had when picked by number.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AxFound {
+    pub role: String,
+    pub title: String,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+    pub frame_seq: u32,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

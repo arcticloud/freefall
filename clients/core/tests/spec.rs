@@ -70,7 +70,7 @@ fn same_events_media_header_and_modes() {
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
     // Every capability a Rust client can send, the ones merged in from
     // separate branches included (wake: S20, ax.at: S12, open).
-    for cap in CAPABILITIES.into_iter().chain([CAP_LIVE, CAP_VOICE_OUT, CAP_OPEN, CAP_WAKE, CAP_AX_AT]) {
+    for cap in CAPABILITIES.into_iter().chain([CAP_LIVE, CAP_VOICE_OUT, CAP_OPEN, CAP_WAKE, CAP_AX_AT, CAP_AX_FIND]) {
         assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)), "{cap}");
     }
 }
@@ -231,6 +231,19 @@ fn client_payloads_fit_the_spec() {
                 program: Some("olk.exe".into()),
                 named_by: Some("ancestor".into()),
             }),
+            found: Some(brain::AxFound {
+                role: "button".into(),
+                title: "Search".into(),
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 4,
+                frame_seq: 5,
+                enabled: true,
+                n: Some(2),
+            }),
+            count: Some(1),
+            why: Some("expired".into()),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

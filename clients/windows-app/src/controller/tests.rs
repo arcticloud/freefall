@@ -3008,3 +3008,23 @@ fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
         }
     }
 }
+
+/// `show numbers` and `click N`: the session's badges, their end and the
+/// ring around a picked control reach the overlay as they are.
+#[test]
+fn numbers_from_the_session_reach_the_overlay() {
+    use freefall_client_core::controls::{Badge, Control};
+    let mut h = Harness::connected(accepted());
+    let control = Control {
+        role: "button".into(),
+        name: "Delete".into(),
+        rect: [100.0, 50.0, 80.0, 30.0],
+        enabled: true,
+    };
+    h.event(SessionEvent::Numbers(vec![Badge { n: 1, at: [83.0, 65.0], control }]));
+    assert!(h.overlay().contains(&OverlayCmd::Numbers { badges: vec![(1, 83.0, 65.0)] }));
+    h.event(SessionEvent::NumberPicked { n: 1, rect: [100.0, 50.0, 80.0, 30.0] });
+    assert!(h.overlay().contains(&OverlayCmd::NumberRing { n: 1, rect: [100.0, 50.0, 80.0, 30.0] }));
+    h.event(SessionEvent::NumbersGone);
+    assert!(h.overlay().contains(&OverlayCmd::NumbersClear));
+}

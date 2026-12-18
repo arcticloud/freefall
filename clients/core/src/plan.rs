@@ -178,6 +178,19 @@ impl Held {
 }
 
 /// Events for a pixel line. Element lines go through accessibility instead.
+/// A single left click at one point (global points): the only batch an
+/// input backend may press without the pointer.
+pub fn single_left_click(events: &[PlannedEvent]) -> Option<(f64, f64)> {
+    match events {
+        [
+            PlannedEvent::MouseMove { x, y },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ] => Some((*x, *y)),
+        _ => None,
+    }
+}
+
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
     let at = |x, y| map.to_global(x, y).map(|(x, y)| MouseMove { x, y });
@@ -227,6 +240,16 @@ mod tests {
         region: [100.0, 50.0, 640.0, 400.0],
         frame: [1280, 800],
     };
+
+    #[test]
+    fn only_a_single_left_click_counts_as_one() {
+        let one = |l: &str| single_left_click(&plan(&parse(l).unwrap(), &MAP).unwrap());
+        assert_eq!(one("click 0 0"), Some((100.25, 50.25)));
+        assert_eq!(one("double 0 0"), None);
+        assert_eq!(one("rightclick 0 0"), None);
+        assert_eq!(one("drag 0 0 10 10"), None);
+        assert_eq!(one("move 0 0"), None);
+    }
 
     #[test]
     fn maps_frame_pixels_into_the_region() {

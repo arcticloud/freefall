@@ -380,6 +380,22 @@ mod tests {
         assert_eq!(unpack(REAL_POINT.load(std::sync::atomic::Ordering::SeqCst)), Some((300, -20)));
     }
 
+    /// An Invoke through UI Automation (another program's, the model's
+    /// through MCP, or Heffy's own hands-off press) clicks the page's Yes
+    /// without any mouse button going down: nothing for the hook to see, so
+    /// it never answers. Only a physical click does (DeskDive's rule too).
+    #[test]
+    fn an_invoke_through_ui_automation_never_answers() {
+        let mut w = Witness::default();
+        // The page reports Yes pressed at its centre; no button edge exists.
+        assert!(!w.panel(PANEL, [0.5, 0.5, 0.55, 0.55], 10.0));
+        assert!(!w.take(Button::Left, Some(&PANEL), 10.0, MAX_AGE));
+        // The person's last real click was elsewhere; the Invoke comes after it.
+        click(&mut w, Button::Left, (false, false), (100, 100), 20.0);
+        assert!(!w.panel(PANEL, [0.5, 0.5, 0.55, 0.55], 20.2));
+        assert!(!w.take(Button::Left, Some(&PANEL), 20.2, MAX_AGE));
+    }
+
     #[test]
     fn a_posted_press_or_release_never_counts() {
         let mut w = Witness::default();

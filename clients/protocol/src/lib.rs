@@ -130,6 +130,12 @@ pub const CAP_WAKE: &str = "wake";
 /// a pixel click (S12). Sent by a client whose accessibility backend can
 /// (`Accessibility::names_points`).
 pub const CAP_AX_AT: &str = "ax.at";
+/// `ax.query` with `find`, `numbers` or `pick`: the client reads the controls
+/// of the window in front (names, roles and places only, never a value or a
+/// password field), matches a name the person said and numbers them on its
+/// overlay. Sent by a client whose accessibility backend can
+/// (`Accessibility::lists_controls`).
+pub const CAP_AX_FIND: &str = "ax.find";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -386,6 +392,16 @@ pub struct AxResult {
     /// a value; `after_cmd` unused). None when nothing can be named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<brain::AxFocus>,
+    /// The answer to `find` or `pick` (`CAP_AX_FIND`): the one control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<brain::AxFound>,
+    /// `find`: how many matched when not exactly one; `numbers: "show"`:
+    /// how many got a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Why `find`, `numbers` or `pick` has nothing to act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -493,6 +509,18 @@ pub struct AxQuery {
     /// Name the control under this point instead of listing elements (S12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<AxPoint>,
+    /// Capability `ax.find`: the one control in the window in front whose
+    /// name is this (what the person said: "Search", "the Search button").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find: Option<String>,
+    /// Capability `ax.find`: `show` numbers the controls of the window in
+    /// front on the overlay, `hide` takes them away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<String>,
+    /// Capability `ax.find`: the control that number shows (the numbers are
+    /// used up and a ring marks it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<u32>,
 }
 
 /// A point in pixels of frame `frame_seq` (`ax.query` `at`).

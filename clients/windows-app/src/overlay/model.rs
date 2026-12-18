@@ -4,6 +4,7 @@
 //! layer feeds it commands, the pointer and the clock, then renders it.
 
 use super::anim::{self, Flight, Rect, Vec2, polyline, spring_step};
+use super::numbers::Marks;
 use super::draw::{self, Board, Parsed};
 use super::theme::{Appearance, buddy};
 use crate::companion::{self, Companion};
@@ -228,6 +229,8 @@ pub struct Model {
     pub ripple: Option<(Vec2, f64)>,
     pub burst_start: Option<f64>,
     pub board: Board,
+    /// `show numbers` badges and a picked number's ring.
+    pub marks: Marks,
     pub time: f64,
     /// Replies for the controller (confirmation answers), drained by the window layer.
     pub outbox: Vec<UiAction>,
@@ -279,6 +282,7 @@ impl Model {
             ripple: None,
             burst_start: None,
             board: Board::default(),
+            marks: Marks::default(),
             time: 0.0,
             outbox: Vec::new(),
             log: Vec::new(),
@@ -372,8 +376,15 @@ impl Model {
             OverlayCmd::ConfirmDone { id } => {
                 if self.confirm.as_ref().is_some_and(|c| c.id == id) {
                     self.confirm = None;
+                    // A picked number's ring marked what this question was about.
+                    self.marks.ring = None;
                 }
             }
+            OverlayCmd::Numbers { badges } => {
+                self.marks.show(badges.into_iter().map(|(n, x, y)| (n, Vec2::new(x, y))).collect(), now);
+            }
+            OverlayCmd::NumbersClear => self.marks.clear(),
+            OverlayCmd::NumberRing { n, rect } => self.marks.pick(n, Rect::new(rect[0], rect[1], rect[2], rect[3]), now),
             OverlayCmd::Show { visible } => self.visible = visible,
             OverlayCmd::Wake { on } => self.wake_on = on,
             OverlayCmd::Companion { id } => {
@@ -617,6 +628,7 @@ impl Model {
     /// One frame. `scale` = px per pt at the pointer.
     pub fn advance(&mut self, pointer: Vec2, scale: f64, now: f64) {
         self.place_once(pointer, scale);
+        self.marks.advance(now);
         // Never stuck off the screen or at NaN: back to the pointer.
         if !anim::sane(self.tip) || !self.velocity.x.is_finite() || !self.velocity.y.is_finite() {
             self.tip = Self::rest(pointer, scale);
@@ -754,7 +766,7 @@ impl Model {
     /// and `next_event` is None the loop sleeps until a command arrives.
     pub fn animating(&self, pointer: Vec2, scale: f64, now: f64) -> bool {
         if !self.visible {
-            return self.confirm.is_some();
+            return self.confirm.is_some() || self.marks.animating(now);
         }
         self.flight.is_some()
             || self.trace.is_some()
@@ -769,6 +781,7 @@ impl Model {
             || companion::activity(self.companion.art(self.art_key()), self.state_age(now)).0
             || self.bubble.as_ref().is_some_and(|b| b.animating(now))
             || self.board.animating(now)
+            || self.marks.animating(now)
             || (self.follows(now) && (self.velocity.len() > 0.0 || self.tip.dist(Self::rest(pointer, scale)) > 0.25))
     }
 
@@ -779,6 +792,9 @@ impl Model {
         let mut take = |v: f64| t = Some(t.map_or(v, |x: f64| x.min(v)));
         if let Some(b) = &self.bubble {
             take(b.fade_start());
+        }
+        if let Some(t) = self.marks.next_event() {
+            take(t);
         }
         if let Some(r) = self.state_reset {
             take(r);

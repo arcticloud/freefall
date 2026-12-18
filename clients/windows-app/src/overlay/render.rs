@@ -780,6 +780,10 @@ impl Gfx {
             }
             self.item(sc, it, base, mrect, ms);
         }
+        // `show numbers` above the drawings, under the companion and the pill.
+        if m.marks.any() {
+            self.numbers(sc, base, mon);
+        }
         if m.visible && (sc.group_bounds().intersects(&mon) || !m.trail.is_empty() || m.ripple.is_some()) {
             self.companion(sc, base);
         }
@@ -793,6 +797,136 @@ impl Gfx {
                 self.confirm(sc, c, cl);
             }
         }
+    }
+
+    /// `show numbers` badges, and the ring around the control a number
+    /// picked while the question waits (`numbers.rs`). A badge is a small
+    /// solid chip with a white edge and a soft shadow, readable on light and
+    /// dark windows; the ring is the colour of waiting for the person.
+    fn numbers(&mut self, sc: &Scene, base: Mat, mon: Rect) {
+        let marks = &sc.model.marks;
+        if let Some(r) = &marks.ring {
+            let (_, s) = sc.monitor_of(r.rect.center());
+            if r.rect.inset(-40.0 * s, -40.0 * s).intersects(&mon) {
+                let k = marks.ring_pulse(sc.time);
+                self.set_xf(base);
+                let rr = r.rect.inset(-(4.0 + 2.0 * k) * s, -(4.0 + 2.0 * k) * s);
+                let radius = 7.0 * s;
+                self.shadow(5.0 * s, Rgba::BLACK.alpha(0.45), 0.0, |g| g.stroke_rrect(rr, radius, Rgba::BLACK, 4.0 * s));
+                self.stroke_rrect(rr, radius, sc.pal.hold, 3.0 * s);
+                let halo = rr.inset(-4.0 * s, -4.0 * s);
+                self.stroke_rrect(halo, radius + 4.0 * s, sc.pal.hold.alpha((0.45 * (1.0 - k)) as f32), 2.0 * s);
+                self.chip(r.n, Vec2::new(rr.x, rr.y), s, sc.pal.hold, Rgba::hex(0x1B1C26), 1.0, base);
+            }
+        }
+        let a = marks.badge_alpha(sc.time) as f32;
+        if a <= 0.0 {
+            return;
+        }
+        for &(n, p) in &marks.badges {
+            let (_, s) = sc.monitor_of(p);
+            if !Rect::new(p.x - 30.0 * s, p.y - 30.0 * s, 60.0 * s, 60.0 * s).intersects(&mon) {
+                continue;
+            }
+            self.chip(n, p, s, sc.pal.canopy_deep, Rgba::WHITE, a, base);
+        }
+        self.set_xf(base);
+    }
+
+    /// One number chip centred at `at` (px), `s` px per pt.
+    #[allow(clippy::too_many_arguments)]
+    fn chip(&mut self, n: u32, at: Vec2, s: f64, fill: Rgba, ink: Rgba, a: f32, base: Mat) {
+        let txt = n.to_string();
+        self.set_xf(mat_mul(scale(s), mat_mul(translate(at.x, at.y), base)));
+        let (w, h) = super::numbers::BADGE;
+        let r = Rect::new(-w / 2.0, -h / 2.0, w, h);
+        self.shadow(4.0, Rgba::BLACK.alpha(0.4 * a), 1.5, |g| g.fill_rrect(r, 6.0, Rgba::BLACK));
+        self.fill_rrect(r, 6.0, fill.alpha(a));
+        self.stroke_rrect(r.inset(0.75, 0.75), 5.25, Rgba::WHITE.alpha(0.92 * a), 1.5);
+        let (tw, th) = self.text.measure(&txt, Font::Badge, 60.0, 1);
+        self.text(&txt, Font::Badge, 60.0, 1, Vec2::new(-tw / 2.0, -th / 2.0), ink.alpha(a));
+        self.set_xf(base);
+    }
+
+    /// A plain app window behind the sheet's hands-off scenes
+    /// (`--companion-sheet DIR --handsoff`): a title bar and `controls`
+    /// (px rect, role, name) drawn as an app would draw them. Not used by
+    /// the overlay itself.
+    pub(super) fn mock_app(&mut self, frame: Rect, title: &str, controls: &[(Rect, &str, &str)], s: f64, dark: bool) {
+        self.set_xf(IDENTITY);
+        let (bg, bar, edge, ink, ink2, btn, btn_edge, field, link) = if dark {
+            (0x202127, 0x2A2B33, 0x3A3C46, 0xECEDF2, 0x9A9DAB, 0x30323B, 0x4A4D59, 0x1A1B20, 0x8AB4FF)
+        } else {
+            (0xFFFFFF, 0xF3F3F6, 0xD5D7DE, 0x1B1C26, 0x6B6E7B, 0xF6F7F9, 0xC8CBD3, 0xFFFFFF, 0x1F5FD1)
+        };
+        let c = Rgba::hex;
+        self.shadow(14.0 * s, Rgba::BLACK.alpha(0.28), 6.0 * s, |g| g.fill_rrect(frame, 8.0 * s, Rgba::BLACK));
+        self.fill_rrect(frame, 8.0 * s, c(bg));
+        let title_bar = Rect::new(frame.x, frame.y, frame.w, 34.0 * s);
+        self.fill_rrect(title_bar, 8.0 * s, c(bar));
+        self.fill_rrect(Rect::new(frame.x, frame.y + 20.0 * s, frame.w, 14.0 * s), 0.0, c(bar));
+        self.stroke_rrect(frame, 8.0 * s, c(edge), 1.0);
+        let put = |g: &mut Self, txt: &str, font: Font, at: Vec2, color: Rgba| {
+            g.set_xf(mat_mul(scale(s), translate(at.x, at.y)));
+            g.text(txt, font, 600.0, 1, Vec2::default(), color);
+            g.set_xf(IDENTITY);
+        };
+        let size = |g: &Self, txt: &str, font: Font| {
+            let (w, h) = g.text.measure(txt, font, 600.0, 1);
+            (w * s, h * s)
+        };
+        put(self, title, Font::Status, Vec2::new(frame.x + 14.0 * s, frame.y + 9.0 * s), c(ink));
+        for (r, role, name) in controls {
+            let r = *r;
+            let (tw, th) = size(self, name, Font::Body);
+            let mid = r.y + (r.h - th) / 2.0;
+            match *role {
+                "button" => {
+                    self.fill_rrect(r, 5.0 * s, c(btn));
+                    self.stroke_rrect(r.inset(0.5, 0.5), 5.0 * s, c(btn_edge), 1.0);
+                    put(self, name, Font::Body, Vec2::new(r.x + (r.w - tw) / 2.0, mid), c(ink));
+                }
+                "field" => {
+                    self.fill_rrect(r, 5.0 * s, c(field));
+                    self.stroke_rrect(r.inset(0.5, 0.5), 5.0 * s, c(btn_edge), 1.0);
+                    put(self, name, Font::Body, Vec2::new(r.x + 10.0 * s, mid), c(ink2));
+                }
+                "link" => put(self, name, Font::Body, Vec2::new(r.x, mid), c(link)),
+                "checkbox" => {
+                    let b = Rect::new(r.x, r.y + (r.h - 14.0 * s) / 2.0, 14.0 * s, 14.0 * s);
+                    self.fill_rrect(b, 3.0 * s, c(field));
+                    self.stroke_rrect(b.inset(0.5, 0.5), 3.0 * s, c(btn_edge), 1.0);
+                    put(self, name, Font::Body, Vec2::new(r.x + 22.0 * s, mid), c(ink));
+                }
+                _ => {
+                    // A row: its text, and a hairline under it.
+                    put(self, name, Font::Body, Vec2::new(r.x + 10.0 * s, mid), c(ink));
+                    self.fill_rrect(Rect::new(r.x, r.y + r.h - 1.0, r.w, 1.0), 0.0, c(edge));
+                }
+            }
+        }
+    }
+
+    /// The Windows arrow pointer at `tip` (px), for the sheet: where the
+    /// person's own pointer stays while Heffy acts.
+    pub(super) fn arrow_pointer(&mut self, tip: Vec2, s: f64) {
+        self.set_xf(mat_mul(scale(s), translate(tip.x, tip.y)));
+        let pts = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, 17.0),
+            Vec2::new(4.2, 13.2),
+            Vec2::new(7.0, 19.5),
+            Vec2::new(9.6, 18.4),
+            Vec2::new(6.9, 12.3),
+            Vec2::new(12.0, 12.3),
+        ];
+        if let Ok(g) = self.path(&pts, true) {
+            unsafe {
+                self.dc.FillGeometry(&g, self.color(Rgba::WHITE), None);
+                self.dc.DrawGeometry(&g, self.color(Rgba::BLACK), 1.2, &self.round);
+            }
+        }
+        self.set_xf(IDENTITY);
     }
 
     /// A caption on a sheet (`--companion-sheet --pills`), `at` in px, `s` px per pt.
@@ -1661,6 +1795,7 @@ pub fn surface_draws(sc: &Scene, r: Rect, p: Vec2) -> bool {
     let m = sc.model;
     (m.visible && (sc.group_bounds().intersects(&r) || !m.trail.is_empty() || m.ripple.is_some()))
         || sc.confirm_px().is_some_and(|(pill, _, _)| pill.intersects(&r))
+        || m.marks.draws_on(&r, sc.monitor_of(r.center()).1)
         || m.board.items.iter().any(|it| {
             if it.place.free {
                 r.contains(p)

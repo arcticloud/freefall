@@ -766,6 +766,14 @@ pub enum OverlayCmd {
     /// text size and font (`Settings::text_size`, `Settings::font`; an
     /// unknown value draws the default).
     Appearance { text_size: String, font: String },
+    /// `show numbers`: a badge with each number, centred at (x, y) in
+    /// global points (`controls::number` placed them clear of the controls).
+    Numbers { badges: Vec<(u32, f64, f64)> },
+    /// The numbers and a picked number's ring go.
+    NumbersClear,
+    /// `click N`: the other numbers go and a ring marks the control
+    /// (`[x, y, w, h]`, global points) while the person is asked.
+    NumberRing { n: u32, rect: [f64; 4] },
 }
 
 /// The microphone. Implemented with WASAPI in `audio/`.
