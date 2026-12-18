@@ -3,6 +3,11 @@
 //! the name of one heffy.exe imports must not load: every DLL comes from
 //! System32. The copies planted here are System32's own files, so a failure
 //! loads nothing harmful; the test only looks at where each module came from.
+//!
+//! The test is the waiter's debugger: Windows tells it about every DLL the
+//! process loads, as it loads it, until the process ends. So the DLLs the
+//! waiter loads later, by name (`msi.dll`, `userenv.dll`), are seen too, and
+//! the test says they were seen (R1-11).
 #![cfg(windows)]
 
 use std::ffi::c_void;
@@ -14,37 +19,92 @@ use std::time::{Duration, Instant};
 #[path = "../../windows/tests/common/pe.rs"]
 mod pe;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn K32EnumProcessModulesEx(
-        process: *mut c_void,
-        modules: *mut *mut c_void,
-        cb: u32,
-        needed: *mut u32,
-        filter: u32,
-    ) -> i32;
-    fn K32GetModuleFileNameExW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
+#[repr(C)]
+struct DebugEvent {
+    code: u32,
+    pid: u32,
+    tid: u32,
+    _pad: u32,
+    /// The union of the per-event structures; `LOAD_DLL_DEBUG_INFO` starts
+    /// with the DLL's file handle.
+    info: [u64; 20],
 }
 
-/// Every module loaded in `child`, as full paths.
-fn modules(child: &std::process::Child) -> Vec<String> {
-    let h = child.as_raw_handle();
-    let mut mods = vec![std::ptr::null_mut::<c_void>(); 1024];
-    let mut needed = 0u32;
-    // SAFETY: the child's handle (full access) and sized buffers.
-    unsafe {
-        if K32EnumProcessModulesEx(h, mods.as_mut_ptr(), (mods.len() * 8) as u32, &mut needed, 0x3) == 0 {
-            return Vec::new();
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn WaitForDebugEvent(event: *mut DebugEvent, ms: u32) -> i32;
+    fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) -> i32;
+    fn GetFinalPathNameByHandleW(file: *mut c_void, path: *mut u16, len: u32, flags: u32) -> u32;
+    fn CloseHandle(h: *mut c_void) -> i32;
+}
+
+const EXCEPTION_DEBUG_EVENT: u32 = 1;
+const CREATE_PROCESS_DEBUG_EVENT: u32 = 3;
+const EXIT_PROCESS_DEBUG_EVENT: u32 = 5;
+const LOAD_DLL_DEBUG_EVENT: u32 = 6;
+const DBG_CONTINUE: u32 = 0x0001_0002;
+const DBG_EXCEPTION_NOT_HANDLED: u32 = 0x8001_0001;
+const DEBUG_ONLY_THIS_PROCESS: u32 = 0x2;
+
+fn final_path(file: *mut c_void) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    // SAFETY: a file handle the debug event gave us and a sized buffer.
+    let n = unsafe { GetFinalPathNameByHandleW(file, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    (n > 0 && n < buf.len()).then(|| {
+        String::from_utf16_lossy(&buf[..n])
+            .trim_start_matches(r"\\?\")
+            .to_lowercase()
+    })
+}
+
+/// Runs `cmd` as `DEBUG_ONLY_THIS_PROCESS` until it ends and returns every
+/// module it loaded, as full lower-case paths, and its exit.
+fn run_and_list_modules(cmd: &mut Command) -> (Vec<String>, bool) {
+    use std::os::windows::process::CommandExt;
+    let mut child = cmd.creation_flags(DEBUG_ONLY_THIS_PROCESS).spawn().expect("the waiter starts");
+    let mut loaded = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut ended = false;
+    let mut ev = DebugEvent { code: 0, pid: 0, tid: 0, _pad: 0, info: [0; 20] };
+    while Instant::now() < until {
+        // SAFETY: a struct of the documented size; this thread started the process.
+        if unsafe { WaitForDebugEvent(&mut ev, 5000) } == 0 {
+            continue;
         }
-        mods.truncate((needed as usize / 8).min(mods.len()));
-        mods.iter()
-            .filter_map(|&m| {
-                let mut buf = [0u16; 1024];
-                let n = K32GetModuleFileNameExW(h, m, buf.as_mut_ptr(), buf.len() as u32);
-                (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
-            })
-            .collect()
+        let mut status = DBG_CONTINUE;
+        match ev.code {
+            LOAD_DLL_DEBUG_EVENT | CREATE_PROCESS_DEBUG_EVENT => {
+                let file = ev.info[0] as *mut c_void;
+                if !file.is_null() {
+                    if let Some(p) = final_path(file) {
+                        loaded.push(p);
+                    }
+                    // SAFETY: the handle the event owns.
+                    unsafe { CloseHandle(file) };
+                }
+            }
+            EXCEPTION_DEBUG_EVENT => {
+                // The first breakpoint is the loader's own; anything else is the program's.
+                let code = ev.info[0] as u32;
+                if code != 0x8000_0003 {
+                    status = DBG_EXCEPTION_NOT_HANDLED;
+                }
+            }
+            _ => {}
+        }
+        let (pid, tid, code) = (ev.pid, ev.tid, ev.code);
+        // SAFETY: the process and thread this event came from.
+        unsafe { ContinueDebugEvent(pid, tid, status) };
+        if code == EXIT_PROCESS_DEBUG_EVENT {
+            ended = true;
+            break;
+        }
     }
+    if !ended {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    (loaded, ended)
 }
 
 /// The DLLs Windows always loads from System32 itself (KnownDLLs).
@@ -92,44 +152,39 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
     for d in &planted {
         std::fs::copy(system32.join(d), dir.join(d)).unwrap();
     }
-    let mut child = Command::new(&waiter)
-        .args([
-            "--finish-update",
-            "--wait-pid",
-            &std::process::id().to_string(),
-            "--file",
-            "Heffy-windows-x64.msi",
-            "--version",
-            "0.3.0",
-            "--sha256",
-            &"a".repeat(64),
-            "--size",
-            "1",
-        ])
-        .env_clear()
-        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-        .env("LOCALAPPDATA", dir.join("local"))
-        .env("PATH", &dir)
-        .current_dir(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the waiter starts (no elevation prompt for its name)");
-    // It waits for this test's process (up to 30 s); look while it does.
-    let until = Instant::now() + Duration::from_secs(10);
-    let mut loaded = Vec::new();
-    while Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(500));
-        loaded = modules(&child);
-        if loaded.len() > 5 {
-            break;
-        }
-    }
-    let alive = child.try_wait().unwrap().is_none();
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(alive, "the waiter was still waiting");
+    // A process that is already gone: the waiter has nothing to wait for and
+    // goes on to read the installed version (msi.dll) and the person's
+    // environment (userenv.dll), then ends.
+    let gone = {
+        let mut p = Command::new("cmd").args(["/d", "/c", "exit"]).spawn().unwrap();
+        let pid = p.id();
+        let _ = p.wait();
+        pid
+    };
+    let mut cmd = Command::new(&waiter);
+    cmd.args([
+        "--finish-update",
+        "--wait-pid",
+        &gone.to_string(),
+        "--file",
+        "Heffy-windows-x64.msi",
+        "--version",
+        "0.3.0",
+        "--sha256",
+        &"a".repeat(64),
+        "--size",
+        "1",
+    ])
+    .env_clear()
+    .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+    .env("LOCALAPPDATA", dir.join("local"))
+    .env("PATH", &dir)
+    .current_dir(&dir)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    let (loaded, ended) = run_and_list_modules(&mut cmd);
+    assert!(ended, "the waiter ran to its end ({loaded:?})");
     let lower: Vec<String> = loaded.iter().map(|m| m.to_lowercase()).collect();
     let here = dir.to_string_lossy().to_lowercase();
     let from_here: Vec<&String> = lower
@@ -138,6 +193,11 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
         .collect();
     assert!(from_here.is_empty(), "loaded from the waiter's folder: {from_here:?}");
     let sys = system32.to_string_lossy().to_lowercase();
+    // R1-11: the DLLs it loads by name, later, were really loaded, from System32.
+    for late in ["msi.dll", "userenv.dll"] {
+        let all: Vec<&String> = lower.iter().filter(|m| m.ends_with(&format!("\\{late}"))).collect();
+        assert_eq!(all, [&format!("{sys}\\{late}")], "{late} loaded from System32 and only from there: {lower:?}");
+    }
     assert!(
         imported
             .iter()
