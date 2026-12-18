@@ -60,6 +60,10 @@ class Files:
         return httpx.Response(200, content=data)
 
 
+def pins(files: dict[str, bytes]) -> dict[str, tuple[int, str]]:
+    return {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()}
+
+
 def client(files: Files) -> httpx.Client:
     return lv.download_client(httpx.MockTransport(files))
 
@@ -159,10 +163,11 @@ def _zip(files: dict[str, bytes]) -> bytes:
 def catalogue(tmp_path, monkeypatch):
     """A tiny runner zip and model behind a MockTransport, models in tmp."""
     monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
-    runner_zip = _zip({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"dll"})
+    runner_zip = _zip({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"dll", "llama-cli.exe": b"MZ other"})
     runner = lv.Runner(
         "runner",
         pinned("runner.zip", runner_zip, "https://github.com/ggml-org/llama.cpp/releases/download/b1/runner.zip"),
+        pins({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"dll"}),
     )
     model = lv.VisionModel("Test", "test-model", pinned("m.gguf", b"m" * 5000), pinned("p.gguf", b"p" * 3000))
     monkeypatch.setattr(lv, "RUNNER", runner)
@@ -179,7 +184,8 @@ def test_install_fetches_runner_and_model_and_counts_what_is_left(catalogue):
     assert lv.installed("test")
     assert lv.to_download("test") == (0, total)
     assert shown[-1] == (total, total) and all(t == total for _, t in shown)
-    assert sorted(p.name for p in lv.runner_dir().iterdir()) == [".verified", "ggml-base.dll", "llama-server.exe"]
+    # Only the pinned files of the zip: the server and what it loads.
+    assert sorted(p.name for p in lv.runner_dir().iterdir()) == ["ggml-base.dll", "llama-server.exe"]
     assert not (lv.models_root() / "runner.zip").exists()
     n = len(catalogue.requests)
     lv.install("test", client=client(catalogue))  # nothing is fetched twice
@@ -198,7 +204,7 @@ def test_a_partial_model_counts_as_already_here(catalogue):
 
 def test_a_runner_zip_with_a_path_in_a_name_is_refused(catalogue, monkeypatch):
     bad = _zip({"../evil.exe": b"x", "llama-server.exe": b"MZ"})
-    runner = lv.Runner("runner", pinned("runner.zip", bad, lv.RUNNER.archive.url))
+    runner = lv.Runner("runner", pinned("runner.zip", bad, lv.RUNNER.archive.url), lv.RUNNER.files)
     catalogue.files[runner.archive.url] = bad
     monkeypatch.setattr(lv, "RUNNER", runner)
     with pytest.raises(lv.LocalVisionError, match="unexpected file name"):
@@ -248,6 +254,12 @@ def test_the_real_runner_command_stays_on_loopback_and_offline(tmp_path, monkeyp
     for flag in ("--offline", "--no-webui", "--no-slots"):
         assert flag in a
     assert "--api-key" not in a
+    # It runs in its own folder (ggml loads backends from there and from the
+    # working folder), and finds the model by a relative ASCII path.
+    assert s.cwd() == lv.runner_dir()
+    assert a[a.index("--model") + 1] == r"..\qwen3-vl-2b-instruct-q4km\Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+    assert a[a.index("--mmproj") + 1] == r"..\qwen3-vl-2b-instruct-q4km\mmproj-Qwen3VL-2B-Instruct-F16.gguf"
+    assert a[0] == str(lv.runner_dir() / "llama-server.exe")
     env = lv._child_env("secret")
     assert env["LLAMA_API_KEY"] == "secret"
     monkeypatch.setenv("LLAMA_ARG_HOST", "0.0.0.0")
@@ -328,7 +340,7 @@ async def collect(provider, messages, images):
 
 
 def test_named_targets_become_coordinates_found_on_the_same_screenshot(tmp_path):
-    srv = fake_server(tmp_path, plan='click "Save button"\\nscroll 500 500 0 300\\ndouble "Budget.xlsx" x2\\ndone "ok"\\n')
+    srv = fake_server(tmp_path, plan='move "Save button"\\nscroll 500 500 0 300\\ndouble "Budget.xlsx" x2\\ndone "ok"\\n')
     srv.start(timeout=30)
     try:
         p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
@@ -336,7 +348,7 @@ def test_named_targets_become_coordinates_found_on_the_same_screenshot(tmp_path)
         out = asyncio.run(collect(p, [Message("system", sys_msg), Message("user", "Task: save")], [frame()]))
     finally:
         srv.stop()
-    assert "".join(out) == 'click 687 703\nscroll 500 500 0 300\ndouble 687 703\ndone "ok"\n'
+    assert "".join(out) == "move 687 703\nscroll 500 500 0 300\ndouble 687 703\n"
     reqs = requests_of(tmp_path)
     assert [r["stream"] for r in reqs] == [True, False, False]
     assert all(r["images"] == 1 for r in reqs)
@@ -370,7 +382,7 @@ def test_guide_mode_points_by_name(tmp_path):
 
 @pytest.mark.parametrize(
     "point, expected",
-    [("[687, 703]", (687, 703)), ("(12,9)", (12, 9)), ("[10, 20] then [30, 40]", (10, 20)), ("[1200, 4]", None), ("no", None)],
+    [("[687, 703]", (687, 703)), ("(12,9)", (12, 9)), ("[10, 20] then [30, 40]", (10, 20)), ("[1200, 4]", None), ("no", None), ("[0, 0]", None), ("none", None), ("None [10, 20]", None)],
 )
 def test_points_off_the_grid_are_not_points(point, expected):
     assert lv.parse_point(point) == expected
@@ -585,7 +597,8 @@ def test_a_task_runs_to_the_click_with_every_host_but_this_pc_unreachable(tmp_pa
     """Planner, pointing and the safety check, with the network off: the
     click lands where the model pointed and nothing tried to leave."""
     jpeg, _ = lv.sample_screen()
-    srv = fake_server(tmp_path, plan='click "Save button"\\ndone "saved"\\n', point="[640, 703]")
+    # The turn ends at the named click; the next one sees the result.
+    srv = fake_server(tmp_path, plan='click "Save button"\\ndone "saved"\\n||done "saved"\\n', point="[640, 703]")
     srv.start(timeout=30)
     try:
         brain, backend = _brain(lvp.LocalVisionProvider("qwen3-vl-2b", server=srv), jpeg, monkeypatch)
@@ -653,3 +666,315 @@ def test_numbered_lines_lose_the_copied_template_words(line, out):
 
     assert lvp.tidy(line, guide=False) == out
     assert isinstance(parse_line(out, width=1280, height=720), Command)
+
+
+# --- after the review: files checked at every start, the inspect zoom, -----
+# --- one screen-changing click a turn, the port, the job, the lock -----------
+
+
+def test_every_file_the_runner_loads_is_pinned_in_the_code():
+    names = set(lv.RUNNER.files)
+    assert lv.RUNNER.program in names
+    assert {"llama.dll", "mtmd.dll", "ggml.dll", "ggml-base.dll", "ggml-vulkan.dll", "llama-server-impl.dll"} <= names
+    assert "ggml-rpc.dll" not in names, "the network backend is not unpacked"
+    assert all(n == Path(n).name and n.lower().endswith((".dll", ".exe")) for n in names)
+    assert all(size > 0 and len(sha) == 64 for size, sha in lv.RUNNER.files.values())
+
+
+def test_a_runner_file_that_is_not_its_pin_is_refused_at_install(catalogue, monkeypatch):
+    bad = _zip({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"DLL"})
+    runner = lv.Runner("runner", pinned("runner.zip", bad, lv.RUNNER.archive.url), lv.RUNNER.files)
+    catalogue.files[runner.archive.url] = bad
+    monkeypatch.setattr(lv, "RUNNER", runner)
+    with pytest.raises(lv.LocalVisionError, match="ggml-base.dll"):
+        lv.install("test", client=client(catalogue))
+    assert not lv.runner_installed()
+
+
+def test_an_existing_file_of_the_right_size_is_hashed_not_trusted(tmp_path):
+    data = b"right" * 100
+    item = pinned("f.bin", data)
+    target = tmp_path / "f.bin"
+    target.write_bytes(b"wrong" * 100)
+    files = Files({item.url: data})
+    lv.fetch(client(files), item, target)
+    assert target.read_bytes() == data and len(files.requests) == 1
+    lv.fetch(client(files), item, target)  # the right file stays, nothing fetched
+    assert len(files.requests) == 1
+
+
+def test_a_zip_left_on_disk_is_hashed_before_it_is_unpacked(catalogue):
+    z = lv.models_root() / lv.RUNNER.archive.name
+    z.parent.mkdir(parents=True)
+    good = catalogue.files[lv.RUNNER.archive.url]
+    z.write_bytes(bytes(len(good)))  # the right size, other bytes
+    lv.install("test", client=client(catalogue))
+    assert lv.installed("test")
+    assert (lv.runner_dir() / "llama-server.exe").read_bytes() == b"MZ fake"
+
+
+def test_install_clears_folders_a_stopped_unpack_left(catalogue):
+    root = lv.models_root()
+    left = root / "runner.abc123.tmp"
+    left.mkdir(parents=True)
+    (left / "llama-server.exe").write_bytes(b"MZ old")
+    other = root / "someone-elses.tmp"
+    other.mkdir()
+    lv.install("test", client=client(catalogue))
+    assert not left.exists()
+    assert other.exists(), "only the runner's own leftovers"
+
+
+def trust_all(path):
+    return True
+
+
+@pytest.fixture
+def installed(catalogue):
+    lv.install("test", client=client(catalogue))
+    return catalogue
+
+
+def test_the_files_are_hashed_and_held_shut_while_the_runner_lives(installed):
+    held = lv.hold("test", trusted=trust_all)
+    exe = lv.runner_dir() / "llama-server.exe"
+    gguf = lv.model_dir("test") / "m.gguf"
+    try:
+        assert exe.read_bytes() == b"MZ fake", "others can still read"
+        for f in (exe, gguf):
+            with pytest.raises(PermissionError):
+                f.open("r+b")
+            with pytest.raises(PermissionError):
+                f.unlink()
+            with pytest.raises(PermissionError):
+                f.rename(f.with_name("moved"))
+        with pytest.raises(PermissionError):
+            lv.runner_dir().rename(lv.runner_dir().with_name("moved"))
+    finally:
+        held.close()
+    with exe.open("r+b"):
+        pass
+    exe.rename(exe.with_name("moved.exe"))
+
+
+@pytest.mark.parametrize("change", ["byte", "planted", "gguf", "missing"])
+def test_a_changed_or_added_file_stops_the_runner_from_starting(installed, change):
+    if change == "byte":
+        (lv.runner_dir() / "ggml-base.dll").write_bytes(b"DLL")
+    elif change == "planted":
+        (lv.runner_dir() / "ggml-cuda-x.dll").write_bytes(b"MZ evil")
+    elif change == "gguf":
+        (lv.model_dir("test") / "m.gguf").write_bytes(b"n" * 5000)
+    else:
+        (lv.runner_dir() / "ggml-base.dll").unlink()
+    with pytest.raises(lv.LocalVisionError, match="Remove it in Settings > Models and download it again"):
+        lv.hold("test", trusted=trust_all).close()
+
+
+def test_a_folder_others_can_change_or_a_link_stops_the_runner(installed, tmp_path):
+    checked = []
+
+    def only_root_bad(path):
+        checked.append(Path(path))
+        return Path(path) != lv.model_dir("test") / "p.gguf"
+
+    with pytest.raises(lv.LocalVisionError, match="other programs"):
+        lv.hold("test", trusted=only_root_bad).close()
+    assert {lv.models_root(), lv.runner_dir(), lv.model_dir("test"), lv.runner_dir() / "llama-server.exe"} <= set(checked)
+    # The runner folder replaced by a link to a copy elsewhere.
+    import shutil
+    import subprocess
+
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(lv.runner_dir(), elsewhere)
+    shutil.rmtree(lv.runner_dir())
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(lv.runner_dir()), str(elsewhere)], check=True, capture_output=True)
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv.hold("test", trusted=trust_all).close()
+
+
+def test_the_real_start_holds_the_files_and_lets_them_go_when_it_stops(installed, monkeypatch, tmp_path):
+    started = []
+    monkeypatch.setattr(lv, "_trusted", trust_all)
+
+    class Spawn(lv.Server):
+        def args(self):
+            started.append(self._held is not None)
+            return [PYTHON, str(FAKE), "--port", str(self.port)]
+
+    s = Spawn("test")
+    s.start(timeout=30)
+    try:
+        with pytest.raises(PermissionError):
+            (lv.runner_dir() / "llama-server.exe").open("r+b")
+    finally:
+        s.stop()
+    assert started == [True]
+    with (lv.runner_dir() / "llama-server.exe").open("r+b"):
+        pass
+
+
+def screen():
+    return Frame(b"\xff\xd8screen", 1280, 720, 0.0, label="screen")
+
+
+def zoom():
+    return Frame(b"\xff\xd8zoom", 640, 360, 0.0, label="inspect (640, 360, 1280, 720)")
+
+
+def test_after_inspect_targets_are_found_on_the_full_screenshot_not_the_zoom(tmp_path):
+    srv = fake_server(tmp_path, plan='click "Save"\\n')
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [screen(), zoom()]))
+    finally:
+        srv.stop()
+    assert out == ["click 687 703\n"]
+    ground = [r for r in requests_of(tmp_path) if not r["stream"]]
+    assert ground[0]["urls"] == [screen().data_url()]
+
+
+def test_after_a_named_click_the_turn_ends_and_nothing_is_found_on_the_old_screen(tmp_path):
+    srv = fake_server(tmp_path, plan='move "File menu"\\nclick "File menu"\\nclick "Delete"\\nscroll 500 500 0 3\\ndone "ok"\\n')
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [screen()]))
+    finally:
+        srv.stop()
+    # A move does not change the screen; a click may, so the turn ends there
+    # and the next one starts from a new screenshot.
+    assert "".join(out) == "move 687 703\nclick 687 703\n"
+    assert len([r for r in requests_of(tmp_path) if not r["stream"]]) == 2
+
+
+def test_numbers_after_a_named_click_wait_for_the_next_screenshot_too(tmp_path):
+    srv = fake_server(tmp_path, plan='double "Budget.xlsx"\\nclick 100 200\\n')
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [screen()]))
+    finally:
+        srv.stop()
+    assert "".join(out) == "double 687 703\n"
+
+
+@pytest.mark.parametrize("answer", ["none", "None.", "NONE [500, 500]"])
+def test_the_model_may_answer_none_and_that_is_a_note(tmp_path, answer):
+    assert "none" in lv.GROUND.lower()
+    srv = fake_server(tmp_path, plan='click "Delete"\\n', point=answer)
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [screen()]))
+    finally:
+        srv.stop()
+    assert out == ['note "Delete was not found on the screen"\n']
+
+
+def test_a_program_on_the_port_before_the_runner_makes_it_try_another_port(tmp_path, monkeypatch):
+    squatter = socket.socket()
+    squatter.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    squatter.bind(("127.0.0.1", 0))
+    squatter.listen(8)
+    taken = squatter.getsockname()[1]
+    accepted = []
+
+    def answer():
+        while True:
+            try:
+                c, _ = squatter.accept()
+            except OSError:
+                return
+            accepted.append(1)
+            c.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+            c.close()
+
+    threading.Thread(target=answer, daemon=True).start()
+    ports = iter([taken])
+    real = lv._free_port
+    monkeypatch.setattr(lv, "_free_port", lambda: next(ports, None) or real())
+    log = tmp_path / "requests.jsonl"
+    srv = lv.Server("qwen3-vl-2b", command=[PYTHON, str(FAKE), "--slow-start", "2", "--log", str(log)], cwd=tmp_path)
+    try:
+        srv.start(timeout=30)
+        assert srv.running() and srv.port != taken
+        assert accepted, "the other program was on the first port"
+    finally:
+        srv.stop()
+        squatter.close()
+
+
+def _alive(pid: int, wait_ms: int) -> bool:
+    import ctypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(ctypes.c_void_p(h), wait_ms) != 0
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
+def test_the_runner_dies_with_the_brain_even_without_the_app(tmp_path):
+    import os
+    import subprocess
+
+    code = (
+        "import sys, time\n"
+        "from freefall import local_vision as lv\n"
+        "s = lv.Server('qwen3-vl-2b', command=[sys.argv[1], sys.argv[2]], cwd=sys.argv[3])\n"
+        "s.start(timeout=30)\n"
+        "print(s.pid(), flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    brain = subprocess.Popen([PYTHON, "-c", code, PYTHON, str(FAKE), str(tmp_path)], stdout=subprocess.PIPE, env=env)
+    try:
+        pid = int(brain.stdout.readline())
+        assert _alive(pid, 0)
+    finally:
+        brain.kill()  # TerminateProcess: no atexit, nothing runs in the brain
+        brain.wait()
+    assert not _alive(pid, 10_000), "the runner went with the brain's job"
+
+
+def test_stop_does_not_wait_for_a_runner_that_is_still_starting(tmp_path):
+    import time
+
+    log = tmp_path / "requests.jsonl"
+    made = []
+
+    def slow(spec):
+        s = lv.Server(spec, command=[PYTHON, str(FAKE), "--slow-start", "30", "--log", str(log)], cwd=tmp_path)
+        made.append(s)
+        return s
+
+    errors = []
+    t = threading.Thread(target=lambda: errors.append(_catch(lambda: lv.server("qwen3-vl-2b", factory=slow))), daemon=True)
+    t.start()
+    for _ in range(100):
+        if made and made[0].proc is not None:
+            break
+        time.sleep(0.05)
+    pid = made[0].proc.pid
+    t0 = time.monotonic()
+    lv.stop()
+    assert time.monotonic() - t0 < 5, "atexit is not held up by a start"
+    t.join(10)
+    assert not t.is_alive()
+    assert isinstance(errors[0], lv.LocalVisionError)
+    assert not _alive(pid, 5000)
+    assert lv._server is None
+
+
+def _catch(fn):
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        return exc
+    return None

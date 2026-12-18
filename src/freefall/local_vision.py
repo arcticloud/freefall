@@ -7,9 +7,18 @@ the runner from llama.cpp's GitHub release, the model from the publisher's
 repository on Hugging Face. Downloads resume where they stopped; a file gets
 its real name only after its hash matched.
 
+Every file the runner loads is pinned here too, and checked again at every
+start: the brain opens the program, its libraries and the model so that no
+one can change, move or delete them, hashes them through those handles and
+keeps them open while the runner lives. It refuses a file it did not unpack,
+a folder that is a link, and a folder or file that anyone but this user and
+the system may change (_win32.only_trusted_can_write, as for the brain's own
+Python). The runner works in its own folder: llama.cpp loads its backends
+from the program's folder and the working one.
+
 The runner listens on 127.0.0.1 only, on a free port, with a fresh secret
-in its environment (never on its command line). The brain starts it, and it
-lives in the brain's kill-on-close job, so it ends with the brain. Before a
+in its environment (never on its command line). The brain puts it in its own
+kill-on-close job, so it ends with the brain even without the app. Before a
 request goes out, the brain checks that the other end of the connection
 belongs to the very process it started (the Windows TCP table), so another
 program that takes the port never sees a screenshot. Nothing here connects
@@ -41,7 +50,7 @@ import zipfile
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
 import httpx
@@ -70,6 +79,9 @@ class Pinned:
 class Runner:
     folder: str
     archive: Pinned
+    # What is unpacked from the archive and checked at every start:
+    # name -> (size, SHA-256). Nothing else of the archive is unpacked.
+    files: Mapping[str, tuple[int, str]]
     program: str = "llama-server.exe"
 
 
@@ -99,6 +111,34 @@ RUNNER = Runner(
         30696248,
         "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07",
     ),
+    # llama-server and everything it loads (its imports, read from the PE
+    # headers, and ggml's backends). Not ggml-rpc.dll, the network backend,
+    # nor the other programs of the archive.
+    {
+        "ggml-base.dll": (889344, "71ece3f497486a5cd3c08893039b0ae44a8eae3833c157b7ef55e475ba3892c1"),
+        "ggml-cpu-alderlake.dll": (1544192, "3bcf7f7d7f01101e189cbb5758fc33ac9e0f3241d6f9134c1ee792b47077cf90"),
+        "ggml-cpu-cannonlake.dll": (1781760, "f9fb5c4033e0655cf11586cba2d3d0100592260e96fcb7351b20ac14fa837537"),
+        "ggml-cpu-cascadelake.dll": (1751552, "cbf18d2dd1f2a394c1351ae9ecaeb2b0ccf62592c7120d94b697acd9104b5c64"),
+        "ggml-cpu-cooperlake.dll": (1760256, "f8e5d7440010aa6ebe6d0d0fcee4e3c0b53d6c395ce1c6c25227fff769a893fd"),
+        "ggml-cpu-haswell.dll": (1551872, "f172cffa8600ade4d46d8c0ea403c5f3159b48d589202cfb058a6befd2355c77"),
+        "ggml-cpu-icelake.dll": (1760256, "cdad66b5ed5ad8ad16e63f5a77eda192029dac2b1e9808e0810aba174531aadb"),
+        "ggml-cpu-ivybridge.dll": (1418240, "2192762a2ddf644c67635d2916422be1488a19d84e6de20bc9b142e59d3aeb90"),
+        "ggml-cpu-piledriver.dll": (1413120, "10c72c810179201b4a6f801a37593f724580f833cde7be6c827bd50df1edb479"),
+        "ggml-cpu-sandybridge.dll": (1390080, "7fd77da17d81509ede9978177f95d8590e3157bb9d2fb00ae7f71b38a3614ec0"),
+        "ggml-cpu-sapphirerapids.dll": (2038784, "0c736ece3cd7d1c9b53d41a0caa2d8beee5d6ab927582585e3439f1a5caa6c3c"),
+        "ggml-cpu-skylakex.dll": (1773056, "d71160cdb034b017c238b352cbbbbe6750d7a9358245183e608ff55df2c843e5"),
+        "ggml-cpu-sse42.dll": (1012736, "4b80a936290ef3a493569c122ae7b0751cb56fd721640c9d70592a9f83a771d8"),
+        "ggml-cpu-x64.dll": (1000448, "d23cd00a3fe8eed14f99b91a73187f2d1e900d0ddfb8673780159d14e223d416"),
+        "ggml-cpu-zen4.dll": (1769472, "e72f464e72aa0f2ceb876bbc33efab741e7de67a62c02fb94160cac5653f5eaf"),
+        "ggml-vulkan.dll": (7783936, "9eed4cc83f20c1d04f8085b8a2fb0aa6f33ab3eec24de43b8a4f1efbacbdc3fd"),
+        "ggml.dll": (78848, "7e929a23a5c800668d81862aad853286cf23c828651bf8adfef38567c85fd3d7"),
+        "libomp.dll": (856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+        "llama-common.dll": (8876032, "953a9c36db72f4edc162a728ef9cb9b02da7d85bbb0d1b0eaeb031a552361ebb"),
+        "llama-server-impl.dll": (10365440, "31923b72b5b436294df62dc2804ece4bbffc30228166bc0cad6b9e3f63b6703c"),
+        "llama-server.exe": (10240, "489ac235aecb3e3778bc2d42dec27d9eb06079cffbd9471a3d20dc97dd68fae2"),
+        "llama.dll": (4456960, "626c7a7d36af55e49eafafa7027006d3acce3514330be559d9c49376d7251d8e"),
+        "mtmd.dll": (3492352, "987ae9aba8773228d4c0043a60f0ffff833693fc9e2c0fd6268f4f2058119ca2"),
+    },
 )
 
 _QWEN3_VL_2B = "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/52d6c8ffea26cc873ac5ad116f8631268d7eb503/"
@@ -160,13 +200,22 @@ def spec_model(spec: str) -> str:
 # --- what is on disk ---------------------------------------------------------
 
 
-_MARK = ".verified"  # in the runner folder: the zip's SHA-256 it came from
-
-
 def runner_installed() -> bool:
+    """Every pinned file is there with its size (hashes: `hold`, at every start)."""
     d = runner_dir()
     try:
-        return (d / RUNNER.program).is_file() and (d / _MARK).read_text(encoding="ascii").strip() == RUNNER.archive.sha256
+        return all((d / name).stat().st_size == size for name, (size, _) in RUNNER.files.items())
+    except OSError:
+        return False
+
+
+def _runner_whole() -> bool:
+    """The runner folder holds exactly the pinned files, hashes included."""
+    d = runner_dir()
+    try:
+        if sorted(p.name for p in d.iterdir()) != sorted(RUNNER.files):
+            return False
+        return all(_sha256(d / name) == sha for name, (_, sha) in RUNNER.files.items())
     except OSError:
         return False
 
@@ -257,9 +306,11 @@ def fetch(
     """Download `item` to `target`, continuing a `.part` file a stopped
     download left. progress(bytes of this file so far)."""
     if target.is_file() and target.stat().st_size == item.size:
-        # Hashed when it was written (it got its name only then).
-        progress(item.size)
-        return
+        # Hashed again: a file of the right size may still be another one.
+        if _sha256(target) == item.sha256:
+            progress(item.size)
+            return
+        target.unlink()
     part = _part(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     for attempt in (0, 1):  # a second, clean attempt if the partial file was bad
@@ -317,7 +368,9 @@ def _sha256(path: Path) -> str:
 
 
 def _extract(zip_path: Path, folder: Path) -> None:
-    """The runner's files, flat, into `folder` (made in one rename)."""
+    """The runner's pinned files, flat, into `folder` (made in one rename).
+    `zip_path` was hashed by `fetch` in the same install; each file it gives
+    is hashed against its own pin as well."""
     tmp = Path(tempfile.mkdtemp(prefix=folder.name + ".", suffix=".tmp", dir=folder.parent))
     try:
         with zipfile.ZipFile(zip_path) as z:
@@ -328,11 +381,19 @@ def _extract(zip_path: Path, folder: Path) -> None:
                 # The release zip is flat: a folder, drive or ".." in a name is not it.
                 if not name or name in (".", "..") or any(c in name for c in '/\\:') or name != Path(name).name:
                     raise LocalVisionError("The runner archive has an unexpected file name.")
+                if name not in RUNNER.files:
+                    continue
+                size, sha = RUNNER.files[name]
+                digest = hashlib.sha256()
                 with z.open(info) as src, (tmp / name).open("wb") as dst:
-                    shutil.copyfileobj(src, dst, CHUNK)
-        if not (tmp / RUNNER.program).is_file():
-            raise LocalVisionError("The runner archive has no llama-server.exe.")
-        (tmp / _MARK).write_text(RUNNER.archive.sha256, encoding="ascii")
+                    while chunk := src.read(CHUNK):
+                        digest.update(chunk)
+                        dst.write(chunk)
+                if info.file_size != size or digest.hexdigest() != sha:
+                    raise LocalVisionError(f"The runner file {name} is not the expected one.")
+        missing = [n for n in RUNNER.files if not (tmp / n).is_file()]
+        if missing:
+            raise LocalVisionError(f"The runner archive has no {missing[0]}.")
         if folder.exists():
             shutil.rmtree(folder)
         tmp.replace(folder)
@@ -356,8 +417,11 @@ def install(
     root = models_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
+        # A paused install can be killed while it unpacks: its folder stays.
+        for left in root.glob(RUNNER.folder + ".*.tmp"):
+            shutil.rmtree(left, ignore_errors=True)
         base = 0
-        if runner_installed():
+        if _runner_whole():
             progress(RUNNER.archive.size, total)
         else:
             z = root / RUNNER.archive.name
@@ -486,6 +550,173 @@ def owned_transport(pid: Callable[[], int | None], *, check: Callable[[int, int]
     return transport
 
 
+
+# --- the files, checked and held at every start ------------------------------
+
+_BROKEN = "The model on this PC was changed after it was downloaded ({}). Remove it in Settings > Models and download it again."
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _trusted_default(path: Path) -> bool:
+    from ._win32 import only_trusted_can_write
+
+    return only_trusted_can_write(str(path))
+
+
+# Can anyone but this user and the system change `path`? Tests replace it.
+_trusted: Callable[[Path], bool] = _trusted_default
+
+
+class Held:
+    """Handles on the runner's and the model's files and folders, open so
+    that nobody can write, move or delete them, until `close`."""
+
+    def __init__(self) -> None:
+        self.fds: list[int] = []
+        self.handles: list[int] = []
+        self.runner = runner_dir()
+
+    def close(self) -> None:
+        import ctypes
+
+        fds, self.fds = self.fds, []
+        handles, self.handles = self.handles, []
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        for h in handles:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(h))
+
+    def added(self) -> str | None:
+        """A file in the runner folder that is not one of its pins (checked
+        once more after the start: a folder handle does not stop new files)."""
+        try:
+            extra = sorted(set(p.name for p in self.runner.iterdir()) - set(RUNNER.files))
+        except OSError as exc:
+            return str(exc)
+        return extra[0] if extra else None
+
+
+def _kernel32():
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]  # fmt: skip
+    k.GetFileAttributesW.restype = wintypes.DWORD
+    k.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    return k
+
+
+def _open_shut(k, path: Path, folder: bool) -> int:
+    """Open `path` for reading, shared for reading only (no one may write,
+    rename or delete it while open), the link itself if it is one."""
+    generic_read, list_dir, share_read, open_existing = 0x80000000, 0x1, 0x1, 3
+    backup, open_reparse = 0x02000000, 0x00200000
+    access = list_dir if folder else generic_read
+    flags = open_reparse | (backup if folder else 0)
+    h = k.CreateFileW(str(path), access, share_read, None, open_existing, flags, None)
+    if not h or h == ctypes.c_void_p(-1).value:
+        err = ctypes.get_last_error()
+        if err in (2, 3):  # not found
+            raise LocalVisionError(_BROKEN.format(f"{path.name} is missing"))
+        raise LocalVisionError(
+            f"Heffy cannot open {path} to check it ({ctypes.FormatError(err).strip()}). Close the program that uses it and try again."
+        )
+    return h
+
+
+def hold(spec: str = DEFAULT, *, trusted: Callable[[Path], bool] | None = None) -> Held:
+    """Check every file the runner will load and keep it shut until the
+    returned `Held` is closed: no link on the way, only this user and the
+    system may change it, nothing added to the runner folder, every hash its
+    pin. Raises LocalVisionError with what to do."""
+    if not supported():
+        raise LocalVisionError(WINDOWS_ONLY)
+    import msvcrt
+
+    check = trusted or _trusted
+    k = _kernel32()
+    held = Held()
+    m = MODELS[spec_model(spec)]
+    files = [(runner_dir() / name, size, sha) for name, (size, sha) in RUNNER.files.items()]
+    files += [(model_dir(spec_model(spec)) / f.name, f.size, f.sha256) for f in m.files]
+    try:
+        for d in (models_root(), runner_dir(), model_dir(spec_model(spec))):
+            held.handles.append(_open_shut(k, d, folder=True))
+            if k.GetFileAttributesW(str(d)) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise LocalVisionError(f"{d} is a link to another place, so Heffy does not run the model from there.")
+            if not check(d):
+                raise LocalVisionError(
+                    f"The folder {d} lets other programs or users change it, so Heffy does not run the model from there."
+                )
+        if extra := held.added():
+            raise LocalVisionError(_BROKEN.format(f"{extra} was added"))
+        for path, size, sha in files:
+            h = _open_shut(k, path, folder=False)
+            fd = msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY)
+            held.fds.append(fd)
+            if k.GetFileAttributesW(str(path)) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise LocalVisionError(f"{path} is a link to another place, so Heffy does not run the model from there.")
+            if not check(path):
+                raise LocalVisionError(
+                    f"The file {path} lets other programs or users change it, so Heffy does not run the model from there."
+                )
+            digest, n = hashlib.sha256(), 0
+            while chunk := os.read(fd, CHUNK):
+                digest.update(chunk)
+                n += len(chunk)
+            if n != size or digest.hexdigest() != sha:
+                raise LocalVisionError(_BROKEN.format(f"{path.name} is not the file that was downloaded"))
+    except BaseException:
+        held.close()
+        raise
+    return held
+
+
+_job: int | None = None
+_job_lock = threading.Lock()
+
+
+def _into_job(proc: subprocess.Popen) -> None:
+    """Put the runner in the brain's own kill-on-close job: when the brain
+    ends, however it ends, Windows ends the runner too."""
+    if sys.platform != "win32":
+        return
+    from ctypes import wintypes
+
+    global _job
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("user_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+                    ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t), ("processes", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]  # fmt: skip
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t),
+                    ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]  # fmt: skip
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    with _job_lock:
+        if _job is None:
+            job = k.CreateJobObjectW(None, None)
+            info = Extended()
+            info.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise LocalVisionError("Heffy could not tie the local model to itself, so it did not start it.")
+            _job = job  # never closed: it closes when the brain ends
+    if not k.AssignProcessToJobObject(_job, int(proc._handle)):  # type: ignore[attr-defined]
+        raise LocalVisionError("Heffy could not tie the local model to itself, so it did not start it.")
+
+
 # --- the runner process ------------------------------------------------------
 
 
@@ -526,6 +757,8 @@ class Server:
         self.load_ms = 0.0
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._held: Held | None = None
+        self._closed = False  # stop() was called: never start again
 
     @property
     def url(self) -> str:
@@ -537,6 +770,9 @@ class Server:
     def pid(self) -> int | None:
         return self.proc.pid if self.running() else None
 
+    def cwd(self) -> Path:
+        return self._cwd or runner_dir()
+
     def args(self) -> list[str]:
         m = MODELS[self.spec]
         if self._command is not None:
@@ -544,9 +780,10 @@ class Server:
         a = [
             str(runner_dir() / RUNNER.program),
             "--host", "127.0.0.1", "--port", str(self.port),
-            # Relative names: the program cannot open a path outside the
-            # Windows code page (a Cyrillic user name), so it runs in the folder.
-            "--model", m.model.name, "--mmproj", m.mmproj.name,
+            # Relative ASCII paths from the runner's folder: the program
+            # cannot open a path outside the Windows code page (a Cyrillic
+            # user name).
+            "--model", f"..\\{m.folder}\\{m.model.name}", "--mmproj", f"..\\{m.folder}\\{m.mmproj.name}",
             # Two slots of 8192 tokens: the pointing question runs while
             # the plan is still being written, not after it.
             "--ctx-size", "16384", "--parallel", "2",
@@ -558,35 +795,55 @@ class Server:
         return a
 
     def start(self, timeout: float = START_TIMEOUT_S) -> None:
-        """Start and wait until it answers. Up to three ports, in case
-        another program takes the free one first."""
+        """Check and hold its files, start it and wait until it answers. Up
+        to three ports, in case another program takes the free one first."""
         if self.running():
             return
+        try:
+            self._start(timeout)
+        except BaseException:
+            self._kill()
+            self._release()
+            raise
+
+    def _start(self, timeout: float) -> None:
         if self._command is None:
             if why := problem(self.spec):
                 raise LocalVisionError(why)
+            if self._held is None:
+                self._held = hold(self.spec)
         last = ""
         for _ in range(3):
+            if self._closed:
+                raise LocalVisionError("The local model was stopped while it started.")
             self.port = _free_port()
             self.key = secrets.token_urlsafe(24)
             t0 = time.perf_counter()
+            self.output.clear()
             self.proc = subprocess.Popen(
                 self.args(),
-                cwd=str(self._cwd or model_dir(self.spec)),
+                cwd=str(self.cwd()),
                 env=_child_env(self.key),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
+            _into_job(self.proc)
             threading.Thread(target=self._read, args=(self.proc,), name="local-model-output", daemon=True).start()
-            if self._wait(timeout):
+            state = self._wait(timeout)
+            if state == "up":
+                if self._held is not None and (extra := self._held.added()):
+                    raise LocalVisionError(_BROKEN.format(f"{extra} was added"))
                 self.load_ms = (time.perf_counter() - t0) * 1000
                 return
             last = "\n".join(self.output)
-            self.stop()
-            if "bind" not in last.lower() and "address" not in last.lower():
-                break
+            self._kill()
+            if state == "foreign":
+                continue  # another program listens there: a new port
+            if state == "gone" and ("bind" in last.lower() or "address" in last.lower()):
+                continue
+            break
         raise LocalVisionError(
             "The local model could not start." + (f" It said: {_last_line(last)}" if last.strip() else "")
         )
@@ -598,24 +855,26 @@ class Server:
             if line:
                 self.output.append(line[:300])
 
-    def _wait(self, timeout: float) -> bool:
+    def _wait(self, timeout: float) -> str:
+        """"up" (our child answers), "foreign" (another program has the
+        port), "gone" (it ended or was stopped) or "timeout"."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if not self.running():
-                return False
+            if self._closed or not self.running():
+                return "gone"
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=1.0) as s:
                     if peer_pid(s.getsockname()[1], self.port) != self.pid():
-                        return False  # not our child on this port
+                        return "foreign"  # nothing is sent to it
                     s.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
                     s.settimeout(5.0)
                     reply = s.recv(64)
                 if reply.startswith(b"HTTP/1.1 200"):
-                    return True
+                    return "up"
             except OSError:
                 pass
             time.sleep(0.25)
-        return False
+        return "timeout"
 
     def client(self) -> httpx.AsyncClient:
         """This event loop's client for the runner: our child only."""
@@ -631,6 +890,12 @@ class Server:
         return self._client
 
     def stop(self) -> None:
+        """End it, also while it is still starting, and let its files go."""
+        self._closed = True
+        self._kill()
+        self._release()
+
+    def _kill(self) -> None:
         proc, self.proc = self.proc, None
         self._client = None
         if proc is None:
@@ -641,6 +906,11 @@ class Server:
             proc.wait(30)
         except subprocess.TimeoutExpired:
             pass
+
+    def _release(self) -> None:
+        held, self._held = self._held, None
+        if held is not None:
+            held.close()
 
 
 def _last_line(text: str) -> str:
@@ -775,37 +1045,67 @@ def speed(spec: str = DEFAULT, devices: Callable[[], list[GpuDevice]] | None = N
     return fast_on(d), name
 
 
+_starting: Server | None = None  # being started, outside the lock
+_started = threading.Condition(_lock)
+
+
 def server(spec: str = DEFAULT, *, factory: Callable[[str], Server] | None = None) -> Server:
-    """The one running runner for `spec`, started on first use (blocking)."""
-    global _server
+    """The one running runner for `spec`, started on first use (blocking).
+    The start runs outside the lock, so `stop` (at the brain's exit) never
+    waits for minutes of model loading: it kills a start in progress."""
+    global _server, _starting
     spec = spec_model(spec)
     with _lock:
-        if _server is not None and (_server.spec != spec or not _server.running()):
-            _server.stop()
-            _server = None
-        if _server is None:
-            s = factory(spec) if factory else Server(spec, gpu=preferred_gpu(spec))
-            try:
-                s.start()
-            except LocalVisionError:
-                if factory is not None or not s.gpu:
+        while _starting is not None and _starting.spec == spec:
+            _started.wait()
+        if _server is not None and _server.spec == spec and _server.running():
+            return _server
+        old, _server = _server, None
+        if _starting is not None:
+            old_start, _starting = _starting, None
+            old_start.stop()
+        s = factory(spec) if factory else Server(spec, gpu=preferred_gpu(spec))
+        _starting = s
+    try:
+        if old is not None:
+            old.stop()
+        try:
+            s.start()
+        except LocalVisionError:
+            if factory is not None or not s.gpu or s._closed:
+                raise
+            cpu = Server(spec, gpu=False)  # no working graphics driver: the CPU
+            with _lock:
+                if _starting is not s:
                     raise
-                s = Server(spec, gpu=False)  # no working graphics driver: the CPU
-                s.start()
+                _starting = s = cpu
+            s.start()
+        with _lock:
+            if _starting is not s:
+                s.stop()
+                raise LocalVisionError("The local model was stopped while it started.")
             _server = s
-        return _server
+            return s
+    finally:
+        with _lock:
+            if _starting is s:
+                _starting = None
+            _started.notify_all()
 
 
 def stop() -> None:
-    global _server
+    """Stop the runner, also one that is still starting."""
+    global _server, _starting
     with _lock:
-        if _server is not None:
-            _server.stop()
-            _server = None
+        both = [x for x in (_server, _starting) if x is not None]
+        _server = _starting = None
+        _started.notify_all()
+    for s in both:
+        s.stop()
 
 
-# The runner is the brain's child: it goes when the brain exits (the app's
-# job kills both when the app goes away).
+# The runner is the brain's child: it goes when the brain exits, and the
+# brain's job (_into_job) ends it when the brain is killed.
 atexit.register(stop)
 
 
@@ -835,18 +1135,23 @@ def _quiet(fn, *a):
 # contributors). The prompt sentence is theirs word for word; the code is ours.
 GROUND = (
     "Point to the center of the {target} in this screenshot. Return only one [x,y] pair, "
-    "normalized from 0 to 1000 with origin at the top left. No explanation or markdown."
+    "normalized from 0 to 1000 with origin at the top left. No explanation or markdown. "
+    "If it is not in this screenshot, return only: none"
 )
 _PAIR = re.compile(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
 
 
 def parse_point(text: str) -> tuple[int, int] | None:
+    if text.strip().lower().startswith("none"):
+        return None  # the model says it is not there
     m = _PAIR.search(text)
     if not m:
         return None
     x, y = round(float(m.group(1))), round(float(m.group(2)))
     if not (0 <= x <= 1000 and 0 <= y <= 1000):
         return None
+    if (x, y) == (0, 0):
+        return None  # how the 2B model answers for a target it does not see
     return x, y
 
 

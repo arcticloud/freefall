@@ -6,8 +6,14 @@ badly inside a long prompt (Heffy's prompt: 13 of 25 controls hit with
 Qwen3-VL 2B); asked alone, "point to the center of the Save button", it hits
 22 of 25 (REPORT-ALT-OFFLINE.md). So here the model names what it clicks,
 `click "Save button"`, and each named target is found with that short
-question on the same screenshot before the line reaches the brain as an
-ordinary `click X Y` on the 0-1000 grid. Lines with numbers pass as written.
+question on the last full screenshot (never on an `inspect` zoom, whose
+grid is not the screen's) before the line reaches the brain as an ordinary
+`click X Y` on the 0-1000 grid. Lines with numbers pass as written.
+
+A named click or double click may change the screen, and every later line
+of the turn would be found on, or written for, the screenshot from before
+it. So the turn ends there: the rest of the plan is dropped and the next
+turn plans again from a new screenshot.
 
 The runner is the brain's own child on 127.0.0.1; every connection to it is
 checked to end at that process (local_vision.owned_transport). Nothing here
@@ -119,6 +125,7 @@ class LocalVisionProvider:
         self._server = server  # tests: a Server already started
         self.timing = StreamTiming()
         self.grounded: list[tuple[str, tuple[int, int] | None]] = []
+        self._ended = False  # a named click ended this turn
 
     async def server(self) -> local_vision.Server:
         if self._server is not None:
@@ -147,8 +154,9 @@ class LocalVisionProvider:
             guide = msgs[0].content.startswith("You are Heffy in Guide mode")
             msgs[0] = Message("system", local_prompt(msgs[0].content))
         payload = build_payload(self.model, msgs, images, max_tokens)
-        shot = images[-1].data_url() if images else ""
+        shot = screen_shot(images)
         pending = ""
+        self._ended = False
         try:
             async with srv.client().stream("POST", f"{srv.url}/v1/chat/completions", json=payload) as resp:
                 self.timing.mark_headers()
@@ -169,15 +177,17 @@ class LocalVisionProvider:
                         raise ProviderError(f"local model error: {redact_provider_text(str(ev['error']))[:200]}")
                     for choice in ev.get("choices") or []:
                         pending += (choice.get("delta") or {}).get("content") or ""
-                    while "\n" in pending:
+                    while "\n" in pending and not self._ended:
                         line, pending = pending.split("\n", 1)
                         async for out in self._line(srv, line, shot, guide):
                             yield out
+                    if self._ended:
+                        break  # closing the stream stops the model writing
                     usage = ev.get("usage")
                     if usage:
                         self.timing.input_tokens = usage.get("prompt_tokens")
                         self.timing.output_tokens = usage.get("completion_tokens")
-            if pending.strip():
+            if pending.strip() and not self._ended:
                 async for out in self._line(srv, pending, shot, guide):
                     yield out
         except local_vision.NotOurs as exc:
@@ -202,6 +212,17 @@ class LocalVisionProvider:
             yield f'note "{target} was not found on the screen"\n'
             return
         yield template.format(xy=f"{point[0]} {point[1]}") + "\n"
+        if not guide and template.split(" ", 1)[0] in ("click", "double"):
+            self._ended = True
+
+
+def screen_shot(images: Sequence[Frame]) -> str:
+    """The last full screenshot's data URL: the brain puts `inspect` zooms
+    after the screenshots, and their grid is not the screen's."""
+    for f in reversed(images):
+        if not (getattr(f, "label", "") or "").startswith("inspect"):
+            return f.data_url()
+    return ""
 
 
 def create(model: str, config) -> LocalVisionProvider:
