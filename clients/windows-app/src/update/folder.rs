@@ -33,7 +33,12 @@ pub const REFUSED: &str =
 pub struct Folder {
     path: PathBuf,
     /// From the drive down to `updates` itself.
-    _held: Vec<File>,
+    held: Vec<File>,
+    /// A file of ours inside `updates`, held with no sharing for delete or
+    /// rename and removed when this closes. While it is there the folder is
+    /// never empty, and only an empty folder can be turned into a junction in
+    /// place (R1-4).
+    _anchor: Option<File>,
 }
 
 impl std::fmt::Debug for Folder {
@@ -66,13 +71,29 @@ impl Folder {
         &self.path
     }
 
+    /// The held folder is still a plain folder (asked of the open handle,
+    /// not of the name).
+    fn still_plain(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.held.last().is_some_and(win::plain_dir)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     fn named(&self, name: &str) -> Result<PathBuf, String> {
         let ok = !name.is_empty()
             && !name.contains(['\\', '/', ':'])
             && name != "."
             && name != ".."
             && Path::new(name).file_name().is_some_and(|f| f == name);
-        ok.then(|| self.path.join(name)).ok_or_else(|| REFUSED.to_string())
+        // Every operation asks the open handle first, not only the name.
+        (ok && self.still_plain())
+            .then(|| self.path.join(name))
+            .ok_or_else(|| REFUSED.to_string())
     }
 
     pub fn exists(&self, name: &str) -> bool {
@@ -151,6 +172,9 @@ impl Folder {
     /// Removes every file but `keep`; folders and links to folders are left
     /// alone and never entered.
     pub fn clean(&self, keep: &[&str]) {
+        if !self.still_plain() {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(&self.path) else {
             return;
         };
@@ -159,7 +183,11 @@ impl Folder {
             let is_file = e
                 .file_type()
                 .is_ok_and(|t| t.is_file() || (t.is_symlink() && !t.is_dir()));
-            if !is_file || keep.contains(&name.as_str()) || ALWAYS_KEPT.contains(&name.as_str()) {
+            if !is_file
+                || keep.contains(&name.as_str())
+                || ALWAYS_KEPT.contains(&name.as_str())
+                || name.starts_with(ANCHOR_PREFIX)
+            {
                 continue;
             }
             let _ = std::fs::remove_file(e.path());
@@ -167,6 +195,8 @@ impl Folder {
     }
 }
 
+/// What the held anchor file in the folder is called (then pid and a number).
+pub const ANCHOR_PREFIX: &str = ".hold-";
 /// The update log.
 pub const LOG: &str = "update.log";
 /// Kept by every clean: the log and when the last check was.
@@ -264,7 +294,8 @@ mod win {
     }
 
     /// One folder of the chain, opened as itself (a link is opened as the
-    /// link), shared for reading and writing but never for delete or rename.
+    /// link), shared for reading and writing (renames and links made inside
+    /// need that) but never for delete or rename.
     fn open_dir(p: &Path, last: bool) -> std::io::Result<File> {
         let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | if last { READ_CONTROL | WRITE_DAC } else { 0 };
         File::options()
@@ -274,7 +305,7 @@ mod win {
             .open(p)
     }
 
-    fn plain_dir(f: &File) -> bool {
+    pub(super) fn plain_dir(f: &File) -> bool {
         f.metadata()
             .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
     }
@@ -318,7 +349,32 @@ mod win {
                 return Err(REFUSED.into());
             }
         }
-        Ok(Some(Folder { path, _held: held }))
+        // An empty folder can be turned into a junction by someone with a
+        // handle opened for writing, and the sharing above has to allow that
+        // for renames inside to work. A held file inside means it is never
+        // empty. The check after it catches a swap made before it existed.
+        let anchor = anchor(&path)?;
+        if !plain_dir(held.last().ok_or(REFUSED)?) {
+            return Err(REFUSED.into());
+        }
+        Ok(Some(Folder { path, held, _anchor: Some(anchor) }))
+    }
+
+    /// `updates\.hold-<pid>-<n>`: new, deleted when closed, shared for reading
+    /// only, so nobody can delete or rename it while it is held.
+    fn anchor(dir: &Path) -> Result<File, String> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{}{}-{n}", super::ANCHOR_PREFIX, std::process::id());
+        File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .access_mode(0x8000_0000 | 0x4000_0000 | 0x0001_0000) // GENERIC_READ | GENERIC_WRITE | DELETE
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | 0x0400_0000 /* DELETE_ON_CLOSE */)
+            .open(dir.join(name))
+            .map_err(|_| REFUSED.to_string())
     }
 
     /// This user, Administrators and SYSTEM, full control, inherited by what
@@ -547,6 +603,92 @@ mod tests {
         let f = Folder::open(&local, true).unwrap().unwrap();
         assert!(freefall_windows::trust::only_trusted_can_write(f.path()));
         drop(f);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// Turns the existing empty folder `dir` into a junction to `target`
+    /// (FSCTL_SET_REPARSE_POINT on a handle opened with `access`), the way
+    /// someone else running as this user would after Heffy checked it.
+    fn junction_in_place(dir: &Path, target: &Path, access: u32) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn DeviceIoControl(
+                h: *mut std::ffi::c_void,
+                code: u32,
+                inp: *const std::ffi::c_void,
+                inlen: u32,
+                out: *mut std::ffi::c_void,
+                outlen: u32,
+                ret: *mut u32,
+                ov: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        let f = File::options()
+            .access_mode(access)
+            .share_mode(7)
+            .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(dir)?;
+        let subst: Vec<u16> = std::ffi::OsStr::new(&format!(r"\??\{}", target.display()))
+            .encode_wide()
+            .collect();
+        let sb = (subst.len() * 2) as u16;
+        let mut buf = Vec::new();
+        buf.extend(0xA000_0003u32.to_le_bytes());
+        buf.extend((8 + sb + 2 + 2).to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        for v in [0u16, sb, sb + 2, 0] {
+            buf.extend(v.to_le_bytes());
+        }
+        for c in subst {
+            buf.extend(c.to_le_bytes());
+        }
+        buf.extend([0u8; 4]);
+        let mut ret = 0u32;
+        // SAFETY: a live handle and a buffer of the documented layout.
+        let ok = unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                0x0009_00A4,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    #[test]
+    fn r1_4_an_empty_updates_folder_cannot_become_a_junction_while_held() {
+        let root = scratch("inplace");
+        let local = root.join("Heffy");
+        let f = Folder::open(&local, true).unwrap().unwrap();
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("precious"), b"p").unwrap();
+        // GENERIC_WRITE, FILE_WRITE_DATA, FILE_WRITE_ATTRIBUTES, and both.
+        for access in [0x4000_0000u32, 0x2, 0x100, 0x102] {
+            let _ = junction_in_place(f.path(), &target, access);
+            let m = std::fs::symlink_metadata(f.path()).unwrap();
+            assert!(
+                m.is_dir() && !m.file_type().is_symlink() && std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 == 0,
+                "access {access:#x} turned the held folder into a link"
+            );
+        }
+        // And cleaning goes nowhere near the target.
+        f.clean(&[]);
+        assert!(target.join("precious").exists());
+        drop(f);
+        // The helper itself works on a folder nobody holds (so the checks above mean something).
+        let loose = root.join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        junction_in_place(&loose, &target, 0x4000_0000).unwrap();
+        assert!(std::fs::symlink_metadata(&loose).unwrap().file_type().is_symlink());
+        let _ = std::fs::remove_dir(&loose);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
