@@ -342,9 +342,9 @@ def test_check_model_asks_the_provider_for_its_free_list_and_keeps_the_answer(mo
             kept = (await raw(endpoint, {"op": "health"}))["value"]["model_check"]
             assert kept["listed"] is False and kept["spec"] == s.cfg.provider
             assert secret not in json.dumps(kept)
-            # A second run within the fresh window reuses the kept answer.
+            # A failed check is asked again, so a fix is seen at once (G3).
             await asyncio.to_thread(doctor_report.report, s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False)
-            assert len(calls) == 1
+            assert len(calls) == 2
             unchanged(s, asyncio.get_running_loop().create_future())
 
     asyncio.run(run())

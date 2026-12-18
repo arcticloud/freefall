@@ -217,9 +217,17 @@ _UNREACHABLE = {"network", "timeout", "not-running"}
 def _fresh(result, spec: str) -> bool:
     from .health import MODEL_CHECK_FRESH_S
 
+    from .cli import LOCAL_SERVERS
+
+    # A failure is asked again (the person has just fixed it), and so is a
+    # local server (it may have stopped since): only a pass of a hosted
+    # provider is kept.
     return (
         isinstance(result, dict)
         and result.get("spec") == spec
+        and result.get("ok") is True
+        and result.get("listed") is not False
+        and split_spec(spec)[0] not in LOCAL_SERVERS
 
         and isinstance(result.get("at"), (int, float))
         and 0 <= time.time() - result["at"] <= MODEL_CHECK_FRESH_S

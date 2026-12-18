@@ -250,7 +250,7 @@ def run_check(cfg, handler):
     session = Stub(cfg)
     run = functools.partial(health._check_now, transport=httpx.MockTransport(handler))
     result = asyncio.run(health.check_model(session, run=run))
-    report = build(health_answer(result), check=lambda _p: pytest.fail("the kept check is fresh"))
+    report = build(health_answer(result), check=lambda _p: {"value": result})
     return result, report["checks"]["model"]
 
 
@@ -311,7 +311,7 @@ def vllm_check(monkeypatch, handler):
     run = functools.partial(brain._check_now, transport=httpx.MockTransport(handler))
     result = asyncio.run(brain.check_model(session, run=run))
     spec = {"provider": "vllm:qwen3-vl", "provider_key": "not_needed", "model_check": result}
-    report = build(health(**spec), check=lambda _p: pytest.fail("the kept check is fresh"))
+    report = build(health(**spec), check=lambda _p: {"value": result})
     return result, report["checks"]["model"]
 
 
@@ -371,3 +371,22 @@ def test_a_brain_that_cannot_answer_is_not_called_running_and_connected(error):
     assert r["checks"]["brain"]["ok"] is False and r["checks"]["brain"]["status"] == "unresponsive"
     assert error in r["checks"]["brain"]["detail"]
     assert r["checks"]["app"]["status"] == "not_connected" and r["ok"] is False
+
+
+
+def test_a_failed_check_is_never_reused_and_a_local_server_is_always_asked_live():
+    """A failure or a local server's pass is not kept for five minutes: the
+    fix is run again and doctor must see it (G3)."""
+    asked = []
+
+    def check(_port):
+        asked.append(1)
+        return {"value": checked()}
+
+    build(health(model_check=checked(ok=False, problem="credit")), check=check)
+    assert asked == [1], "a failed check is asked again"
+    ollama = "ollama:qwen3-vl"
+    build(health(provider=ollama, provider_key="not_needed", model_check=checked(spec=ollama)), check=check)
+    assert asked == [1, 1], "a local server is asked live"
+    build(health(model_check=checked(age=30)), check=check)
+    assert asked == [1, 1], "a recent pass of a hosted provider is still reused"
