@@ -20,7 +20,8 @@
 #      and stops when it differs;
 #   4. runs the normal Windows Installer on it (msiexec from System32), which
 #      shows its own window and asks for administrator rights (UAC) once, and
-#      lets go of the folder and the file and deletes the folder after it;
+#      lets go of the folder and the file and deletes both after it (the file
+#      and then the empty folder, never recursively);
 #   5. prints the next step.
 # It runs no other downloaded code, changes no proxy or security setting, and
 # installs nothing when anything above fails. Works in Windows PowerShell 5.1
@@ -120,15 +121,16 @@ public static class HeffyNative
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
 
-    // A folder opened for reading, sharing read and write but not delete. Others
-    // may use what is inside it, but while the handle is open nobody can rename,
-    // move or delete the folder, or any folder above it. (An open for attributes
-    // only would not count: Windows lets those pass any sharing rule.) With
-    // follow = false a link is opened itself, not what it points to.
+    // A folder opened for reading, sharing read only. While the handle is open
+    // nobody can open it for writing (so not turn it into a link in place),
+    // rename, move or delete it, or any folder above it; others can still read
+    // what is inside. (An open for attributes only would not count: Windows lets
+    // those pass any sharing rule.) With follow = false a link is opened itself,
+    // not what it points to.
     public static SafeFileHandle Open(string path, bool follow)
     {
         uint flags = 0x02000000 | (follow ? 0u : 0x00200000u); // BACKUP_SEMANTICS, OPEN_REPARSE_POINT
-        SafeFileHandle h = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, flags, IntPtr.Zero);
+        SafeFileHandle h = CreateFileW(path, 0x80000000, 1, IntPtr.Zero, 3, flags, IntPtr.Zero);
         if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not open " + path);
         return h;
     }
@@ -342,20 +344,45 @@ function New-HeffyStage {
     return @{ Path = $path; Handle = $handle }
 }
 
+function Assert-HeffyStage {
+    # The download folder, which is held open, is still no link and still at its
+    # real path; and, when $File is given (an open stream of the installer), so
+    # is the installer. Throws otherwise.
+    param($Stage, [string] $Path, $File)
+    $why = $null
+    if ([HeffyNative]::IsLink($Stage.Handle)) { $why = 'it became a link' }
+    elseif ([HeffyNative]::FinalPath($Stage.Handle) -ine $Stage.Path) { $why = 'it moved' }
+    elseif ($File) {
+        if ([HeffyNative]::IsLink($File.SafeFileHandle)) { $why = 'the installer is a link' }
+        elseif ([HeffyNative]::FinalPath($File.SafeFileHandle) -ine $Path) { $why = 'the installer is not where it was written' }
+    }
+    if ($why) { throw "The download folder $($Stage.Path) cannot be trusted ($why), so the install was stopped. Nothing was installed." }
+}
+
+function New-HeffyInstallerFile {
+    # The installer's file, made empty at once and kept open for writing, so the
+    # download folder is never empty while the downloads run: Windows does not
+    # turn a folder with something in it into a link.
+    param($Stage, [string] $Path)
+    $writer = [IO.FileStream]::new($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { Assert-HeffyStage $Stage $Path $writer } catch { $writer.Dispose(); throw }
+    return $writer
+}
+
 function Save-HeffyInstaller {
-    # Write the installer into $Path, a new file, and keep it open from then
+    # Write the installer into $Path, which $Writer already made, and keep it open from then and keep it open from then
     # on with handles that let nobody delete or rename it: the writer lets
     # others only read; a reader that tolerates the writer opens before the
     # writer closes; the held reader, which tolerates no writer at all (so it
     # fails if one got in), opens before that one closes. The held reader is
     # hashed against $Expected and returned: dispose it after the install.
-    param($Client, [Uri] $Url, [Uri] $Base, [string] $Path, [string] $Expected)
+    param($Client, [Uri] $Url, [Uri] $Base, [string] $Path, [string] $Expected, $Writer, $Stage)
     $tooLarge = "$HeffyAsset from the release is larger than any Heffy installer. Nothing was installed."
     $response = Get-HeffyResponse $Client $Url $Base
     try {
         if ($response.Content.Headers.ContentLength -gt $HeffyMaxMsi) { throw $tooLarge }
         $source = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-        $writer = [IO.FileStream]::new($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $writer = $Writer
         try {
             $buffer = New-Object byte[] (1MB)
             $total = 0L
@@ -378,6 +405,7 @@ function Save-HeffyInstaller {
         $bridge.Dispose()
     }
     try {
+        Assert-HeffyStage $Stage $Path $held
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $actual = -join ($sha.ComputeHash($held) | ForEach-Object { $_.ToString('X2') }) } finally { $sha.Dispose() }
     } catch {
@@ -417,18 +445,23 @@ function Install-Heffy {
     $stage = $null
     $client = $null
     $held = $null
+    $writer = $null
+    $msi = $null
     try {
         $stage = New-HeffyStage
+        $msi = Join-Path $stage.Path $HeffyAsset
+        $writer = New-HeffyInstallerFile $stage $msi
         $client = New-HeffyClient
         Write-Host "Downloading $HeffyAsset from $BaseUrl ..."
         $sums = Read-HeffySums $client "$BaseUrl/$HeffySums" $BaseUrl
         $expected = Get-HeffyExpectedHash $sums $HeffyAsset
-        $msi = Join-Path $stage.Path $HeffyAsset
-        $held = Save-HeffyInstaller $client "$BaseUrl/$HeffyAsset" $BaseUrl $msi $expected
+        $held = Save-HeffyInstaller $client "$BaseUrl/$HeffyAsset" $BaseUrl $msi $expected $writer $stage
         Write-Host "Checked: the SHA-256 of $HeffyAsset matches $HeffySums."
         Write-Host 'Starting the Heffy installer. Windows will ask for administrator rights once.'
+        Assert-HeffyStage $stage $msi $held
         $code = Invoke-HeffyMsi $msi
     } finally {
+        if ($writer) { $writer.Dispose() }
         if ($held) { $held.Dispose() }
         if ($client) { $client.Dispose() }
         if ($stage) {

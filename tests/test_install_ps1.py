@@ -35,6 +35,46 @@ ASSET = "Heffy-windows-x64.msi"
 SHELLS = [s for s in (shutil.which("powershell"), shutil.which("pwsh")) if s]
 pytestmark = pytest.mark.skipif(not SHELLS, reason="no PowerShell here")
 
+JUNCTION_CS = r"""
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+// What another program of the same user could do: turn a folder in place into
+// a junction (FSCTL_SET_REPARSE_POINT), with no rename and no delete.
+public static class TestJunction
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr sec, uint d, uint f, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] inb, int inlen, IntPtr outb, int outlen, out int ret, IntPtr ov);
+
+    // 0 when it worked, else the Windows error that stopped it.
+    public static int Convert(string dir, string target)
+    {
+        SafeFileHandle h = CreateFileW(dir, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (h.IsInvalid) return Marshal.GetLastWin32Error();
+        using (h)
+        {
+            byte[] s = Encoding.Unicode.GetBytes("\\??\\" + target);
+            byte[] p = Encoding.Unicode.GetBytes(target);
+            int path = s.Length + 2 + p.Length + 2;
+            byte[] b = new byte[16 + path];
+            BitConverter.GetBytes(0xA0000003u).CopyTo(b, 0);
+            BitConverter.GetBytes((ushort)(8 + path)).CopyTo(b, 4);
+            BitConverter.GetBytes((ushort)s.Length).CopyTo(b, 10);
+            BitConverter.GetBytes((ushort)(s.Length + 2)).CopyTo(b, 12);
+            BitConverter.GetBytes((ushort)p.Length).CopyTo(b, 14);
+            s.CopyTo(b, 16);
+            p.CopyTo(b, 16 + s.Length + 2);
+            int ret;
+            return DeviceIoControl(h, 0x000900A4, b, b.Length, IntPtr.Zero, 0, out ret, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error();
+        }
+    }
+}
+"""
+
 HARNESS = r"""
 param([string] $Script, [string] $Base, [string] $Log, [int] $MsiExit)
 $ErrorActionPreference = 'Stop'
@@ -42,6 +82,9 @@ $lines = [IO.File]::ReadAllText($Script).TrimEnd() -split "`r?`n"
 if ($lines[-1] -ne 'Install-Heffy') { throw 'install.ps1 must end with Install-Heffy' }
 . ([scriptblock]::Create(($lines[0..($lines.Count - 2)] -join "`n")))
 function Start-Process { throw 'the test must never start a real program' }
+Add-Type -TypeDefinition @'
+@@JUNCTION@@
+'@
 $script:calls = @()
 $script:early = $null
 $realSave = ${function:Save-HeffyInstaller}
@@ -51,7 +94,7 @@ function Save-HeffyInstaller {
     # its place), or rename the folder it sits in.
     $stage = [IO.Path]::GetDirectoryName($args[3])
     $parent = [IO.Path]::GetDirectoryName($stage)
-    $e = @{ stageRenamable = $true; stageDeletable = $true; parentRenamable = $true }
+    $e = @{ stageRenamable = $true; stageDeletable = $true; parentRenamable = $true; junction = [TestJunction]::Convert($stage, $parent) }
     try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $e.stageRenamable = $false }
     try { [IO.Directory]::Delete($stage) } catch { $e.stageDeletable = $false }
     try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $e.parentRenamable = $false }
@@ -71,6 +114,7 @@ function Invoke-HeffyMsi {
     try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $folderRenamable = $false }
     $parentRenamable = $true
     $parent = [IO.Path]::GetDirectoryName($stage)
+    $junction = [TestJunction]::Convert($stage, $parent)
     try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $parentRenamable = $false }
     $ext = 'System.IO.FileSystemAclExtensions' -as [type]
     if ($ext) { $acl = $ext::GetAccessControl([IO.DirectoryInfo]::new($stage)) } else { $acl = [IO.Directory]::GetAccessControl($stage) }
@@ -81,7 +125,7 @@ function Invoke-HeffyMsi {
     try { $hex = -join ($sha.ComputeHash($f) | ForEach-Object { $_.ToString('x2') }) } finally { $f.Dispose() }
     $script:calls += @{
         msi = $Msi; sha = $hex; writable = $writable; deletable = $deletable; renamable = $renamable
-        folderRenamable = $folderRenamable; parentRenamable = $parentRenamable; protected = $acl.AreAccessRulesProtected; sids = $sids; files = $files
+        folderRenamable = $folderRenamable; parentRenamable = $parentRenamable; junction = $junction; protected = $acl.AreAccessRulesProtected; sids = $sids; files = $files
         me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     }
     return $MsiExit
@@ -169,7 +213,7 @@ def install(shell, tmp_path, base, msi_exit=0, temp_link=False):
     """`temp_link`: TEMP is a junction to the real temp folder, as it can be
     on a PC with a redirected profile."""
     harness = tmp_path / "harness.ps1"
-    harness.write_text(HARNESS, encoding="ascii")
+    harness.write_text(HARNESS.replace("@@JUNCTION@@", JUNCTION_CS), encoding="ascii")
     log = tmp_path / "log.json"
     temp = tmp_path / "temp"
     temp.mkdir(exist_ok=True)
@@ -223,6 +267,7 @@ def test_nothing_can_swap_the_checked_installer(shell, tmp_path, release):
     assert sorted(call["sids"]) == sorted([call["me"], "S-1-5-18", "S-1-5-32-544"]), call
     assert call["files"] == [ASSET] or call["files"] == ASSET, call
     assert not call["parentRenamable"], "the folders above cannot be renamed either"
+    assert call["junction"] != 0, "the folder cannot be turned into a junction in place (G1)"
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -233,7 +278,22 @@ def test_the_download_folder_is_held_before_anything_is_written(shell, tmp_path,
     publish(release.folder, os.urandom(1024))
     r = install(shell, tmp_path, release.base)
     assert r["error"] is None, r
-    assert r["early"] == {"stageRenamable": False, "stageDeletable": False, "parentRenamable": False}, r["early"]
+    early = dict(r["early"])
+    assert early.pop("junction") != 0, "while the downloads run, the folder cannot be turned into a junction in place (G1)"
+    assert early == {"stageRenamable": False, "stageDeletable": False, "parentRenamable": False}, r["early"]
+
+
+def test_the_junction_attack_of_the_test_works_on_a_folder_nobody_holds(tmp_path):
+    """The control for the test above: the same call does turn a plain empty
+    folder into a junction, so a refusal there is the installer's doing."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    code = (
+        "Add-Type -TypeDefinition @'\n" + JUNCTION_CS + "\n'@\n"
+        f"[TestJunction]::Convert('{victim}', '{tmp_path}')\n"
+    )
+    out = run_ps_file(code, tmp_path)
+    assert out.stdout.split() == ["0"], (out.stdout, out.stderr)
 
 
 @pytest.mark.parametrize("shell", SHELLS)
