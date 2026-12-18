@@ -1496,9 +1496,8 @@ impl<T: Transport> Client<T> {
                 }
             }
             BrainEvent::VoiceActNow(request) => {
-                let phrase = request.text.trim().trim_end_matches(['.', '!', '?', '…']).trim().to_lowercase();
                 if self.voice_act_now() && !self.stopped && !self.live_on() && self.confirms.is_empty()
-                    && matches!(phrase.as_str(), "делай сразу" | "do it right away")
+                    && voice_act_phrase(&request.text)
                 {
                     let direct = self.launch_voice.take().is_some_and(|(origin, until, direct)| {
                         direct && origin == request.origin && Instant::now() < until
@@ -2078,6 +2077,24 @@ impl<T: Transport> Drop for Client<T> {
 
 /// A new spoken request can authorize only the immediate transcription.
 const VOICE_REQUEST_WINDOW: Duration = Duration::from_secs(30);
+
+/// The words "Heffy, do it right away", with or without the name.
+fn voice_act_phrase(text: &str) -> bool {
+    let mut phrase = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', '…'])
+        .trim()
+        .to_lowercase();
+    let prefixes = [
+        "hey heffy,", "hey heffy ", "heffy,", "heffy ",
+        "хэй хеффи,", "хэй хеффи ", "хэй хэффи,", "хэй хэффи ",
+        "хеффи,", "хеффи ", "хэффи,", "хэффи ",
+    ];
+    if let Some(prefix) = prefixes.iter().find(|p| phrase.starts_with(**p)) {
+        phrase = phrase[prefix.len()..].trim().to_string();
+    }
+    matches!(phrase.as_str(), "делай сразу" | "do it right away")
+}
 
 /// Detections closer than this are not taken (S19).
 const WAKE_MIN_GAP: Duration = Duration::from_secs(1);

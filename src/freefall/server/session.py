@@ -1017,9 +1017,17 @@ class Session(WakeListening):
         return intent is not None and intent.kind == "open" and instant.launchable(intent.text)
 
     def act_now_request(self, text):
-        return "voice.mode" in self.capabilities and text.strip().rstrip(".!?…").strip().casefold() in (
-            "делай сразу", "do it right away",
-        )
+        """A spoken request to switch to Background ("Heffy, do it right away")."""
+        if "voice.mode" not in self.capabilities:
+            return False
+        phrase = " ".join(text.strip().rstrip(".!?…").casefold().split())
+        for prefix in ("hey heffy,", "hey heffy ", "heffy,", "heffy ",
+                       "хэй хеффи,", "хэй хеффи ", "хэй хэффи,", "хэй хэффи ",
+                       "хеффи,", "хеффи ", "хэффи,", "хэффи "):
+            if phrase.startswith(prefix):
+                phrase = phrase[len(prefix):].strip()
+                break
+        return phrase in ("делай сразу", "do it right away")
 
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
@@ -1396,7 +1404,7 @@ class Session(WakeListening):
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
-                if b.cfg.dry_run and result.status == "done":
+                if getattr(b.cfg, "dry_run", False) and result.status == "done":
                     outcome = preview_only(self.cfg.stt_language, t.title)
                 if result.status != "done":
                     outcome = (
@@ -1410,7 +1418,7 @@ class Session(WakeListening):
             if result.status in ("done", "asked"):
                 summary = (
                     preview_only(self.cfg.stt_language, t.title)
-                    if result.status == "done" and (b.cfg.dry_run or b.cfg.guide)
+                    if result.status == "done" and (getattr(b.cfg, "dry_run", False) or getattr(b.cfg, "guide", False))
                     else result.summary or result.status
                 )
                 self.tasks.note(summary, t.id)

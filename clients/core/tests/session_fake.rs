@@ -1567,7 +1567,7 @@ fn a_wake_launch_on_a_silent_pc_consumes_its_authority_once() {
 #[test]
 fn only_a_current_voice_request_can_switch_to_background() {
     let (mut c, mut brain, _, _, seen) = launch_session(true);
-    let request = json!({"origin":"user", "text":"Делай сразу!"});
+    let request = json!({"origin":"user", "text":"Хеффи, делай сразу!"});
     brain.say(ev::VOICE_ACT_NOW, request.clone());
     c.pump(T).unwrap();
     assert!(!seen.borrow().iter().any(|e| matches!(e, SessionEvent::VoiceActNow)));

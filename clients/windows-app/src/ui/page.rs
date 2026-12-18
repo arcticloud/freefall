@@ -1172,7 +1172,7 @@ mod tests {
         assert!(act.contains("choose('background', 'Do it for me')") && act.contains("choose('dry-run', 'Only show me')"));
         assert!(act.contains("const chosen = s.mode;"));
         assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
-        assert!(act.contains("foot: () => ({ primary: { t: \"Continue\"") && !act.contains("save(") && !act.contains("set_mode"));
+        assert!(act.contains("foot: () => ({ primary: { t: 'Continue'") && !act.contains("save(") && !act.contains("set_mode"));
         let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
         let state = lf(include_str!("../controller/state.rs"));

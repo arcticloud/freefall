@@ -15,6 +15,7 @@ socket, as in `test_open_launch.py`.
 """
 
 import asyncio
+import json
 import pathlib
 from types import SimpleNamespace
 

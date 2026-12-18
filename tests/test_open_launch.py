@@ -228,14 +228,15 @@ def test_a_wake_open_uses_the_launcher_in_each_mode(monkeypatch, mode):
 
 
 @pytest.mark.parametrize("origin", ["user", "wake"])
-def test_voice_act_now_is_local_and_does_not_plan(monkeypatch, origin):
+@pytest.mark.parametrize("said", ["Делай сразу!", "Хеффи, делай сразу!"])
+def test_voice_act_now_is_local_and_does_not_plan(monkeypatch, origin, said):
     async def run():
         s, ws = await new_session(monkeypatch, capabilities=[*LAUNCH, "voice.mode"])
         s.mode = "dry-run"
         opts = {"user": True, "voice": True} if origin == "user" else {"origin": "wake"}
-        await s.start("Делай сразу!", **opts)
+        await s.start(said, **opts)
         assert [e["data"] for e in ws.events if e["type"] == "voice.mode"] == [
-            {"text": "Делай сразу!", "origin": origin},
+            {"text": said, "origin": origin},
         ]
         assert s.job is None and s.mode == "dry-run"
 

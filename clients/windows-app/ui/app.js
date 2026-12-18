@@ -1134,15 +1134,17 @@
         draw(v, message) {
           show(row, !!(v.background_hint && v.background_hint.startsWith(kind + '/')));
           const ru = /^ru(?:-|$)/i.test(v.settings.voice_language) || /[А-Яа-яЁё]/.test(message || '');
-          setText(enable, ru ? 'Делать по-настоящему' : 'Switch to Background');
+          setText(enable, kind === 'confirm'
+            ? (ru ? 'Включить' : 'Turn it on')
+            : (ru ? 'Делать по-настоящему' : 'Do it for real'));
           setText(dismiss, ru ? 'Не надо' : 'No thanks');
           setText(text, kind === 'confirm'
             ? (ru
-              ? 'В фоновом режиме я могу работать в выбранном приложении. Я всё равно спрошу, если не уверен, кто говорил, или если шаг опасен.'
-              : 'In Background mode I can work in the app you share. I still ask before risky steps or when I’m unsure who spoke.')
+              ? 'Хотите, чтобы я делал простые шаги сам, без вопроса? Я спросил, потому что сейчас показываю шаги. Перед опасным я всё равно спрошу.'
+              : 'Want me to do simple steps myself, without asking? I asked because I am only showing steps now. I still ask before risky ones.')
             : (ru
-              ? 'Сейчас я показываю шаги. В фоновом режиме я смогу выполнять их в выбранном приложении.'
-              : 'I’m showing the steps. In Background mode I can carry them out in the app you share.'));
+              ? 'Сейчас режим показа: я ничего не делаю сам.'
+              : 'Right now I only show what I would do; I do nothing myself.'));
         },
       };
     }
