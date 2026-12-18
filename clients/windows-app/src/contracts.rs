@@ -124,7 +124,9 @@ pub struct Settings {
     pub font: String,
     pub follow_cursor: bool,
     pub drawing_on: bool,
-    /// Let the model see Heffy's own overlay in frames. Named `see_heffy`
+    /// Let the model see Heffy's own overlay in frames. Off by default: Heffy
+    /// hides its windows from capture only while a frame is grabbed for the
+    /// model, so ordinary screenshots still show Heffy. Named `see_heffy`
     /// in settings.json; a file from before the rename still loads.
     #[serde(rename = "see_heffy", alias = "see_freefall")]
     pub see_freefall: bool,

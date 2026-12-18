@@ -470,11 +470,11 @@ fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
     }
 }
 
-/// Freefall's own windows stay out of screen capture (the brain's frames,
-/// and so the model) unless the user lets the model see Freefall, as the
-/// overlay and macOS (`Capture.swift`, `includeOwnWindows = false`). A
-/// page on screen then cannot show the agent the Settings window to click.
-/// A refusal holds frames while the window shows ([`super::shield`], S11c).
+/// Heffy's own windows stay visible to ordinary screenshots (Win+Shift+S,
+/// OBS, Snipping Tool); [`super::shield`] hides them from screen capture only
+/// during the grab of a frame for the model, unless the user lets the model
+/// see Heffy. A page on screen then cannot show the agent the Settings window
+/// to click. A refusal holds frames while the window shows (S11c).
 fn set_capture_affinity(hwnd: HWND, visible: bool) {
     if let Err(e) = super::shield::set_affinity(hwnd, visible) {
         eprintln!("heffy: {e}");
@@ -1755,6 +1755,7 @@ impl Shell {
         self.drop_controller(i);
         let host = self.hosts.remove(i);
         let key = host.hwnd.0 as isize;
+        super::shield::forget(key);
         MIN_SIZE.with(|m| m.borrow_mut().retain(|(h, _)| *h != key));
         unsafe {
             let _ = DestroyWindow(host.hwnd);
@@ -1874,6 +1875,7 @@ impl Shell {
             self.close_host(i);
         }
         self.drop_controller(0);
+        super::shield::forget(self.hosts[0].hwnd.0 as isize);
         unsafe {
             let _ = DestroyWindow(self.hosts[0].hwnd);
             let _ = DestroyWindow(self.tray_hwnd);

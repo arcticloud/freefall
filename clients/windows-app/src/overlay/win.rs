@@ -283,6 +283,7 @@ impl Overlay {
             let target = match self.gfx.target(hwnd, r.w as u32, r.h as u32) {
                 Ok(t) => t,
                 Err(e) => {
+                    crate::ui::shield::forget(hwnd.0 as isize);
                     let _ = DestroyWindow(hwnd);
                     return Err(format!("swap chain: {e}"));
                 }
@@ -314,6 +315,7 @@ impl Overlay {
         self.pill_drawn = false;
         self.press = None;
         for s in self.surfaces.drain(..) {
+            crate::ui::shield::forget(s.hwnd.0 as isize);
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
             }
@@ -703,6 +705,7 @@ impl Overlay {
         let secs = started.elapsed().as_secs_f64();
         self.log(&format!("{} frames in {:.1} s", self.frames, secs));
         for s in self.surfaces.drain(..) {
+            crate::ui::shield::forget(s.hwnd.0 as isize);
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
             }

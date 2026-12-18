@@ -1,12 +1,14 @@
-//! Heffy's own windows stay out of screen capture (`WDA_EXCLUDEFROMCAPTURE`)
-//! unless the user lets the model see Heffy. When Windows refuses that for
-//! a window on screen, the window would show in the frames, and a page could
-//! then lead the agent to its Settings or its Yes. So frames are held: the
-//! capture refuses to grab while such a window shows, and the session's
-//! frame-hold report (S8) tells the user why and ends the task if it lasts
-//! (S11c).
+//! Heffy's own windows are visible to ordinary screenshots (Win+Shift+S, OBS,
+//! Snipping Tool) almost all the time: they only go out of screen capture
+//! (`WDA_EXCLUDEFROMCAPTURE`) while the agent is grabbing a frame for the
+//! model, unless the user lets the model see Heffy. When Windows refuses to
+//! hide a window on screen for that grab, the window would show in the frame,
+//! and a page could then lead the agent to its Settings or its Yes. So frames
+//! are held: the capture refuses to grab while such a window shows, and the
+//! session's frame-hold report (S8) tells the user why and ends the task if it
+//! lasts (S11c).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use freefall_client_core::backend::{Capture, Frame};
@@ -54,6 +56,13 @@ impl Drop for TrayMenu {
 pub struct Shield {
     open: HashSet<isize>,
     menus: Menus,
+    /// Heffy's windows: true when the person lets the model see Heffy
+    /// (`see_freefall`), so it need not be hidden during a grab.
+    windows: HashMap<isize, bool>,
+    /// Windows currently out of capture, as Windows applied it.
+    hidden: HashSet<isize>,
+    /// Grabs in progress (normally 0 or 1).
+    grabbing: usize,
 }
 
 impl Shield {
@@ -64,6 +73,52 @@ impl Shield {
             self.open.insert(hwnd);
         } else {
             self.open.remove(&hwnd);
+        }
+    }
+
+    /// Tracks one of Heffy's windows and answers whether it must be hidden
+    /// from capture right now (only during a grab, and only when the model
+    /// may not see Heffy).
+    pub fn track(&mut self, hwnd: isize, visible_to_model: bool) -> bool {
+        self.windows.insert(hwnd, visible_to_model);
+        self.should_hide(visible_to_model)
+    }
+
+    /// Forgets a window Heffy destroyed, so a reused handle is never taken
+    /// for one of ours.
+    pub fn forget(&mut self, hwnd: isize) {
+        self.windows.remove(&hwnd);
+        self.hidden.remove(&hwnd);
+        self.open.remove(&hwnd);
+    }
+
+    fn should_hide(&self, visible_to_model: bool) -> bool {
+        self.grabbing > 0 && !visible_to_model
+    }
+
+    /// Starts a grab: the windows the model may not see must be hidden.
+    fn start_grab(&mut self) -> Vec<isize> {
+        self.grabbing += 1;
+        if self.grabbing == 1 {
+            self.windows
+                .iter()
+                .filter(|(_, allowed)| !**allowed)
+                .map(|(&h, _)| h)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Ends a grab: every tracked window is visible to capture again for
+    /// ordinary screenshots.
+    fn end_grab(&mut self) -> Vec<isize> {
+        self.grabbing = self.grabbing.saturating_sub(1);
+        if self.grabbing == 0 {
+            self.open.clear();
+            self.windows.keys().copied().collect()
+        } else {
+            Vec::new()
         }
     }
 
@@ -91,16 +146,101 @@ fn lock() -> std::sync::MutexGuard<'static, Shield> {
     global().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Keeps `hwnd` out of screen capture unless `visible`, and remembers a
-/// refusal so frames are held while that window shows.
+#[cfg(windows)]
+fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    let aff = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    // SAFETY: a plain call on a window of this process (a gone window just
+    // makes the call fail).
+    let r = unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), aff) };
+    let ok = r.is_ok();
+    s.report(hwnd, hide, ok);
+    if ok {
+        if hide {
+            s.hidden.insert(hwnd);
+        } else {
+            s.hidden.remove(&hwnd);
+        }
+    }
+    r.map_err(|e| format!("SetWindowDisplayAffinity: {e}"))
+}
+
+#[cfg(not(windows))]
+fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
+    s.report(hwnd, hide, true);
+    if hide {
+        s.hidden.insert(hwnd);
+    } else {
+        s.hidden.remove(&hwnd);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn visible(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: plain reads; a stale handle reads as gone.
+    unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() }
+}
+
+#[cfg(not(windows))]
+fn visible(_: isize) -> bool {
+    false
+}
+
+/// Tracks `hwnd` as one of Heffy's windows. `visible` is `see_freefall`:
+/// true means the model may see Heffy even in frames. Outside a grab every
+/// window is visible to capture; during a grab the others are hidden.
 #[cfg(windows)]
 pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, visible: bool) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
-    let aff = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-    // SAFETY: a plain call on a window of this process.
-    let r = unsafe { SetWindowDisplayAffinity(hwnd, aff) };
-    lock().report(hwnd.0 as isize, !visible, r.is_ok());
-    r.map_err(|e| format!("SetWindowDisplayAffinity: {e}"))
+    let key = hwnd.0 as isize;
+    let mut s = lock();
+    let hide = s.track(key, visible);
+    apply(key, hide, &mut s)
+}
+
+/// Forgets a window Heffy destroyed.
+pub fn forget(hwnd: isize) {
+    lock().forget(hwnd);
+}
+
+/// Restores every Heffy window to ordinary visibility when it drops.
+pub struct Grab(());
+
+/// Starts hiding Heffy's own windows from screen capture for one grab. The
+/// bool says whether a window on screen actually changed, so the capture
+/// backend takes a frame composed after the change. Dropping the guard makes
+/// the windows visible to capture again.
+pub fn begin_grab() -> (Grab, bool) {
+    let mut s = lock();
+    let hide = s.start_grab();
+    let mut changed = false;
+    for h in hide {
+        let was_visible = visible(h);
+        let already_hidden = s.hidden.contains(&h);
+        if let Err(e) = apply(h, true, &mut s) {
+            eprintln!("heffy: {e}");
+        }
+        if was_visible && !already_hidden {
+            changed = true;
+        }
+    }
+    (Grab(()), changed)
+}
+
+impl Drop for Grab {
+    fn drop(&mut self) {
+        let mut s = lock();
+        let show = s.end_grab();
+        for h in show {
+            if let Err(e) = apply(h, false, &mut s) {
+                eprintln!("heffy: {e}");
+            }
+        }
+    }
 }
 
 /// Why frames are held now, if they are.
@@ -150,6 +290,14 @@ impl Capture for Guarded {
     }
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let before = lock().menus.snapshot()?;
+        // Keep any frame queued before the change, then hide Heffy's windows
+        // for this grab only. If a window on screen changed, let the backend
+        // take a frame composed after it.
+        self.inner.before_affinity_change();
+        let (_grab, changed) = begin_grab();
+        if changed {
+            self.inner.after_affinity_change();
+        }
         if let Some(why) = (self.held)() {
             return Err(why.into());
         }
@@ -239,6 +387,42 @@ mod tests {
         on.set(false);
         assert!(g.grab(d, &plan).is_ok());
     }
+    #[test]
+    fn windows_are_hidden_only_while_a_grab_runs_and_never_when_the_model_may_see_them() {
+        let mut s = Shield::default();
+        assert!(!s.track(7, false), "outside a grab the window is visible to capture");
+        assert!(!s.track(8, true), "the model may see this one even during a grab");
+        assert_eq!(s.start_grab(), vec![7], "only the window the model may not see is hidden");
+        s.report(7, true, true);
+        assert_eq!(s.held(|_| Some(true)), None);
+        assert_eq!(s.end_grab().len(), 2, "every window is visible to capture again");
+        assert_eq!(s.held(|_| Some(true)), None, "a refusal only counts during the grab");
+        // A refused hide holds frames while the grab runs (S8/S11c).
+        s.start_grab();
+        s.report(7, true, false);
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+        assert_eq!(s.held(|_| Some(false)), None, "not on screen: nothing to see");
+        s.end_grab();
+        assert_eq!(s.held(|_| Some(true)), None);
+        // A destroyed window is forgotten.
+        s.forget(7);
+        assert_eq!(s.start_grab(), vec![7], "no stale handle left over");
+        s.end_grab();
+    }
+
+    #[test]
+    fn a_grab_with_no_visible_window_to_hide_keeps_the_cached_frame() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        let first = s.start_grab();
+        assert_eq!(first, vec![7]);
+        s.end_grab();
+        // Even if a window handle is gone, the grab still starts and ends.
+        s.track(99, true);
+        assert!(s.start_grab().contains(&7));
+        s.end_grab();
+    }
+
     /// N5 through the guard: the backend's note on the last grab (which
     /// windows the password scan blacked out) reaches the session's log.
     #[test]
