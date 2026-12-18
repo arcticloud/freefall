@@ -49,7 +49,9 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.2.0",
+  # The MSI's ProductVersion: by default the tree's version, and when given
+  # (the release tag) it must be that version (Get-ReleaseVersion below).
+  [string] $Version = "",
   [string] $WixVersion = "5.0.2",
   # Where the stage, tools and MSI go (default: out\ next to this script). A
   # checkout in a deep folder can push the deepest brain files (onnxruntime's
@@ -211,6 +213,39 @@ function Invoke-Sign($Plan, [string[]] $Files) {
   }
 }
 # <<< signing
+
+# >>> version (tests/test_release_version.py runs this block on its own)
+# One version for a release, as scripts/ci/release_version.py checks it:
+# heffy.exe's own (clients/Cargo.toml, what it compares updates against), the
+# brain's (pyproject.toml, src/freefall/__init__.py) and the MSI's must agree,
+# or an installed Heffy would offer itself the same release again every day.
+function Read-TreeVersion([string] $Path, [string] $Pattern) {
+  $m = [regex]::Match([IO.File]::ReadAllText($Path), $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
+  if (-not $m.Success) { throw "no version in $Path" }
+  $m.Groups[1].Value
+}
+
+function Get-ReleaseVersion([string] $Root, [string] $Given) {
+  $found = [ordered]@{
+    'clients/Cargo.toml'       = Read-TreeVersion (Join-Path $Root 'clients/Cargo.toml') '\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"'
+    'pyproject.toml'           = Read-TreeVersion (Join-Path $Root 'pyproject.toml') '\[project\][^\[]*?^version\s*=\s*"([^"]+)"'
+    'src/freefall/__init__.py' = Read-TreeVersion (Join-Path $Root 'src/freefall/__init__.py') '^__version__\s*=\s*"([^"]+)"'
+  }
+  $tree = @($found.Values | Sort-Object -Unique)
+  if ($tree.Count -ne 1) {
+    throw ("the versions differ: " + (($found.Keys | ForEach-Object { "$_ $($found[$_])" }) -join ', '))
+  }
+  $tree = $tree[0]
+  if (-not [regex]::IsMatch($tree, '^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$')) { throw "version $tree is not MAJOR.MINOR.PATCH" }
+  if ($Given -and $Given -ne $tree) {
+    throw "-Version $Given is not the version in the tree ($tree): raise clients/Cargo.toml, pyproject.toml and src/freefall/__init__.py together"
+  }
+  $tree
+}
+# <<< version
+
+$Version = Get-ReleaseVersion $Root $Version
+Write-Host "Heffy $Version"
 
 $SignPlan = Get-SignPlan $SignCertThumbprint $SignMachineStore.IsPresent $SignAzureDlib $SignAzureMetadata $SignTool $SignTimestampUrl
 if ($SignPlan) { Write-Host "signing with $($SignPlan.What), timestamps from $($SignPlan.Timestamp)" }

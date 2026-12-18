@@ -1,10 +1,19 @@
 """Cargo's two bin artifacts and app resources for offline staging tests."""
 
 import json
+import shutil
 from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+# build-msi.ps1 reads the release version from these before it builds.
+VERSION_FILES = ("clients/Cargo.toml", "pyproject.toml", "src/freefall/__init__.py")
 
 
 def cargo_messages(root: Path) -> Path:
+    """Also copies the files that carry the version into the checkout `root`."""
+    for name in VERSION_FILES:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / name, root / name)
     out = root / "clients/target/release"
     out.mkdir(parents=True)
     messages = []
