@@ -482,7 +482,7 @@
 
   const MODES = [
     { v: 'dry-run', t: 'Dry-run', note: 'Shows what it would do. Nothing is clicked.' },
-    { v: 'background', t: 'Background', note: 'Acts in your apps while you keep working. Your pointer stays put.' },
+    { v: 'background', t: 'Background', note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.' },
     { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
     { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
   ];
@@ -492,7 +492,7 @@
       about: 'One key for models from many companies, with prices shown for each.' },
     { v: 'openai', t: 'OpenAI', model: 'gpt-6-luna', key: 'OPENAI_API_KEY', url: 'https://platform.openai.com/api-keys', host: 'platform.openai.com', co: 'OpenAI', d: 'GPT models',
       about: 'GPT models, billed to your OpenAI API account. This is separate from a ChatGPT plan.' },
-    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://console.anthropic.com/settings/keys', host: 'console.anthropic.com', co: 'Anthropic', d: 'Claude models',
+    { v: 'anthropic', t: 'Anthropic', model: 'claude-haiku-5-5', key: 'ANTHROPIC_API_KEY', url: 'https://platform.claude.com/keys/api-keys', host: 'platform.claude.com', co: 'Anthropic', d: 'Claude models',
       about: 'Claude models, billed to your Claude Console account. The monthly API credits of Max, Ultra and Team plans are spent here too.' },
     { v: 'gemini', t: 'Gemini', model: 'gemini-3.1-flash-lite', key: 'GEMINI_API_KEY', url: 'https://aistudio.google.com/apikey', host: 'aistudio.google.com', co: 'Google', d: 'Has a free tier',
       about: 'Google\u2019s models, with a key from Google AI Studio.',
@@ -509,6 +509,86 @@
   ];
   const KEY_NAMES = { OPENROUTER_API_KEY: 'OpenRouter', OPENAI_API_KEY: 'OpenAI', ANTHROPIC_API_KEY: 'Anthropic', GEMINI_API_KEY: 'Gemini', DEEPSEEK_API_KEY: 'DeepSeek', GROQ_API_KEY: 'Groq',
     ASSEMBLYAI_API_KEY: 'AssemblyAI', DEEPGRAM_API_KEY: 'Deepgram', CUSTOM_STT_API_KEY: 'Your speech server' };
+
+  // How to get each provider's key, for setup and Settings alike. One table,
+  // strict JSON between the two marks, so the test in src/ui/page.rs reads
+  // it: `page` is the page the first step opens (the shell's allowlist has
+  // its host), `open` that button's words, `steps` the rest (the first one
+  // goes on after the button), `prefix` only where the provider documents
+  // one, `money` one line about paying, `credit` what to do when the account
+  // has no credit, `list` the grey line in "Which key do you have?",
+  // `source` and `checked` where and when the steps were read.
+  // KEY_HINTS begin
+  const KEY_HINTS = {
+    "openrouter": {"name": "OpenRouter", "a": "an OpenRouter", "page": "https://openrouter.ai/keys", "open": "Open openrouter.ai/keys", "steps": ["and sign in, or create an account.", "Create a key. Give it a name, and a credit limit if you want one.", "Copy the key and paste it here. OpenRouter shows the whole key only once."], "prefix": "sk-or-v1-", "money": "Some models are free, with a daily limit. For the others, add credits under Settings, Credits.", "credit": "Add credits on openrouter.ai under Settings, Credits, then press Try again.", "list": "One key for many models, some of them free", "source": "https://openrouter.ai/docs/api/reference/authentication", "checked": "2026-12-17"},
+    "openai": {"name": "OpenAI", "a": "an OpenAI", "page": "https://platform.openai.com/api-keys", "open": "Open OpenAI’s API keys page", "steps": ["and sign in. Your first key needs a mobile number for a text check.", "Press Create new secret key, and leave the permissions at All.", "Copy the key and paste it here. OpenAI shows it only once.", "Under Billing, add a payment method and buy credits, at least $5."], "prefix": null, "money": "It works only after you buy credits. ChatGPT Plus does not include API use.", "credit": "Buy credits under Billing on platform.openai.com, then press Try again.", "list": "GPT models, needs paid credits", "source": "https://developers.openai.com/api/docs/quickstart", "checked": "2026-12-17"},
+    "anthropic": {"name": "Anthropic", "a": "an Anthropic", "page": "https://platform.claude.com/keys/api-keys", "open": "Open the Claude Console", "steps": ["and sign in, or create an account.", "Press Create key. When it asks where your code runs, choose Somewhere else. The other tiles give no key.", "Name the key. Under Scope, pick a workspace, not Organization.", "Copy the key and paste it here. The Console shows it only once.", "If the account has no credits, buy some under Billing."], "prefix": "sk-ant-", "money": "It works only after you buy credits. A Claude plan does not pay for it, apart from the monthly API credits of Max, Ultra and Team.", "credit": "Buy credits under Billing in the Claude Console, then press Try again.", "list": "Claude models, needs paid credits", "source": "https://platform.claude.com/docs/en/get-api-key", "checked": "2026-12-17"},
+    "gemini": {"name": "Gemini", "a": "a Gemini", "page": "https://aistudio.google.com/apikey", "open": "Open Google AI Studio", "steps": ["and sign in with your Google account.", "Accept the terms. A new account gets its first key on the API keys page by itself.", "No key there? Press Create API key and follow the dialog.", "Copy the key and paste it here. A new key can take a minute to start working."], "prefix": null, "money": "Free to start, with daily limits. Paid use needs billing in Google AI Studio.", "credit": "Google says a limit is used up. Wait for the daily reset, or set up billing in Google AI Studio, then press Try again.", "list": "Google’s models, has a free tier", "source": "https://aistudio.google.com/docs/api-key", "checked": "2026-12-17"},
+    "deepseek": {"name": "DeepSeek", "a": "a DeepSeek", "page": "https://platform.deepseek.com/api_keys", "open": "Open the DeepSeek platform", "steps": ["and sign in, or create an account.", "On the API Keys page, create a new key.", "Copy the key and paste it here.", "Add money on the Top Up page. The key does not work with an empty balance."], "prefix": null, "money": "There is no free tier. You top up first, and the balance does not expire.", "credit": "Add money on the Top Up page on platform.deepseek.com, then press Try again.", "list": "DeepSeek’s models, you top up first", "source": "https://api-docs.deepseek.com/", "checked": "2026-12-17"},
+    "groq": {"name": "Groq", "a": "a Groq", "page": "https://console.groq.com/keys", "open": "Open the Groq console", "steps": ["and sign in, or create an account.", "On the API Keys page, create a new key.", "Copy the key and paste it here."], "prefix": "gsk_", "money": "The free plan needs no payment method and has usage limits.", "credit": "Groq says a limit is used up. Wait a little, or add a payment method in the Groq console, then press Try again.", "list": "Very fast open models, has a free plan", "source": "https://console.groq.com/docs/quickstart", "checked": "2026-12-17"},
+    "assemblyai": {"name": "AssemblyAI", "a": "an AssemblyAI", "page": "https://www.assemblyai.com/dashboard/api-keys", "open": "Open the AssemblyAI dashboard", "steps": ["and sign in, or sign up.", "In the sidebar, go to Workspace, Manage, API Keys.", "If a key is listed, copy it. If not, press Create New API Key, name it, press Create and copy it.", "Paste the key here."], "prefix": null, "money": "A new account gets $50 of free credit, no card needed. After that, you add a card and top up.", "credit": "Top up under Workspace, Settings, Billing, then check again.", "list": "Speech to text, $50 of free credit to start", "source": "https://www.assemblyai.com/docs/faq/how-to-get-your-api-key", "checked": "2026-12-17"},
+    "deepgram": {"name": "Deepgram", "a": "a Deepgram", "page": "https://console.deepgram.com/", "open": "Open the Deepgram console", "steps": ["and sign in, or sign up.", "Pick your project at the top left, then Settings, API Keys.", "Press Create a New API Key, give it a name and press Create Key.", "Copy the key and paste it here, then press Got it. Deepgram shows it only once."], "prefix": null, "money": "A new account gets $200 of free credit, no card needed. Then you pay as you go.", "credit": "Add a payment method in the Deepgram console, then check again.", "list": "Speech to text, $200 of free credit to start", "source": "https://developers.deepgram.com/docs/create-additional-api-keys", "checked": "2026-12-17"}
+  };
+  // KEY_HINTS end
+  const CUSTOM_LIST = 'A company gateway or your own OpenAI-compatible server';
+
+  // "How to get this key": numbered steps, the first one a button. `fold`:
+  // behind "How do I get a key?", open while `open()` says so until the
+  // person toggles it. `short`: two steps and "Show all steps".
+  function keyHelp(vendor, o) {
+    o = o || {};
+    const k = KEY_HINTS[vendor];
+    if (!k) return null;
+    let full = !o.short || k.steps.length <= 3;
+    const list = h('ol', { class: 'kh-steps' });
+    const more = link('Show all steps', () => { full = true; draw(); }, 'quiet kh-more');
+    function draw() {
+      list.replaceChildren(...k.steps.slice(0, full ? k.steps.length : 2).map((s, i) => h('li', null, h('span', { class: 'n', 'aria-hidden': 'true' }, i + 1 + '.'),
+        h('span', null, i === 0 ? [link([k.open, icon('ext')], () => openUrl(k.page)), ' ' + s] : s))));
+      show(more, !full);
+    }
+    draw();
+    const facts = h('div', { class: 'kh-facts' },
+      k.prefix ? h('div', null, 'The key starts with ', h('span', { class: 'mono kh-prefix' }, k.prefix), '.') : null,
+      k.money ? h('div', null, k.money) : null);
+    const body = h('div', { class: 'kh-body' }, list, more, facts);
+    if (!o.fold) return h('div', { class: 'kh' }, h('div', { class: 'kh-title' }, 'How to get this key'), body);
+    let chosen = null;
+    const isOpen = () => (chosen == null ? !!(o.open && o.open()) : chosen);
+    const toggle = h('button', { class: 'link quiet kh-toggle', type: 'button', 'aria-expanded': 'false', onclick: () => { chosen = !isOpen(); fold(); } },
+      'How do I get a key?', icon('chevdown', 'chev'));
+    function fold() { toggle.setAttribute('aria-expanded', String(isOpen())); show(body, isOpen()); }
+    on(fold);
+    return h('div', { class: 'kh fold' }, toggle, body);
+  }
+
+  // Whose key this looks like, by the longest documented prefix it starts
+  // with. Only the start of the text is read, and nothing is shown back.
+  function keyOwner(typed) {
+    let best = null;
+    for (const [v, k] of Object.entries(KEY_HINTS)) {
+      if (k.prefix && typed.startsWith(k.prefix) && (!best || k.prefix.length > KEY_HINTS[best].prefix.length)) best = v;
+    }
+    return best;
+  }
+  // What to do next when a key check failed, from what the check knows:
+  // the provider refused the key (and the text looks like another
+  // provider's key, or not like this one's), or the account has no credit.
+  // Null when the check's own message says it better.
+  function keyAdvice(vendor, r, typed) {
+    const k = KEY_HINTS[vendor];
+    if (!k || !r || r.ok) return null;
+    if (r.problem === 'credit') return { text: k.credit };
+    if (r.problem !== 'key') return null;
+    const owner = typed ? keyOwner(typed) : null;
+    const mine = k.prefix && typed && typed.startsWith(k.prefix) ? k.prefix.length : 0;
+    if (owner && owner !== vendor && KEY_HINTS[owner].prefix.length > mine) {
+      const o = KEY_HINTS[owner];
+      return { text: 'This looks like ' + o.a + ' key, because it starts with “' + o.prefix + '”.', other: owner, then: ' or paste your ' + k.name + ' key.' };
+    }
+    if (k.prefix && typed && !typed.startsWith(k.prefix)) return { text: k.name + ' keys start with “' + k.prefix + '”, and this one does not. Copy the whole key again, or make a new one with the steps below.' };
+    return { text: k.name + ' did not accept this key. Copy the whole key again, or make a new one with the steps below.' };
+  }
   const LANGUAGES = [
     ['auto', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],
     ['pt', 'Portuguese (Brazil)'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['ru', 'Russian'],
@@ -522,6 +602,44 @@
     const vendor = i < 0 ? spec : spec.slice(0, i);
     return { vendor, model: i < 0 ? '' : spec.slice(i + 1), preset: PROVIDERS.find((p) => p.v === vendor) || null };
   };
+  // The mode a task really runs in, as the shell decides it
+  // (`effective_mode` in src/controller/state.rs): Background acts only in
+  // the one app shared in Private mode, and with none picked it runs as
+  // Dry-run with the launch step, which opens an app, a folder or a link for
+  // real; Drive needs its consent, and the Demo model is a scripted example
+  // (the brain's `scripted_ok`). `why` says what keeps the person's mode
+  // from running as they picked it.
+  const sharedApp = (s) => (s.capture_mode === 'private' && String(s.private_app || '').trim()) || '';
+  function runsAs(s) {
+    const m = s.mode || 'dry-run';
+    if (m === 'background' && !sharedApp(s)) return { mode: 'launch', why: 'I open apps, folders and links for you. Inside an app I only show what I would do, until you let me work in it.' };
+    if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run', why: 'Drive needs your consent in Settings. Until then, I only show what I would do.' };
+    if (m !== 'dry-run' && m !== 'guide' && providerOf(s.provider || '').vendor === 'fake') return { mode: m, why: 'The Demo model is a scripted example, not a real model. Pick a real model before you ask me to do things.' };
+    return { mode: m, why: '' };
+  }
+  // The "All set" example, true to the mode the first task will run in.
+  function readyLine(s, talk) {
+    const name = s.wake_word || 'Heffy';
+    const r = runsAs(s);
+    const app = sharedApp(s);
+    const ask = s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d ' : 'Hold ' + talk + ' and say \u201copen Notepad.\u201d ';
+    if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';
+    if (r.mode === 'dry-run') return ask + 'I will show what I would do, and Do it for real in the panel does it.';
+    if (r.mode === 'background') return 'In ' + app + ', ' + (s.wake_on ? 'say \u201c' + name + ', scroll down.\u201d Or hold ' + talk + ' and tell me what to do there.' : 'hold ' + talk + ' and tell me what to do there.');
+    if (r.mode === 'guide') return (s.wake_on ? 'Say \u201c' + name + ', where is the search box?\u201d' : 'Hold ' + talk + ' and ask where something is.') + ' I will point, and you click.';
+    return s.wake_on ? 'Say \u201c' + name + ', open Notepad.\u201d Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
+  }
+  const modeLine = (s) => runsAs(s).why || (MODES.find((m) => m.v === s.mode) || { note: '' }).note;
+  // Live mode streams to its own model, with its own key.
+  const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };
+  function liveState(s) {
+    const spec = s.live_provider || '';
+    const name = (LIVE.find((x) => x[0] === spec) || [spec, spec])[1];
+    const need = LIVE_KEY[providerOf(spec).vendor];
+    if (!spec) return { ready: false, name, text: 'Not set up: pick a Live model' };
+    if (need && !keySaved(need[0])) return { ready: false, name, vendor: need[1], text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key' };
+    return { ready: true, name, text: 'Ready: ' + name };
+  }
   function speechName(spec) {
     const m = ((V && V.speech_models) || []).find((x) => x.spec === spec);
     if (m && m.name) return m.name;
@@ -802,11 +920,12 @@
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }));
+    const brainBtn = button('Open Settings', 'primary', () => send({ type: 'open_settings_at', tab: 'models:brain' }));
     const probMark = { el: mark(88) };
     const probPose = poseFigure(150, probMark);
     const probArt = h('div', { class: 'p-art' }, probPose.el);
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
-      h('div', { class: 'p-connect' }, connectBtn, retryBtn, otherLink), retry);
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink), retry);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -832,11 +951,26 @@
     const notices = h('div');
 
     // Live: one small switch next to the mode's line.
-    const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on }) },
-      h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
+    // Without its key Live would start into nothing: the switch says what
+    // is missing instead, with the way to API keys.
+    const liveNeedText = h('span');
+    const liveNeedKey = link('Add the key', () => { show(liveNeed, false); send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor] || ['', ''])[0] }); });
+    const liveNeed = h('div', { class: 'p-line p-notice p-live-need hidden' }, icon('info'), liveNeedText, liveNeedKey);
+    const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => {
+      const ls = liveState(V.settings);
+      if (!V.live_on && !ls.ready) {
+        setText(liveNeedText, ls.vendor ? 'Live is not set up yet. It needs ' + (/^[AEIOU]/.test(ls.vendor) ? 'an ' : 'a ') + ls.vendor + ' key.' : 'Live is not set up yet. Pick its model in Settings, Models.');
+        show(liveNeedKey, !!ls.vendor);
+        show(liveNeed, true);
+        return;
+      }
+      show(liveNeed, false);
+      send({ type: 'live', on: !V.live_on });
+    } }, h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
+    window.addEventListener('ff-shown', () => show(liveNeed, false));
     const modeSeg = segments('Mode', MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
     const modeNote = h('div', { class: 'p-mode-note' });
-    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live));
+    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live), liveNeed);
 
     // A confirmation the brain waits for, as on the overlay's pill.
     const RING = 2 * Math.PI * 12;
@@ -927,23 +1061,97 @@
     const lastGlyph = h('span');
     const lastTitle = h('span', { class: 't' });
     const lastWhen = h('span', { class: 'dur' });
+    // How it was done, on a quiet line of its own under the row, lined up
+    // with the title: a built-in command (no model) or the model that planned it.
+    const lastHow = h('div', { class: 'p-last-how sel' });
     const last = h('button', { class: 'recent-row p-last', type: 'button', title: 'Open History', onclick: () => send({ type: 'open_history' }) }, lastGlyph, lastTitle, lastWhen);
     const lastFresh = (v) => {
       const r = !v.task && (v.recent || [])[0];
       return r && r.status !== 'working' && r.status !== 'active' && nowS() - (r.started_at + (r.seconds || 0)) < LAST_FOR ? r : null;
     };
+    // What the last request did, from the controller: it ran in Dry-run
+    // (nothing was clicked) with "Do it for real", or the launch step opened
+    // an app, a folder or a link, with "Work in <app>" for an app. One line
+    // and one button. Like Yes on a question, only a real click from the
+    // mouse presses it (answerButtons), not before the line has been on
+    // screen for a moment, and the shell checks it again. The app is the one
+    // Heffy reported, never one the page names.
+    let outGen = 0, outAt = Infinity;
+    function settleOut() {
+      const g = ++outGen;
+      outAt = Infinity;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (g === outGen && !document.hidden) outAt = performance.now() + 600;
+      }));
+    }
+    window.addEventListener('ff-shown', settleOut);
+    document.addEventListener('visibilitychange', settleOut);
+    const oBtn = answerButtons(() => outGen, (e) => e.timeStamp >= outAt);
+    const realBtn = oBtn('Do it for real', 'primary small', () => V && V.dry_run && !V.task ? { type: 'run_for_real', task_id: V.dry_run.task_id } : null);
+    const workBtn = oBtn('', 'primary small', () => V && V.opened && V.opened.button && !V.task ? { type: 'work_in', task_id: V.opened.task_id } : null);
+    const outIcon = h('span', { class: 'p-out-ic' });
+    const outText = h('span', { class: 'sel' });
+    const outWhy = h('span');
+    const outFix = link('', () => {});
+    const outNext = h('div', { class: 'p-out-next' }, outWhy, outFix);
+    const outActs = h('div', { class: 'p-out-act' }, outNext, realBtn, workBtn);
+    const outcome = h('div', { class: 'p-out hidden', role: 'status' },
+      h('div', { class: 'p-out-line' }, outIcon, outText), outActs);
+    function drawOutcome(v) {
+      const o = !v.task && v.opened;
+      const d = !v.task && !o && v.dry_run;
+      show(outcome, !!(o || d));
+      if (!o && !d) { outcome.dataset.sig = ''; return; }
+      // What stops "Do it for real", when something does: no app for
+      // Background to act in (the controller says so), or the Demo model,
+      // which runs only in Dry-run. An `open` needs neither: the launch
+      // step opens it with no app, and with no model.
+      const s = v.settings;
+      const fake = providerOf(s.provider || '').vendor === 'fake';
+      const why = !d || d.opens ? null
+        : d.needs_app ? ['To do it for real, I need one app to work in.', 'Pick the app', () => send({ type: 'open_settings_at', tab: 'general' })]
+        : fake ? ['The Demo model only shows. Pick a real model to do it for real.', 'Change model', () => send({ type: 'open_connect' })]
+        : null;
+      const sig = JSON.stringify([o, d, why && why[1]]);
+      if (outcome.dataset.sig === sig) return;
+      outcome.dataset.sig = sig;
+      outcome.classList.toggle('opened', !!o);
+      outIcon.replaceChildren(icon(o ? 'check' : 'eye'));
+      // With "Work in <app>" the button says the rest of the controller's
+      // line, so only its first sentence stays above it.
+      const PRESS = ' To let me work inside it, press ';
+      setText(outText, o ? (o.button && o.line.includes(PRESS) ? o.line.slice(0, o.line.indexOf(PRESS)) : o.line) : d.line);
+      show(realBtn, !!d && !why);
+      show(workBtn, !!(o && o.button));
+      setText(workBtn, (o && o.button) || '');
+      workBtn.title = o && o.button ? 'Lets me act inside ' + o.name + ' while you keep working. Settings → General changes it.' : '';
+      show(outNext, !!why);
+      if (why) {
+        setText(outWhy, why[0] + ' ');
+        setText(outFix, why[1]);
+        outFix.onclick = why[2];
+      }
+      const app = sharedApp(s);
+      realBtn.title = d && d.opens && !app ? 'Switches to Background and opens it' : app ? 'Switches to Background and does it in ' + app : '';
+      show(outActs, !!(o ? o.button : d));
+      settleOut();
+    }
     function drawLast(v) {
+      drawOutcome(v);
       const r = lastFresh(v);
       show(last, !!r);
+      show(lastHow, !!(r && r.how));
       if (!r) return;
-      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds]);
+      const sig = JSON.stringify([r.id, r.title, r.status, r.seconds, r.how]);
       if (last.dataset.sig === sig) return;
       last.dataset.sig = sig;
       lastGlyph.replaceChildren(glyph(statusGlyph(r.status)));
       setText(lastTitle, r.title);
       setText(lastWhen, r.status === 'done' ? duration(r.seconds) : 'Did not finish');
+      setText(lastHow, r.how || '');
     }
-    const actInner = h('div', null, now, answer, last);
+    const actInner = h('div', null, now, answer, last, lastHow, outcome);
+
     const activity = h('div', { class: 'p-activity' }, actInner);
     // The foot: one grey line that says where things go, opening the whole
     // sentence, and History and Quit as icons. Settings is the gear above.
@@ -1009,16 +1217,26 @@
       // question say what Heffy does in their own lines.
       const wk = v.wake || {};
       const name = (v.settings && v.settings.wake_word) || 'Heffy';
+      const wt = v.wake_test || {};
       const micOpen = !!wk.listening || !!v.listening;
       let full = word;
-      if (wk.listening) {
+      if (wt.on) {
+        word = 'Testing the name';
+        full = word + '. Microphone on: listening for \u201C' + (wt.word || name) + '\u201D, nothing is kept.';
+      } else if (wk.listening) {
         full = word + '. Microphone on: ' + (wk.heard ? 'heard the name, listening to the request.' : 'listening for “' + name + '”.');
         word = wk.heard ? 'Listening to you' : 'Listening for “' + name + '”';
       } else if (v.listening) {
         word = 'Listening';
         full = 'Microphone on: listening while you hold the talk key.';
+      } else if (wk.off && (!ready || word === 'Ready')) {
+        // On in Settings, not listening: the short reason, never the name.
+        full = wk.off + '. ' + word;
+        word = wk.off;
       }
       statusText.classList.toggle('hot', micOpen);
+      // The test of the name holds the microphone too: the same red dot.
+      if (wt.on) statusText.classList.add('hot');
       setText(statusWord, word);
       statusText.title = full;
       statusText.setAttribute('aria-label', full);
@@ -1026,21 +1244,28 @@
       // S7b: a brain Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
       show(problem, !ready || unverified);
-      [connectBtn, retryBtn, otherLink, retry].forEach((x) => show(x, false));
+      [connectBtn, retryBtn, brainBtn, otherLink, retry].forEach((x) => show(x, false));
       problem.classList.toggle('slim', unverified || (b.state === 'starting' && !needs));
       if (unverified) {
         setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
       } else if (!ready) {
         const needed = (v.connect || {}).needed;
         const starting = b.state === 'starting' && !needed;
-        setText(probTitle, needed ? 'I can’t think without a brain.' : 'My brain is not running.');
-        setText(probText, needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
+        // The app's own reason and its one fix, when it knows one.
+        const ct = v.cant_think;
+        // The controller's line starts "I can't think right now: ": the
+        // heading says that once, and the cause follows as its own sentence.
+        const CT = 'I can’t think right now: ';
+        const ctOwn = !!ct && ct.line.startsWith(CT);
+        setText(probTitle, ctOwn ? 'I can’t think right now.' : needed || ct ? 'I can’t think without a brain.' : 'My brain is not running.');
+        setText(probText, ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || (starting ? 'Starting the brain on this PC.' : 'The brain is not running.'));
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
-        show(connectBtn, !!needed && !onPc);
+        show(connectBtn, ct ? ct.fix === 'connect' && !onPc : !!needed && !onPc);
         probPose.set(needed && !onPc ? 'sleeping' : null);
-        show(retryBtn, onPc);
+        show(retryBtn, ct ? ct.fix === 'retry' || onPc : onPc);
+        show(brainBtn, !!ct && ct.fix === 'brain');
         show(otherLink, onPc);
-        show(retry, !starting && !needed);
+        show(retry, !ct && !starting && !needed);
       }
       const sa = v.settings_ask;
       show(askCard, !!sa);
@@ -1078,7 +1303,10 @@
       show(modeBox, ready && !asking && !busy);
       show(live, ready && !asking && !busy);
       live.setAttribute('aria-checked', String(!!v.live_on));
-      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : 'Live: talk while it watches and acts';
+      const ls = liveState(v.settings);
+      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : ls.ready ? 'Live: talk while it watches and acts' : 'Live is ' + ls.text.charAt(0).toLowerCase() + ls.text.slice(1);
+      live.classList.toggle('unset', !v.live_on && !ls.ready);
+      if (ls.ready || v.live_on || asking || busy) show(liveNeed, false);
       show(goes, ready);
       if (ready) {
         setText(goesLine, goesText(v));
@@ -1108,9 +1336,7 @@
         link(l, () => send({ type: 'open_settings' })))));
       show(notices, !asking);
 
-      const fake = providerOf(v.settings.provider).vendor === 'fake';
-      setText(modeNote, fake && v.mode !== 'guide' ? 'The Demo model always runs as a dry run (or Guide): it plans and clicks nothing.'
-        : (MODES.find((m) => m.v === v.mode) || { note: '' }).note);
+      setText(modeNote, modeLine(Object.assign({}, v.settings, { mode: v.mode })));
 
       show(activity, !asking);
       show(foot, !asking);
@@ -1128,7 +1354,7 @@
     setInterval(() => {
       if (V && V.task) drawSteps();
       if (V && V.confirm) drawConfirm();
-      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); report(); }
+      if (V && !last.classList.contains('hidden') && !lastFresh(V)) { show(last, false); show(lastHow, false); report(); }
     }, 250);
 
     // The window follows the content's natural height, up to what fits a
@@ -1280,7 +1506,7 @@
 
   function General() {
     const modeNote = h('div', { class: 'd' });
-    on((v) => setText(modeNote, (MODES.find((m) => m.v === v.mode) || { note: '' }).note));
+    on((v) => setText(modeNote, modeLine(Object.assign({}, S(), { mode: v.mode }))));
     const behaviour = group('Behaviour',
       h('div', { class: 'r stack' },
         h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Mode'), modeNote),
@@ -1334,6 +1560,9 @@
     // The brain: what it thinks with now, and the model step to change it.
     const brainVal = h('span', { class: 'val' });
     const provVal = h('span', { class: 'state-ok' });
+    // "I think with Claude Haiku 5.5 (Anthropic)": the brain in words, so it
+    // is not mixed up with the Live model below.
+    const brainSays = h('span');
     on((v) => {
       const s = S();
       const p = providerOf(s.provider || '');
@@ -1341,14 +1570,15 @@
       // without the maker's prefix ("google/").
       const m = modelInUse(s);
       const nm = m && m.name ? m.name.replace(/^[^:]+:\s*/, '') : String(p.model || '').split('/').pop();
-      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : (nm || 'Codex’s default model'));
+      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : (modelName(s, m, nm) || 'Codex’s default model'));
       brainVal.title = p.model || '';
       const st = v.brain.state;
       const ok = isConnected(v) && !v.brain_unverified;
       provVal.replaceChildren(h('span', { class: 'dot', style: { background: ok ? 'var(--ok-dot)' : st === 'starting' ? '#e8a800' : 'var(--bad)' } }),
         !s.provider ? 'Not connected' : vendorName(p.vendor));
+      setText(brainSays, thinksWith(s, m, nm));
     });
-    const brainRow = row('Brain', 'Plans every step. It must read images, because Heffy shows it your screen.',
+    const brainRow = row('Brain', h('span', null, brainSays, ' It plans every step, and it must read images, because it sees your screen.'),
       [brainVal, button('Change', 'small', () => send({ type: 'open_connect' }))], { icon: 'cpu' });
     const provDesc = h('span');
     on((v) => {
@@ -1358,6 +1588,20 @@
         : preset && preset.key ? (keySet(preset.key) ? 'Key saved in Credential Manager' : 'No key saved') : p.vendor === CUSTOM ? 'Your own server' : '');
     });
     const provRow = row('Provider', provDesc, [provVal, button('Switch', 'small', () => send({ type: 'open_connect' }))], { icon: 'globe' });
+    // How to get the key of the provider in use, while it needs one.
+    const provHelp = h('div', { class: 'kh-in-row' });
+    const provHelps = {};
+    on(() => {
+      const p = providerOf(S().provider || '');
+      const preset = p.preset;
+      const v = preset && preset.key && KEY_HINTS[p.vendor] ? p.vendor : null;
+      show(provHelp, !!v);
+      if (!v) return;
+      if (!provHelps[v]) provHelps[v] = keyHelp(v, { fold: true, short: true, open: () => !keySet(preset.key) });
+      if (provHelp.firstChild !== provHelps[v]) provHelp.replaceChildren(provHelps[v]);
+    });
+    provRow.querySelector('.lbl').append(provHelp);
+    provRow.classList.add('key-r');
 
     const bText = h('span');
     const bRetry = button('Retry', 'small', () => send({ type: 'retry_brain' }));
@@ -1370,24 +1614,42 @@
       show(bDetail, !!v.brain.detail);
       setText(bDetail, v.brain.detail || '');
     });
-    const main = h('div', { class: 'group' }, h('div', { class: 'rows' }, brainRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
+    const main = h('div', { class: 'group', 'data-anchor': 'brain' }, h('div', { class: 'rows' }, brainRow, provRow, row('Status', null, [h('span', { class: 'val' }, bText), bRetry], { icon: 'bolt' }), bDetail));
 
     const deciderSel = selectEl('Decider', () => {
       const opts = [['local', 'On this PC (no key)'], ['openai:gpt-6-luna', 'OpenAI gpt-6-luna'], ['structured:' + S().provider, 'The planner model']];
       if (!opts.some((o) => o[0] === S().decider)) opts.push([S().decider, S().decider]);
       return opts;
     }, () => S().decider, (d) => save({ decider: d }));
+    // Live mode: its own block, apart from the brain. Its state in words
+    // first; the model's id only as small text under the picker.
     const liveSel = selectEl('Live model', () => {
       const opts = LIVE.slice();
       if (!opts.some((o) => o[0] === S().live_provider)) opts.push([S().live_provider, S().live_provider]);
       return opts;
     }, () => S().live_provider, (d) => save({ live_provider: d }));
-    const more = expander('Safety check, Live and the brain', 'The models that judge risky steps and stream your voice, and where the brain runs', 'sliders',
+    const liveSays = h('span');
+    const liveKey = button('Add the key', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'keys:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
+    const liveId = h('span', { class: 'mono live-id sel' });
+    on(() => {
+      const ls = liveState(S());
+      setText(liveSays, ls.text);
+      liveSays.className = ls.ready ? 'state-ok' : 'live-unset';
+      show(liveKey, !ls.ready && !!ls.vendor);
+      setText(liveId, S().live_provider || '');
+    });
+    const live = h('div', { class: 'group live-group' }, h('h3', null, 'Live mode'), h('div', { class: 'rows' },
+      row(liveSays, 'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.', liveKey, { icon: 'mic', cls: 'live-state' }),
+      row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel)));
+    // For developers: where the brain runs. Folded inside "More".
+    const dev = expander('For developers', 'Where the app finds its brain', 'command',
+      row('Brain URL', 'The address the app talks to its brain at. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
+      toggleRow('Start the brain automatically', 'When nothing answers at a local address, Heffy starts one with your model and keys.', 'auto_start_brain'));
+    dev.classList.add('dev-fold');
+    const more = expander('Safety check and the brain', 'The model that judges risky steps, and where the brain runs', 'sliders',
       row('Safety decider', 'Decides whether a step is risky and must ask you first.', deciderSel),
-      row('Live model', 'Streams your voice and screen while Live is on.', liveSel),
-      row('Brain URL', 'Where the app talks to its brain. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
-      toggleRow('Start the brain automatically', 'When nothing answers at a local URL, Heffy starts one with your model and keys.', 'auto_start_brain'));
-    return h('div', null, main, h('div', { class: 'group' }, h('h3', null, 'More'), more));
+      dev);
+    return h('div', null, main, live, h('div', { class: 'group' }, h('h3', null, 'More'), more));
   }
 
   // A card whose first row opens the rest.
@@ -1429,10 +1691,13 @@
       const ctl = h('div', { class: 'ctl' });
       const desc = h('div', { class: 'd' }, h('div', { class: 'mono' }, env));
       const sv = !p && STT_SERVICES.find((x) => x.key === env);
-      if (p) desc.append(h('div', { style: { 'margin-top': '4px' } }, link('Get a key at ' + p.host, () => openUrl(p.url))));
-      else if (sv) desc.append(h('div', { style: { 'margin-top': '4px' } }, link('Get a key at ' + sv.keyHost, () => openUrl(sv.keyUrl))));
-      else if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
-      const el = h('div', { class: 'r' }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc), ctl);
+      const vendor = p ? p.v : sv ? sv.v : null;
+      // Open by itself only for a key Heffy needs now and does not have, or
+      // the one a button sent the person here for ("keys:GEMINI_API_KEY").
+      const needed = () => !keySet(env) && (wantKey === env || providerOf(S().provider || '').vendor === vendor || (!S().voice_local && sttVendor(S().stt) === vendor));
+      const help = vendor ? keyHelp(vendor, { fold: true, short: true, open: needed }) : null;
+      if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
+      const el = h('div', { class: 'r key-r', 'data-anchor': env }, icon('key', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, KEY_NAMES[env] || env), desc, help), ctl);
       return {
         el,
         update(k) {
@@ -1442,6 +1707,11 @@
         },
       };
     }
+    let wantKey = null;
+    window.addEventListener('ff-nav', (e) => {
+      const [tab, env] = String(e.detail).split(':');
+      if (tab === 'keys' && env) { wantKey = env; render(); }
+    });
     on((v) => {
       for (const k of v.keys || []) {
         if (!made[k.env]) { made[k.env] = keyRow(k.env); rowsBox.append(made[k.env].el); }
@@ -1538,8 +1808,8 @@
     { v: 'groq', t: 'Groq', model: 'whisper-large-v3-turbo', key: 'GROQ_API_KEY', trial: 'Free plan with usage limits', price: 'https://groq.com/pricing', keyUrl: 'https://console.groq.com/keys', keyHost: 'console.groq.com' },
     { v: 'assemblyai', t: 'AssemblyAI', model: 'assemblyai-stt-3-7', key: 'ASSEMBLYAI_API_KEY', trial: '$50 free credit when you sign up, no card needed', price: 'https://www.assemblyai.com/pricing', keyUrl: 'https://www.assemblyai.com/dashboard/api-keys', keyHost: 'assemblyai.com' },
     { v: 'deepgram', t: 'Deepgram', model: 'nova-3', key: 'DEEPGRAM_API_KEY', trial: '$200 free credit when you sign up, no card needed', price: 'https://deepgram.com/pricing', keyUrl: 'https://console.deepgram.com/', keyHost: 'console.deepgram.com' },
-    { v: 'gemini', t: 'Gemini', model: 'gemini-3.5-flash-lite', key: 'GEMINI_API_KEY', trial: 'Free tier with usage limits', price: 'https://ai.google.dev/gemini-api/docs/pricing', keyUrl: 'https://aistudio.google.com/apikey', keyHost: 'aistudio.google.com' },
-    { v: 'openai', t: 'OpenAI', model: 'gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY', trial: 'Pay as you go', price: 'https://developers.openai.com/api/docs/pricing', keyUrl: 'https://platform.openai.com/api-keys', keyHost: 'platform.openai.com' },
+    { v: 'gemini', t: 'Gemini', model: 'gemini-3.5-flash-lite', key: 'GEMINI_API_KEY', trial: 'Free tier with usage limits', price: 'https://aistudio.google.com/docs/pricing', keyUrl: 'https://aistudio.google.com/apikey', keyHost: 'aistudio.google.com' },
+    { v: 'openai', t: 'OpenAI', model: 'gpt-4o-mini-transcribe', key: 'OPENAI_API_KEY', trial: 'Needs paid credits', price: 'https://developers.openai.com/api/docs/pricing', keyUrl: 'https://platform.openai.com/api-keys', keyHost: 'platform.openai.com' },
   ];
   const CUSTOM_STT = 'custom-stt';
   const sttVendor = (spec) => String(spec || '').split(':')[0];
@@ -1700,8 +1970,8 @@
       const result = h('div', { class: 'stt-check' });
       const more = h('div', { class: 'stt-more' }, keyEditor(svc.key, svc.t),
         h('div', { class: 'row', style: { gap: '10px', 'flex-wrap': 'wrap' } }, checkBtn, result),
-        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'No key yet? ', link('Get one at ' + svc.keyHost, () => openUrl(svc.keyUrl)),
-          '. It is kept in Windows Credential Manager and goes only to the brain on this PC.'));
+        keyHelp(svc.v, { fold: true, short: !ob, open: () => !keySaved(svc.key) || !!(checkOf(spec()) && checkOf(spec()).ok === false && !checkOf(spec()).running) }),
+        h('div', { class: 'faint', style: { 'font-size': '12px' } }, 'The key is kept in Windows Credential Manager and goes only to the brain on this PC.'));
       const row = h('div', { class: 'model-row stt-svc', onclick: (e) => { if (!e.target.closest('button, input, a')) pick(); } }, radio,
         h('div', { class: 'grow' }, h('div', { class: 'nm' }, svc.t, h('span', { class: 'mb' }, svc.model)),
           h('div', { class: 'sz' }, svc.trial, ' · ', link('Prices', () => openUrl(svc.price))), more),
@@ -1819,7 +2089,7 @@
       { v: 'high', t: 'High', note: 'Answers a quiet or quick name. More false starts.' },
     ];
     const wakeOff = () => !S().wake_on;
-    const sensRow = row('Sensitivity', 'Raise it if Heffy misses its name, lower it if it starts by itself.',
+    const sensRow = row('Sensitivity', 'Normal is right for most rooms.',
       segments('Sensitivity', SENS, () => S().wake_sensitivity || 'normal', (x) => save({ wake_sensitivity: x })));
     const chimeRow = toggleRow('Sound when it hears the name', 'A short soft sound, then say your request.', 'wake_chime', wakeOff);
     const wakeModelRow = h('div', { class: 'rows' });
@@ -1868,12 +2138,85 @@
       const el = wakeAudio(v);
       wakeAudioBox.replaceChildren(...(el ? [el] : []));
     });
+    // "Test the name": the brain's detector listens for a few seconds and
+    // says whether it heard the name. It opens the microphone, so only a real
+    // mouse click starts it (answerButtons; the shell checks it again);
+    // Cancel is any click. The result and its hint are the brain's words,
+    // shown as they came. No block when this brain cannot test the name.
+    const testable = () => !!(V && V.wake_test && V.wake_test.available && !V.wake_test.on && !V.wake_test.starting);
+    let wtGen = 0, wtWas = null;
+    const testBtn = answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));
+    const testCancel = button('Cancel', 'small', () => send({ type: 'wake_test_stop' }));
+    const wtIdle = h('div', { class: 'wt-idle' }, 'Not sure I hear you? Say the name and I will tell you what I hear.');
+    const wtIcon = h('span', { class: 'wt-ic' });
+    const wtMsg = h('span', { class: 'sel' });
+    const wtHint = h('div', { class: 'wt-hint sel' });
+    const wtOut = h('div', { class: 'wt-out' }, h('div', { class: 'wt-msg' }, wtIcon, wtMsg), wtHint);
+    // While it listens: the name to say, the seconds left, the red dot and
+    // the microphone's level from -60 to 0 dB, lit while the detector's gate
+    // is open (it hears speech, not just noise).
+    const wtSay = h('span', { class: 'wt-say' });
+    const wtSecs = h('span', { class: 'wt-secs' });
+    const wtFill = h('i');
+    const wtMeter = h('div', { class: 'wt-meter', role: 'meter', 'aria-label': 'Microphone level', 'aria-valuemin': '-60', 'aria-valuemax': '0' }, wtFill);
+    const wtMeterNote = h('span', { class: 'wt-meter-note' });
+    const wtLive = h('div', { class: 'wt-live', 'aria-live': 'polite' },
+      h('div', { class: 'wt-head' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), wtSay, wtSecs),
+      wtMeter, h('div', { class: 'wt-meter-row' }, h('span', null, 'Microphone level'), wtMeterNote));
+    const testRow = h('div', { class: 'r wt', 'data-anchor': 'test-name' }, icon('mic', 'ri'),
+      h('div', { class: 'lbl' }, wtIdle, wtLive, wtOut),
+      h('div', { class: 'ctl' }, testBtn, testCancel));
+    // The level moves as fast as it rises and falls back gently, so the bar
+    // does not jump with each reading.
+    let wtShown = -60;
+    on((v) => {
+      const t = v.wake_test || {};
+      const now = testable();
+      if (now !== wtWas) { wtWas = now; wtGen++; }
+      show(testRow, !!(t.available || t.on || t.starting || t.error));
+      const live = !!(t.on || t.starting);
+      show(wtLive, live);
+      show(testCancel, live);
+      show(testBtn, !live);
+      testBtn.disabled = !t.available;
+      const r = !live && !t.error ? t.result : null;
+      show(wtIdle, !live && !t.error && !r);
+      show(wtOut, !live && !!(t.error || r));
+      if (live) {
+        // The brain spells the name in lower case; the person's own spelling
+        // when it is the same name.
+        const own = S().wake_word || 'Heffy';
+        const said = t.word && t.word.toLowerCase() !== own.toLowerCase() ? t.word : own;
+        setText(wtSay, t.on ? 'Say \u201C' + said + '\u201D' : 'Starting the test\u2026');
+        setText(wtSecs, t.on && t.seconds_left != null ? t.seconds_left + ' s' : '');
+        wtLive.classList.toggle('on', !!t.on);
+        const db = t.on && t.level_db != null ? Math.max(-60, Math.min(0, t.level_db)) : -60;
+        wtShown = db >= wtShown ? db : wtShown + (db - wtShown) * 0.5;
+        wtFill.style.width = ((wtShown + 60) / 60 * 100).toFixed(1) + '%';
+        wtMeter.setAttribute('aria-valuenow', String(Math.round(db)));
+        wtMeter.classList.toggle('open', !!t.gate_open);
+        setText(wtMeterNote, t.on ? (t.gate_open ? 'Hears speech' : Math.round(db) + ' dB') : '');
+      } else {
+        wtShown = -60;
+      }
+      if (!live && (t.error || r)) {
+        const heard = !!(r && r.heard);
+        wtOut.className = 'wt-out ' + (t.error ? 'refused' : heard ? 'heard' : 'missed');
+        wtIcon.replaceChildren(icon(t.error ? 'info' : heard ? 'check' : 'x'));
+        setText(wtMsg, t.error || r.message || '');
+        setText(wtHint, (!t.error && r.hint_text) || '');
+        show(wtHint, !t.error && !!r.hint_text);
+      }
+      setText(testBtn, r && !r.heard ? 'Try again' : r ? 'Test again' : 'Test the name');
+      testRow.classList.toggle('tall', !!t.on || !!(r && r.hint_text && !t.error));
+    });
     const wakeGroup = group('Wake word',
       toggleRow('Listen for the name', WAKE_LINE, 'wake_on'),
       wakeAudioBox,
       wakeState,
       nameRow,
       sensRow,
+      testRow,
       chimeRow);
     wakeGroup.append(h('div', { style: { height: '10px' } }), wakeModelRow);
     wakeGroup.dataset.anchor = 'wake';
@@ -1978,6 +2321,9 @@
           t.origin === 'wake' ? h('span', { class: 'sep' }, '\u00B7') : null,
           t.origin === 'wake' ? h('span', { title: 'Heard after the wake word, not typed or said with the talk key. Any voice near the microphone can say the name.' }, 'Heard by voice') : null,
           h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds)),
+        // How it was done: a built-in command (no model) or the model that
+        // planned it, on a quiet line of its own.
+        t.how ? h('div', { class: 'how sel' }, icon(/no model/.test(t.how) ? 'command' : 'cpu'), t.how) : null,
         t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5' } }, t.answer) : null,
         h('div', { class: 'dsteps' }, t.steps.map((s, i) => h('div', { class: 'dstep' }, h('span', { class: 'n' }, String(i + 1)),
           glyph(i === t.steps.length - 1 && t.status !== 'done' ? 'failed' : 'done'), h('span', { class: 't sel' }, s)))),
@@ -2032,6 +2378,29 @@
     return !!(v && v.brain && v.brain.state === 'ready' && !c.needed && !v.brain_unverified);
   }
   // The model in use as its provider's list describes it, if the list has it.
+  // The brain in one plain line: "I think with Claude Haiku 5.5 (Anthropic)".
+  // `m` the model as its provider lists it, `nm` the name shown beside it.
+  function modelName(s, m, nm) {
+    if (m && m.name) return nm;
+    // Claude's ids read as names ("claude-haiku-5-5" is Claude Haiku 5.5)
+    // before the provider's list has come.
+    const cm = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(providerOf(s.provider || '').model);
+    return cm ? 'Claude ' + cm[1].charAt(0).toUpperCase() + cm[1].slice(1) + ' ' + cm[2] + '.' + cm[3] : nm;
+  }
+  function thinksWith(s, m, nm) {
+    const p = providerOf(s.provider || '');
+    if (!s.provider) return 'No brain is connected yet.';
+    if (p.vendor === 'fake') return 'I think with the Demo model, a scripted example.';
+    const name = modelName(s, m, nm);
+    const maker = m && m.name && /^([^:]+):/.test(m.name) ? m.name.split(':')[0].trim() : '';
+    let who;
+    if (p.vendor === 'chatgpt' || p.vendor === 'codex') who = 'your ChatGPT plan, through Codex';
+    else if (LOCAL_GROUP.includes(p.vendor)) who = vendorName(p.vendor) + ', on this PC';
+    else if (p.vendor === 'openrouter') who = maker && maker !== 'OpenRouter' ? maker + ', through OpenRouter' : 'through OpenRouter';
+    else if (p.vendor === CUSTOM) who = (customOf(s.provider_base_url) || {}).name || 'your own server';
+    else who = (p.preset && p.preset.co) || vendorName(p.vendor);
+    return 'I think with ' + (name || 'Codex\u2019s default model') + ' (' + who + ').';
+  }
   function modelInUse(s) {
     const p = providerOf(s.provider || '');
     const c = CX();
@@ -2046,13 +2415,16 @@
   }
 
   // What a check of `target` says: being checked, connected, or what is wrong.
-  function checkLine(target, name, local, models) {
+  // `explain(r)`: what to do next when a check failed, if the page knows
+  // better than the check's own message ({ text, act }).
+  function checkLine(target, name, local, models, explain) {
     const el = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
     on((v) => {
       const c = v.connect || {};
       const busy = (c.busy || []).includes(target());
       const r = (c.checks || {})[target()];
-      const sig = JSON.stringify([busy, r, ((models && models()) || []).length]);
+      const ex = !busy && r && !r.ok && explain ? explain(r) : null;
+      const sig = JSON.stringify([busy, r, ((models && models()) || []).length, ex && ex.text]);
       if (el.dataset.sig === sig) return;
       el.dataset.sig = sig;
       let kids = null, cls = '';
@@ -2067,7 +2439,7 @@
           m && m.vision === false ? ' This model cannot read images, so it will not see your screen. Pick one marked Sees images if tasks go wrong.' : '')];
       } else if (r && !r.ok) {
         cls = 'bad';
-        kids = [icon('warn'), h('span', { class: 'sel' }, r.message || 'That did not work.')];
+        kids = [icon('warn'), h('span', { class: 'sel' }, ex ? ex.text : r.message || 'That did not work.', ex && ex.act ? h('span', { class: 'cn-act' }, ex.act) : null)];
       }
       el.className = 'cn-check' + (cls ? ' ' + cls : '');
       el.replaceChildren(...(kids || []));
@@ -2175,7 +2547,7 @@
 
   const GROUPS = [
     { id: 'sub', t: 'My subscription', d: 'Use your ChatGPT plan. No extra bill.', ic: 'person' },
-    { id: 'key', t: 'An API key', d: 'Pay the provider for what you use.', ic: 'key' },
+    { id: 'key', t: 'An API key', d: 'Pay the provider for what you use. Gemini, Groq and OpenRouter have free choices.', ic: 'key' },
     { id: 'local', t: 'On this PC', d: 'Ollama or LM Studio. Free, and nothing leaves your PC.', ic: 'monitor' },
   ];
 
@@ -2198,7 +2570,8 @@
       const want = editing ? (has ? [typing, h('div', { style: { 'margin-top': '8px' } }, cancel)] : [typing]) : [saved];
       if (el.firstChild !== want[0]) el.replaceChildren(...want);
     });
-    return { el, field: typing, value: () => input.value.trim(), focus: () => input.focus(), editing: () => !isSaved() || replacing };
+    const set = (t) => { if (isSaved()) replacing = true; input.value = t; render(); };
+    return { el, field: typing, value: () => input.value.trim(), set, focus: () => input.focus(), editing: () => !isSaved() || replacing };
   }
 
   // Your own server: name, address, key and model, checked together.
@@ -2269,7 +2642,7 @@
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
     const TABS = ['Brain', 'Permissions', 'Voice', 'Companion'];
     // Every turn of the talk and the step it belongs to, in order.
-    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
+    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
     const FIRST = { agent: 'welcome', share: 'share', permissions: 'perm', voice: 'wake', companion: 'companion', practice: 'practice' };
     let turn = 'welcome';
     let trail = [];
@@ -2438,7 +2811,7 @@
           const sig = JSON.stringify([s.custom_providers, (v.keys || []).map((k) => k.set), s.provider, connected()]);
           if (list.dataset.sig === sig) return;
           list.dataset.sig = sig;
-          const rows = PROVIDERS.filter((x) => KEY_GROUP.includes(x.v)).map((x) => orow(x.t, null,
+          const rows = PROVIDERS.filter((x) => KEY_GROUP.includes(x.v)).map((x) => orow(x.t, (KEY_HINTS[x.v] || {}).list,
             inUse(x.v) ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : keySet(x.key) ? h('span', { class: 'tag' }, 'Key saved') : x.v === 'openrouter' ? h('span', { class: 'note' }, 'Recommended') : null,
             () => { st.vendor = x.v; go('key', x.t); }));
           for (const e of s.custom_providers || []) {
@@ -2446,7 +2819,7 @@
             rows.push(orow(e.name || u, null, inUse(CUSTOM, u) ? h('span', { class: 'tag ok' }, icon('check'), 'In use') : null,
               () => { st.custom = u; go('custom', e.name || u); }));
           }
-          rows.push(orow('Your own server', null, null, () => { st.custom = 'new'; go('custom', 'Your own server'); }));
+          rows.push(orow('Your own server', CUSTOM_LIST, null, () => { st.custom = 'new'; go('custom', 'Your own server'); }));
           list.replaceChildren(...rows);
         });
         return {
@@ -2461,10 +2834,25 @@
         const boxes = {};
         const box = (p) => boxes[p.v] || (boxes[p.v] = keyBox(p.t + ' key', () => keySet(p.key), () => submit(), 'Paste your ' + p.t + ' key'));
         const slot = h('div');
-        const getKey = h('div');
+        const helpSlot = h('div');
+        const helps = {};
         const warn = h('div', { class: 'ob-hint warn' });
         const lines = {};
         const lineSlot = h('div');
+        // A failed check: what to do next, and a key that belongs to
+        // another provider moves to that provider's field.
+        const explain = (p) => (r) => {
+          const a = keyAdvice(p.v, r, box(p).value());
+          if (a && a.other) {
+            const o = PROVIDERS.find((x) => x.v === a.other);
+            a.act = [link('Use it as ' + KEY_HINTS[a.other].a + ' key', () => { const t = box(p).value(); st.vendor = o.v; box(o).set(t); box(p).set('');
+              // The answer above becomes this provider; the talk stays on the key.
+              const last = trail[trail.length - 1];
+              if (last && last.turn === 'provider') last.answer = o.t;
+              draw(true); render(); }), a.then];
+          }
+          return a;
+        };
         const current = (p) => { const pv = providerOf(S().provider); return st.chosen[p.v] || (pv.vendor === p.v && pv.model ? pv.model : p.model); };
         function submit() {
           const p = prov();
@@ -2488,17 +2876,16 @@
           const s = state(p);
           kb.field.classList.toggle('ok', s === 'ok');
           kb.field.classList.toggle('bad', s === 'bad');
-          if (getKey.dataset.v !== p.v) {
-            getKey.dataset.v = p.v;
-            getKey.replaceChildren(link([s === 'bad' ? 'Make a new key at ' + p.host : 'Get a key at ' + p.host, icon('ext')], () => openUrl(p.url)));
-          }
+          if (!helps[p.v]) helps[p.v] = keyHelp(p.v) || h('div');
+          if (helpSlot.firstChild !== helps[p.v]) helpSlot.replaceChildren(helps[p.v]);
+          show(helpSlot, s !== 'ok');
           setText(warn, p.note || '');
           show(warn, !!p.note);
-          if (!lines[p.v]) lines[p.v] = checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v]);
+          if (!lines[p.v]) lines[p.v] = checkLine(() => p.v, () => p.t, false, () => (CX().models || {})[p.v], explain(p));
           if (lineSlot.firstChild !== lines[p.v]) lineSlot.replaceChildren(lines[p.v]);
         });
         return {
-          body: h('div', null, slot, lineSlot, getKey, warn),
+          body: h('div', null, slot, lineSlot, warn, helpSlot),
           say: () => {
             const p = prov(); const s = state(p); const r = checkFor(p);
             if (s === 'busy') return 'Checking with ' + p.t + '…';
@@ -2510,7 +2897,7 @@
             const p = prov(); const s = state(p);
             if (s === 'busy') return 'This takes a few seconds.';
             if (s === 'ok') return p.t + ' accepted the key. Next, the model.';
-            if (s === 'bad') return 'Copy the whole key again, or make a new one.';
+            if (s === 'bad') return '';
             return 'I check it with ' + p.t + ' first, then keep it in Windows Credential Manager on this PC.';
           },
           mood: () => ({ busy: 'thinking', ok: 'done', bad: 'error' })[state(prov())] || 'idle',
@@ -2737,7 +3124,39 @@
           say: () => 'I need to hear, see and act.',
           lede: () => 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.',
           mood: () => 'idle',
-          foot: () => ({ primary: { t: 'Continue', run: () => go('wake', 'Continue') } }),
+          foot: () => ({ primary: { t: 'Continue', run: () => go('act', 'Continue') } }),
+        };
+      })(),
+      // One decision: act, or only show. Nothing is picked for the person
+      // until they answer (`start_mode_chosen`); "Do it for me" is the
+      // recommended one. The controller saves the answer as the mode the
+      // panel starts in (`choose_start_mode`). "Do it for me" is Background:
+      // with no app picked it opens apps, folders and links for real (the
+      // launch step) and "Work in <app>" then picks the app, so this turn
+      // asks for no app. Asking before risky steps is not touched here.
+      act: (() => {
+        const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };
+        const doIt = tile('hand', 'Do it for me', '', () => choose('background', 'Do it for me'), h('span', { class: 'note' }, 'Recommended'));
+        const showMe = tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.', () => choose('dry-run', 'Only show me'));
+        doIt.setAttribute('role', 'radio');
+        showMe.setAttribute('role', 'radio');
+        const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. It can open apps, but pick a real model before you ask me to do anything else.');
+        on(() => {
+          const s = S();
+          const app = sharedApp(s);
+          setText(doIt.querySelector('.d'), (app ? 'I work in ' + app + ' without taking your mouse' : 'I open apps for you and work inside the one you let me, without taking your mouse')
+            + (s.confirm_risky ? ', and I still ask before anything risky.' : '.'));
+          const chosen = s.start_mode_chosen ? s.mode : '';
+          doIt.setAttribute('aria-checked', String(chosen === 'background'));
+          showMe.setAttribute('aria-checked', String(chosen === 'dry-run'));
+          show(demo, providerOf(s.provider || '').vendor === 'fake');
+        });
+        return {
+          body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Mode' }, doIt, showMe), demo),
+          say: () => 'Should I do things for you, or only show what I would do?',
+          lede: () => 'You can switch any time in the panel.',
+          mood: () => 'idle',
+          foot: () => ({ primary: null }),
         };
       })(),
       wake: (() => {
@@ -2882,11 +3301,9 @@
       })(),
       practice: (() => {
         const runBtn = button([icon('play'), 'Show me'], 'small', () => { practice.run(); runBtn.lastChild.textContent = 'Run again'; });
-        const modeSeg = segments('Mode', [{ v: 'background', t: 'Background: acts for you' }, { v: 'guide', t: 'Guide: points, you click' }], () => V.mode, (m) => send({ type: 'set_mode', mode: m }));
         return {
           body: h('div', null, h('div', { class: 'practice-box' }, practice.hero),
-            h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption),
-            h('div', { class: 'ob-label', style: { 'margin-top': '22px', 'margin-bottom': '8px' } }, 'How should I help?'), h('div', { style: { width: '440px', 'max-width': '100%' } }, modeSeg)),
+            h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption)),
           say: () => 'Want to see me work first?',
           lede: () => 'Optional. A practice app, right here; nothing on your PC is touched.',
           mood: () => 'idle',
@@ -2913,10 +3330,7 @@
             sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
             sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')),
           say: () => 'All set. Try me now.',
-          lede: () => {
-            const talk = (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut);
-            return S().wake_on ? 'Say “' + (S().wake_word || 'Heffy') + ', open Notepad.” Or hold ' + talk + ' and talk.' : 'Hold ' + talk + ' and talk, in any app.';
-          },
+          lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
           mood: () => 'done',
           pose: () => 'celebrate',
           foot: () => ({ primary: { t: 'Finish', run: finish }, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' }),

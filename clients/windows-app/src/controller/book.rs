@@ -24,6 +24,8 @@ pub struct TaskRec {
     pub answer: Option<String>,
     /// The brain's task origin ("user", "wake", "model").
     pub origin: Option<String>,
+    /// The brain's `planned_by`, as sent.
+    pub planned_by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,12 +67,78 @@ impl TaskRec {
             steps: self.steps.iter().map(StepRec::text).collect(),
             answer: self.answer.clone(),
             origin: self.origin.clone().filter(|o| o == "wake"),
+            how: self.planned_by.as_deref().and_then(how_done),
         }
     }
 
     pub fn last_step(&self) -> Option<String> {
         self.steps.last().map(|s| s.words.clone())
     }
+}
+
+/// How a task was done, from the brain's `planned_by`, in words for History
+/// and the panel's last result: whether a model was called, and which. Only
+/// what the brain said: no token count, no price. None for anything that is
+/// not a short plain spec (the brain's text is not shown as it came).
+pub fn how_done(planned_by: &str) -> Option<String> {
+    let p = planned_by.trim();
+    if p.is_empty() || p.len() > 200 || !p.chars().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+    match p {
+        "builtin" => return Some("Done by a built-in command, no model used".into()),
+        "routine" => return Some("Done from a saved routine, no model used".into()),
+        _ => {}
+    }
+    let (vendor, model) = p.split_once(':').unwrap_or((p, ""));
+    let vendor = vendor.to_ascii_lowercase();
+    if vendor == "fake" {
+        return Some("Planned by the built-in demo planner, no model used".into());
+    }
+    let name = model_name(model);
+    let name = if name.is_empty() { p.to_string() } else { name };
+    let through = match vendor.as_str() {
+        "openrouter" => " through OpenRouter",
+        "vercel" => " through Vercel AI Gateway",
+        "chatgpt" | "codex" => " through your ChatGPT plan",
+        "ollama" | "lmstudio" => " on this PC",
+        "openai-compatible" => " on your own server",
+        _ => "",
+    };
+    Some(format!("Planned by {name}{through}"))
+}
+
+/// `claude-haiku-5-5` as people say it: `Claude Haiku 5.5`. A provider's
+/// prefix (`anthropic/`) and a date stamp are dropped.
+fn model_name(model: &str) -> String {
+    let id = model.rsplit('/').next().unwrap_or(model).trim();
+    let mut words: Vec<String> = Vec::new();
+    let mut number = false;
+    for t in id.split(['-', '_', ' ']).filter(|t| !t.is_empty()) {
+        let digits = t.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if digits && t.len() >= 6 {
+            continue; // 20250929, a date stamp
+        }
+        if digits && number {
+            if let Some(last) = words.last_mut() {
+                last.push('.');
+                last.push_str(t);
+                continue;
+            }
+        }
+        number = digits;
+        let w = match t.to_ascii_lowercase().as_str() {
+            "gpt" => "GPT".to_string(),
+            "glm" => "GLM".to_string(),
+            "ai" => "AI".to_string(),
+            _ => {
+                let mut c = t.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        };
+        words.push(w);
+    }
+    words.join(" ")
 }
 
 /// The step timings of a `clock.report`, as macOS names them in History.

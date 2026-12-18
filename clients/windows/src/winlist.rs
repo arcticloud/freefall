@@ -60,7 +60,7 @@ pub fn display_at(point: (i32, i32), rects: &[[i32; 4]]) -> Option<usize> {
 /// the confirmation pill): click-through, top-most, drawn by the app on
 /// every monitor. They are never content: window lists leave them out, and
 /// the hit test that checks a point is on the target looks through them.
-pub const OVERLAY_CLASS: &str = "FreefallOverlay";
+pub const OVERLAY_CLASS: &str = "HeffyOverlay";
 
 /// A window of `pid` with class `class` is one of our overlays: the class
 /// matches exactly (as GetClassNameW reports it) and the window is this
@@ -692,7 +692,9 @@ mod overlay_tests {
         let list = window_infos(&[overlay, app], &|pid| Some(pid as u64));
         assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![2]);
         let me = std::process::id();
-        assert!(!is_overlay("FreefallOverlayX", me) && !is_overlay("freefalloverlay", me));
+        assert!(!is_overlay("HeffyOverlayX", me) && !is_overlay("heffyoverlay", me));
+        // The class of builds before the rename is not ours any more.
+        assert!(!is_overlay("FreefallOverlay", me));
     }
 
     /// S11f: an overlay is a window of this very process with the overlay
