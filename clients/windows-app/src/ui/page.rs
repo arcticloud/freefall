@@ -844,21 +844,36 @@ mod tests {
         assert_eq!((a.size, a.font), (TextSize::default(), FontChoice::default()), "the overlay falls back too");
     }
 
-    /// G2: the tray's Quit forgets every earlier click before the menu opens,
-    /// and counts only a real click of either button on its own item or a
-    /// real key from after the menu opened.
+    /// G2-1: the tray's Quit and Check-for-updates count only a real click on
+    /// their own item (its place read while the menu was on screen, and no
+    /// place means no click counts) or a real Enter or Q, all from after the
+    /// menu opened.
     #[test]
-    fn g2_the_tray_quit_counts_only_input_from_after_the_menu_opened() {
+    fn g2_1_the_tray_menu_picks_count_only_input_from_after_the_menu_opened() {
         let win = include_str!("win.rs");
         let tray = &win[win.find("fn tray_menu(&mut self)").unwrap()..];
         let tray = &tray[..tray.find("fn cleanup(&mut self)").unwrap()];
         let reset = tray.find("super::clicks::reset();").expect("the clicks are forgotten");
         assert!(reset < tray.find("TrackPopupMenuEx(").unwrap(), "before the menu opens, not after");
-        let quit = &tray[tray.find("MENU_QUIT => {").unwrap()..];
-        assert!(quit.contains("take_real_click(super::clicks::Button::Left, quit_rect.as_ref())"));
-        assert!(quit.contains("take_real_click(super::clicks::Button::Right, quit_rect.as_ref())"));
-        assert!(quit.contains("recent_real_key(since)") && quit.contains("opened.elapsed()"));
-        assert!(!quit.contains("Left, None"), "a click anywhere counts again");
+        assert!(tray.contains("MENU_ITEMS.with_borrow_mut(Vec::clear);"));
+        assert!(!tray.contains("GetMenuItemRect"), "the menu is gone by then; the place is read while it is up");
+        assert!(win.contains("WM_MENUSELECT if role == ROLE_TRAY => note_menu_item(wp, lp)"));
+        assert!(tray.contains("tray_pick_is_real(rect, crate::hotkeys::take_real_confirm_key(since)"));
+        assert!(!tray.contains("recent_real_key"), "any key counts again");
+        assert!(tray.contains("UiAction::CheckUpdates { injected: !real }"));
+        assert!(tray.contains("UiAction::Quit { injected: !real }"));
+    }
+
+    /// G2-2: "Check now" is an answer button, the shell checks its click, and
+    /// the controller drops a check a program asked for or one during a task.
+    #[test]
+    fn g2_2_check_now_answers_only_to_a_real_click() {
+        assert!(!JS.contains("send({ type: 'check_updates' })"), "a bare check is back");
+        assert!(JS.contains("answerButtons(() => 0, () => true)('Check now', '', () => ({ type: 'check_updates' }))"));
+        let win = include_str!("win.rs");
+        let arm = &win[win.find("if let UiAction::CheckUpdates { injected } = &mut a {").unwrap()..];
+        let arm = &arm[..arm.find("if let UiAction::RestartToUpdate").unwrap()];
+        assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)"));
     }
 
     /// G8: the notice's two buttons are answer buttons (a real click with its

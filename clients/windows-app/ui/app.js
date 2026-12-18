@@ -14,7 +14,7 @@
   // The model step: picking the ChatGPT plan, signing in, forgetting a
   // server, and a check that carries a key or switches the model.
   const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
-    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice']);
+    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates']);
   const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
@@ -2346,7 +2346,7 @@
     const state = h('div', { class: 'd' });
     const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i'));
     const said = h('div', { class: 'd u-said', role: 'status' });
-    const check = button('Check now', '', () => send({ type: 'check_updates' }));
+    const check = answerButtons(() => 0, () => true)('Check now', '', () => ({ type: 'check_updates' }));
     const restart = restartBtn('Restart', 'primary');
     const title = h('div', { class: 't' });
     const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, check));

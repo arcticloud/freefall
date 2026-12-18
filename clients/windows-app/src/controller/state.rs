@@ -1703,7 +1703,7 @@ impl Controller {
             | UiAction::ConnectLogin
             | UiAction::UseSubscription { .. }
             | UiAction::RemoveCustom { .. }) => self.on_connect_action(a),
-            a @ (UiAction::CheckUpdates
+            a @ (UiAction::CheckUpdates { .. }
             | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
             | UiAction::UpdateNotice { .. }) => self.on_update_action(a),

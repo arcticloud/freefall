@@ -78,7 +78,7 @@ fn leave_download(dir: &Path) {
 
 /// A check the person asked for finds 0.9.0, downloads and verifies it.
 fn to_ready(h: &mut Harness) -> Staged {
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     assert_eq!(
         rec(|r| r.reqs.last().cloned()),
         Some(UpdateReq::Check {
@@ -195,7 +195,7 @@ fn an_installer_that_fails_its_last_check_is_dropped_and_said() {
 #[test]
 fn the_answers_a_person_sees() {
     let mut h = Harness::connected(accepted());
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(
         &mut h,
         UpdateMsg::Checked(Outcome::UpToDate("Heffy is up to date.".into())),
@@ -206,7 +206,7 @@ fn the_answers_a_person_sees() {
         ("idle", "Heffy is up to date.", false)
     );
     assert!(v.last_check > 0.0);
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(
         &mut h,
         UpdateMsg::Checked(Outcome::Failed(
@@ -228,7 +228,7 @@ fn the_answers_a_person_sees() {
 #[test]
 fn a_download_the_brain_puts_elsewhere_or_for_another_release_is_refused() {
     let mut h = Harness::connected(accepted());
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
     let elsewhere = Offer {
         path: Some(PathBuf::from(r"C:\Users\Public\Heffy-windows-x64.msi")),
@@ -237,7 +237,7 @@ fn a_download_the_brain_puts_elsewhere_or_for_another_release_is_refused() {
     update(&mut h, UpdateMsg::Downloaded(Outcome::Downloaded(elsewhere)));
     assert_eq!(h.ctl.view().update.phase, "idle");
     assert!(h.ctl.view().update.error);
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
     let dir = updates_dir(&h);
     let other = Offer {
@@ -255,7 +255,7 @@ fn a_download_the_brain_puts_elsewhere_or_for_another_release_is_refused() {
 fn a_copy_not_installed_by_the_installer_only_says_an_update_exists() {
     rec(|r| r.cannot_install = true);
     let mut h = Harness::connected(accepted());
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
     let v = h.ctl.view().update.clone();
     assert_eq!(v.phase, "idle");
@@ -410,7 +410,7 @@ fn as_administrator_nothing_about_updates_runs() {
     assert!(!h.ctl.view().update.notice);
     h.ctl.updates_started_ago(std::time::Duration::from_secs(3600));
     h.ctl.tick();
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     assert!(rec(|r| r.reqs.is_empty()), "no check, daily or asked");
     let v = h.ctl.view().update.clone();
     assert!(v.admin && v.message == crate::update::ADMIN && !v.error);
@@ -548,7 +548,7 @@ fn a_check_asked_for_while_an_update_waits_finds_a_newer_one_and_replaces_it() {
     let mut h = Harness::connected(accepted());
     to_ready(&mut h);
     rec(|r| r.reqs.clear());
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     assert_eq!(
         rec(|r| r.reqs.last().cloned()),
         Some(UpdateReq::Check { current: env!("CARGO_PKG_VERSION").into() }),
@@ -593,7 +593,7 @@ fn nothing_newer_or_a_failed_check_leaves_the_waiting_update_waiting() {
         Outcome::UpToDate("Heffy is up to date.".into()),
         Outcome::Failed("GitHub did not answer.".into()),
     ] {
-        h.act(UiAction::CheckUpdates);
+        h.act(UiAction::CheckUpdates { injected: false });
         update(&mut h, UpdateMsg::Checked(answer));
         let v = h.ctl.view().update.clone();
         assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", "0.9.0"), "{v:?}");
@@ -607,7 +607,7 @@ fn nothing_newer_or_a_failed_check_leaves_the_waiting_update_waiting() {
 fn a_download_that_fails_while_one_waits_checks_the_waiting_one_again() {
     let mut h = Harness::connected(accepted());
     to_ready(&mut h);
-    h.act(UiAction::CheckUpdates);
+    h.act(UiAction::CheckUpdates { injected: false });
     update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.1"))));
     update(&mut h, UpdateMsg::Downloaded(Outcome::Failed("The download stopped early.".into())));
     assert_eq!(h.ctl.view().update.phase, "verifying", "the waiting one is verified again, not trusted");
@@ -638,4 +638,23 @@ fn a_synthetic_or_busy_answer_to_the_notice_changes_nothing() {
     assert!(h.ctl.busy());
     h.act(UiAction::UpdateNotice { keep: true, injected: false });
     assert_eq!(h.ctl.settings().update_auto, None);
+}
+
+/// G2-2: a check a program asked for, or one during a task, reaches nothing,
+/// also after "No thanks" or before the notice was answered.
+#[test]
+fn a_synthetic_or_busy_check_asks_nothing_and_stages_nothing() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::UpdateNotice { keep: false, injected: false });
+    assert_eq!(h.ctl.settings().update_auto, Some(false));
+    h.act(UiAction::CheckUpdates { injected: true });
+    assert_eq!(h.ctl.view().update.phase, "idle");
+    assert!(rec(|r| r.reqs.is_empty()), "no request went to GitHub");
+    let a: UiAction = serde_json::from_str(r#"{"type":"check_updates"}"#).unwrap();
+    assert_eq!(a, UiAction::CheckUpdates { injected: true });
+    h.act(a);
+    assert!(rec(|r| r.reqs.is_empty()));
+    h.event(super::task(1, "active", "read the page"));
+    h.act(UiAction::CheckUpdates { injected: false });
+    assert!(rec(|r| r.reqs.is_empty()), "not during a task");
 }
