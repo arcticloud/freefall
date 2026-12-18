@@ -147,6 +147,34 @@ def test_the_write_check_leaves_no_probe_file(monkeypatch, tmp_path):
     assert list(directory.iterdir()) == []
 
 
+def test_the_private_windows_acl_names_the_user_sid_not_only_owner_rights():
+    from freefall import _win32
+
+    sddl = _win32.private_directory_sddl("S-1-5-21-1-2-3-1001")
+    assert sddl.startswith("O:S-1-5-21-1-2-3-1001D:P")
+    assert "(A;OICI;FA;;;S-1-5-21-1-2-3-1001)" in sddl
+    assert "(A;OICI;FA;;;BA)" in sddl and "(A;OICI;FA;;;SY)" in sddl
+    assert "OW" not in sddl and "S-1-3-4" not in sddl
+
+
+def test_an_existing_private_folder_is_accepted_but_a_link_is_refused(monkeypatch, tmp_path):
+    from freefall import _win32
+
+    directory = tmp_path / ".heffy"
+    directory.mkdir()
+    monkeypatch.setattr(home, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(home, "home_dir", lambda: directory)
+    monkeypatch.setattr(_win32, "process_elevated", lambda: False)
+    monkeypatch.setattr(_win32, "create_private_directory", lambda path: (_ for _ in ()).throw(FileExistsError(17, "exists")))
+    assert home.ensure_home() == directory
+
+    monkeypatch.setattr(home.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False)
+    link_info = SimpleNamespace(st_mode=0o040700 | home.stat.S_IFDIR, st_file_attributes=0x400)
+    monkeypatch.setattr(type(directory), "lstat", lambda self: link_info)
+    with pytest.raises(OSError, match="no link or junction"):
+        home.ensure_home()
+
+
 @pytest.mark.skipif(not WINDOWS, reason="a junction is a Windows folder link")
 def test_an_old_folder_that_is_a_junction_is_left_alone(tmp_path):
     target = tmp_path / "elsewhere"

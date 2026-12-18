@@ -32,7 +32,7 @@ class ElevatedProcessError(OSError):
 
 class HomeWriteError(OSError):
     def __init__(self, directory: Path, cause: OSError):
-        self.repairable = isinstance(cause, PermissionError)
+        self.repairable = isinstance(cause, PermissionError) or getattr(cause, "winerror", None) == 5
         super().__init__(f'Heffy could not write to its data folder at "{directory}". {cause}')
 
 
@@ -67,7 +67,8 @@ def ensure_home(directory: Path | None = None) -> Path:
         create_private_directory(str(directory))
     except FileExistsError:
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if not stat.S_ISDIR(info.st_mode) or reparse:
             raise OSError("The path must be a folder in your profile, with no link or junction.")
     return directory
 

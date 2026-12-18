@@ -141,6 +141,13 @@ def process_elevated() -> bool:
         kernel.CloseHandle(token)
 
 
+def private_directory_sddl(user: str) -> str:
+    """The protected ACL of one private folder: this user, SYSTEM and
+    Administrators, all inheriting full control. The owner is the user too,
+    so access never rests on OWNER RIGHTS alone."""
+    return f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
+
+
 def create_private_directory(path: str) -> None:
     """Create one directory with its ACL in place before anything can use it."""
     from ctypes import wintypes
@@ -162,14 +169,18 @@ def create_private_directory(path: str) -> None:
     convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     kernel.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    kernel.CreateDirectoryW.restype = wintypes.BOOL
     descriptor = ctypes.c_void_p()
-    sddl = f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    sddl = private_directory_sddl(user)
     if not convert(sddl, 1, ctypes.byref(descriptor), None):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
         if not kernel.CreateDirectoryW(path, ctypes.byref(attributes)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.get_last_error()
+            if error == 183:  # ERROR_ALREADY_EXISTS
+                raise FileExistsError(error, "The folder already exists.", path)
+            raise ctypes.WinError(error)
     finally:
         kernel.LocalFree(descriptor)
 

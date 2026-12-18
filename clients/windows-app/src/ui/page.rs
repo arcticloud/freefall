@@ -876,6 +876,22 @@ mod tests {
         assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)"));
     }
 
+    /// A home folder access denial shows its own reason and a Repair button
+    /// that takes a real click only (the shell checks it before one UAC).
+    #[test]
+    fn home_access_denial_offers_a_real_click_repair_button() {
+        assert!(!JS.contains("send({ type: 'repair_home_access' })"), "a bare repair message is back");
+        assert!(JS.contains("answerButtons(() => V && V.brain.detail, () => V && V.brain.state === 'home_access_denied')"));
+        assert!(JS.contains("'Repair access'") && JS.contains("Windows will ask for permission once."));
+        assert!(JS.contains("b.state === 'home_access_denied'"));
+        let win = include_str!("win.rs");
+        let arm = &win[win.find("if let UiAction::RepairHomeAccess { injected } = &mut a {").unwrap()..];
+        let arm = &arm[..arm.find("if let UiAction::CheckUpdates { injected } = &mut a {").unwrap()];
+        assert!(arm.contains("self.view.brain.state != BrainState::HomeAccessDenied"));
+        assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)"));
+        assert!(JS.contains("'repair_home_access'"));
+    }
+
     /// G8: the notice's two buttons are answer buttons (a real click with its
     /// proof), and the shell checks that click like a question's Yes.
     #[test]

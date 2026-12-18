@@ -1031,7 +1031,7 @@
     const probText = h('p', { class: 'sel' });
     const retry = button('Retry', 'retry', () => send({ type: 'retry_brain' }));
     const repair = answerButtons(() => V && V.brain.detail, () => V && V.brain.state === 'home_access_denied')(
-      'Repair', 'primary', () => ({ type: 'repair_home_access' }));
+      'Repair access', 'primary', () => ({ type: 'repair_home_access' }));
     // No model can run: one way back to the brain step.
     const connectBtn = button('Connect a brain', 'primary', () => send({ type: 'open_connect' }));
     // A model on this PC whose app is closed: start it and retry, or pick another.
@@ -1375,7 +1375,9 @@
       } else if (b.state === 'home_access_denied') {
         probPose.set(null);
         setText(probTitle, 'Heffy can’t open its data folder.');
-        setText(probText, (b.detail || '') + ' Choose Repair to restore your access. Windows will ask for permission.');
+        const why = (b.detail || '').trim();
+        setText(probText, (why ? why + ' ' : 'Heffy could not write to its data folder. ') +
+          'Press Repair access to give yourself access again. Windows will ask for permission once.');
         show(repair, true);
       } else if (!ready) {
         const needed = (v.connect || {}).needed;

@@ -209,13 +209,27 @@ mod win {
         })
     }
 
+    /// Rights that let a holder read the folder, its children or its
+    /// permissions. A Windows profile also carries capability SIDs (for
+    /// packaged apps) with only traverse and synchronize rights; those grant
+    /// neither read nor write.
+    const READ_RIGHTS: u32 = 0x1 | 0x8 | 0x20_000 | 0x8000_0000 | 0x1000_0000;
+
     fn private_profile(sd: &Security, user: &str) -> bool {
         // The control endpoint contains a secret, so inherited read access
         // matters too. A profile with an unfamiliar ACL needs manual review.
         trust::decide(sd, user) && sd.dacl.as_ref().is_some_and(|aces| {
-            aces.iter().all(|ace| ace.kind == 0 && ace.sid.as_deref().is_some_and(|sid| {
-                sid == user || SYSTEM_SIDS.contains(&sid) || (sid == "S-1-3-0" && ace.flags & 0x08 != 0)
-            }))
+            aces.iter().all(|ace| {
+                if ace.mask & (READ_RIGHTS | trust::WRITE_RIGHTS) == 0 {
+                    return true; // traverse/synchronize only, grants no data access
+                }
+                ace.kind == 0 && ace.sid.as_deref().is_some_and(|sid| {
+                    sid == user
+                        || sid == "S-1-3-4" // OWNER RIGHTS, the owner is this user
+                        || SYSTEM_SIDS.contains(&sid)
+                        || (sid == "S-1-3-0" && ace.flags & 0x08 != 0)
+                })
+            })
         })
     }
 
@@ -324,18 +338,52 @@ mod win {
         }
 
         #[test]
+        fn the_profile_check_accepts_windows_capability_entries_but_not_readers() {
+            let user = "S-1-5-21-123";
+            let full = |sid: &str| Ace { kind: 0, flags: 3, mask: FULL_ACCESS, sid: Some(sid.into()) };
+            let mut acl = vec![full(user), full(SYSTEM_SIDS[0]), full(SYSTEM_SIDS[1])];
+            // The real profile on Windows 11 also grants traverse and
+            // synchronize to capability SIDs (packaged apps); no data read.
+            acl.push(Ace { kind: 0, flags: 3, mask: 0x0010_0020, sid: Some("S-1-15-3-1024-1".into()) });
+            let sd = Security { owner: Some(user.into()), dacl: Some(acl) };
+            assert!(private_profile(&sd, user));
+            let mut read_by_all = sd.clone();
+            read_by_all.dacl.as_mut().unwrap().push(Ace {
+                kind: 0, flags: 3, mask: 0x1, sid: Some("S-1-1-0".into()),
+            });
+            assert!(!private_profile(&read_by_all, user));
+            let mut owner_rights = sd.clone();
+            owner_rights.dacl.as_mut().unwrap().push(Ace {
+                kind: 0, flags: 3, mask: FULL_ACCESS, sid: Some("S-1-3-4".into()),
+            });
+            assert!(private_profile(&owner_rights, user));
+        }
+
+        #[test]
         fn restores_inheritance_and_access_on_a_temporary_windows_directory() {
-            let folder = std::env::temp_dir().join(format!("heffy-home-acl-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("heffy-home-acl-{}", std::process::id()));
+            let parent = root.join("profile");
+            let folder = parent.join(".heffy");
+            std::fs::create_dir_all(&parent).unwrap();
             std::fs::create_dir(&folder).unwrap();
             let user = trust::current_user_sid().unwrap();
             let mine = format!("*{user}:(OI)(CI)F");
             let icacls = Path::new(&freefall_windows::win::system_dirs().system32).join("icacls.exe");
-            let output = std::process::Command::new(icacls)
+            // A marker ACE that must come back through inheritance from the
+            // parent once the protected DACL is replaced with an unprotected one.
+            let marker = "S-1-5-11";
+            let parent_acl = std::process::Command::new(&icacls)
+                .arg(&parent)
+                .args(["/inheritance:r", "/grant:r", &mine, "/grant:r", &format!("*{marker}:(OI)(CI)R"), "/Q"])
+                .output()
+                .unwrap();
+            assert!(parent_acl.status.success(), "{parent_acl:?}");
+            let protected = std::process::Command::new(&icacls)
                 .arg(&folder)
                 .args(["/inheritance:r", "/grant:r", &mine, "/Q"])
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{output:?}");
+            assert!(protected.status.success(), "{protected:?}");
             {
                 let dir = open_directory(&folder, 0x0200_0000).unwrap();
                 assert!(trust::file_security(&dir).unwrap().1);
@@ -343,10 +391,15 @@ mod win {
                 let (sd, protected) = trust::file_security(&dir).unwrap();
                 assert!(!protected);
                 assert_eq!(sd.owner.as_deref(), Some(user.as_str()));
-                assert!(sd.dacl.unwrap().iter().any(|a| a.sid.as_deref() == Some(user.as_str()) && a.mask == FULL_ACCESS));
+                let aces = sd.dacl.unwrap();
+                assert!(aces.iter().any(|a| a.sid.as_deref() == Some(user.as_str()) && a.mask == FULL_ACCESS));
+                assert!(
+                    aces.iter().any(|a| a.sid.as_deref() == Some(marker) && a.flags & 0x10 != 0),
+                    "inherited from the profile: {aces:?}"
+                );
             }
             std::fs::write(folder.join("probe"), b"").unwrap();
-            std::fs::remove_dir_all(folder).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
         }
     }
 }
