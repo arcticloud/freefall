@@ -66,7 +66,7 @@ _TARGET = re.compile(
 _NUMBERS = re.compile(r"^(?P<verb>click|double|move)\s+(?P<xy>-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?)(?P<rest>.*)$", re.I)
 _OPTION = re.compile(r"^(left|right|middle|x[1-3])$", re.I)
 # The first word of a line that may change what is on the screen.
-CHANGES_SCREEN = frozenset({"click", "double", "drag", "scroll", "type", "press", "hold", "release", "focus", "wait"})
+CHANGES_SCREEN = frozenset({"open", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "focus", "wait"})
 
 
 def options(verb: str, rest: str) -> str:
@@ -197,7 +197,7 @@ class LocalVisionProvider:
             if pending.strip() and not self._ended:
                 async for out in self._line(srv, pending, shot, guide):
                     yield out
-        except local_vision.NotOurs as exc:
+        except (local_vision.NotOurs, local_vision.LocalVisionError) as exc:
             raise ProviderError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"The local model stopped answering ({type(exc).__name__}).") from exc
@@ -226,7 +226,8 @@ class LocalVisionProvider:
             yield f'note "{target} was not found on the screen"\n'
             self._ended = not guide
             return
-        yield template.format(xy=f"{point[0]} {point[1]}") + "\n"
+        # Not str.format: the label after it is the screen's words, braces and all.
+        yield template.replace("{xy}", f"{point[0]} {point[1]}", 1) + "\n"
         if not guide and template.split(" ", 1)[0] in ("click", "double"):
             self._ended = True
 

@@ -1549,3 +1549,80 @@ def _catch(fn):
     except Exception as exc:  # noqa: BLE001
         return exc
     return None
+
+
+# --- second review (G1..G9) ---------------------------------------------------
+
+
+def test_g5_a_label_with_braces_is_text_not_a_format_string(tmp_path):
+    """[G5] What the model quotes from the screen may hold { and }."""
+    plan = 'point "Save button" "Click {x} and {xy.__class__} and {"\\nstep 2 "File menu" "{0}"\\n'
+    srv = fake_server(tmp_path, plan=plan)
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        g = system_prompt(guide=True)
+        out = asyncio.run(collect(p, [Message("system", g), Message("user", "t")], [frame()]))
+    finally:
+        srv.stop()
+    assert "".join(out) == 'point 687 703 "Click {x} and {xy.__class__} and {"\nstep 2 687 703 "{0}"\n'
+
+
+def test_g9_open_changes_the_screen_and_a_failed_grounding_is_a_provider_error(tmp_path, monkeypatch):
+    srv = fake_server(tmp_path, plan='open "notepad"\\nclick "Save button"\\ndone "x"\\n')
+    srv.start(timeout=30)
+    try:
+        p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv)
+        out = asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [frame()]))
+        assert "".join(out) == 'open "notepad"\n', "a click after `open` is not found on the old screen"
+
+        async def broken(*a, **k):
+            raise lv.LocalVisionError("The local model answered HTTP 500")
+
+        monkeypatch.setattr(lvp.local_vision, "ground", broken)
+        srv2 = fake_server(tmp_path, plan='click "Save button"\\n')
+        srv2.start(timeout=30)
+        try:
+            p = lvp.LocalVisionProvider("qwen3-vl-2b", server=srv2)
+            with pytest.raises(ProviderError, match="HTTP 500"):
+                asyncio.run(collect(p, [Message("system", system_prompt()), Message("user", "t")], [frame()]))
+        finally:
+            srv2.stop()
+    finally:
+        srv.stop()
+
+
+def test_g9_a_stop_right_after_the_spawn_does_not_crash_the_output_reader(tmp_path, monkeypatch):
+    srv = fake_server(tmp_path)
+    errors, spawned = [], []
+    monkeypatch.setattr(threading, "excepthook", lambda a: errors.append(a.exc_value))
+
+    class Racy:
+        """A stop() that lands the moment the spawn lock is let go."""
+
+        def __init__(self, real):
+            self.real = real
+
+        def __enter__(self):
+            self.real.acquire()
+
+        def __exit__(self, *a):
+            self.real.release()
+            if srv.proc is not None and not spawned:
+                spawned.append(srv.proc)
+                srv.proc = None
+
+    srv._life = Racy(srv._life)
+    try:
+        with pytest.raises(lv.LocalVisionError):
+            srv.start(timeout=3)
+        import time
+
+        time.sleep(0.5)
+    finally:
+        for proc in spawned:
+            proc.kill()
+            proc.wait(30)
+            proc.stdout.close()
+        srv.stop()
+    assert spawned and errors == []

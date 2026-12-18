@@ -1031,8 +1031,9 @@ class Server:
                     raise LocalVisionError(stopped)
                 if self._command is None and self._held is None:
                     raise LocalVisionError("The local model's files are not held, so it was not started.")
-                self.proc = self._spawn()
-            threading.Thread(target=self._read, args=(self.proc,), name="local-model-output", daemon=True).start()
+                proc = self.proc = self._spawn()
+            # `proc`, not self.proc: a stop() may have cleared it by now.
+            threading.Thread(target=self._read, args=(proc,), name="local-model-output", daemon=True).start()
             state = self._wait(timeout)
             if state == "up":
                 if self._held is not None and (extra := self._held.added()):
