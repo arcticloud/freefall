@@ -404,9 +404,10 @@ mod tests {
         assert_eq!(s.held(|_| Some(false)), None, "not on screen: nothing to see");
         s.end_grab();
         assert_eq!(s.held(|_| Some(true)), None);
-        // A destroyed window is forgotten.
+        // A destroyed window is forgotten: only the window the model may see
+        // is left, so nothing needs hiding.
         s.forget(7);
-        assert_eq!(s.start_grab(), vec![7], "no stale handle left over");
+        assert!(s.start_grab().is_empty(), "no stale handle left over");
         s.end_grab();
     }
 
