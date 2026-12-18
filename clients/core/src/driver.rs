@@ -528,10 +528,13 @@ struct Kept {
 /// stream to the brain (which transcribes early); without one the sound is
 /// kept here and goes out only after a frame at the end, or not at all.
 #[derive(Default)]
-struct Talk {
-    started: bool,
-    framed: bool,
-    kept: Vec<Vec<u8>>,
+enum Talk {
+    #[default]
+    Idle,
+    Streaming,
+    Buffered(Vec<Vec<u8>>),
+    /// Part of the sentence was lost offline. Ignore the tail until release.
+    Interrupted,
 }
 
 fn run<T, C, B, M>(
@@ -586,6 +589,11 @@ fn run<T, C, B, M>(
             }
             Err(why) => why,
         };
+        if !matches!(kept.talk, Talk::Idle) {
+            // Neither a previous session's frame nor its buffered sound
+            // can be used to start a request in a new session.
+            kept.talk = Talk::Interrupted;
+        }
         if let Some(c) = client.as_mut() {
             c.link_lost();
         }
@@ -825,32 +833,48 @@ fn request<T: Transport>(
         }
         Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
         Inbound::Audio(pcm) => {
-            if !std::mem::replace(&mut kept.talk.started, true) {
-                kept.talk.framed = try_fresh(c, kept, out, last_frame, Duration::ZERO)?.is_none();
+            if matches!(kept.talk, Talk::Idle) {
+                kept.talk = Talk::Buffered(Vec::new());
+                if try_fresh(c, kept, out, last_frame, Duration::ZERO)?.is_none() {
+                    kept.talk = Talk::Streaming;
+                }
             }
-            if kept.talk.framed {
-                c.send_audio(&pcm)
-            } else {
-                kept.talk.kept.push(pcm);
-                Ok(())
+            match &mut kept.talk {
+                Talk::Streaming => c.send_audio(&pcm),
+                Talk::Buffered(chunks) => {
+                    chunks.push(pcm);
+                    Ok(())
+                }
+                Talk::Idle | Talk::Interrupted => Ok(()),
             }
         }
         Inbound::AudioEnd { pointer } => {
+            let talk = std::mem::take(&mut kept.talk);
+            if matches!(talk, Talk::Interrupted) {
+                out.send(SessionEvent::Error {
+                    code: "offline".into(),
+                    message: "The connection dropped while you were speaking. Please repeat your request.".into(),
+                });
+                return Ok(());
+            }
             c.resume();
             c.report_state(ui)?;
-            let talk = std::mem::take(&mut kept.talk);
             match try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
                 None => {}
                 // Its sound already went out after the frame of its start:
                 // that frame stands.
-                Some(why) if talk.framed => out.send(SessionEvent::Log(format!("no frame at the end: {why}"))),
+                Some(why) if matches!(talk, Talk::Streaming) => {
+                    out.send(SessionEvent::Log(format!("no frame at the end: {why}")));
+                }
                 Some(why) => {
                     refuse(out, &why);
                     return Ok(());
                 }
             }
-            for pcm in talk.kept {
-                c.send_audio(&pcm)?;
+            if let Talk::Buffered(chunks) = talk {
+                for pcm in chunks {
+                    c.send_audio(&pcm)?;
+                }
             }
             c.end_audio(pointer)
         }
@@ -985,12 +1009,13 @@ fn offline<T: Transport>(
         };
         match msg {
             Inbound::Shutdown => return true,
-            // Microphone chunks of an utterance the brain cannot hear.
+            // The brain missed part of this utterance. Even if it connects
+            // before release, the remaining audio alone is not a request.
+            Inbound::Audio(_) => kept.talk = Talk::Interrupted,
             // A sound report for a request the lost brain will not start.
             // Listening for the name is asked again by the app once a new
             // brain says it can (S20): nothing of it is kept here.
-            Inbound::Audio(_)
-            | Inbound::LiveStop
+            Inbound::LiveStop
             | Inbound::Confirm { .. }
             | Inbound::WakeAudio(_)
             | Inbound::WakeSound(_)
@@ -1030,6 +1055,24 @@ fn offline<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talk_started_offline_is_interrupted_until_release() {
+        let (tx, inbound) = std::sync::mpsc::channel();
+        let (events, rx) = std::sync::mpsc::channel();
+        let out = Out { tx: events, waker: None };
+        let mut kept = Kept::default();
+        tx.send(Inbound::Audio(vec![1; 960])).unwrap();
+        tx.send(Inbound::Shutdown).unwrap();
+        assert!(offline::<crate::transport::MemTransport>(Duration::from_secs(1), &inbound, None, &mut kept, &out));
+        assert!(matches!(kept.talk, Talk::Interrupted));
+
+        tx.send(Inbound::AudioEnd { pointer: None }).unwrap();
+        tx.send(Inbound::Shutdown).unwrap();
+        assert!(offline::<crate::transport::MemTransport>(Duration::from_secs(1), &inbound, None, &mut kept, &out));
+        assert!(matches!(kept.talk, Talk::Idle));
+        assert!(matches!(rx.try_recv().unwrap(), SessionEvent::Error { code, .. } if code == "offline"));
+    }
 
     /// S11d: with no task, no Live and no command just run, the app in
     /// front is left alone: no focus read, no `client.state`.
