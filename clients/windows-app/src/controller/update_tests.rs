@@ -13,6 +13,7 @@ pub(super) struct Rec {
     reqs: Vec<UpdateReq>,
     launches: Vec<(PathBuf, Staged, bool)>,
     cannot_install: bool,
+    elevated: bool,
     launch_fails: bool,
 }
 
@@ -33,13 +34,16 @@ impl UpdatePort for FakeUpdates {
     fn can_install(&self) -> bool {
         !rec(|r| r.cannot_install)
     }
-    fn launch(&mut self, dir: &Path, s: &Staged, relaunch: bool) -> Result<(), String> {
+    fn elevated(&self) -> bool {
+        rec(|r| r.elevated)
+    }
+    fn launch(&mut self, local: &Path, s: &Staged, relaunch: bool) -> Result<(), String> {
         if rec(|r| r.launch_fails) {
             return Err(
                 "The downloaded installer no longer matches the signed manifest, so it was not installed.".into(),
             );
         }
-        rec(|r| r.launches.push((dir.to_path_buf(), s.clone(), relaunch)));
+        rec(|r| r.launches.push((local.to_path_buf(), s.clone(), relaunch)));
         Ok(())
     }
 }
@@ -65,6 +69,13 @@ fn updates_dir(h: &Harness) -> PathBuf {
     crate::update::updates_dir(&h.local)
 }
 
+/// What a finished download leaves: the installer, the signed manifest and its signature.
+fn leave_download(dir: &Path) {
+    std::fs::write(dir.join("Heffy-windows-x64.msi"), b"abcd").unwrap();
+    std::fs::write(dir.join(crate::update::MANIFEST), br#"{"version":"0.9.0"}"#).unwrap();
+    std::fs::write(dir.join(crate::update::SIGNATURE), b"sig").unwrap();
+}
+
 /// A check the person asked for finds 0.9.0, downloads and verifies it.
 fn to_ready(h: &mut Harness) -> Staged {
     h.act(UiAction::CheckUpdates);
@@ -81,13 +92,13 @@ fn to_ready(h: &mut Harness) -> Staged {
         rec(|r| r.reqs.last().cloned()),
         Some(UpdateReq::Download {
             current: env!("CARGO_PKG_VERSION").into(),
-            dir: dir.clone()
+            local: h.local.clone()
         })
     );
     assert_eq!(h.ctl.view().update.phase, "downloading");
     update(h, UpdateMsg::Progress(0.5));
     assert_eq!(h.ctl.view().update.progress, Some(0.5));
-    std::fs::write(dir.join("Heffy-windows-x64.msi"), b"abcd").unwrap();
+    leave_download(&dir);
     update(
         h,
         UpdateMsg::Downloaded(Outcome::Downloaded(Offer {
@@ -104,16 +115,19 @@ fn to_ready(h: &mut Harness) -> Staged {
 fn a_check_downloads_a_verified_update_and_the_panel_offers_restart() {
     let mut h = Harness::connected(accepted());
     let s = to_ready(&mut h);
-    assert!(
-        updates_dir(&h).join(crate::update::READY_FILE).exists(),
-        "kept for the next start"
-    );
+    for kept in [
+        crate::update::MANIFEST,
+        crate::update::SIGNATURE,
+        "Heffy-windows-x64.msi",
+    ] {
+        assert!(updates_dir(&h).join(kept).exists(), "{kept} is kept for the next start");
+    }
     // Never restarts or installs by itself: nothing was started.
     assert!(rec(|r| r.launches.is_empty()));
     assert!(!h.ctl.quitting());
     // Restart installs it and opens Heffy again.
     h.act(UiAction::RestartToUpdate);
-    assert_eq!(rec(|r| r.launches.clone()), vec![(updates_dir(&h), s, true)]);
+    assert_eq!(rec(|r| r.launches.clone()), vec![(h.local.clone(), s, true)]);
     assert!(h.ctl.quitting());
     assert!(h.ctl.take_effects().contains(&Effect::Quit));
 }
@@ -125,7 +139,7 @@ fn a_downloaded_update_installs_when_the_person_quits() {
     h.act(UiAction::Quit);
     assert_eq!(
         rec(|r| r.launches.clone()),
-        vec![(updates_dir(&h), s, false)],
+        vec![(h.local.clone(), s, false)],
         "installs, does not reopen"
     );
 }
@@ -278,16 +292,161 @@ fn no_notice_before_onboarding_is_done() {
     assert_eq!(h.ctl.settings().update_auto, None);
 }
 
+/// A start after a restart: the kept download is offered only once the
+/// brain verified it again with this build's key.
 #[test]
-fn a_ready_update_is_found_again_at_the_next_start() {
+fn a_ready_update_is_verified_again_at_the_next_start() {
     let mut h = Harness::connected(accepted());
     let s = to_ready(&mut h);
     let (dir, rec_) = (h.dir.clone(), h.rec.clone());
     drop(h);
     let mut again = super::harness_at(dir, rec_);
     again.ctl.start();
+    assert_eq!(
+        again.ctl.view().update.phase,
+        "verifying",
+        "not offered before the check"
+    );
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Verify {
+            current: env!("CARGO_PKG_VERSION").into(),
+            local: again.local.clone()
+        })
+    );
+    again.act(UiAction::RestartToUpdate);
+    assert!(rec(|r| r.launches.is_empty()), "nothing installs while it is checked");
+    let path = updates_dir(&again).join(&s.name);
+    update(
+        &mut again,
+        UpdateMsg::Verified(Outcome::Verified(Offer {
+            path: Some(path),
+            ..offer("0.9.0")
+        })),
+    );
     let v = again.ctl.view().update.clone();
     assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", s.version.as_str()));
+}
+
+/// What any process of this user can put in the folder (an installer and a
+/// manifest that claims a newer version) is never offered when the brain
+/// does not verify it, and is removed.
+#[test]
+fn a_planted_update_that_does_not_verify_is_removed_quietly() {
+    let mut h = Harness::connected(accepted());
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    std::fs::write(dir.join(crate::update::MANIFEST), br#"{"version":"9.9.9"}"#).unwrap();
+    h.ctl.start();
+    assert_eq!(h.ctl.view().update.phase, "verifying");
+    update(
+        &mut h,
+        UpdateMsg::Verified(Outcome::Failed(
+            "The update is not signed by Heffy's update key, so it was refused.".into(),
+        )),
+    );
+    let v = h.ctl.view().update.clone();
+    assert_eq!(v.phase, "idle");
+    assert!(
+        !v.error && v.message.is_empty(),
+        "the person did not ask: nothing to say"
+    );
+    assert!(!dir.join("Heffy-windows-x64.msi").exists() && !dir.join(crate::update::MANIFEST).exists());
+    h.act(UiAction::Quit);
+    assert!(rec(|r| r.launches.is_empty()));
+}
+
+/// The update that is installed already: no check at all, the folder is emptied.
+#[test]
+fn an_installed_update_is_cleaned_away_without_a_check() {
+    let mut h = Harness::connected(accepted());
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    std::fs::write(
+        dir.join(crate::update::MANIFEST),
+        format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    h.ctl.start();
+    assert_eq!(h.ctl.view().update.phase, "idle");
+    assert!(rec(|r| r.reqs.is_empty()));
+    assert!(!dir.join("Heffy-windows-x64.msi").exists());
+}
+
+#[test]
+fn as_administrator_nothing_about_updates_runs() {
+    rec(|r| r.elevated = true);
+    let mut h = Harness::connected(Settings {
+        update_auto: Some(true),
+        ..accepted()
+    });
+    let dir = updates_dir(&h);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!h.ctl.view().update.notice);
+    h.ctl.updates_started_ago(std::time::Duration::from_secs(3600));
+    h.ctl.tick();
+    h.act(UiAction::CheckUpdates);
+    assert!(rec(|r| r.reqs.is_empty()), "no check, daily or asked");
+    let v = h.ctl.view().update.clone();
+    assert!(v.admin && v.message == crate::update::ADMIN && !v.error);
+    assert!(!dir.exists(), "the folder is not even made");
+}
+
+/// After the person said no to Windows' prompt, quitting does not ask again;
+/// Restart still installs, and forgets the "no".
+#[test]
+fn a_declined_prompt_is_not_asked_again_at_quit() {
+    let mut h = Harness::connected(accepted());
+    let s = to_ready(&mut h);
+    std::fs::write(
+        updates_dir(&h).join(crate::update::DECLINED_FILE),
+        br#"{"version":"0.9.0"}"#,
+    )
+    .unwrap();
+    let (dir, rec_) = (h.dir.clone(), h.rec.clone());
+    drop(h);
+    let mut again = super::harness_at(dir, rec_);
+    again.ctl.start();
+    let path = updates_dir(&again).join(&s.name);
+    update(
+        &mut again,
+        UpdateMsg::Verified(Outcome::Verified(Offer {
+            path: Some(path),
+            ..offer("0.9.0")
+        })),
+    );
+    let v = again.ctl.view().update.clone();
+    assert!(v.phase == "ready" && v.declined);
+    again.act(UiAction::RestartToUpdate);
+    assert_eq!(rec(|r| r.launches.clone()), vec![(again.local.clone(), s, true)]);
+    assert!(!updates_dir(&again).join(crate::update::DECLINED_FILE).exists());
+}
+
+#[test]
+fn a_declined_prompt_keeps_quit_from_installing() {
+    let mut h = Harness::connected(accepted());
+    let s = to_ready(&mut h);
+    std::fs::write(
+        updates_dir(&h).join(crate::update::DECLINED_FILE),
+        br#"{"version":"0.9.0"}"#,
+    )
+    .unwrap();
+    let (dir, rec_) = (h.dir.clone(), h.rec.clone());
+    drop(h);
+    let mut again = super::harness_at(dir, rec_);
+    again.ctl.start();
+    let path = updates_dir(&again).join(&s.name);
+    update(
+        &mut again,
+        UpdateMsg::Verified(Outcome::Verified(Offer {
+            path: Some(path),
+            ..offer("0.9.0")
+        })),
+    );
+    again.act(UiAction::Quit);
+    assert!(rec(|r| r.launches.is_empty()), "no prompt loop at every quit");
 }
 
 #[test]
@@ -325,10 +484,12 @@ fn the_daily_check_runs_once_a_day_only_when_on() {
     h.ctl.tick();
     h.ctl.tick();
     assert_eq!(checks(), 1, "a failed check waits for tomorrow too");
+    let f = crate::update::Folder::open(&h.local, false).unwrap().unwrap();
     assert!(
-        crate::update::read_last_check(&updates_dir(&h)) > 0.0,
+        crate::update::read_last_check(&f) > 0.0,
         "kept on disk for the next start"
     );
+    drop(f);
     // A daily find downloads by itself; installing still waits for the person.
     let mut h = Harness::connected(Settings {
         update_auto: Some(true),

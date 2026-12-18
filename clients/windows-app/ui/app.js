@@ -817,7 +817,10 @@
       const asking = !!(v.confirm || v.settings_ask);
       const isReady = u.phase === 'ready' && !!u.version;
       setText(rTitle, 'Heffy ' + (u.version || '') + ' is ready to install');
-      setText(lineText, 'Heffy ' + (u.version || '') + ' installs when you quit.');
+      setText(lineText, 'Heffy ' + (u.version || '') + (u.declined ? ' installs when you press Restart.' : ' installs when you quit.'));
+      setText(rText, u.declined
+        ? 'Windows asked for permission last time and did not get it, so Heffy waits until you press Restart.'
+        : 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');
       show(ready, !asking && isReady && later !== u.version);
       show(line, !asking && isReady && later === u.version);
       show(notice, !asking && !isReady && !!u.notice);
@@ -1988,15 +1991,20 @@
     const title = h('div', { class: 't' });
     const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, check));
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
-      switchEl('Update automatically', () => S().update_auto === true || (S().update_auto == null && !!UP().can_install), (on) => save({ update_auto: on })));
+      switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
+    // Off until the person answers the panel's notice or turns it on here.
+    const undecided = h('div', { class: 'r note' }, 'Automatic updates stay off until you answer Heffy’s notice in the panel or turn them on here.');
+    const admin = h('div', { class: 'r note' }, 'Heffy is running as administrator, so it does not check for or install updates. Start Heffy normally to update it.');
     const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
     on((v) => {
       const u = v.update || {};
       setText(title, 'Heffy ' + (v.version || ''));
-      const busy = u.phase === 'checking' || u.phase === 'downloading' || u.phase === 'installing';
+      const busy = u.phase === 'checking' || u.phase === 'downloading' || u.phase === 'verifying' || u.phase === 'installing';
       let line;
       if (u.phase === 'checking') line = 'Checking GitHub for a new version…';
       else if (u.phase === 'downloading') line = 'Downloading Heffy ' + u.version + ' (' + mb(u.size) + '). You can keep working.';
+      else if (u.phase === 'verifying') line = 'Checking the downloaded update again…';
+      else if (u.phase === 'ready' && u.declined) line = 'Heffy ' + u.version + ' is downloaded and checked. It installs when you press Restart.';
       else if (u.phase === 'ready') line = 'Heffy ' + u.version + ' is downloaded and checked. It installs when you quit Heffy.';
       else if (u.phase === 'installing') line = 'Installing Heffy ' + u.version + '.';
       else line = lastChecked(u.last_check);
@@ -2011,12 +2019,14 @@
       said.classList.toggle('bad', !!u.error);
       check.disabled = busy;
       setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
-      show(check, u.phase !== 'ready');
-      show(restart, u.phase === 'ready');
-      show(auto, !!u.can_install);
-      show(manual, !u.can_install);
+      show(check, u.phase !== 'ready' && !u.admin);
+      show(restart, u.phase === 'ready' && !u.admin);
+      show(auto, !!u.can_install && !u.admin);
+      show(undecided, !!u.can_install && !u.admin && S().update_auto == null);
+      show(manual, !u.can_install && !u.admin);
+      show(admin, !!u.admin);
     });
-    return group('Updates', status, auto, manual,
+    return group('Updates', status, auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
       row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl('https://github.com/arcticloud/heffy/releases'))));
   }

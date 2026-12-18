@@ -1,6 +1,6 @@
 """Built-in updates on the Windows path: the brain command the Windows app runs.
 
-The app (clients/windows-app/src/update.rs) runs the installed brain as
+The app (clients/windows-app/src/update/mod.rs) runs the installed brain as
 `python -I -B -u -X utf8 -m freefall.cli update check|download --json
 [--progress] --current X --platform windows-x64 [--to DIR]` with the helper
 environment, and reads one JSON object. These tests run exactly that command
@@ -8,7 +8,7 @@ against a fake GitHub on 127.0.0.1 (tests/fake_github.py) and prove each
 trust rule of update.py on that path: a signed manifest, no downgrade, the
 SHA-256, the size cap, GitHub hosts only, and no proxy from the
 environment. The answers are kept in tests/fixtures/update-windows/, which
-the app's own tests parse (update.rs, `the_brains_real_answers_parse`), so
+the app's own tests parse (update/tests.rs, `the_brains_real_answers_parse`), so
 both sides read the same words.
 
 Set HEFFY_WRITE_UPDATE_FIXTURES=1 to write the fixtures again.
@@ -58,14 +58,20 @@ def gh(feed_dir):
         yield fake
 
 
-def brain(gh, keys: Path, *args: str, current: str = "0.2.0", to: Path | None = None) -> tuple[int, dict, str]:
+def brain(
+    gh, keys: Path, *args: str, current: str = "0.2.0", to: Path | None = None, at: Path | None = None
+) -> tuple[int, dict, str]:
     """The app's command and environment (brainhost::helper_env: the system
     folders, no key, no owner token), plus a dead proxy in every proxy
-    variable and the loopback test feed (honoured for 127.0.0.1 only)."""
+    variable and the loopback test feed (honoured for 127.0.0.1 only).
+    `to`: a download (the app keeps the signed manifest beside the file);
+    `at`: the folder `update verify` checks."""
     cmd = [sys.executable, "-I", "-B", "-u", "-X", "utf8", "-m", "freefall.cli", "update", *args]
     cmd += ["--json", "--current", current, "--platform", "windows-x64"]
     if to is not None:
-        cmd += ["--progress", "--to", str(to)]
+        cmd += ["--progress", "--keep-manifest", "--to", str(to)]
+    if at is not None:
+        cmd += ["--dir", str(at)]
     env = {
         k: v
         for k, v in os.environ.items()
@@ -121,7 +127,8 @@ def test_a_signed_newer_release_is_offered_and_downloaded(gh, feed_dir, key, tmp
     to = tmp_path / "updates"
     code, out, err = brain(gh, keys, "download", to=to)
     assert code == 0 and out["status"] == "downloaded"
-    assert (to / NAME).read_bytes() == MSI and sorted(p.name for p in to.iterdir()) == [NAME]
+    assert (to / NAME).read_bytes() == MSI
+    assert sorted(p.name for p in to.iterdir()) == sorted([NAME, "heffy-update.json", "heffy-update.json.sig"])
     # Progress for the panel, on stderr.
     assert any(json.loads(line).get("total") == len(MSI) for line in err.splitlines() if line.startswith("{"))
     keep("downloaded", out, gh, to)
@@ -221,8 +228,131 @@ def test_a_release_without_a_windows_build(gh, feed_dir, key):
 
 
 def test_the_app_runs_the_same_command():
-    """The arguments in update.rs are the ones these tests run."""
-    src = "".join((ROOT / "clients/windows-app/src/update.rs").read_text(encoding="utf-8").split())
+    """The arguments in update/mod.rs are the ones these tests run."""
+    src = "".join((ROOT / "clients/windows-app/src/update/mod.rs").read_text(encoding="utf-8").split())
     assert '["update","check","--json","--current",current,"--platform",PLATFORM,]' in src
-    assert '["update","download","--json","--progress","--current",current,"--platform",PLATFORM,]' in src
+    assert (
+        '["update","download","--json","--progress","--keep-manifest","--current",current,"--platform",PLATFORM,]'
+        in src
+    )
+    assert '["update","verify","--json","--current",current,"--platform",PLATFORM,]' in src
     assert 'pubconstPLATFORM:&str="windows-x64";' in src
+
+
+# ------------------------------------------------- the check before installing
+def downloaded(gh, feed_dir, key, tmp_path, version="0.3.0"):
+    priv, keys = key
+    write_release(feed_dir, version, {"windows-x64": MSI}, priv)
+    to = tmp_path / "updates"
+    code, out, _ = brain(gh, keys, "download", to=to)
+    assert code == 0 and out["status"] == "downloaded", out
+    return to, keys
+
+
+def test_verify_accepts_the_kept_download_without_asking_github(gh, feed_dir, key, tmp_path):
+    to, keys = downloaded(gh, feed_dir, key, tmp_path)
+    before = len(gh.requests)
+    code, out, _ = brain(gh, keys, "verify", at=to)
+    assert code == 0 and out["status"] == "verified", out
+    assert (out["version"], out["platform"], out["asset"]["name"]) == ("0.3.0", "windows-x64", NAME)
+    assert out["asset"]["sha256"] == hashlib.sha256(MSI).hexdigest() and out["asset"]["size"] == len(MSI)
+    assert out["path"] == str(to / NAME)
+    assert len(gh.requests) == before, "verify reads the folder only"
+    keep("verified", out, gh, to)
+
+
+def _tamper_manifest(to, key):
+    m = json.loads((to / "heffy-update.json").read_text())
+    m["version"], m["tag"] = "9.9.9", "v9.9.9"
+    (to / "heffy-update.json").write_text(json.dumps(m))
+
+
+def _other_key(to, key):
+    other, _ = keygen()
+    (to / "heffy-update.json.sig").write_bytes(sign(other, (to / "heffy-update.json").read_bytes()))
+
+
+def _swap_installer(to, key):
+    (to / NAME).write_bytes(MSI[:-1] + b"X")
+
+
+def _longer_installer(to, key):
+    (to / NAME).write_bytes(MSI + b"X")
+
+
+def _no_signature(to, key):
+    (to / "heffy-update.json.sig").unlink()
+
+
+def _planted_ready_file(to, key):
+    """What a process of the same user can write: a ready.json and an MSI of
+    its own, with a manifest it made up. Only the signature decides."""
+    (to / NAME).write_bytes(b"another package")
+    m = manifest_for("9.9.9", {"windows-x64": b"another package"})
+    (to / "heffy-update.json").write_text(json.dumps(m))
+    (to / "ready.json").write_text(json.dumps({"version": "9.9.9", "name": NAME, "sha256": "0" * 64, "size": 15}))
+
+
+@pytest.mark.parametrize(
+    "spoil, said",
+    [
+        (_tamper_manifest, "not signed by Heffy's update key"),
+        (_other_key, "not signed by Heffy's update key"),
+        (_swap_installer, "does not match the signed manifest"),
+        (_longer_installer, "does not match the signed manifest"),
+        (_no_signature, "signed manifest is missing"),
+        (_planted_ready_file, "not signed by Heffy's update key"),
+    ],
+)
+def test_verify_refuses_anything_the_key_did_not_sign(gh, feed_dir, key, tmp_path, spoil, said):
+    to, keys = downloaded(gh, feed_dir, key, tmp_path)
+    spoil(to, key)
+    code, out, _ = brain(gh, keys, "verify", at=to)
+    assert code == 1 and out["status"] == "error" and said in out["error"], out
+
+
+def test_verify_refuses_a_version_that_is_not_newer_than_the_installed_one(gh, feed_dir, key, tmp_path):
+    to, keys = downloaded(gh, feed_dir, key, tmp_path)
+    for installed in ("0.3.0", "0.4.0"):
+        code, out, _ = brain(gh, keys, "verify", at=to, current=installed)
+        assert code == 1 and "not newer than the installed Heffy" in out["error"]
+
+
+def test_verify_without_a_key_in_the_build_refuses(gh, feed_dir, key, tmp_path):
+    to, _ = downloaded(gh, feed_dir, key, tmp_path)
+    empty = tmp_path / "none.json"
+    empty.write_text(json.dumps({"schema": 1, "keys": []}))
+    code, out, _ = brain(gh, empty, "verify", at=to)
+    assert code == 1 and "no update key" in out["error"]
+
+
+# ------------------------------------------------------------------ the proxy
+def test_https_to_github_never_goes_through_a_proxy(monkeypatch):
+    """The real path to GitHub is HTTPS: with every proxy variable set,
+    update._open still connects straight to the GitHub host, never through
+    a tunnel (http.client's set_tunnel), and with Heffy's TLS context."""
+    from freefall import update
+
+    for proxy in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        monkeypatch.setenv(proxy, DEAD_PROXY)
+    made = []
+
+    class Conn:
+        def __init__(self, host, port=None, timeout=None, context=None):
+            made.append({"host": host, "port": port, "context": context, "tunnel": None})
+
+        def set_tunnel(self, host, port=None, headers=None):
+            made[-1]["tunnel"] = (host, port)
+
+        def putrequest(self, *a, **k):
+            raise OSError("stop here")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update.http.client, "HTTPSConnection", Conn)
+    monkeypatch.setattr(update.http.client, "HTTPConnection", Conn)
+    with pytest.raises(update.UpdateError):
+        update._open(update.Feed(), "https://api.github.com/repos/arcticloud/heffy/releases", "application/json", 5)
+    assert made == [{"host": "api.github.com", "port": None, "context": made[0]["context"], "tunnel": None}]
+    assert made[0]["context"] is not None

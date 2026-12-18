@@ -118,6 +118,22 @@ pub fn hold_trusted(path: &Path) -> Option<std::fs::File> {
     }
 }
 
+/// [`decide`] on an object already open with READ_CONTROL, read through the
+/// handle rather than the name. False when it cannot tell, and off Windows.
+pub fn handle_trusted(file: &std::fs::File) -> bool {
+    #[cfg(windows)]
+    {
+        win::security(file)
+            .zip(current_user_sid())
+            .is_some_and(|(sd, me)| decide(&sd, &me))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 /// This process's user SID (`S-1-5-21-...`), for a DACL that names it.
 pub fn current_user_sid() -> Option<String> {
     #[cfg(windows)]
@@ -292,7 +308,7 @@ mod win {
     }
 
     /// Query the open object without resolving its name again.
-    fn security(file: &File) -> Option<Security> {
+    pub(super) fn security(file: &File) -> Option<Security> {
         let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: out pointers into the one security descriptor, freed below.
         unsafe {

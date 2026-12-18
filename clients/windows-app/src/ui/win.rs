@@ -1770,7 +1770,7 @@ pub fn fatal(message: &str) {
 /// The tray's updates item: its words and whether it can be clicked now.
 pub(super) fn tray_update_item(u: &crate::contracts::UpdateView) -> (String, bool) {
     match u.phase.as_str() {
-        "checking" => ("Checking for updates...".into(), false),
+        "checking" | "verifying" => ("Checking for updates...".into(), false),
         "downloading" => match u.progress {
             Some(p) => (format!("Downloading Heffy {} ({:.0}%)", u.version, p * 100.0), false),
             None => (format!("Downloading Heffy {}", u.version), false),
@@ -1795,5 +1795,6 @@ mod tray_tests {
         assert_eq!(at("downloading", Some(0.42)), ("Downloading Heffy 0.3.0 (42%)".into(), false));
         assert_eq!(at("ready", None), ("Restart to update to 0.3.0...".into(), true));
         assert_eq!(at("installing", None), ("Installing the update...".into(), false));
+        assert_eq!(at("verifying", None), ("Checking for updates...".into(), false));
     }
 }

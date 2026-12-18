@@ -2,19 +2,22 @@
 //!
 //! "Check for updates" (Settings > About, the tray) and the automatic daily
 //! check ask the brain; a verified newer release is downloaded into the
-//! private updates folder; the panel then says it is ready, with Restart. It
-//! installs when the person quits, or at once on Restart. Heffy never quits
-//! or restarts by itself, and never installs while the agent acts.
+//! private updates folder with its signed manifest; the panel then says it
+//! is ready, with Restart. After a restart the kept download is verified
+//! again before it is offered. It installs when the person quits, or at once
+//! on Restart. Heffy never quits or restarts by itself, never installs while
+//! the agent acts, and does nothing about updates while it runs as
+//! administrator.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use super::{Controller, Effect, applog::log, now_unix};
 use crate::contracts::{UiAction, UpdateView};
-use crate::update::{self, Offer, Outcome, Staged, UpdateMsg, UpdateReq};
+use crate::update::{self, Folder, Offer, Outcome, Staged, UpdateMsg, UpdateReq};
 
 /// This app's version: what an update must be strictly newer than.
-pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT: &str = update::CURRENT;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Phase {
@@ -22,6 +25,8 @@ enum Phase {
     Idle,
     Checking,
     Downloading(f64),
+    /// A download kept from before is being verified again.
+    Verifying,
     Ready,
     Installing,
 }
@@ -41,24 +46,41 @@ pub(super) struct Updates {
     error: bool,
     /// The first-check notice is on screen until its buttons are used.
     notice_open: bool,
-    dir: PathBuf,
+    /// The person declined Windows' prompt for the staged version: quitting
+    /// no longer installs it, Restart still does.
+    declined: bool,
+    /// `%LOCALAPPDATA%\Heffy` (the updates folder is inside).
+    local: PathBuf,
 }
 
 impl Controller {
-    /// At launch: what the updates folder holds, and when the last check was.
+    /// At launch: when the last check was, and a download kept from before,
+    /// which is offered only after the brain verifies it again.
     pub(super) fn updates_start(&mut self) {
-        self.upd.dir = update::updates_dir(&self.ports.local_dir);
+        self.upd.local = self.ports.local_dir.clone();
         self.upd.started = Some(Instant::now());
-        self.upd.last_check = update::read_last_check(&self.upd.dir);
-        if self.ports.updates.can_install()
-            && let Some(s) = update::startup(&self.upd.dir, CURRENT)
-        {
-            log(&format!(
-                "update: Heffy {} is downloaded and waits to be installed",
-                s.version
-            ));
-            self.upd.staged = Some(s);
-            self.upd.phase = Phase::Ready;
+        if self.ports.updates.elevated() {
+            log("update: Heffy runs as administrator; updates are off");
+            return;
+        }
+        let Ok(Some(f)) = Folder::open(&self.upd.local, false) else {
+            return;
+        };
+        self.upd.last_check = update::read_last_check(&f);
+        if !self.ports.updates.can_install() {
+            return;
+        }
+        match update::kept_version(&f) {
+            Some(v) if update::is_newer(&v, CURRENT) => {
+                log(&format!("update: checking the downloaded Heffy {v} again"));
+                self.upd.phase = Phase::Verifying;
+                self.ports.updates.send(UpdateReq::Verify {
+                    current: CURRENT.into(),
+                    local: self.upd.local.clone(),
+                });
+            }
+            // Installed already, or nothing usable: the folder is emptied.
+            _ => f.clean(&[]),
         }
     }
 
@@ -77,6 +99,7 @@ impl Controller {
         if waited
             && self.upd.phase == Phase::Idle
             && self.ports.updates.can_install()
+            && !self.ports.updates.elevated()
             && self.settings.onboarded
             && update::due(self.settings.update_auto, self.upd.last_check, now_unix())
         {
@@ -86,6 +109,11 @@ impl Controller {
     }
 
     fn check_updates(&mut self, asked: bool) {
+        if self.ports.updates.elevated() {
+            self.upd.message = update::ADMIN.into();
+            self.upd.error = false;
+            return;
+        }
         match self.upd.phase {
             Phase::Idle => {}
             Phase::Ready if asked => {
@@ -101,8 +129,10 @@ impl Controller {
         // The time is kept before the answer, so a check that keeps failing
         // still asks GitHub only once a day.
         self.upd.last_check = now_unix();
-        if update::prepare_dir(&self.upd.dir).is_ok() {
-            update::write_last_check(&self.upd.dir, self.upd.last_check);
+        if self.ports.updates.can_install()
+            && let Ok(Some(f)) = Folder::open(&self.upd.local, true)
+        {
+            update::write_last_check(&f, self.upd.last_check);
         }
         self.ports.updates.send(UpdateReq::Check {
             current: CURRENT.into(),
@@ -118,6 +148,7 @@ impl Controller {
                 }
             }
             UpdateMsg::Downloaded(o) if matches!(self.upd.phase, Phase::Downloading(_)) => self.downloaded(o),
+            UpdateMsg::Verified(o) if self.upd.phase == Phase::Verifying => self.reverified(o),
             _ => {}
         }
     }
@@ -131,13 +162,13 @@ impl Controller {
                     self.upd.message = format!("Heffy {} is out. Get it from the releases page.", offer.version);
                     return;
                 }
-                if let Err(e) = update::prepare_dir(&self.upd.dir) {
+                if let Err(e) = Folder::open(&self.upd.local, true) {
                     return self.update_failed(e);
                 }
                 self.upd.phase = Phase::Downloading(0.0);
                 self.ports.updates.send(UpdateReq::Download {
                     current: CURRENT.into(),
-                    dir: self.upd.dir.clone(),
+                    local: self.upd.local.clone(),
                 });
                 self.upd.offer = Some(offer);
             }
@@ -146,8 +177,18 @@ impl Controller {
                 self.upd.message = m;
             }
             Outcome::Failed(m) => self.update_failed(m),
-            Outcome::Downloaded(_) => self.update_failed(update::UNREADABLE.into()),
+            Outcome::Downloaded(_) | Outcome::Verified(_) => self.update_failed(update::UNREADABLE.into()),
         }
+    }
+
+    /// The file the brain names must be the one in our folder, with its
+    /// signed manifest beside it.
+    fn kept_here(&self, f: &Folder, offer: &Offer) -> bool {
+        let expected = f.path().join(&offer.name);
+        offer.path.as_deref().map(|p| p.to_string_lossy().to_lowercase())
+            == Some(expected.to_string_lossy().to_lowercase())
+            && f.exists(update::MANIFEST)
+            && f.exists(update::SIGNATURE)
     }
 
     fn downloaded(&mut self, o: Outcome) {
@@ -157,32 +198,58 @@ impl Controller {
             Outcome::Failed(m) => return self.update_failed(m),
             _ => return self.update_failed(update::UNREADABLE.into()),
         };
-        // The file the brain names must be the one in our folder, and the
-        // release the one this check offered.
-        let expected = self.upd.dir.join(&offer.name);
+        let f = match Folder::open(&self.upd.local, false) {
+            Ok(Some(f)) => f,
+            Ok(None) => return self.update_failed(update::UNREADABLE.into()),
+            Err(e) => return self.update_failed(e),
+        };
+        // And the release the one this check offered.
         let same = self
             .upd
             .offer
             .as_ref()
             .is_some_and(|w| w.sha256 == offer.sha256 && w.size == offer.size && w.version == offer.version);
-        if !same
-            || offer.path.as_deref().map(|p| p.to_string_lossy().to_lowercase())
-                != Some(expected.to_string_lossy().to_lowercase())
-        {
-            let _ = std::fs::remove_file(&expected);
+        if !same || !self.kept_here(&f, &offer) {
+            f.clean(&[]);
             return self.update_failed(update::UNREADABLE.into());
         }
         let staged = Staged::of(&offer);
-        if let Err(e) = update::save_staged(&self.upd.dir, &staged) {
-            return self.update_failed(e);
-        }
-        update::clean(&self.upd.dir, Some(&staged));
+        f.clean(&staged.files());
+        f.remove(update::DECLINED_FILE);
         log(&format!("update: Heffy {} is downloaded and verified", staged.version));
         self.upd.offer = None;
         self.upd.staged = Some(staged);
+        self.upd.declined = false;
         self.upd.phase = Phase::Ready;
         self.upd.message.clear();
         self.upd.error = false;
+    }
+
+    /// The kept download after a restart: offered only when the brain
+    /// verified it again; anything else is removed without a word (the usual
+    /// case is that it was installed).
+    fn reverified(&mut self, o: Outcome) {
+        self.upd.phase = Phase::Idle;
+        let Ok(Some(f)) = Folder::open(&self.upd.local, false) else {
+            return;
+        };
+        match o {
+            Outcome::Verified(offer) if self.kept_here(&f, &offer) => {
+                let staged = Staged::of(&offer);
+                f.clean(&staged.files());
+                log(&format!(
+                    "update: Heffy {} is downloaded, verified again, and waits to be installed",
+                    staged.version
+                ));
+                self.upd.declined = update::declined(&f, &staged.version);
+                self.upd.staged = Some(staged);
+                self.upd.phase = Phase::Ready;
+            }
+            _ => {
+                log("update: the kept download did not verify again and was removed");
+                f.clean(&[]);
+            }
+        }
     }
 
     fn update_failed(&mut self, why: String) {
@@ -225,9 +292,12 @@ impl Controller {
     }
 
     /// The notice goes to an installed copy that finished onboarding and has
-    /// not decided yet.
+    /// not decided yet, and never while it runs as administrator.
     fn update_notice_due(&self) -> bool {
-        self.ports.updates.can_install() && self.settings.onboarded && self.settings.update_auto.is_none()
+        self.ports.updates.can_install()
+            && !self.ports.updates.elevated()
+            && self.settings.onboarded
+            && self.settings.update_auto.is_none()
     }
 
     /// Restart: never while the agent acts. The waiter is started now (it
@@ -241,7 +311,12 @@ impl Controller {
             self.notice(update::STOP_TASK_FIRST);
             return;
         }
-        match self.ports.updates.launch(&self.upd.dir, &s, true) {
+        // Asked for in person: a prompt declined earlier no longer holds it back.
+        if let Ok(Some(f)) = Folder::open(&self.upd.local, false) {
+            f.remove(update::DECLINED_FILE);
+        }
+        self.upd.declined = false;
+        match self.ports.updates.launch(&self.upd.local, &s, true) {
             Ok(()) => {
                 log(&format!("update: installing Heffy {} and opening it again", s.version));
                 self.upd.phase = Phase::Installing;
@@ -253,20 +328,23 @@ impl Controller {
                 log("update: the installer could not be started");
                 self.upd.staged = None;
                 self.upd.phase = Phase::Idle;
-                update::clean(&self.upd.dir, None);
+                if let Ok(Some(f)) = Folder::open(&self.upd.local, false) {
+                    f.clean(&[]);
+                }
                 self.upd.message = e;
                 self.upd.error = true;
             }
         }
     }
 
-    /// Quit with a downloaded update: it installs now (Windows asks first).
+    /// Quit with a downloaded update: it installs now (Windows asks first),
+    /// unless the person said no to that prompt for this version before.
     pub(super) fn update_on_quit(&mut self) {
-        if self.upd.phase != Phase::Ready {
+        if self.upd.phase != Phase::Ready || self.upd.declined {
             return;
         }
         let Some(s) = self.upd.staged.clone() else { return };
-        match self.ports.updates.launch(&self.upd.dir, &s, false) {
+        match self.ports.updates.launch(&self.upd.local, &s, false) {
             Ok(()) => {
                 log(&format!("update: installing Heffy {} after quitting", s.version));
                 self.upd.phase = Phase::Installing;
@@ -281,6 +359,7 @@ impl Controller {
             Phase::Idle => ("idle", None),
             Phase::Checking => ("checking", None),
             Phase::Downloading(p) => ("downloading", Some(p)),
+            Phase::Verifying => ("verifying", None),
             Phase::Ready => ("ready", None),
             Phase::Installing => ("installing", None),
         };
@@ -303,6 +382,8 @@ impl Controller {
             releases_url: update::RELEASES_URL.into(),
             notice: u.notice_open || self.update_notice_due(),
             can_install: self.ports.updates.can_install(),
+            admin: self.ports.updates.elevated(),
+            declined: u.declined && u.phase == Phase::Ready,
         }
     }
 }

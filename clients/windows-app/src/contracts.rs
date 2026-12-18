@@ -747,7 +747,8 @@ pub struct AppView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateView {
-    /// `idle`, `checking`, `downloading`, `ready` or `installing`.
+    /// `idle`, `checking`, `downloading`, `verifying` (a kept download is
+    /// checked again at start), `ready` or `installing`.
     pub phase: String,
     /// The newer version being downloaded or ready.
     pub version: String,
@@ -768,6 +769,13 @@ pub struct UpdateView {
     /// This copy was installed by the Heffy installer (Program Files), so it
     /// can install an update. A developer build only says one exists.
     pub can_install: bool,
+    /// Heffy runs as administrator: updates are off until it runs normally.
+    #[serde(default)]
+    pub admin: bool,
+    /// The person declined Windows' prompt for this version: it installs on
+    /// Restart only, never again by itself at quit.
+    #[serde(default)]
+    pub declined: bool,
 }
 
 /// What the overlay draws. The overlay owns one click-through, top-most,
