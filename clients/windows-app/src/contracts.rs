@@ -561,7 +561,7 @@ pub enum UiAction {
     FinishOnboarding,
     OpenPanel,
     OpenSettings,
-    /// Settings on one tab, and maybe a part of it: `keys:GEMINI_API_KEY`
+    /// Settings on one tab, and maybe a part of it: `models:GEMINI_API_KEY`
     /// (the panel's Live switch when Live has no key), `general` (the app
     /// Background acts in). The page ignores a tab it does not have.
     OpenSettingsAt { tab: String },

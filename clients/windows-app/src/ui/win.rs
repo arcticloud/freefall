@@ -1907,7 +1907,7 @@ impl Shell {
                 MENU_UPDATE => {
                     let _ = self.actions.send(UiAction::CheckUpdates { injected: !real });
                     let _ = self.actions.send(UiAction::OpenSettings);
-                    self.show_page(PageKind::Settings, Some("about:updates"));
+                    self.show_page(PageKind::Settings, Some("system:updates"));
                 }
                 MENU_QUIT => {
                     // Quit installs a downloaded update, so it must be the

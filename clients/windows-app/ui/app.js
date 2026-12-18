@@ -1073,7 +1073,7 @@
     // Without its key Live would start into nothing: the switch says what
     // is missing instead, with the way to API keys.
     const liveNeedText = h('span');
-    const liveNeedKey = link('Add the key', () => { show(liveNeed, false); send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor] || ['', ''])[0] }); });
+    const liveNeedKey = link('Add the key', () => { show(liveNeed, false); send({ type: 'open_settings_at', tab: 'models:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor] || ['', ''])[0] }); });
     const liveNeed = h('div', { class: 'p-line p-notice p-live-need hidden' }, icon('info'), liveNeedText, liveNeedKey);
     const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => {
       const ls = liveState(V.settings);
@@ -1669,13 +1669,10 @@
   function SettingsPage() {
     const TABS = [
       { id: 'general', t: 'General', icon: 'sliders' },
-      { id: 'companion', t: 'Companion', icon: 'plane' },
-      { id: 'models', t: 'Models', icon: 'cpu' },
-      { id: 'keys', t: 'API keys', icon: 'key' },
+      { id: 'models', t: 'Models & keys', icon: 'cpu' },
       { id: 'voice', t: 'Voice', icon: 'mic' },
-      { id: 'appearance', t: 'Appearance', icon: 'type' },
-      { id: 'shortcuts', t: 'Shortcuts', icon: 'keyboard' },
-      { id: 'about', t: 'About', icon: 'info' },
+      { id: 'companion', t: 'Companion', icon: 'plane' },
+      { id: 'system', t: 'System', icon: 'info' },
     ];
     let tab = 'general';
     // Who is here: the chosen companion and what it thinks with.
@@ -1699,13 +1696,17 @@
     const title = h('div', { class: 'main-head', role: 'heading', 'aria-level': '1' });
     const body = h('div', { class: 'main-body' });
     const panes = {
-      general: General(), companion: CompanionPane(), models: Models(), keys: Keys(), voice: Voice(), appearance: Appearance(), shortcuts: Shortcuts(), about: About(),
+      general: General(), models: ModelsAndKeys(), voice: Voice(), companion: CompanionPane(), system: SystemPane(),
     };
     body.append(...Object.values(panes));
     root.append(h('div', { class: 'win' }, side, h('main', { class: 'main' }, title, body)));
     // `voice` opens a tab; `voice:models` also scrolls to that part of it.
+    // Old tab names (keys, about, appearance, shortcuts) still land in the
+    // five-tab layout, so links saved by earlier versions keep working.
+    const ALIAS = { keys: 'models', about: 'system', appearance: 'system', shortcuts: 'system' };
     function go(to) {
-      const [id, anchor] = String(to).split(':');
+      const [rawId, anchor] = String(to).split(':');
+      const id = ALIAS[rawId] || rawId;
       if (!panes[id]) return;
       tab = id;
       for (const t of TABS) {
@@ -1761,9 +1762,7 @@
     const startup = group('Startup and memory',
       toggleRow('Open Heffy when I sign in', null, 'launch_at_login', null, 'power'),
       toggleRow('Remember my recent tasks and preferences', 'Kept on this PC. A short summary goes to your model with each request.', 'memory_enabled', null, 'clock'));
-    const setup = group('Setup',
-      row('Setup', 'Runs the first-run setup again. Your settings and consent stay.', button('Run setup again', 'small', () => send({ type: 'open_onboarding' })), { icon: 'play' }));
-    return h('div', null, behaviour, share, safety, startup, setup);
+    return h('div', null, behaviour, share, safety, startup);
   }
 
   function CompanionPane() {
@@ -1878,7 +1877,7 @@
       return opts;
     }, () => S().live_provider, (d) => save({ live_provider: d }));
     const liveSays = h('span');
-    const liveKey = button('Add the key', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'keys:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
+    const liveKey = button('Add the key', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
     const liveId = h('span', { class: 'mono live-id sel' });
     on(() => {
       const ls = liveState(S());
@@ -1980,7 +1979,7 @@
       const sv = !p && STT_SERVICES.find((x) => x.key === env);
       const vendor = p ? p.v : sv ? sv.v : null;
       // Open by itself only for a key Heffy needs now and does not have, or
-      // the one a button sent the person here for ("keys:GEMINI_API_KEY").
+      // the one a button sent the person here for ("models:GEMINI_API_KEY").
       const needed = () => !keySet(env) && (wantKey === env || providerOf(S().provider || '').vendor === vendor || (!S().voice_local && sttVendor(S().stt) === vendor));
       const help = vendor ? keyHelp(vendor, { fold: true, short: true, open: needed }) : null;
       if (env === 'CUSTOM_STT_API_KEY') desc.append(h('div', { style: { 'margin-top': '4px' } }, 'Only if your own speech server asks for one. It goes only to that server.'));
@@ -1997,7 +1996,7 @@
     let wantKey = null;
     window.addEventListener('ff-nav', (e) => {
       const [tab, env] = String(e.detail).split(':');
-      if (tab === 'keys' && env) { wantKey = env; render(); }
+      if ((tab === 'models' || tab === 'keys') && env) { wantKey = env; render(); }
     });
     on((v) => {
       for (const k of v.keys || []) {
@@ -2008,6 +2007,23 @@
     const note = h('div', { class: 'rows' }, h('div', { class: 'r note' },
       'Keys are kept in Windows Credential Manager. Heffy never shows a saved key again, and hands the keys of the model and the speech to text you picked (and the OpenAI key, if saved) only to the brain it starts on this PC, as that process’s environment: never over the network, never to files or logs. Saving a key restarts that brain.'));
     return h('div', null, h('div', { class: 'group' }, rowsBox), h('div', { class: 'group' }, note));
+  }
+
+  // Settings > Models & keys: the brain and Live controls together with the
+  // API keys they need, in the one tab.
+  function ModelsAndKeys() {
+    const keys = Keys();
+    keys.dataset.anchor = 'keys';
+    return h('div', null, Models(), keys);
+  }
+
+  // Settings > System: the look, the shortcuts, updates, About and Setup.
+  function SystemPane() {
+    const updates = UpdatesGroup();
+    updates.dataset.anchor = 'updates';
+    const setup = group('Setup',
+      row('Setup', 'Runs the first-run setup again. Your settings and consent stay.', button('Run setup again', 'small', () => send({ type: 'open_onboarding' })), { icon: 'play' }));
+    return h('div', null, Appearance(), Shortcuts(), updates, About(), setup);
   }
 
   // Settings > Appearance: the text size and the font of the panel and the
@@ -2560,11 +2576,8 @@
   function About() {
     const ver = h('div', { class: 'callout' });
     on((v) => setText(ver, 'Version ' + (v.version || '') + '. A voice and screen assistant for Windows.'));
-    const updates = UpdatesGroup();
-    updates.dataset.anchor = 'updates';
     return h('div', null,
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, mark(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver)))),
-      updates,
       group('Open source',
         row('Source code', 'Heffy is free and open source under the MIT licence.', button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/heffy'))),
         row('Open-source licences', 'The licences of Heffy and of the software it includes.', button('Show licences', '', () => send({ type: 'ui_open_licences' })))));
