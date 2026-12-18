@@ -67,16 +67,22 @@ def listed(model: str, models: list[dict]) -> bool:
     return model in ids or (":" not in model and f"{model}:latest" in ids)
 
 
-def _check_now(cfg, spec: str) -> dict:
+def _check_now(cfg, spec: str, transport=None) -> dict:
     from . import connect
     from .cli import _key_vendor
 
     vendor, model = split_spec(spec)
     key_vendor = _key_vendor(spec)
     key = cfg.api_key(key_vendor) if key_vendor else None
+    base_url = None
     if vendor == "openai-compatible":
+        # The address the planner uses (the app's setting); connect checks it again.
         key = cfg.api_key("openai-compatible")
-    return connect.check(vendor, cfg, model=model, key=key, do_ping=False)
+        try:
+            base_url = cfg.base_url("openai-compatible") or None
+        except ValueError as exc:
+            return {"vendor": vendor, "model": model, "ok": False, "problem": "url", "message": str(exc)}
+    return connect.check(vendor, cfg, model=model, key=key, base_url=base_url, do_ping=False, transport=transport)
 
 
 async def check_model(session, run=None) -> dict:

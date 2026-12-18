@@ -218,3 +218,68 @@ def test_a_recent_check_is_reused_and_an_old_one_is_redone():
 def test_an_unanswered_check_is_not_ready():
     r = build(health(), check=lambda _p: {"error": "no answer"})
     assert r["checks"]["model"]["status"] == "check_failed" and r["ok"] is False
+
+
+SPEC = "openai-compatible:my-model"
+
+
+class Stub:
+    """Just what health.check_model reads and writes on a session."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.model_check = None
+
+
+def compatible(monkeypatch, url):
+    monkeypatch.delenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "sk-compat-" + "5" * 30)
+    cfg = Config(provider=SPEC)
+    cfg.base_urls["openai-compatible"] = url
+    return cfg
+
+
+def run_check(cfg, handler):
+    import asyncio
+    import functools
+
+    import httpx
+
+    from freefall import health
+
+    session = Stub(cfg)
+    run = functools.partial(health._check_now, transport=httpx.MockTransport(handler))
+    result = asyncio.run(health.check_model(session, run=run))
+    report = build(health_answer(result), check=lambda _p: pytest.fail("the kept check is fresh"))
+    return result, report["checks"]["model"]
+
+
+def health_answer(result):
+    return health(provider=SPEC, provider_key="present", model_check=result)
+
+
+def test_an_openai_compatible_model_is_checked_at_its_own_address(monkeypatch):
+    """The check asks the address the person gave the app, the same one the
+    planner uses, with the app's key (Opus re-review 1)."""
+    cfg = compatible(monkeypatch, "https://api.example.com/v1")
+    asked = []
+
+    def handler(request):
+        asked.append((str(request.url), request.headers.get("authorization", "").startswith("Bearer sk-compat-")))
+        return __import__("httpx").Response(200, json={"data": [{"id": "my-model"}, {"id": "other"}]})
+
+    result, model = run_check(cfg, handler)
+    assert asked == [("https://api.example.com/v1/models", True)]
+    assert result["ok"] is True and model["status"] == "ready", (result, model)
+
+
+def test_an_openai_compatible_model_without_an_address_says_so(monkeypatch):
+    cfg = compatible(monkeypatch, "")
+
+    def handler(request):
+        pytest.fail("nothing is asked without an address")
+
+    result, model = run_check(cfg, handler)
+    assert result["problem"] == "url"
+    assert model["status"] == "check_failed" and "address" in model["fix"], model
+    assert "internet" not in model["fix"]

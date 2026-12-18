@@ -190,7 +190,7 @@ def screen_check(health: dict | None) -> dict:
     return check(True, "ready", "The app is sending the screen, so Heffy can see it.")
 
 
-_UNREACHABLE = {"network", "timeout", "url", "not-running"}
+_UNREACHABLE = {"network", "timeout", "not-running"}
 
 
 def _fresh(result, spec: str) -> bool:
@@ -266,6 +266,8 @@ def model_check(health: dict | None, cfg, port: int = 8765, check_now=None, plan
     elif problem == "model" or result.get("listed") is False:
         status, fix = "model_missing", "Open Heffy, go to Settings > Models and pick a model from the provider's list."
         message = message or f"The provider does not offer {model} to this key."
+    elif problem == "url":
+        status, fix = "check_failed", "Open Heffy, go to Settings > Models and check the server address you gave for this model."
     elif problem in _UNREACHABLE and vendor in LOCAL_SERVERS:
         name, start = LOCAL_SERVERS[vendor]
         status, fix = "server_down", f"Start {name} ({start}) and load {model}."
