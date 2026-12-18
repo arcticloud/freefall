@@ -234,7 +234,7 @@ def _slot_regex(phrases: list[str], how: str, spaces: bool) -> re.Pattern:
 
 @lru_cache(maxsize=None)
 def load(code: str) -> Lang:
-    raw = resources.files("freefall").joinpath("instant_phrases", f"{code}.json").read_text(encoding="utf-8")
+    raw = resources.files(__package__).joinpath("instant_phrases", f"{code}.json").read_text(encoding="utf-8")
     data = json.loads(raw)
     how = data.get("fold", "")
     spaces = data.get("spaces", True) is not False
