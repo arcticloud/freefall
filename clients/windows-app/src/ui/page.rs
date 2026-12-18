@@ -780,7 +780,9 @@ mod tests {
             assert!(!panel.contains(gone), "{gone} is back on the panel");
         }
         let top = &panel[panel.find("const top = ").unwrap()..];
-        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox)");
+        // UpdateCard shows only the notice before the first update check or an
+        // update that is ready to install, and folds to one line after Later.
+        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox)");
     }
 
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
