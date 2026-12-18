@@ -293,8 +293,11 @@ While wake listening is on, the brain's log gets at most one line every 5 s,
 and only after the detector's level gate was open: the loudest input level
 in dBFS, the room's floor, the level that opens the gate, how long it was
 open, and for each model whether its best match stayed under half its
-threshold, came between half and the threshold, or was heard. Never audio,
-words or partial transcripts.
+threshold, came between half and the threshold, or was heard. After each
+`wake.start` the first such line comes after 5 s of audio even with the gate
+shut, and a pause of 3 s or more in the stream is noted when audio comes
+again, so the log shows whether audio arrives at all. Never audio, words or
+partial transcripts.
 
 A client acts on `wake.detected` and `wake.ended` only while it listens
 itself: after the owner proof, after its own `wake.start` on this connection

@@ -50,6 +50,11 @@ WAKE_BURST_S = 5.0
 # level, the gate and how close each model came to its threshold. No audio,
 # no words, no partial transcript (tests/test_wake_hear.py holds it to that).
 DIAG_S = 5.0
+# Two more lines say whether audio arrives at all (the app mutes the stream
+# while Heffy speaks, and nothing else would show a stream that stays muted):
+# once after each start, the first DIAG_S of audio even with the gate shut,
+# and a gap of WAKE_GAP_S or more between chunks when audio comes back.
+WAKE_GAP_S = 3.0
 # "Test the name" (wake.test.start): the detector listens for TEST_S of audio
 # and says whether it heard the name; nothing is kept, transcribed or started.
 TEST_S = 10.0
@@ -112,6 +117,8 @@ class WakeListening:
         self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
         self._wake_dropped = 0  # chunks over the bounds since
         self._wake_diag_t = 0.0  # the last diagnostic line (DIAG_S apart)
+        self._wake_first = False  # the first line after a start is still due
+        self._wake_last_in = 0.0  # when the last chunk of the wake stream came
         self.wake_test: NameTest | None = None  # "Test the name" while it runs
         self._wake_test_gen = 0
         # After a test, chunks still on their way are dropped (never kept for
@@ -155,6 +162,7 @@ class WakeListening:
         self.wake_drop()
         self.wake = detector
         self._wake_t0, self._wake_credit, self._wake_dropped = _monotonic(), WAKE_BURST_S, 0
+        self._wake_first, self._wake_last_in = True, 0.0
         await self.emit("wake.state", on=True, word=word, heard_as=heard_as)
 
     async def wake_stop(self) -> None:
@@ -297,6 +305,13 @@ class WakeListening:
             return
         # The wire has one unnumbered sound report per utterance. Leave the
         # report and the frame timestamp with the pending transcription.
+        now = _monotonic()
+        if self.wake_request is None and self.wake is not None:
+            if self._wake_first and not self._wake_last_in:
+                self._wake_diag_t = now  # the first line comes DIAG_S after the first chunk
+            elif self._wake_last_in and now - self._wake_last_in >= WAKE_GAP_S:
+                log_wake(f"no microphone audio for {now - self._wake_last_in:.0f} s, now it comes again")
+            self._wake_last_in = now
         if self.wake_request is None and self.transcription and not self.transcription.done():
             return
         if not payload or len(payload) > MAX_WAKE_CHUNK or (
@@ -323,6 +338,7 @@ class WakeListening:
                 return
             if _monotonic() < self._wake_quiet_until:
                 # S22: cooling down after a trigger with nothing after it.
+                log_wake("the name was heard while cooling down after one with no request: ignored")
                 await asyncio.to_thread(det.reset)
                 return
             self.wake_heard(hit)
@@ -332,7 +348,9 @@ class WakeListening:
 
     def wake_diag(self, det, hit) -> None:
         """The diagnostic line (DIAG_S apart, only after the gate was open):
-        level, gate, and per model how close the best match came."""
+        level, gate, and per model how close the best match came. After a
+        start, the first one comes even with the gate shut ("first 5 s"), so
+        the log shows that audio arrives and how loud the room is."""
         if hit is not None:
             log_wake(f"heard the name ({hit.model} model)")
         now = _monotonic()
@@ -341,8 +359,9 @@ class WakeListening:
             return
         heard = take()
         self._wake_diag_t = now
-        if heard.open_s > 0:
-            log_wake(heard.line(det.thresholds))
+        first, self._wake_first = self._wake_first, False
+        if heard.open_s > 0 or first:
+            log_wake(("first audio after the start: " if first else "") + heard.line(det.thresholds))
 
     def _wake_budget(self, n: int) -> bool:
         now = _monotonic()
