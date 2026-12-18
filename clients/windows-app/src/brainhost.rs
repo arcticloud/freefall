@@ -158,6 +158,18 @@ impl Launcher {
             .ok_or_else(|| MISSING_BRAIN.to_string())
     }
 
+    /// The brain of the install at `exe` and nothing else: the bundled
+    /// Python from the install's own layout, trusted ([`Launcher::search`]'s
+    /// rules), in every build. No `FREEFALL_BRAIN_CMD`, no `brain\` beside a
+    /// developer's exe, no `freefall.exe` from PATH. What decides whether an
+    /// update may be installed asks only this one (R1-1).
+    pub fn installed(exe: &Path, trusted: &dyn Fn(&Path) -> bool) -> Result<Launcher, String> {
+        match freefall_windows::brain::trusted_bundled_python(exe, false, trusted)? {
+            Some(python) => Ok(Self::bundled(python)),
+            None => Err(MISSING_BRAIN.to_string()),
+        }
+    }
+
     fn from_path(path: PathBuf) -> Launcher {
         let name = path
             .file_name()
@@ -1970,6 +1982,34 @@ mod tests {
             Launcher::search(&no_bundle, false, &not_bin, Some(&path)).unwrap_err(),
             MISSING_BRAIN
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// R1-1: the update check that gates an install runs the install's own
+    /// brain or nothing: never freefall.exe from PATH, never a dev override.
+    #[test]
+    fn the_install_check_never_falls_back_to_path() {
+        let root = crate::settings::temp_dir("strict-brain");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+        let exe = root.join("bin").join("heffy.exe");
+        let path = std::env::join_paths([root.join("bin")]).unwrap();
+        let all = |_: &Path| true;
+        // The ordinary search would take the program on PATH ...
+        assert_eq!(
+            Launcher::search(&exe, false, &all, Some(&path)),
+            Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
+        );
+        // ... the install's own check does not, in any build.
+        assert_eq!(Launcher::installed(&exe, &all).unwrap_err(), MISSING_BRAIN);
+        // With the brain there, that brain and nothing else.
+        let python = root.join("brain").join("python").join("python.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        assert_eq!(Launcher::installed(&exe, &all), Ok(Launcher::bundled(python)));
+        // A brain others can change is refused, not replaced by PATH.
+        let not_brain = |p: &Path| !p.starts_with(root.join("brain"));
+        assert!(Launcher::installed(&exe, &not_brain).unwrap_err().contains("other users can change"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

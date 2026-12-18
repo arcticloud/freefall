@@ -561,6 +561,23 @@ pub fn read_capped(r: &mut dyn Read, cap: u64) -> Result<String, String> {
 /// proxy, no `FREEFALL_*`). Returns its stdout; each stderr line goes to `each`.
 fn run(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
     let launcher = crate::brainhost::Launcher::find(exe).ok_or(NO_BRAIN)?;
+    run_with(launcher, args, timeout, each)
+}
+
+/// [`run`] for the check that decides an install: only the install's own
+/// brain at `exe` (`Launcher::installed`), never one found on PATH.
+fn run_installed(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let launcher = crate::brainhost::Launcher::installed(exe, &freefall_windows::trust::only_trusted_can_write)
+        .map_err(|_| NO_BRAIN.to_string())?;
+    run_with(launcher, args, timeout, each)
+}
+
+fn run_with(
+    launcher: crate::brainhost::Launcher,
+    args: &[String],
+    timeout: Duration,
+    each: &mut dyn FnMut(&str),
+) -> Result<String, String> {
     let env = crate::brainhost::helper_env(std::env::vars_os(), &freefall_windows::win::system_dirs());
     let mut cmd = Command::new(&launcher.program);
     cmd.args(&launcher.prefix)
@@ -884,7 +901,7 @@ pub fn finish(args: &[String]) -> Result<(), String> {
         let Some(exe) = brain.as_deref() else {
             return Outcome::Failed(NO_BRAIN.into());
         };
-        match run(exe, &verify_args(current, dir), CHECK_TIMEOUT, &mut |_| {}) {
+        match run_installed(exe, &verify_args(current, dir), CHECK_TIMEOUT, &mut |_| {}) {
             Ok(out) => parse(&out, current),
             Err(e) => Outcome::Failed(e),
         }
