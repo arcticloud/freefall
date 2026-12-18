@@ -213,6 +213,74 @@ def test_a_runner_zip_with_a_path_in_a_name_is_refused(catalogue, monkeypatch):
     assert not (lv.models_root().parent / "evil.exe").exists()
 
 
+# --- links planted before a write [R1-5] -------------------------------------
+
+
+def _hardlink_to_victim(tmp_path, link: Path) -> Path:
+    import os
+
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(b"precious" * 100)
+    os.link(victim, link)
+    return victim
+
+
+def test_a_part_file_that_is_a_second_name_of_another_file_is_never_written_to(tmp_path):
+    data = b"good" * 3000
+    item = pinned("m.gguf", data)
+    victim = _hardlink_to_victim(tmp_path, tmp_path / "m.gguf.part")
+    before = victim.read_bytes()
+    lv.fetch(client(Files({item.url: data})), item, tmp_path / "m.gguf")
+    assert victim.read_bytes() == before, "the other file was not written"
+    assert (tmp_path / "m.gguf").read_bytes() == data
+
+
+def test_a_part_file_that_is_a_symbolic_link_is_never_written_through(tmp_path):
+    import os
+
+    data = b"good" * 3000
+    item = pinned("m.gguf", data)
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(b"precious" * 100)
+    try:
+        os.symlink(victim, tmp_path / "m.gguf.part")
+    except OSError:
+        pytest.skip("this account cannot make symbolic links")
+    lv.fetch(client(Files({item.url: data})), item, tmp_path / "m.gguf")
+    assert victim.read_bytes() == b"precious" * 100
+    assert (tmp_path / "m.gguf").read_bytes() == data
+
+
+def test_the_open_for_writing_checks_the_file_it_opened_not_the_name(tmp_path):
+    victim = _hardlink_to_victim(tmp_path, tmp_path / "x.part")
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv._open_plain(tmp_path / "x.part", "wb")
+    assert victim.read_bytes() == b"precious" * 100, "not even truncated"
+    with lv._open_plain(tmp_path / "fresh.part", "ab") as f:
+        f.write(b"a")
+    with lv._open_plain(tmp_path / "fresh.part", "ab") as f:
+        f.write(b"b")
+    assert (tmp_path / "fresh.part").read_bytes() == b"ab"
+
+
+def test_device_txt_replaces_a_link_instead_of_writing_through_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    d = lv.model_dir("qwen3-vl-2b")
+    d.mkdir(parents=True)
+    victim = _hardlink_to_victim(tmp_path, d / "device.txt")
+
+    lv._write_device("qwen3-vl-2b", "cpu")
+    assert (d / "device.txt").read_text() == "cpu"
+    assert victim.read_bytes() == b"precious" * 100
+
+
+def test_install_refuses_a_folder_that_others_can_change_before_it_writes_anything(catalogue, monkeypatch):
+    monkeypatch.setattr(lv, "_trusted", lambda p: False)
+    with pytest.raises(lv.LocalVisionError, match="other programs or users"):
+        lv.install("test", client=client(catalogue))
+    assert catalogue.requests == [], "nothing was downloaded"
+
+
 # --- the runner, and who answers on its port ---------------------------------
 
 
@@ -788,6 +856,13 @@ def test_install_clears_folders_a_stopped_unpack_left(catalogue):
 
 def trust_all(path):
     return True
+
+
+@pytest.fixture(autouse=True)
+def _folders_are_trusted(monkeypatch):
+    """The install checks the folders it writes in with `_trusted`; a temp
+    folder on a data drive is not ours alone. Tests of that check replace it."""
+    monkeypatch.setattr(lv, "_trusted", trust_all)
 
 
 @pytest.fixture

@@ -264,6 +264,92 @@ def problem(spec: str = DEFAULT) -> str | None:
     return None
 
 
+# --- writing only to plain files of our own ---------------------------------
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400  # also used by `hold`
+
+
+def _plain_problem(path: Path) -> str | None:
+    """Why `path` (if it exists) is not a plain file of its own: a link of
+    any kind, or one more name of a file that lives elsewhere."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT or os.path.islink(path):
+        return "a link to another place"
+    if st.st_nlink > 1:
+        return "another name of a file kept elsewhere"
+    return None
+
+
+def _drop_link(path: Path) -> None:
+    """A link left where Heffy is about to write (a `.part` file that points
+    at another file) is removed itself, never followed: unlinking removes
+    the name only, the file it pointed at is not touched."""
+    if _plain_problem(path) is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        try:
+            path.rmdir()  # a folder junction
+        except OSError as exc:
+            raise LocalVisionError(f"Cannot save the local model: {path} is a link and cannot be removed ({exc.strerror or exc}).") from exc
+
+
+def _open_plain(path: Path, mode: str):
+    """Open `path` for writing ("wb": from the start, "ab": appending), and
+    only if what got opened is a plain file of its own. The check is made on
+    the open handle, so what is checked is what is written: a link planted
+    in between is refused, not followed, and nothing is truncated before."""
+    if sys.platform != "win32":
+        return open(path, mode)
+    import msvcrt
+    from ctypes import wintypes
+
+    k = _kernel32()
+
+    class Info(ctypes.Structure):
+        _fields_ = [("attrs", wintypes.DWORD), ("created", wintypes.FILETIME), ("accessed", wintypes.FILETIME),
+                    ("written", wintypes.FILETIME), ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD),
+                    ("size_low", wintypes.DWORD), ("links", wintypes.DWORD), ("index_high", wintypes.DWORD),
+                    ("index_low", wintypes.DWORD)]  # fmt: skip
+
+    k.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(Info)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, generic_write, share_read, open_always = 0x80000000, 0x40000000, 0x1, 4
+    normal, open_reparse = 0x80, 0x00200000
+    h = k.CreateFileW(str(path), generic_read | generic_write, share_read, None, open_always, normal | open_reparse, None)
+    if not h or h == ctypes.c_void_p(-1).value:
+        err = ctypes.get_last_error()
+        raise OSError(err, ctypes.FormatError(err).strip(), str(path))
+    info = Info()
+    if not k.GetFileInformationByHandle(h, ctypes.byref(info)) or info.attrs & _FILE_ATTRIBUTE_REPARSE_POINT or info.links > 1:
+        k.CloseHandle(h)
+        raise LocalVisionError(f"Heffy does not write to {path}: it is a link to another file. Delete it and try again.")
+    fd = msvcrt.open_osfhandle(h, os.O_BINARY | (os.O_APPEND if "a" in mode else 0))
+    f = os.fdopen(fd, mode)
+    if "w" in mode:
+        f.truncate(0)
+    return f
+
+
+def _guard_dir(d: Path) -> None:
+    """Before anything is written in `d`: it is not a link and only this user
+    and the system can change it (the check `hold` makes at every start)."""
+    try:
+        attrs = os.lstat(d).st_file_attributes
+    except (FileNotFoundError, AttributeError):
+        attrs = 0
+    if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+        raise LocalVisionError(f"{d} is a link to another place, so Heffy does not save the model there.")
+    if not _trusted(d):
+        raise LocalVisionError(f"The folder {d} lets other programs or users change it, so Heffy does not save the model there.")
+
+
 # --- downloads ---------------------------------------------------------------
 
 
@@ -314,6 +400,7 @@ def fetch(
     part = _part(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     for attempt in (0, 1):  # a second, clean attempt if the partial file was bad
+        _drop_link(part)
         digest = hashlib.sha256()
         have = part.stat().st_size if part.is_file() else 0
         if have > item.size:
@@ -342,7 +429,7 @@ def fetch(
                         resp.close()
                         part.unlink()
                         continue
-                with part.open(mode) as f:
+                with _open_plain(part, mode) as f:
                     for chunk in resp.iter_bytes(CHUNK):
                         have += len(chunk)
                         if have > item.size:
@@ -417,6 +504,9 @@ def install(
     root = models_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
+        _guard_dir(root)
+        if runner_dir().exists():
+            _guard_dir(runner_dir())
         # A paused install can be killed while it unpacks: its folder stays.
         for left in root.glob(RUNNER.folder + ".*.tmp"):
             shutil.rmtree(left, ignore_errors=True)
@@ -430,6 +520,8 @@ def install(
             z.unlink(missing_ok=True)
         base = RUNNER.archive.size
         d = model_dir(spec)
+        d.mkdir(parents=True, exist_ok=True)
+        _guard_dir(d)
         for f in m.files:
             fetch(http, f, d / f.name, lambda n, b=base: progress(b + n, total))
             base += f.size
@@ -554,7 +646,6 @@ def owned_transport(pid: Callable[[], int | None], *, check: Callable[[int, int]
 # --- the files, checked and held at every start ------------------------------
 
 _BROKEN = "The model on this PC was changed after it was downloaded ({}). Remove it in Settings > Models and download it again."
-_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 
 def _trusted_default(path: Path) -> bool:
@@ -927,6 +1018,20 @@ def _device_file(spec: str) -> Path:
     return model_dir(spec) / "device.txt"
 
 
+def _write_device(spec: str, device: str) -> None:
+    """device.txt, written to a new file and renamed over the old one: a link
+    or a second name left in its place is replaced, never written through."""
+    d = model_dir(spec)
+    fd, tmp = tempfile.mkstemp(prefix="device.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(device)
+        os.replace(tmp, _device_file(spec))
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def preferred_gpu(spec: str) -> bool:
     """What the setup test found works here: the graphics card, or the CPU."""
     try:
@@ -1273,7 +1378,7 @@ def check(spec: str = DEFAULT, *, factory: Callable[[str], Server] | None = None
             srv.stop()
         device = "gpu" if gpu else "cpu"
         if factory is None:
-            _device_file(spec).write_text(device, encoding="ascii")
+            _write_device(spec, device)
         return ms, device
     if isinstance(error, LocalVisionError):
         raise error
