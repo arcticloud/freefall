@@ -400,6 +400,28 @@ def _network(vendor: str, exc: Exception) -> ConnectError:
     return problem("network", vendor)
 
 
+def _openrouter_limit(resp: httpx.Response) -> None:
+    """OpenRouter answers 200 for a key whose spending limit is used up. The
+    key's own page says how much is left (`limit_remaining`, and
+    `effective_budget.remaining_usd` for guardrail and workspace budgets).
+    No limit on the key (null or absent) is fine. The account balance itself
+    needs a management key, so it is not read here."""
+    try:
+        data = resp.json().get("data")
+    except (ValueError, AttributeError):
+        return
+    if not isinstance(data, dict):
+        return
+    budget = data.get("effective_budget")
+    for left in (data.get("limit_remaining"), budget.get("remaining_usd") if isinstance(budget, dict) else None):
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and left <= 0:
+            raise ConnectError(
+                "credit",
+                "The key works, but its spending limit on OpenRouter is used up. "
+                f"Raise the limit or add credit on {HOSTS['openrouter']}, then check again.",
+            )
+
+
 def list_models(
     vendor: str,
     cfg: Config,
@@ -422,6 +444,7 @@ def list_models(
             resp = _get(f"{base}/key", _auth(vendor, key), transport, timeout)
             if resp.status_code >= 400:
                 raise classify(resp.status_code, _error_text(resp), vendor)
+            _openrouter_limit(resp)
             resp = _get(f"{base}/models", _auth(vendor, None), transport, timeout)
         elif vendor == "gemini":
             resp = _get(f"{base}/models?pageSize=1000", _auth(vendor, key), transport, timeout)

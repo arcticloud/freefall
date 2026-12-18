@@ -340,3 +340,32 @@ def test_lm_studio_v1_anthropic_and_deepseek_say_which_models_see_images():
     assert a[0]["vision"] is True
     d = connect.check("deepseek", Config(), key=KEY, do_ping=False, transport=t)["models"]
     assert [(m["id"], m["vision"]) for m in d] == [("deepseek-flash", True), ("deepseek-v4-pro", False)]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"limit": 5, "limit_remaining": 0},
+        {"limit": 5, "limit_remaining": -0.2},
+        {"limit_remaining": None, "effective_budget": {"remaining_usd": 0, "limit_usd": 10}},
+    ],
+)
+def test_openrouter_key_with_its_limit_spent_has_no_credit(data):
+    """OpenRouter answers 200 on /key and /models for a key whose spending
+    limit is used up; the free /key page says so (limit_remaining,
+    effective_budget.remaining_usd), and doctor must not call it ready (Sol review 2, 4)."""
+    seen: list[httpx.Request] = []
+    t = transport({"https://openrouter.ai/api/v1/key": (200, {"data": data}), "https://openrouter.ai/api/v1/models": (200, {"data": []})}, seen)
+    r = connect.check("openrouter", Config(), key=KEY, do_ping=False, transport=t, pinger=no_ping)
+    assert r["ok"] is False and r["problem"] == "credit", r
+    assert [x.url.path for x in seen] == ["/api/v1/key"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"label": "x"}, {"limit": None, "limit_remaining": None}, {"limit": 5, "limit_remaining": 2.5}, {"effective_budget": {"remaining_usd": 1.0}}],
+)
+def test_openrouter_key_with_room_left_or_no_limit_is_fine(data):
+    t = transport({"https://openrouter.ai/api/v1/key": (200, {"data": data}), "https://openrouter.ai/api/v1/models": (200, {"data": []})})
+    r = connect.check("openrouter", Config(), key=KEY, do_ping=False, transport=t, pinger=no_ping)
+    assert r["ok"], r
