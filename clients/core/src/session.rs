@@ -1306,6 +1306,9 @@ impl<T: Transport> Client<T> {
                     self.note("wake: an end with no detection taken, dropped".into());
                 }
             }
+            // "Test the name" (wake.test.*): this client does not start a
+            // test yet, so any answer is not its own.
+            BrainEvent::WakeTestState(_) | BrainEvent::WakeTestLevel(_) | BrainEvent::WakeTestResult(_) => {}
             BrainEvent::Other(kind) => {
                 if self.events.is_some() {
                     self.note(format!("skipped a malformed {kind} from the brain"));
