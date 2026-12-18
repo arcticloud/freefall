@@ -108,9 +108,11 @@ on one side and not here fails the tests.
   then offers only the panel, never Yes, so a yes is given only where the
   whole text shows; the macOS app decodes it but does not show it yet.
 - `client.state.frames_held` (at most 200 printable characters, never empty)
-  says why the client holds every frame (a password field it cannot hide, a
-  capture that fails); the brain then starts no turn and sends no line until
-  the field is gone and a frame newer than the hold arrives. A malformed one
+  says why the client holds frames (a password field it cannot hide, a
+  capture that fails). Windows also reports recurring capture failures until
+  there has been a clean capture window. The brain then starts no turn and
+  sends no input line until the hold clears and a frame newer than the hold
+  arrives. A malformed one
   rejects the whole report. Whether or not a client reports holds, in
   Background and Drive a pointer, key or typing line waits up to 10 s for a
   frame at most 3 s old, and is not sent without one.
