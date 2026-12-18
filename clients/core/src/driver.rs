@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use crate::backend::Backends;
 use crate::privacy::TargetBinding;
-use crate::protocol::{Point, Sound, WakeSensitivity, WakeStart};
+use crate::protocol::{Point, Sound, WakeSensitivity, WakeStart, WakeTestStart};
 use crate::session::{Client, ClientConfig, LineHook, OwnerAuth, SessionEvent, TaskOp, UserMonitor};
 use crate::transport::{Transport, WsTransport, loopback_addr};
 
@@ -34,6 +34,12 @@ pub enum Inbound {
     Ask {
         text: String,
         replay: bool,
+    },
+    /// Do it for real on the Dry-run result of a request heard after the
+    /// name: a replay the brain starts as a wake request again (every wake
+    /// rule but the Heard question, which the person's click answered).
+    AskHeardAgain {
+        text: String,
     },
     /// One microphone chunk, PCM16 24 kHz mono.
     Audio(Vec<u8>),
@@ -59,6 +65,15 @@ pub enum Inbound {
     /// After `wake.ended {heard: true}`: was this computer playing sound
     /// while the name and the request were heard (`wake.sound`, S17).
     WakeSound(Sound),
+    /// "Test the name" (`wake.test.start`), only to a brain whose
+    /// session.created says `wake_test` (S20). Its audio is `WakeAudio`,
+    /// which goes out only while this connection's brain says the test is
+    /// on. Not kept across a reconnect.
+    WakeTestStart {
+        words: Vec<String>,
+        sensitivity: WakeSensitivity,
+    },
+    WakeTestStop,
     /// The user's answer to a `ConfirmAsk`. The UI drops synthetic clicks
     /// before they get here.
     Confirm {
@@ -834,6 +849,16 @@ fn request<T: Transport>(
                 c.send_text(&text)
             }
         }
+        Inbound::AskHeardAgain { text } => {
+            c.resume();
+            c.report_state(ui)?;
+            if let Some(why) = try_fresh(c, kept, out, last_frame, FRESH_WAIT)? {
+                refuse(out, &why);
+                Ok(())
+            } else {
+                c.send_heard_replay(&text)
+            }
+        }
         Inbound::Audio(pcm) if c.live_on() => c.send_audio(&pcm),
         Inbound::Audio(pcm) => {
             if matches!(kept.talk, Talk::Idle) {
@@ -898,6 +923,11 @@ fn request<T: Transport>(
         }),
         Inbound::WakeStop => c.stop_wake(),
         Inbound::WakeAudio(pcm) => c.send_wake_audio(&pcm),
+        Inbound::WakeTestStart { words, sensitivity } => c.start_wake_test(&WakeTestStart {
+            words,
+            sensitivity: Some(sensitivity),
+        }),
+        Inbound::WakeTestStop => c.stop_wake_test(),
         Inbound::WakeSound(mut sound) => {
             // Only the controller knows the microphone was open and unmuted.
             // Wait for its report before taking a frame or clearing a stop.
@@ -1025,7 +1055,9 @@ fn offline<T: Transport>(
             | Inbound::WakeSound(_)
             | Inbound::WakeStart { .. }
             | Inbound::WakeStop
-            | Inbound::LocalRoutines(_) => {}
+            | Inbound::LocalRoutines(_)
+            | Inbound::WakeTestStart { .. }
+            | Inbound::WakeTestStop => {}
             Inbound::ClientState { pointer, frontmost } => {
                 kept.pointer = Some(pointer);
                 kept.frontmost = frontmost;
@@ -1048,7 +1080,11 @@ fn offline<T: Transport>(
                     message: "Not connected to the brain yet. Try again in a moment.".into(),
                 });
             }
-            Inbound::Ask { .. } | Inbound::LiveStart { .. } | Inbound::InsertAnswer(_) | Inbound::Task { .. } => out
+            Inbound::Ask { .. }
+            | Inbound::AskHeardAgain { .. }
+            | Inbound::LiveStart { .. }
+            | Inbound::InsertAnswer(_)
+            | Inbound::Task { .. } => out
                 .send(SessionEvent::Error {
                     code: "offline".into(),
                     message: "Not connected to the brain yet. Try again in a moment.".into(),

@@ -270,6 +270,8 @@ mod tests {
             target: None,
             element: None,
             image: image.map(|png| CopyImage { png: png.into(), width: Some(2), height: Some(1) }),
+
+            launch: None,
         }
     }
 

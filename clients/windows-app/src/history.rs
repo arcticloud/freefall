@@ -68,6 +68,9 @@ pub fn clamp_item(i: &mut HistoryItem) {
     if let Some(a) = i.answer.as_mut() {
         cut(a, MAX_ANSWER_CHARS);
     }
+    if let Some(h) = i.how.as_mut() {
+        cut(h, MAX_TITLE_CHARS);
+    }
     if i.steps.len() > MAX_STEPS {
         let extra = i.steps.len() - MAX_STEPS;
         i.steps.drain(..extra);
@@ -265,11 +268,12 @@ fn item(v: Value) -> Option<HistoryItem> {
     let mut base = serde_json::to_value(HistoryItem::default()).ok()?;
     let obj = base.as_object_mut()?;
     for (k, v) in fields {
-        // `origin` and `local` are left out of the defaults when absent;
+        // `origin`, `local` and `how` are left out of the defaults when absent;
         // only "wake" (S17) and the three local kinds mean anything.
         let known = obj.contains_key(&k)
             || (k == "origin" && v == Value::from("wake"))
-            || (k == "local" && ["command", "routine", "answer"].iter().any(|l| v == Value::from(*l)));
+            || (k == "local" && ["command", "routine", "answer"].iter().any(|l| v == Value::from(*l)))
+            || (k == "how" && v.is_string());
         if known && !v.is_null() {
             obj.insert(k, v);
         }

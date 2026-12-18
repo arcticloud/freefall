@@ -38,6 +38,7 @@ fn ask(cfg: &OpenConfig, text: &str, mode: Mode, target: Option<(TargetBinding, 
             link: link.as_ref(),
             mode,
             target,
+            launch: false,
         },
     )
 }

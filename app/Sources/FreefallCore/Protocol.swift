@@ -32,6 +32,9 @@ public enum EventType {
     public static let wakeStop = "wake.stop"
     /// After wake.ended {heard: true}: was this computer playing sound (silent, playing, unknown).
     public static let wakeSound = "wake.sound"
+    /// Test the name for 10 s (Settings > Voice; not used by the Mac app yet).
+    public static let wakeTestStart = "wake.test.start"
+    public static let wakeTestStop = "wake.test.stop"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -51,6 +54,9 @@ public enum EventType {
     public static let wakeState = "wake.state"
     public static let wakeDetected = "wake.detected"
     public static let wakeEnded = "wake.ended"
+    public static let wakeTestState = "wake.test.state"
+    public static let wakeTestLevel = "wake.test.level"
+    public static let wakeTestResult = "wake.test.result"
 }
 
 /// `{"type", "id", "session", "ts", "data"}`.

@@ -27,7 +27,7 @@ from test_background_recovery import planner
 from brain_host import as_brain_host
 
 
-def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None, planned=None):
+def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None, planned=None, capabilities=None):
     """The name, a request, then the client's wake.sound (None: an older
     client that sends none). `answer`: the confirm.reply to a question.
     `planned`: a list; the real start runs and each planner turn appends
@@ -41,7 +41,9 @@ def say_after_name(monkeypatch, said, sound, *, answer=None, recorded=None, plan
         return said
 
     async def run():
-        s, ws = await new_session(monkeypatch)
+        s, ws = await new_session(monkeypatch, **({"capabilities": capabilities} if capabilities else {}))
+        if capabilities:
+            s.mode = "dry-run"
         monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
 
         async def start(text, **kw):
@@ -168,6 +170,17 @@ def test_silent_starts_hands_free_with_origin_wake(monkeypatch):
     events, started, stops = say_after_name(monkeypatch, "Heffy, open the browser.", "silent")
     assert started == [("open the browser.", {"origin": "wake"})]
     assert not asked(events) and not stops
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_silent_room_launch_needs_a_persons_yes(monkeypatch, answer):
+    # A nearby phone can say this while the PC is silent.
+    events, started, _ = say_after_name(
+        monkeypatch, "open Notepad", "silent", answer=answer, capabilities=["wake", "open", "open.launch"]
+    )
+    (question,) = asked(events)
+    assert question["summary"] == "Heard: open Notepad" and question["wake"] is True
+    assert started == ([("open Notepad", {"origin": "wake"})] if answer else [])
 
 
 @pytest.mark.parametrize("sound", ["playing", "unknown", None])

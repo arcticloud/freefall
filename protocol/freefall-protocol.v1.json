@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "wake"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "wake"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
   "x-open": {
@@ -80,10 +80,11 @@
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
-          "local_routines.set", "wake.start", "wake.stop", "wake.sound",
+          "local_routines.set", "wake.start", "wake.stop", "wake.sound", "wake.test.start", "wake.test.stop",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "wake.state", "wake.detected", "wake.ended"
+          "live.state", "live.transcript", "live.activity", "ax.query", "wake.state", "wake.detected", "wake.ended",
+          "wake.test.state", "wake.test.level", "wake.test.result"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -105,6 +106,8 @@
         {"if": {"properties": {"type": {"const": "wake.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WakeStart"}}}},
         {"if": {"properties": {"type": {"const": "wake.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WakeStop"}}}},
         {"if": {"properties": {"type": {"const": "wake.sound"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WakeSound"}}}},
+        {"if": {"properties": {"type": {"const": "wake.test.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WakeTestStart"}}}},
+        {"if": {"properties": {"type": {"const": "wake.test.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WakeTestStop"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -128,7 +131,10 @@
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
         {"if": {"properties": {"type": {"const": "wake.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeState"}}}},
         {"if": {"properties": {"type": {"const": "wake.detected"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeDetected"}}}},
-        {"if": {"properties": {"type": {"const": "wake.ended"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeEnded"}}}}
+        {"if": {"properties": {"type": {"const": "wake.ended"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeEnded"}}}},
+        {"if": {"properties": {"type": {"const": "wake.test.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestState"}}}},
+        {"if": {"properties": {"type": {"const": "wake.test.level"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestLevel"}}}},
+        {"if": {"properties": {"type": {"const": "wake.test.result"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeTestResult"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -201,6 +207,7 @@
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
+        "wake": {"type": "boolean", "description": "Only with replay: the request was heard after the name and the person pressed Do it for real on its Dry-run result. The brain starts it as a wake request again (origin wake, every wake rule but the Heard question, which that click answered)."},
         "pointer": {"$ref": "#/$defs/Pointer", "description": "Where a typed click lands. The apps leave it out: while the user types, the pointer is on the app's own panel."}
       },
       "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
@@ -405,6 +412,54 @@
       "properties": {"heard": {"type": "boolean"}},
       "examples": [{"heard": true}, {"heard": false}]
     },
+    "WakeTestStart": {
+      "x-events": ["wake.test.start"], "x-direction": "client-to-brain",
+      "description": "Test the name (Settings > Voice, capability wake, brain says wake_test in session.created): the brain's local detector listens for the name for 10 s of microphone audio (media kind 2) and says whether it heard it. Same rules as wake listening: nothing transcribed, sent, kept or started; the client opens the microphone, with its indicator, only on wake.test.state {on: true}, closes it on wake.test.result or wake.test.state {on: false}, and then sends wake.test.stop (until then, and at most 2 s after the result, chunks still on their way are dropped, never kept for push to talk). Refused while Live is on or a request after the name is being said. While wake listening is on, the same stream is used and wake listening hears nothing of the test.",
+      "type": "object", "required": ["words"], "additionalProperties": false,
+      "properties": {
+        "words": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "minLength": 3, "maxLength": 41}, "description": "The name, as in wake.start."},
+        "sensitivity": {"enum": ["low", "normal", "high"], "description": "As in wake.start. Default normal."}
+      },
+      "examples": [{"words": ["Heffy"], "sensitivity": "normal"}]
+    },
+    "WakeTestStop": {
+      "x-events": ["wake.test.stop"], "x-direction": "client-to-brain",
+      "description": "End the test early (the person closed it; no wake.test.result follows), or say the microphone closed after the result.",
+      "type": "object", "additionalProperties": false, "properties": {},
+      "examples": [{}]
+    },
+    "WakeTestState": {
+      "x-events": ["wake.test.state"], "x-direction": "brain-to-client",
+      "description": "Answer to wake.test.start. on: the detector listens for the test; open the microphone and show a level meter for seconds. error: why the test cannot run, for the user.",
+      "type": "object", "required": ["on"], "additionalProperties": false,
+      "properties": {
+        "on": {"type": "boolean"},
+        "word": {"type": "string"},
+        "seconds": {"type": "number"},
+        "error": {"type": "string"}
+      },
+      "examples": [{"on": true, "word": "Heffy", "seconds": 10}, {"on": false, "error": "Stop Live before testing the name."}]
+    },
+    "WakeTestLevel": {
+      "x-events": ["wake.test.level"], "x-direction": "brain-to-client",
+      "description": "During a test, at most five times a second: the loudest level of the latest audio in dBFS (-120 to 0) and whether the detector's level gate is open (it listens).",
+      "type": "object", "required": ["db", "open"], "additionalProperties": false,
+      "properties": {"db": {"type": "number"}, "open": {"type": "boolean"}},
+      "examples": [{"db": -31, "open": true}]
+    },
+    "WakeTestResult": {
+      "x-events": ["wake.test.result"], "x-direction": "brain-to-client",
+      "description": "The test ended: on detection, after 10 s of audio, or 15 s after it started. message: the headline to show (\"Heard you.\" or \"Did not hear the name.\"); hint_text: one line under it, absent when heard. hint: none; quiet (the loudest moment stayed under -45 dBFS or never opened the gate); close or close_high (a match reached half the threshold; close asks for the name slower and on its own, with High only as the last resort); higher (heard speech but nothing close: the name on its own, then High as the last resort); say (the same at high); no_audio (under a second of audio arrived). level_db: the loudest moment in dBFS.",
+      "type": "object", "required": ["heard", "hint", "message", "level_db"], "additionalProperties": false,
+      "properties": {
+        "heard": {"type": "boolean"},
+        "hint": {"enum": ["none", "quiet", "close", "close_high", "higher", "say", "no_audio"]},
+        "message": {"type": "string"},
+        "hint_text": {"type": "string"},
+        "level_db": {"type": "number"}
+      },
+      "examples": [{"heard": true, "hint": "none", "message": "Heard you.", "level_db": -24}, {"heard": false, "hint": "close", "message": "Did not hear the name.", "hint_text": "The name was close but under the threshold. Say it a little slower, on its own. Only if that does not help, try the High sensitivity.", "level_db": -30}]
+    },
     "LiveStart": {
       "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",
       "type": "object", "additionalProperties": false,
@@ -477,6 +532,7 @@
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "local_routines": {"type": "boolean", "description": "The brain accepts local_routines.set: routines of instant commands the app saved."},
         "wake": {"type": "boolean", "description": "The brain listens for a name (wake.start) for this client: sent only when the client advertised the wake capability. A client never sends wake.start, nor a wake stream, to a brain without it (S20)."},
+        "wake_test": {"type": "boolean", "description": "The brain can test the name (wake.test.start): sent with wake. An older brain without it gets no wake.test.start."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
@@ -514,6 +570,8 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
+        "launch": {"description": "Only on an `open` line, only to a client whose session.create capabilities include open.launch, in a dry-run session without a target app: the person picked Background but no app yet, and this `open` is the person's own instant request (typed, the talk key, or heard after the name with every wake rule). The client opens it for real: an app from its installed apps, a home folder or an http or https link, nothing else (no path, no program or shortcut file, no arguments, no mail draft, no other scheme), and refuses it otherwise. The brain never sets it on a model's line, a model-added task, an MCP client's or Live's request.",
+                   "type": "boolean"},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
@@ -588,7 +646,8 @@
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
         "local": {"enum": ["command", "routine", "answer"], "description": "The task ran on this computer with no model: an instant command, a local routine, or Heffy's own answer (\"what can I say\", the routine list). Absent when a model planned it."},
         "secret": {"type": "boolean", "description": "true when an instant command of this task typed into a password field, a field named like a secret, or a field the brain could not read: the app never saves it in a routine."},
-        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
+        "origin": {"enum": ["user", "model", "wake"], "description": "user: typed, said with push to talk or re-activated in the app; wake: heard after the wake word (any voice the microphone picked up, a video included): it never takes an instant command, always runs with confirmations on and is not kept in Memory; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."},
+        "planned_by": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional. How the task was planned, once it started: builtin (an instant command, no model called), routine (a saved routine replayed, no model called), or the planner's provider spec (anthropic:claude-haiku-5-5). Absent for a task that has not started. For the app's History; never a token count or a price."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },
