@@ -219,8 +219,22 @@ started: `builtin` for an instant command and `routine` for a saved routine
 (`anthropic:claude-haiku-5-5`). Apps show it in History so a person can see
 whether a request reached a model. It carries no token count or price.
 
+The launch step of "Do it for me" (capability `open.launch`): a Windows
+client whose person picked Background but no app yet runs the session in
+dry-run and offers `open.launch`. The person's own instant `open` (typed,
+push to talk, or heard after the name) then goes out with
+`computer.commands` `launch: true`, and the client opens it for real: an
+app from its installed apps, a home folder, or an http or https link.
+Nothing else acts in that session, and the brain never sets `launch` on a
+line a model wrote, on a model-added task or on an MCP client's or Live's
+request. The gate checks that line as one that acts (it asks rather than
+reports). A History replay stays origin `model` and never launches;
+`input.text.append {replay: true, wake: true}` is the Do it for real of a
+request heard after the name, which starts as a wake request again.
+
 A task with origin `wake` (`task.updated {origin: "wake"}`) never takes an
-instant command or a routine, always runs with confirmations on whatever
+instant command or a routine, except an `open` in the launch step above (with
+the wake gate, after the same Heard question), always runs with confirmations on whatever
 `session.create {confirmations}` says, is not the user's for Memory or the
 planner's history ("heard after the wake word"), and the gate knows its
 origin and words (`SafetyGate.origin`, `.request`). Re-activating it keeps
