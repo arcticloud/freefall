@@ -3307,3 +3307,76 @@ fn the_wake_word_says_why_it_is_not_listening() {
     h.ctl.tick();
     assert_eq!(h.ctl.view().wake.off, None);
 }
+
+fn speech_ready(h: &mut Harness, ready: &[&str]) {
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Status { ready: ready.iter().map(|s| (*s).into()).collect(), problem: None }))
+        .unwrap();
+    h.ctl.tick();
+}
+
+/// The owner's first run: only an Anthropic key, "Skip voice for now" in
+/// setup, and speech to text stayed on OpenAI with no key, so every talk
+/// would fail. Finishing setup moves it to a model on this PC and says so.
+#[test]
+fn setup_never_leaves_speech_on_a_service_with_no_key() {
+    let fresh = || Settings { provider: "anthropic:claude-x".into(), onboarded: false, ..accepted() };
+    let mut h = Harness::connected(fresh());
+    h.act(UiAction::SaveKey { env: "ANTHROPIC_API_KEY".into(), value: "sk-ant-fake".into() });
+    assert!(h.ctl.settings().stt.starts_with("openai:") && !h.ctl.settings().voice_local, "the default before the fix");
+    h.act(UiAction::FinishOnboarding);
+    let s = h.ctl.settings().clone();
+    assert!(s.voice_local && s.speech_model.as_deref() == Some(crate::brainhost::DEFAULT_SPEECH_MODEL), "{s:?}");
+    assert_eq!(crate::brainhost::stt_spec(&s).as_deref(), Some(crate::brainhost::DEFAULT_SPEECH_MODEL));
+    let line = h.ctl.view().notices.iter().find(|n| n.starts_with("Speech to text was set to OpenAI")).cloned();
+    let line = line.unwrap_or_else(|| panic!("a visible line: {:?}", h.ctl.view().notices));
+    assert!(line.contains("no OPENAI_API_KEY is saved") && line.contains("on this PC with Parakeet") && line.contains("Settings \u{2192} Voice"), "{line}");
+
+    // A model already on this PC is the one used, and nothing to download.
+    let mut h = Harness::connected(fresh());
+    speech_ready(&mut h, &["whisper:small"]);
+    h.act(UiAction::FinishOnboarding);
+    assert_eq!(h.ctl.settings().speech_model.as_deref(), Some("whisper:small"));
+    assert!(h.ctl.view().notices.iter().any(|n| n.ends_with("It is already downloaded.")), "{:?}", h.ctl.view().notices);
+
+    // A key for the chosen service, your own server, or a DeepSeek brain that
+    // turns speech into text itself: the choice stays.
+    let mut h = Harness::connected(fresh());
+    h.act(UiAction::SaveKey { env: "OPENAI_API_KEY".into(), value: "sk-fake".into() });
+    h.act(UiAction::FinishOnboarding);
+    assert!(h.ctl.settings().stt.starts_with("openai:") && !h.ctl.settings().voice_local);
+    let own = Settings { stt: "custom-stt:whisper-1".into(), stt_base_url: "https://stt.example.com/v1".into(), ..fresh() };
+    let mut h = Harness::connected(own);
+    h.act(UiAction::FinishOnboarding);
+    assert!(!h.ctl.settings().voice_local && h.ctl.settings().stt == "custom-stt:whisper-1");
+    let mut h = Harness::connected(Settings { provider: "deepseek:deepseek-flash".into(), ..fresh() });
+    h.act(UiAction::SaveKey { env: "DEEPSEEK_API_KEY".into(), value: "sk-fake".into() });
+    h.act(UiAction::FinishOnboarding);
+    assert!(!h.ctl.settings().voice_local, "DeepSeek turns the speech into text");
+    // Chosen on this PC already: left as it is.
+    let mut h = Harness::connected(Settings { voice_local: true, speech_model: Some("whisper:turbo".into()), ..fresh() });
+    h.act(UiAction::FinishOnboarding);
+    assert_eq!(h.ctl.settings().speech_model.as_deref(), Some("whisper:turbo"));
+    assert!(!h.ctl.view().notices.iter().any(|n| n.starts_with("Speech to text was set")));
+}
+
+/// A model on this PC is chosen but not downloaded: the talk key records
+/// nothing and says so at once; while the first check runs it does not guess.
+#[test]
+fn the_talk_key_says_when_the_speech_model_is_not_on_this_pc() {
+    let mut h = Harness::connected(Settings { voice_local: true, speech_model: Some("parakeet:v3".into()), ..accepted() });
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().mic_starts, 1, "not known yet: no guessing");
+    h.act(UiAction::TalkUp);
+    let mut h = Harness::connected(Settings { voice_local: true, speech_model: Some("parakeet:v3".into()), ..accepted() });
+    speech_ready(&mut h, &[]);
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().mic_starts, 0, "nothing recorded");
+    assert_nothing_waits(&mut h, "no speech model");
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("No speech model yet".into()))));
+    let line = h.ctl.view().notices.last().cloned().unwrap_or_default();
+    assert!(line.starts_with("I can\u{2019}t hear you yet: the speech model Parakeet") && line.contains("Settings \u{2192} Voice"), "{line}");
+    speech_ready(&mut h, &["parakeet:v3"]);
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().mic_starts, 1, "downloaded: the talk key records");
+}

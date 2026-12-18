@@ -1068,6 +1068,66 @@ impl Controller {
         }
     }
 
+    /// Setup ends with speech to text on a cloud service that has no saved
+    /// key ("Skip voice for now" keeps the default, OpenAI): every talk would
+    /// fail at the brain. It moves to a model on this PC instead, one already
+    /// downloaded when there is one, and says so in a notice. Your own server
+    /// (its key is optional) and a DeepSeek brain that turns speech into text
+    /// itself (`speech_by_model`) are left alone.
+    fn speech_without_key(&mut self) {
+        let s = &self.settings;
+        let Some(stt) = crate::brainhost::stt_spec(s).filter(|_| !s.voice_local) else {
+            return;
+        };
+        let keys = &self.view.keys;
+        let has = |env: &str| keys.iter().any(|k| k.env == env && k.set);
+        if crate::brainhost::is_custom_stt(&stt) || crate::brainhost::speech_by_model(s, has) {
+            return;
+        }
+        let Some(env) = crate::brainhost::stt_key_env(&stt).filter(|e| !has(e)) else {
+            return;
+        };
+        let installed = self.view.speech_models.iter().find(|m| m.installed);
+        let spec = installed.map_or(crate::brainhost::DEFAULT_SPEECH_MODEL.to_string(), |m| m.spec.clone());
+        let model = self.view.speech_models.iter().find(|m| m.spec == spec);
+        let name = model.map_or(spec.clone(), |m| m.name.clone());
+        let after = if installed.is_some() {
+            "It is already downloaded.".to_string()
+        } else {
+            let size = model.and_then(|m| m.size_mb).map(|mb| format!(" ({mb:.0} MB)")).unwrap_or_default();
+            format!("Download it once{size} in Settings \u{2192} Voice before you talk.")
+        };
+        let line = format!(
+            "Speech to text was set to {}, but no {env} is saved, so I turn your voice into text on this PC with {name} instead. {after}",
+            stt_company(&stt)
+        );
+        log(&format!("setup: speech {stt} has no key, now {spec} on this PC"));
+        let mut new = self.settings.clone();
+        new.voice_local = true;
+        new.speech_model = Some(spec);
+        self.save_settings(new);
+        self.notice(line);
+    }
+
+    /// A model on this PC is chosen for speech to text, the first status
+    /// check is done, and the model is not there: the talk key says so at
+    /// once instead of recording speech nothing can read.
+    fn speech_model_missing(&self) -> Option<String> {
+        if !self.settings.voice_local {
+            return None;
+        }
+        let spec = crate::brainhost::stt_spec(&self.settings)?;
+        let m = self.view.speech_models.iter().find(|m| m.spec == spec)?;
+        if m.installed || m.checking {
+            return None;
+        }
+        Some(if m.progress.is_some() {
+            format!("I can\u{2019}t hear you yet: {} is still downloading.", m.name)
+        } else {
+            format!("I can\u{2019}t hear you yet: the speech model {} is not on this PC. Download it in Settings \u{2192} Voice.", m.name)
+        })
+    }
+
     /// On in Settings, agreed to, but not listening now: the short reason.
     fn wake_off_reason(&self) -> Option<String> {
         let s = &self.settings;
@@ -1469,6 +1529,7 @@ impl Controller {
             }
             UiAction::FinishOnboarding => {
                 self.settings.onboarded = true;
+                self.speech_without_key();
                 self.persist();
                 self.arm_wake();
                 self.effects.push(Effect::ShowPanel);
@@ -2115,6 +2176,12 @@ impl Controller {
             log("talk: refused, no brain");
             self.show_error(&c.short);
             self.notice(c.line);
+            return;
+        }
+        if let Some(line) = self.speech_model_missing() {
+            log("talk: refused, no speech model");
+            self.show_error("No speech model yet");
+            self.notice(line);
             return;
         }
         if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
