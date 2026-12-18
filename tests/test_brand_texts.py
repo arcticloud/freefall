@@ -379,6 +379,11 @@ RUST_ALLOW = [
         r"FREEFALL",
         "the prefix of the brain's own variables, which the test says the update waiter never receives",
     ),
+    (
+        "clients/windows-app/src/update/tests.rs",
+        r"freefall\.exe",
+        "the brain's program name, planted on PATH by the test that shows an install never searches PATH",
+    ),
     ("clients/windows/src/lib.rs", r"freefall-windows/", "the command-line client's protocol label"),
     ("clients/protocol/src/lib.rs", r"freefall-(?:windows|linux)", "protocol labels of the clients"),
 ]
