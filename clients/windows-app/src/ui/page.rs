@@ -1361,6 +1361,9 @@ mod tests {
         assert_eq!(JS.matches("group('Updates',").count(), 1);
         assert_eq!(JS.matches("const updates = UpdatesGroup();").count(), 1);
         assert_eq!(JS.matches("function PcGroup(").count(), 1);
+        // A model this PC cannot run has no button: replaceChildren(null) would print the word "null".
+        let pc = js_part("  function PcGroup() {", "\n  // A card whose first row opens the rest.");
+        assert!(pc.contains("ctl.replaceChildren(...(control ? [control] : []))"), "no control, no child");
         let about = js_part("  function About() {", "\n  }\n");
         assert!(about.contains("UpdatesGroup()"), "Updates is in About");
         let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");

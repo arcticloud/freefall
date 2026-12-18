@@ -1818,8 +1818,10 @@
       const sig = JSON.stringify([inUse, act && act.t, act && !!act.off]);
       if (ctl.dataset.sig !== sig) {
         ctl.dataset.sig = sig;
-        ctl.replaceChildren(inUse ? h('span', { class: 'tag ok' }, icon('check'), 'In use')
-          : act ? button(act.t === 'Pause' ? act.t : [icon('download'), act.t], 'small' + (act.t === 'Pause' ? '' : ' primary'), act.run || null, { disabled: !!act.off }) : null);
+        // replaceChildren(null) would write the word "null": no control means no child.
+        const control = inUse ? h('span', { class: 'tag ok' }, icon('check'), 'In use')
+          : act ? button(act.t === 'Pause' ? act.t : [icon('download'), act.t], 'small' + (act.t === 'Pause' ? '' : ' primary'), act.run || null, { disabled: !!act.off }) : null;
+        ctl.replaceChildren(...(control ? [control] : []));
       }
       show(foot, !o.active && (o.state === 'downloaded' || o.state === 'ready'));
     });
