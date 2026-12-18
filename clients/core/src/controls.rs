@@ -282,8 +282,10 @@ pub fn number(controls: &[Control], screen: [f64; 4], scale: f64) -> Vec<Badge> 
         let at = match side.map(|i| sides[i]) {
             Some(p) => p,
             None => {
-                let x = (r[0] + hw).clamp(screen[0] + hw, screen[0] + screen[2] - hw);
-                let y = (r[1] + hh).clamp(screen[1] + hh, screen[1] + screen[3] - hh);
+                // `clamp` panics when the region is smaller than a badge.
+                let fit = |v: f64, lo: f64, hi: f64| v.max(lo).min(hi.max(lo));
+                let x = fit(r[0] + hw, screen[0] + hw, screen[0] + screen[2] - hw);
+                let y = fit(r[1] + hh, screen[1] + hh, screen[1] + screen[3] - hh);
                 if crowded(&out, x, y) {
                     continue;
                 }
@@ -508,6 +510,14 @@ mod tests {
         let b = number(&w, [0.0, 0.0, 1280.0, 800.0], 1.0);
         let right: Vec<bool> = b.iter().filter(|b| b.control.name.starts_with("Message")).map(|b| b.at[0] > 800.0).collect();
         assert_eq!(right, [true; 5]);
+    }
+
+    #[test]
+    fn a_region_smaller_than_one_badge_numbers_without_a_panic() {
+        // G8: a 36 px tall window at 200% scale is shorter than a badge.
+        let w = [c("button", "Play", 2.0, 4.0, 20.0, 20.0)];
+        let _ = number(&w, [0.0, 0.0, 30.0, 36.0], 2.0);
+        let _ = number(&w, [0.0, 0.0, 12.0, 12.0], 4.0);
     }
 
     #[test]
