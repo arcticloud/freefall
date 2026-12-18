@@ -3136,7 +3136,7 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     assert_eq!(h.rec.borrow().mic_starts, 0, "nothing is recorded without a brain");
     assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Another program has my port".into()))));
     let ct = h.ctl.view().cant_think.clone().expect("a reason");
-    assert_eq!(ct.line, "I can\u{2019}t think right now: another program is using my port. Quit python.exe, or open Settings \u{2192} Brain.");
+    assert_eq!(ct.line, "I can\u{2019}t think right now: another program is using my port. Quit python.exe, or open Settings \u{2192} Models.");
     assert_eq!(ct.fix, "brain");
     assert!(h.ctl.view().notices.contains(&ct.line), "{:?}", h.ctl.view().notices);
     h.act(UiAction::TalkUp);
@@ -3240,7 +3240,7 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
 }
 
 /// The "I can't think" card gets the real cause and the one button that
-/// fixes it: a program on the port (Settings > Brain), no key (Connect a
+/// fixes it: a program on the port (Settings > Models), no key (Connect a
 /// brain), a key the provider refused (Connect a brain), a brain that
 /// stopped (Retry). Nothing while a brain is connected or starting.
 #[test]
