@@ -728,7 +728,7 @@ impl Controller {
         let mut ports = ports;
         let mut seal_notice = None;
         let mut settings_ask = None;
-        let settings = match crate::seal::start(&file_settings, exists, ports.keys.safety_read()) {
+        let mut settings = match crate::seal::start(&file_settings, exists, ports.keys.safety_read()) {
             crate::seal::Start::Use { settings, write, notice } => {
                 if write {
                     match ports.keys.safety_write(&settings) {
@@ -754,6 +754,29 @@ impl Controller {
                 running
             }
         };
+        // The installer's own page asks whether Heffy should start with
+        // Windows; an install or upgrade stores that choice under
+        // HKCU\Software\Heffy\Installer, and the app keeps it in step when
+        // the person changes the setting. Adopt it here so a silent upgrade
+        // or a changed install option takes effect, while a restart with no
+        // installer run changes nothing.
+        if settings_ask.is_none() {
+            if let Some(on) = crate::autostart::installed_choice() {
+                if settings.launch_at_login != on {
+                    settings.launch_at_login = on;
+                    log("settings: the installer's sign-in choice was applied");
+                    if let Err(e) = ports.keys.safety_write(&settings) {
+                        log(&format!(
+                            "settings: the protected copy was not written: {}",
+                            applog::kind(&e)
+                        ));
+                    }
+                    if let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                        log(&format!("settings: {e}"));
+                    }
+                }
+            }
+        }
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);

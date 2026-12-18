@@ -7,7 +7,8 @@
   installs the MSI silently and checks:
   - Apps and features lists Heffy (an uninstall entry named Heffy, with
     its version, the uninstall command and the Drop icon);
-  - the Start menu entry "Heffy" opens bin\heffy.exe;
+  - the Start menu entry "Heffy", the desktop shortcut and the sign-in
+    value written as the user (open by default) are there;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses and on-device speech (onnxruntime, onnx_asr,
     numpy, with the C++ runtime next to python.exe);
@@ -19,8 +20,9 @@
     (heffy --self-test: fixed steps, no windows, nothing captured, keys in
     memory, its settings and logs in a new folder under TEMP);
   - removing it while that app and its brain still run ends both, and takes
-    away the entry, the Start menu entry, the folder, the PATH entry and the
-    "Open Heffy when I sign in" value (set here as the app would).
+    away the entry, the Start menu entry, the desktop shortcut, the folder,
+    the PATH entry, the saved installer choices and the "Open Heffy when I
+    sign in" value (set here as the app would).
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
@@ -48,6 +50,7 @@ $UninstallKeys = @(
   "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
 )
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$MarkerKey = "HKCU:\Software\Heffy\Installer"
 
 function Get-AppsEntry {
   @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue |
@@ -70,6 +73,9 @@ function Get-Installed {
 if (Get-AppsEntry) { throw "Heffy is already installed on this machine; this check needs a clean one" }
 if (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyContinue) {
   throw "this user already has a Heffy sign-in entry; this check needs a clean one"
+}
+if (Test-Path -LiteralPath $MarkerKey) {
+  throw "this user already has saved Heffy installer choices; this check needs a clean one"
 }
 
 Write-Host "install"
@@ -145,6 +151,26 @@ $Want = Join-Path $InstallDir "bin\heffy.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Heffy -> $($Link.TargetPath)"
 
+# The install default leaves the desktop shortcut and the sign-in value on;
+# both are for this user, and the options are saved for the next upgrade.
+$DesktopShortcut = @(
+  (Join-Path ([Environment]::GetFolderPath("CommonDesktopDirectory")) "Heffy.lnk"),
+  (Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Heffy.lnk")
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $DesktopShortcut) { throw "no Heffy desktop shortcut was installed" }
+$DesktopLink = (New-Object -ComObject WScript.Shell).CreateShortcut($DesktopShortcut)
+if ($DesktopLink.TargetPath -ne $Want) { throw "the desktop shortcut points at '$($DesktopLink.TargetPath)', expected '$Want'" }
+Write-Host "Desktop: Heffy -> $($DesktopLink.TargetPath)"
+$RunValue = (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyContinue).Heffy
+$WantRun = "`"$Want`""
+if ($RunValue -ne $WantRun) { throw "the installer's sign-in value is '$RunValue', expected '$WantRun'" }
+$SavedOptions = Get-ItemProperty -LiteralPath $MarkerKey -ErrorAction SilentlyContinue
+foreach ($Option in @("StartWithWindows", "DesktopShortcut", "StartMenuShortcut", "OpenAfterInstall")) {
+  $Value = if ($SavedOptions) { $SavedOptions.PSObject.Properties[$Option].Value }
+  if ($Value -ne "1") { throw "the installer did not save $Option as 1" }
+}
+Write-Host "installer options: sign-in and shortcuts on, saved for upgrades"
+
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
@@ -207,6 +233,8 @@ if ($Left) { throw "the brain (python.exe $($Left[0].ProcessId)) still runs afte
 Write-Host "the uninstall ended the app and its brain"
 if (Get-AppsEntry) { throw "Apps and features still lists Heffy after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
+if ($DesktopShortcut -and (Test-Path -LiteralPath $DesktopShortcut)) { throw "the desktop shortcut is still there after uninstall" }
+if (Test-Path -LiteralPath $MarkerKey) { throw "the saved installer choices are still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
 if ((Get-MachinePathEntries) -contains $BinDir) { throw "machine PATH still has $BinDir after uninstall" }
 if (Get-ItemProperty -LiteralPath $RunKey -Name "Heffy" -ErrorAction SilentlyContinue) {

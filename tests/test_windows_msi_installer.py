@@ -72,6 +72,7 @@ def test_the_start_menu_entry_opens_the_app():
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
+    assert comp.get("Condition") == "STARTMENUSHORTCUT = 1"
     (link,) = comp.findall(f"{W}Shortcut")
     assert link.get("Name") == "Heffy" and link.get("Target") == "[BinDir]heffy.exe"
     assert link.get("WorkingDirectory") == "BinDir"
@@ -87,7 +88,7 @@ def test_the_start_menu_entry_opens_the_app():
 
 def test_the_installer_has_pages_and_says_where_heffy_went():
     pkg = wxs().find(f"{W}Package")
-    assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
+    assert pkg.find(f"{UI}WixUI").get("Id") == "HeffySetup"
     rtf = [v for v in pkg.findall(f"{W}WixVariable") if v.get("Id") == "WixUILicenseRtf"]
     assert rtf and rtf[0].get("Value") == "$(var.LicenseRtf)"
     (last,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WIXUI_EXITDIALOGOPTIONALTEXT"]
@@ -103,27 +104,29 @@ def test_apps_and_features_lists_it_with_links_and_no_modify():
     assert props["ARPURLINFOABOUT"] == "https://heffy.dev"
     # S4d: help goes to the owner's repository, not upstream's.
     assert props["ARPHELPLINK"] == "https://github.com/arcticloud/heffy/issues"
-    # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
-    # set here, see below); check-msi.ps1 sees the result on Windows.
-    assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
-    assert "ARPNOMODIFY" in WIXUI_MINIMAL_502["Property"]
+    # No Modify button: our custom UI sets ARPNOMODIFY=1; check-msi.ps1 sees
+    # the result on Windows.
+    assert pkg.find(f"{UI}WixUI").get("Id") == "HeffySetup"
+    assert any(p.get("Id") == "ARPNOMODIFY" and p.get("Value") == "1" for p in wxs().iter(f"{W}Property"))
 
 
-# What <ui:WixUI Id="WixUI_Minimal"/> links in from the WiX 5.0.2 UI extension
-# (wixtoolset/wix tag v5.0.2, src/ext/UI/wixlib: WixUI_Minimal.wxs, Common.wxs,
-# Common_Platform.wxi for x64, and the dialogs they reference). A symbol defined
-# both there and in Heffy.wxs fails the link: public msi job on 3008523,
-# "WIX0091: Duplicate Property with identifier ARPNOMODIFY". Taken from the
-# sources by following UIRef, DialogRef, Publish and Show references; update it
-# when build-msi.ps1 moves to another WiX version.
+# What our custom <ui:WixUI Id="HeffySetup"/> links in from the WiX 5.0.2 UI
+# extension (wixtoolset/wix tag v5.0.2, src/ext/UI/wixlib): Common.wxs,
+# Common_x64.wxs / Common_Platform.wxi, the stock dialogs we reference
+# (WelcomeDlg, LicenseAgreementDlg, VerifyReadyDlg, ExitDialog,
+# MaintenanceWelcomeDlg, MaintenanceTypeDlg, CancelDlg and the error and
+# progress dialogs), and the dialogs they publish. A symbol defined both there
+# and in Heffy.wxs fails the link: public msi job on 3008523, "WIX0091:
+# Duplicate Property with identifier ARPNOMODIFY" (then from WixUI_Minimal).
+# The TextStyles, DefaultUIFont and ARPNOMODIFY are ours now, not
+# WixUI_Minimal's. Update this when build-msi.ps1 moves to another WiX
+# version.
 WIXUI_MINIMAL_VERSION = "5.0.2"
 WIXUI_MINIMAL_502 = {
     "Property": {
-        "ARPNOMODIFY",
         "BURNMSIMODIFY",
         "BURNMSIREPAIR",
         "BURNMSIUNINSTALL",
-        "DefaultUIFont",
         "ErrorDialog",
         "WixUIRMOption",
     },
@@ -133,6 +136,7 @@ WIXUI_MINIMAL_502 = {
         "ExitDialog",
         "FatalError",
         "FilesInUse",
+        "LicenseAgreementDlg",
         "MaintenanceTypeDlg",
         "MaintenanceWelcomeDlg",
         "MsiRMFilesInUse",
@@ -145,9 +149,8 @@ WIXUI_MINIMAL_502 = {
         "VerifyReadyDlg",
         "WaitForCostingDlg",
         "WelcomeDlg",
-        "WelcomeEulaDlg",
     },
-    "TextStyle": {"WixUI_Font_Bigger", "WixUI_Font_Normal", "WixUI_Font_Title"},
+    "TextStyle": set(),
     "Binary": {
         "WixUI_Bmp_Banner",
         "WixUI_Bmp_Dialog",
@@ -158,11 +161,11 @@ WIXUI_MINIMAL_502 = {
         "WixUiCa_X64",
     },
     "CustomAction": {"WixUIPrintEula_X64"},
-    "UI": {"WixUI_Common", "WixUI_Minimal", "WixUI_Minimal_X64"},
+    "UI": {"WixUI_Common", "WixUI_Common_X64"},
 }
 
 
-def test_heffy_wxs_defines_nothing_wixui_minimal_defines():
+def test_heffy_wxs_defines_nothing_the_stock_ui_defines():
     assert f'[string] $WixVersion = "{WIXUI_MINIMAL_VERSION}"' in SCRIPT, "re-read the UI wixlib for the new WiX"
     ours = {kind: set() for kind in WIXUI_MINIMAL_502}
     for el in wxs().iter():
@@ -172,7 +175,17 @@ def test_heffy_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK", "ARPPRODUCTICON"}, "the check sees our properties"
+    assert ours["Property"] == {
+        "ARPNOMODIFY",
+        "ARPURLINFOABOUT",
+        "ARPHELPLINK",
+        "ARPPRODUCTICON",
+        "DefaultUIFont",
+        "STARTWITHWINDOWS",
+        "DESKTOPSHORTCUT",
+        "STARTMENUSHORTCUT",
+        "OPENHEFFY",
+    }, "the check sees our properties"
 
 
 def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license_and_icon():
@@ -302,7 +315,8 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     autostart = (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
     assert 'pub const VALUE_NAME: &str = "Heffy";' in autostart
     assert 'pub const RUN_KEY: &str = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run";' in autostart
-    (cmd,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "RemoveRunValue"]
+    (cmd,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") == "SetRemoveRunValueData"]
+    assert cmd.get("Id") == "CustomActionData"
     assert "delete &quot;HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot; /v Heffy /f" in WXS_TEXT
     assert cmd.get("Sequence") == "execute"
     (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "RemoveRunValue"]
@@ -318,6 +332,124 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
         "the Open Heffy when I sign in value is still there after uninstall",
         '"--self-test", "--out"',
         "the self-test did not keep its files in a folder of its own under TEMP",
+    ):
+        assert needle in CHECK, needle
+
+
+def test_the_options_page_and_upgrades_keep_the_choices():
+    pkg = wxs().find(f"{W}Package")
+    props = {p.get("Id"): p for p in wxs().iter(f"{W}Property")}
+    # The four options default to on (the app's installer defaults) and are
+    # read back on an upgrade or maintenance from the user's saved answers.
+    for prop, value in (
+        ("STARTWITHWINDOWS", "StartWithWindows"),
+        ("DESKTOPSHORTCUT", "DesktopShortcut"),
+        ("STARTMENUSHORTCUT", "StartMenuShortcut"),
+        ("OPENHEFFY", "OpenAfterInstall"),
+    ):
+        p = props[prop]
+        assert p.get("Value") == "1" and p.get("Secure") == "yes"
+        (search,) = p.findall(f"{W}RegistrySearch")
+        assert search.get("Root") == "HKCU"
+        assert search.get("Key") == r"Software\Heffy\Installer"
+        assert search.get("Name") == value and search.get("Type") == "raw"
+
+    # The options page sits after the license and before the confirmation,
+    # with a checkbox for each option.
+    (options,) = [d for d in wxs().iter(f"{W}Dialog") if d.get("Id") == "OptionsDlg"]
+    boxes = {c.get("Property"): c for c in options.findall(f"{W}Control") if c.get("Type") == "CheckBox"}
+    assert set(boxes) == {"STARTWITHWINDOWS", "DESKTOPSHORTCUT", "STARTMENUSHORTCUT", "OPENHEFFY"}
+    assert all(c.get("CheckBoxValue") == "1" for c in boxes.values())
+    assert "Start Heffy when I sign in to Windows" in boxes["STARTWITHWINDOWS"].get("Text")
+    assert "desktop" in boxes["DESKTOPSHORTCUT"].get("Text")
+    assert "Start menu" in boxes["STARTMENUSHORTCUT"].get("Text")
+    assert "Open Heffy after installation" in boxes["OPENHEFFY"].get("Text")
+    (ui,) = [u for u in wxs().iter(f"{W}UI") if u.get("Id") == "file HeffySetup"]
+    publishes = [(p.get("Dialog"), p.get("Control"), p.get("Event"), p) for p in ui.findall(f"{W}Publish")]
+
+    def publish(dialog, control, event, **attrs):
+        return [p for d, c, e, p in publishes if (d, c, e) == (dialog, control, event)
+                and all(p.get(k) == v for k, v in attrs.items())]
+
+    assert publish("LicenseAgreementDlg", "Next", "NewDialog", Value="OptionsDlg")
+    assert publish("OptionsDlg", "Back", "NewDialog", Value="LicenseAgreementDlg")
+    assert publish("OptionsDlg", "Next", "NewDialog", Value="VerifyReadyDlg")
+    assert publish("VerifyReadyDlg", "Back", "NewDialog", Value="OptionsDlg", Condition="NOT Installed")
+
+    # A desktop shortcut component, on by default and removable; the Start
+    # menu one is removable too.
+    desk = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "DesktopFolder"]
+    assert len(desk) == 1
+    (comp,) = desk[0].findall(f"{W}Component")
+    assert comp.get("Condition") == "DESKTOPSHORTCUT = 1"
+    (link,) = comp.findall(f"{W}Shortcut")
+    assert link.get("Target") == "[BinDir]heffy.exe" and link.get("WorkingDirectory") == "BinDir"
+    assert comp.find(f"{W}RegistryValue").get("KeyPath") == "yes"
+    feature = pkg.find(f"{W}Feature")
+    assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
+
+    # The options are written per user, then the Run value is set or removed;
+    # all the actions are deferred and impersonated. An upgrade skips neither
+    # the saved options nor the Run value, while a full uninstall removes both.
+    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "CustomActionData"}
+    saves = (
+        ("SetSaveStartWithWindowsData", "SaveStartWithWindows", "StartWithWindows", "STARTWITHWINDOWS"),
+        ("SetSaveDesktopShortcutData", "SaveDesktopShortcut", "DesktopShortcut", "DESKTOPSHORTCUT"),
+        ("SetSaveStartMenuShortcutData", "SaveStartMenuShortcut", "StartMenuShortcut", "STARTMENUSHORTCUT"),
+        ("SetSaveOpenAfterInstallData", "SaveOpenAfterInstall", "OpenAfterInstall", "OPENHEFFY"),
+    )
+    for set_action, ca_id, marker, prop in saves:
+        assert sets[set_action].get("Sequence") == "execute"
+        assert sets[set_action].get("Condition") == 'NOT REMOVE~="ALL"'
+        value = sets[set_action].get("Value")
+        assert f"/v {marker} " in value and f"/d [{prop}] " in value
+        assert "HKCU\\Software\\Heffy\\Installer" in value
+        (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
+        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
+        assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
+    for action in ("SetWriteRunData", "SetDeleteRunData"):
+        assert sets[action].get("Sequence") == "execute"
+        assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
+    assert "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" in sets["SetWriteRunData"].get("Value")
+    assert 'STARTWITHWINDOWS = "1"' in sets["SetWriteRunData"].get("Condition")
+    assert 'STARTWITHWINDOWS <> "1"' in sets["SetDeleteRunData"].get("Condition")
+    for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
+        (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
+        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
+        assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
+    seq = [c for s in pkg.findall(f"{W}InstallExecuteSequence") for c in s.findall(f"{W}Custom")]
+    by_action = {c.get("Action"): c for c in seq}
+    for (_, ca_id, _, _), before in zip(saves, ["InstallFiles", "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"]):
+        assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
+        assert by_action[ca_id].get("After") == before
+    assert by_action["WriteRunValue"].get("After") == "SaveOpenAfterInstall"
+    assert by_action["DeleteRunValue"].get("After") == "WriteRunValue"
+    assert by_action["RemoveRunValue"].get("Before") == "RemoveFiles"
+    assert by_action["RemoveOptions"].get("Before") == "RemoveFiles"
+    assert by_action["RemoveOptions"].get("Condition") == 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+    assert "HKCU\\Software\\Heffy\\Installer" in sets["SetRemoveOptionsData"].get("Value")
+
+    # Open Heffy starts after install without administrator rights, from the
+    # last page, only when the box was left checked.
+    (launch,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "LaunchHeffy"]
+    assert launch.get("DllEntry") == "WixUnelevatedShellExec" and launch.get("Execute") == "immediate"
+    target = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixUnelevatedShellExecTarget"]
+    assert len(target) == 1 and target[0].get("Value") == "[BinDir]heffy.exe"
+    assert target[0].get("Sequence") == "ui" and target[0].get("After") == "CostFinalize"
+    finish = [p for p in ui.findall(f"{W}Publish") if p.get("Dialog") == "ExitDialog" and p.get("Control") == "Finish"]
+    do = [p for p in finish if p.get("Event") == "DoAction"]
+    assert len(do) == 1 and do[0].get("Value") == "LaunchHeffy"
+    assert do[0].get("Condition") == 'OPENHEFFY = "1" AND NOT Installed'
+
+    autostart = (ROOT / "clients/windows-app/src/autostart.rs").read_text(encoding="utf-8")
+    assert 'pub const INSTALL_KEY: &str = r"Software\\Heffy\\Installer";' in autostart
+    assert 'pub const INSTALL_CHOICE_VALUE: &str = "StartWithWindows";' in autostart
+    for needle in (
+        "no Heffy desktop shortcut was installed",
+        "the installer's sign-in value is",
+        "the installer did not save $Option as 1",
+        "the desktop shortcut is still there after uninstall",
+        "the saved installer choices are still there after uninstall",
     ):
         assert needle in CHECK, needle
 

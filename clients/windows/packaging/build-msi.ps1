@@ -24,6 +24,9 @@
      each checked for Microsoft's signature.
   4. WiX Toolset 5 and its UI and Util extensions, each the exact NuGet
      package pinned by SHA-256 below, build out\Heffy-<version>-x64.msi.
+     The UI shows the license, an options page (start with Windows, desktop
+     and Start menu shortcuts, open after install), progress and the last
+     page; the options are kept per user for upgrades.
 
   Needs the Visual Studio C++ build tools (dumpbin and the redistributable
   folder) and the Windows SDK (rc.exe), as on the windows-latest runner.
@@ -736,9 +739,10 @@ try {
 }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Heffy-$Version-x64.msi"
-# The UI extension (license, progress and last pages) and the Util extension
-# (ending a running app, removing the sign-in entry on uninstall): the DLLs
-# from the checked packages, unpacked afresh each build.
+# The UI extension (license, options, progress and last pages) and the Util
+# extension (ending a running app, saving the options, writing/removing the
+# sign-in entry and starting Heffy after install as the user): the DLLs from
+# the checked packages, unpacked afresh each build.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $ExtDir = Join-Path $Feed "ext"
 if (Test-Path -LiteralPath $ExtDir) { Remove-Item -LiteralPath $ExtDir -Recurse -Force }
