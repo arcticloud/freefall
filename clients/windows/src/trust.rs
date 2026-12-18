@@ -100,6 +100,52 @@ pub fn only_trusted_can_write(path: &Path) -> bool {
     }
 }
 
+/// [`only_trusted_can_write`], keeping the checked object open: the handle
+/// reads the data and lets others read too, but nobody may write, rename or
+/// delete it while it is held (no write or delete sharing), and a reparse
+/// point (a link or junction) is refused. None when it cannot tell, and off
+/// Windows. Built-in updates hold their folder and installer this way from
+/// the hash check until `msiexec` has started.
+pub fn hold_trusted(path: &Path) -> Option<std::fs::File> {
+    #[cfg(windows)]
+    {
+        win::open(path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// [`decide`] on an object already open with READ_CONTROL, read through the
+/// handle rather than the name. False when it cannot tell, and off Windows.
+pub fn handle_trusted(file: &std::fs::File) -> bool {
+    #[cfg(windows)]
+    {
+        win::security(file)
+            .zip(current_user_sid())
+            .is_some_and(|(sd, me)| decide(&sd, &me))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        false
+    }
+}
+
+/// This process's user SID (`S-1-5-21-...`), for a DACL that names it.
+pub fn current_user_sid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::current_user_sid()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Only absolute drive paths without parent traversal. Skip UNC entries
 /// before testing whether a PATH candidate exists.
 #[cfg(windows)]
@@ -262,7 +308,7 @@ mod win {
     }
 
     /// Query the open object without resolving its name again.
-    fn security(file: &File) -> Option<Security> {
+    pub(super) fn security(file: &File) -> Option<Security> {
         let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: out pointers into the one security descriptor, freed below.
         unsafe {

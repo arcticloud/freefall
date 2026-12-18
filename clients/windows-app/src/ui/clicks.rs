@@ -360,6 +360,62 @@ mod tests {
         }
     }
 
+    /// G1: the message a real click on Restart or Quit sends passes the
+    /// panel check as not injected; the same message after a posted click
+    /// (or a bare one with no points) does not.
+    #[test]
+    fn a_real_restart_click_passes_and_a_synthetic_one_does_not() {
+        use crate::contracts::UiAction;
+        #[derive(serde::Deserialize)]
+        struct Answer { points: [f64; 4] }
+        let area = [1000, 800, 1400, 1000];
+        // The page's points are fractions of the client area.
+        let real = r#"{"type":"restart_to_update","injected":false,"points":[0.5,0.5,0.5,0.5]}"#;
+        let a: UiAction = serde_json::from_str(real).unwrap();
+        assert_eq!(a, UiAction::RestartToUpdate { injected: false });
+        let points = serde_json::from_str::<Answer>(real).unwrap().points;
+        let mut w = Witness::default();
+        click(&mut w, Button::Left, (false, false), (1200, 900), 10.0);
+        assert!(w.panel(area, points, 10.2), "a real click passes");
+        // A posted press and release with the same point does not.
+        click(&mut w, Button::Left, (true, true), (1200, 900), 20.0);
+        assert!(!w.panel(area, points, 20.2), "a synthetic click does not");
+        // A real click elsewhere than the page says does not.
+        click(&mut w, Button::Left, (false, false), (1100, 850), 30.0);
+        assert!(!w.panel(area, points, 30.2));
+        // A bare message has no points at all, and counts as synthetic.
+        let bare = r#"{"type":"quit"}"#;
+        assert!(serde_json::from_str::<Answer>(bare).is_err());
+        assert_eq!(serde_json::from_str::<UiAction>(bare).unwrap(), UiAction::Quit { injected: true });
+        let q: UiAction = serde_json::from_str(r#"{"type":"quit","injected":false,"points":[0.5,0.5,0.5,0.5]}"#).unwrap();
+        assert_eq!(q, UiAction::Quit { injected: false });
+    }
+
+    /// G2: the tray's Quit item takes a real click of either button inside
+    /// its own rectangle; a click from before the menu opened (forgotten by
+    /// the reset) and one outside the item do not count.
+    #[test]
+    fn the_tray_quit_item_takes_a_real_click_of_either_button_on_itself() {
+        let item: Area = [2000, 1000, 2200, 1030];
+        let mut w = Witness::default();
+        // A click in another program just before the menu: the reset drops it.
+        click(&mut w, Button::Left, (false, false), (2100, 1010), 9.0);
+        w.reset();
+        assert!(!w.take(Button::Left, Some(&item), 10.0, MAX_AGE));
+        // A click beside the item, then one on it.
+        click(&mut w, Button::Left, (false, false), (2100, 900), 10.0);
+        assert!(!w.take(Button::Left, Some(&item), 10.2, MAX_AGE));
+        click(&mut w, Button::Left, (false, false), (2100, 1010), 11.0);
+        assert!(w.take(Button::Left, Some(&item), 11.2, MAX_AGE));
+        // A right click on the item counts through its own button.
+        click(&mut w, Button::Right, (false, false), (2100, 1010), 12.0);
+        assert!(!w.take(Button::Left, Some(&item), 12.2, MAX_AGE));
+        assert!(w.take(Button::Right, Some(&item), 12.2, MAX_AGE));
+        // A posted click on the item never does.
+        click(&mut w, Button::Left, (true, true), (2100, 1010), 13.0);
+        assert!(!w.take(Button::Left, Some(&item), 13.2, MAX_AGE));
+    }
+
     #[test]
     fn a_real_click_in_the_window_counts_once() {
         let mut w = Witness::default();

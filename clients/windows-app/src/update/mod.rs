@@ -1,0 +1,1292 @@
+//! Built-in updates on Windows: the app's half (design: `src/freefall/update.py`).
+//!
+//! The brain proves a release: `update check|download|verify --json` checks
+//! the Ed25519-signed `heffy-update.json` against the key shipped in the
+//! install, refuses anything not newer than the installed Heffy, caps the
+//! size and checks the SHA-256, over HTTPS to GitHub hosts only, with no
+//! proxy from the environment (`http.client`, and
+//! [`crate::brainhost::helper_env`] passes no proxy or `FREEFALL_*`
+//! variable). The app runs it as a helper (no key, no owner token), the way
+//! it runs `speech-model`, and reads one JSON object.
+//!
+//! What the app adds:
+//! - its own reading of that answer ([`parse`]): a version that is not
+//!   strictly newer than this app's is refused here too, and a SHA-256, size
+//!   and file name the brain reports must look right;
+//! - the folder, `%LOCALAPPDATA%\Heffy\updates` ([`folder`]): every folder
+//!   from the drive down is held and none may be a link, and only this user,
+//!   Administrators and SYSTEM can change it. While Heffy runs as
+//!   administrator nothing about updates runs at all;
+//! - what is trusted across a restart: nothing the folder says by itself.
+//!   The download keeps the signed manifest and its signature beside the
+//!   installer, and every start and every install has the brain verify them
+//!   again with the key in this build (`update verify`, no request), against
+//!   the newer of this app's version and the installed one ([`msi`]);
+//! - the install: the copy of `heffy.exe` that runs it ([`WAITER`], a name
+//!   Windows' installer detection does not take for a setup program) starts
+//!   with a minimal environment, holds the folder, the installer, the
+//!   manifest and the signature so nobody can change them, has the brain
+//!   verify them once more, checks the package's own ProductVersion, and
+//!   only then starts `System32\msiexec.exe`, which gets the same minimal
+//!   environment. The handles stay open until `msiexec` has finished.
+//!
+//! The app never restarts by itself. A downloaded update installs when the
+//! person quits Heffy, or at once when they press Restart. If they decline
+//! Windows' prompt, quitting no longer asks again until they press Restart.
+
+pub mod folder;
+pub mod msi;
+
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+pub use folder::Folder;
+
+/// This app's version: what an update must be strictly newer than.
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// The manifest's name for this computer.
+pub const PLATFORM: &str = "windows-x64";
+/// The automatic check asks GitHub at most this often.
+pub const CHECK_EVERY: f64 = 24.0 * 3600.0;
+/// The first automatic check waits this long after Heffy starts.
+pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(30);
+/// A check that takes longer is stopped (the brain's own timeout is 10 s per request).
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+/// A download that takes longer is stopped and its part file removed by the brain.
+pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// The same cap as the brain's `MAX_ASSET_BYTES`.
+pub const MAX_ASSET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The brain's answer is one JSON line; more than this is not read.
+pub const MAX_ANSWER_BYTES: u64 = 1 << 20;
+/// The copy of heffy.exe that waits for the installer. No "update",
+/// "setup", "install" or "patch" in it: Windows would take a program named
+/// so, without an execution level in its manifest, for an installer and
+/// ask for administrator rights (error 740 when started normally).
+pub const WAITER: &str = "heffy-handoff.exe";
+/// The signed manifest and its signature, kept beside the installer.
+pub const MANIFEST: &str = "heffy-update.json";
+pub const SIGNATURE: &str = "heffy-update.json.sig";
+/// The person declined Windows' prompt for this version.
+pub const DECLINED_FILE: &str = "declined.json";
+/// When the last check finished.
+pub const LAST_CHECK_FILE: &str = "last-check.json";
+/// The waiter's command-line flag (handled in `main` before anything else).
+pub const FINISH_FLAG: &str = "--finish-update";
+pub const RELEASES_URL: &str = "https://github.com/arcticloud/heffy/releases";
+/// Windows Installer: the person said no to the prompt.
+pub const MSI_DECLINED: i32 = 1602;
+/// Windows Installer: installed, and Windows should restart.
+pub const MSI_RESTART_DUE: i32 = 3010;
+
+pub const UNREADABLE: &str = "Heffy could not read the update check's answer. Try again later.";
+pub const STOP_TASK_FIRST: &str = "Stop the current task first. Heffy closes to install the update.";
+pub const NO_BRAIN: &str = "Heffy could not run its update check, because the brain is missing. Reinstall Heffy.";
+pub const ADMIN: &str = "Heffy is running as administrator, so it does not check for or install updates. Start Heffy normally to update it.";
+const GONE: &str = "The downloaded update is no longer there. Check for updates again.";
+
+// ------------------------------------------------------------------ versions
+
+/// MAJOR.MINOR.PATCH, each 0 or without leading zeros and at most six digits
+/// (the brain's SEMVER), nothing else.
+pub fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut n = [0u32; 3];
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || p.len() > 6 || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0'))
+        {
+            return None;
+        }
+        n[i] = p.parse().ok()?;
+    }
+    Some((n[0], n[1], n[2]))
+}
+
+/// Strictly newer and both well formed: never a downgrade or the same version again.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    matches!((version(candidate), version(current)), (Some(c), Some(v)) if c > v)
+}
+
+/// A file name the brain may write: the manifest's ASSET_NAME, and an `.msi`.
+pub fn safe_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !name.contains("..")
+        && name.to_ascii_lowercase().ends_with(".msi")
+}
+
+fn sha_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// ------------------------------------------------------------- the answer
+
+/// A verified newer release (`check`), or a verified file on disk
+/// (`download`, `verify`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub version: String,
+    /// The installer's file name in the release (and in the updates folder).
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    pub notes_url: String,
+    pub releases_url: String,
+    /// Where `download` put it, or the file `verify` checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Available(Offer),
+    Downloaded(Offer),
+    /// The kept download verified again with this build's key.
+    Verified(Offer),
+    UpToDate(String),
+    /// This build ships no update key: nothing can be verified, nothing was asked.
+    NoKey(String),
+    NoBuild(String),
+    Failed(String),
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    status: String,
+    version: Option<String>,
+    tag: Option<String>,
+    platform: Option<String>,
+    notes_url: Option<String>,
+    releases_url: Option<String>,
+    asset: Option<RawAsset>,
+    path: Option<String>,
+    message: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAsset {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+/// Only GitHub pages are opened from an answer.
+fn github_url(u: Option<String>) -> String {
+    u.filter(|u| u.starts_with("https://github.com/arcticloud/heffy/") && !u.contains(char::is_whitespace))
+        .unwrap_or_else(|| RELEASES_URL.to_string())
+}
+
+/// The last `{...}` line `update check|download|verify --json` printed. Any
+/// surprise is a plain failure; an offer that is not strictly newer than
+/// `current`, or not for this computer, is refused here too.
+pub fn parse(stdout: &str, current: &str) -> Outcome {
+    let Some(line) = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{')) else {
+        return Outcome::Failed(UNREADABLE.into());
+    };
+    let Ok(raw) = serde_json::from_str::<Raw>(line) else {
+        return Outcome::Failed(UNREADABLE.into());
+    };
+    let say = |m: Option<String>, or: &str| m.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| or.to_string());
+    match raw.status.as_str() {
+        "up_to_date" => Outcome::UpToDate(say(raw.message, "Heffy is up to date.")),
+        "no_key" => Outcome::NoKey(say(raw.message, "This build cannot verify updates.")),
+        "no_build" => Outcome::NoBuild(say(
+            raw.message,
+            "There is no Heffy build for this computer in the new release.",
+        )),
+        "error" => Outcome::Failed(say(raw.error, UNREADABLE)),
+        st @ ("available" | "downloaded" | "verified") => {
+            let (Some(v), Some(tag), Some(a)) = (raw.version, raw.tag, raw.asset) else {
+                return Outcome::Failed(UNREADABLE.into());
+            };
+            if tag != format!("v{v}")
+                || raw.platform.as_deref() != Some(PLATFORM)
+                || !safe_name(&a.name)
+                || !sha_hex(&a.sha256)
+                || a.size == 0
+                || a.size > MAX_ASSET_BYTES
+            {
+                return Outcome::Failed(UNREADABLE.into());
+            }
+            if !is_newer(&v, current) {
+                return Outcome::Failed(format!(
+                    "The update would not be newer than {current}, so it was refused."
+                ));
+            }
+            let mut offer = Offer {
+                version: v,
+                name: a.name,
+                sha256: a.sha256,
+                size: a.size,
+                notes_url: github_url(raw.notes_url),
+                releases_url: github_url(raw.releases_url),
+                path: None,
+            };
+            if st == "available" {
+                return Outcome::Available(offer);
+            }
+            match raw.path.map(PathBuf::from) {
+                Some(p) if p.is_absolute() && p.file_name().is_some_and(|f| f == offer.name.as_str()) => {
+                    offer.path = Some(p);
+                    if st == "verified" {
+                        Outcome::Verified(offer)
+                    } else {
+                        Outcome::Downloaded(offer)
+                    }
+                }
+                _ => Outcome::Failed(UNREADABLE.into()),
+            }
+        }
+        _ => Outcome::Failed(UNREADABLE.into()),
+    }
+}
+
+/// A download progress line on stderr: `{"progress": N, "total": M}`.
+pub fn progress(line: &str) -> Option<f64> {
+    #[derive(Deserialize)]
+    struct P {
+        progress: u64,
+        total: u64,
+    }
+    let p: P = serde_json::from_str(line.trim()).ok()?;
+    (p.total > 0).then(|| (p.progress as f64 / p.total as f64).clamp(0.0, 1.0))
+}
+
+pub fn check_args(current: &str) -> Vec<String> {
+    [
+        "update",
+        "check",
+        "--json",
+        "--current",
+        current,
+        "--platform",
+        PLATFORM,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+pub fn download_args(current: &str, dir: &Path) -> Vec<String> {
+    let mut v = [
+        "update",
+        "download",
+        "--json",
+        "--progress",
+        "--keep-manifest",
+        "--current",
+        current,
+        "--platform",
+        PLATFORM,
+    ]
+    .map(String::from)
+    .to_vec();
+    v.push("--to".into());
+    v.push(dir.to_string_lossy().into_owned());
+    v
+}
+
+pub fn verify_args(current: &str, dir: &Path) -> Vec<String> {
+    let mut v = [
+        "update",
+        "verify",
+        "--json",
+        "--current",
+        current,
+        "--platform",
+        PLATFORM,
+    ]
+    .map(String::from)
+    .to_vec();
+    v.push("--dir".into());
+    v.push(dir.to_string_lossy().into_owned());
+    v
+}
+
+/// The automatic check is due: on (the notice was seen, or turned on in
+/// Settings), and a day since the last one (or a clock that went back).
+pub fn due(auto: Option<bool>, last_check: f64, now: f64) -> bool {
+    auto == Some(true) && (last_check <= 0.0 || now - last_check >= CHECK_EVERY || now < last_check)
+}
+
+// ------------------------------------------------------- the updates folder
+
+/// `%LOCALAPPDATA%\Heffy\updates` for the app's local folder.
+#[cfg(test)]
+pub fn updates_dir(local_dir: &Path) -> PathBuf {
+    folder::path_in(local_dir)
+}
+
+/// A verified download waiting to be installed. Held in memory only: after
+/// a restart it comes from `update verify` again, never from a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Staged {
+    pub version: String,
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default)]
+    pub notes_url: String,
+}
+
+impl Staged {
+    pub fn of(o: &Offer) -> Staged {
+        Staged {
+            version: o.version.clone(),
+            name: o.name.clone(),
+            sha256: o.sha256.clone(),
+            size: o.size,
+            notes_url: o.notes_url.clone(),
+        }
+    }
+
+    /// Well formed (it also comes from the waiter's command line).
+    pub fn valid(&self) -> bool {
+        version(&self.version).is_some()
+            && safe_name(&self.name)
+            && sha_hex(&self.sha256)
+            && self.size > 0
+            && self.size <= MAX_ASSET_BYTES
+    }
+
+    /// What stays in the folder with it.
+    pub fn files(&self) -> [&str; 4] {
+        [self.name.as_str(), MANIFEST, SIGNATURE, DECLINED_FILE]
+    }
+}
+
+/// The version the kept manifest claims, unverified: only to tell whether a
+/// kept download is worth verifying at all, or is installed already.
+pub fn kept_version(f: &Folder) -> Option<String> {
+    let raw = f.read(MANIFEST, 64 * 1024)?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let s = v.get("version")?.as_str()?.to_string();
+    version(&s).map(|_| s)
+}
+
+pub fn read_last_check(f: &Folder) -> f64 {
+    f.read(LAST_CHECK_FILE, 4096)
+        .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("at").and_then(|a| a.as_f64()))
+        .filter(|a| a.is_finite() && *a >= 0.0)
+        .unwrap_or(0.0)
+}
+
+pub fn write_last_check(f: &Folder, at: f64) {
+    let _ = f.write(LAST_CHECK_FILE, serde_json::json!({ "at": at }).to_string().as_bytes());
+}
+
+/// The person declined Windows' prompt for `version`.
+pub fn declined(f: &Folder, version: &str) -> bool {
+    f.read(DECLINED_FILE, 4096)
+        .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v.get("version").and_then(|x| x.as_str()) == Some(version))
+}
+
+// ------------------------------------------------------------- the worker
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateReq {
+    Check {
+        current: String,
+    },
+    /// Into `local`'s updates folder, with the signed manifest kept beside it.
+    Download {
+        current: String,
+        local: PathBuf,
+    },
+    /// The kept download, verified again with this build's key.
+    Verify {
+        current: String,
+        local: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateMsg {
+    Checked(Outcome),
+    Progress(f64),
+    Downloaded(Outcome),
+    Verified(Outcome),
+}
+
+pub trait UpdatePort {
+    fn send(&mut self, req: UpdateReq);
+    /// This copy is the installed one (Program Files\Heffy\bin\heffy.exe), so
+    /// an update can replace it.
+    fn can_install(&self) -> bool;
+    /// Heffy runs elevated: updates are off entirely.
+    fn elevated(&self) -> bool;
+    /// Starts the waiter for `s` (see [`launch_in`]); the app quits after.
+    fn launch(&mut self, local: &Path, s: &Staged, relaunch: bool) -> Result<(), String>;
+}
+
+/// One brain `update` command at a time, on its own thread.
+pub struct UpdateWorker {
+    tx: Sender<UpdateReq>,
+    can_install: bool,
+    elevated: bool,
+}
+
+impl UpdateWorker {
+    pub fn spawn(
+        out: Sender<crate::controller::ports::Internal>,
+        wake: crate::controller::ports::Wake,
+    ) -> Result<UpdateWorker, String> {
+        use crate::controller::ports::Internal;
+        let (tx, rx) = channel::<UpdateReq>();
+        std::thread::Builder::new()
+            .name("heffy-updates".into())
+            .spawn(move || {
+                let send = |m: UpdateMsg| {
+                    if out.send(Internal::Update(m)).is_ok() {
+                        wake();
+                    }
+                };
+                let me = std::env::current_exe().unwrap_or_default();
+                let installed = installed_here();
+                while let Ok(req) = rx.recv() {
+                    match req {
+                        UpdateReq::Check { current } => {
+                            let o = match run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {}) {
+                                Ok(out) => parse(&out, &current),
+                                Err(e) => Outcome::Failed(e),
+                            };
+                            send(UpdateMsg::Checked(o));
+                        }
+                        UpdateReq::Download { current, local } => {
+                            let mut last = -1.0;
+                            // Held for the whole download: no folder on the way can change.
+                            let o = match Folder::open(&local, true) {
+                                Ok(Some(f)) => {
+                                    match run_for(installed, &me, &download_args(&current, f.path()), DOWNLOAD_TIMEOUT, &mut |l| {
+                                        if let Some(p) = progress(l)
+                                            && p - last >= 0.01
+                                        {
+                                            last = p;
+                                            send(UpdateMsg::Progress(p));
+                                        }
+                                    }) {
+                                        Ok(out) => parse(&out, &current),
+                                        Err(e) => Outcome::Failed(e),
+                                    }
+                                }
+                                Ok(None) => Outcome::Failed(folder::REFUSED.into()),
+                                Err(e) => Outcome::Failed(e),
+                            };
+                            send(UpdateMsg::Downloaded(o));
+                        }
+                        UpdateReq::Verify { current, local } => {
+                            let current = msi::newest(&current, msi::installed_version());
+                            let o = match Folder::open(&local, false) {
+                                Ok(Some(f)) => match hold_kept(&f) {
+                                    // Held while the brain checks them: nobody swaps a file or points it at a link.
+                                    Ok(_held) => {
+                                        match run_for(installed, &me, &verify_args(&current, f.path()), CHECK_TIMEOUT, &mut |_| {}) {
+                                            Ok(out) => parse(&out, &current),
+                                            Err(e) => Outcome::Failed(e),
+                                        }
+                                    }
+                                    Err(e) => Outcome::Failed(e),
+                                },
+                                Ok(None) => Outcome::Failed(GONE.into()),
+                                Err(e) => Outcome::Failed(e),
+                            };
+                            send(UpdateMsg::Verified(o));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot start the update thread: {e}"))?;
+        Ok(UpdateWorker {
+            tx,
+            can_install: installed_here(),
+            elevated: folder::elevated(),
+        })
+    }
+}
+
+impl UpdatePort for UpdateWorker {
+    fn send(&mut self, req: UpdateReq) {
+        let _ = self.tx.send(req);
+    }
+    fn can_install(&self) -> bool {
+        self.can_install
+    }
+    fn elevated(&self) -> bool {
+        self.elevated
+    }
+    fn launch(&mut self, local: &Path, s: &Staged, relaunch: bool) -> Result<(), String> {
+        let sys = freefall_windows::win::system_dirs();
+        let me = std::env::current_exe().map_err(|e| format!("Could not find Heffy's own program: {e}"))?;
+        launch_in(
+            &Launch {
+                local: local.to_path_buf(),
+                me,
+                system32: PathBuf::from(&sys.system32),
+                env: minimal_env(std::env::vars_os(), &sys),
+                elevated: self.elevated,
+            },
+            s,
+            relaunch,
+            std::process::id(),
+        )
+    }
+}
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Up to `cap` bytes of `r` as text. Past `cap` the rest is still read (and
+/// dropped) so the writer never blocks on a full pipe, and the answer is an
+/// error.
+pub fn read_capped(r: &mut dyn Read, cap: u64) -> Result<String, String> {
+    let mut buf = Vec::new();
+    r.take(cap + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| UNREADABLE.to_string())?;
+    if buf.len() as u64 > cap {
+        let _ = std::io::copy(r, &mut std::io::sink());
+        return Err(UNREADABLE.into());
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+
+/// The brain's `update ...` runs with no console window, in a kill-on-close
+/// job, the helper environment (no key, no owner token, no proxy, no
+/// `FREEFALL_*`); it returns its stdout and each stderr line goes to `each`.
+///
+/// The brain to run for the update worker: on an installed copy only its own
+/// bundled brain (`Launcher::installed`), never `freefall.exe` from PATH
+/// (G3); a copy that is not installed searches as `Launcher::find` does.
+fn launcher_for(
+    installed: bool,
+    exe: &Path,
+    trusted: &dyn Fn(&Path) -> bool,
+) -> Result<crate::brainhost::Launcher, String> {
+    if installed {
+        crate::brainhost::Launcher::installed(exe, trusted).map_err(|_| NO_BRAIN.to_string())
+    } else {
+        crate::brainhost::Launcher::find(exe).ok_or(NO_BRAIN.to_string())
+    }
+}
+
+fn run_for(
+    installed: bool,
+    exe: &Path,
+    args: &[String],
+    timeout: Duration,
+    each: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let launcher = launcher_for(installed, exe, &freefall_windows::trust::only_trusted_can_write)?;
+    run_with(launcher, args, timeout, each)
+}
+
+/// For the check that decides an install: only the install's own
+/// brain at `exe` (`Launcher::installed`), never one found on PATH.
+fn run_installed(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let launcher = crate::brainhost::Launcher::installed(exe, &freefall_windows::trust::only_trusted_can_write)
+        .map_err(|_| NO_BRAIN.to_string())?;
+    run_with(launcher, args, timeout, each)
+}
+
+fn run_with(
+    launcher: crate::brainhost::Launcher,
+    args: &[String],
+    timeout: Duration,
+    each: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let env = crate::brainhost::helper_env(std::env::vars_os(), &freefall_windows::win::system_dirs());
+    let mut cmd = Command::new(&launcher.program);
+    cmd.args(&launcher.prefix)
+        .args(args)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = launcher.program.parent().filter(|d| d.is_dir()) {
+        cmd.current_dir(dir);
+    }
+    let _held = launcher.pin()?;
+    let (mut child, _job): (Child, _) = freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
+        .map_err(|e| format!("Could not run the update check ({e})."))?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || match stdout.as_mut() {
+        Some(o) => read_capped(o, MAX_ANSWER_BYTES),
+        None => Ok(String::new()),
+    });
+    let (ltx, lrx) = channel::<String>();
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            for l in BufReader::new(err).lines().map_while(Result::ok) {
+                if ltx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        for l in lrx.try_iter() {
+            each(&l);
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break None,
+        }
+    };
+    for l in lrx.try_iter() {
+        each(&l);
+    }
+    let out = reader.join().unwrap_or_else(|_| Err(UNREADABLE.into()));
+    match status {
+        Some(_) => out,
+        None => Err("The update check did not finish in time. Try again later.".into()),
+    }
+}
+
+// ---------------------------------------------------------------- install
+
+/// `<Program Files>\Heffy\bin\heffy.exe`, where the MSI always installs.
+pub fn installed_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        win::program_files().map(|p| p.join("Heffy").join("bin").join("heffy.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// This process is the installed heffy.exe (not a developer build, not the waiter).
+pub fn installed_here() -> bool {
+    let (Some(want), Ok(me)) = (installed_exe(), std::env::current_exe()) else {
+        return false;
+    };
+    same_path(&want, &me)
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let n = |p: &Path| {
+        p.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    n(a) == n(b)
+}
+
+/// The waiter's and `msiexec`'s environment: the system folders, the
+/// profile folders Windows needs, temp, and PATH = System32. No proxy, no
+/// `__COMPAT_LAYER`, no `FREEFALL_*`, no key, nothing else from the app.
+pub fn minimal_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    sys: &freefall_windows::open::SystemDirs,
+) -> Vec<(OsString, OsString)> {
+    const FROM_BASE: [&str; 5] = ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP"];
+    let drive = |v: &OsString| freefall_windows::trust::local_path(Path::new(v));
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    for (k, v) in base {
+        let upper = k.to_string_lossy().to_uppercase();
+        if FROM_BASE.contains(&upper.as_str()) && drive(&v) && !env.iter().any(|(e, _)| e.eq_ignore_ascii_case(&k)) {
+            env.push((k, v));
+        }
+    }
+    if freefall_windows::trust::local_path(Path::new(&sys.windows))
+        && freefall_windows::trust::local_path(Path::new(&sys.system32))
+    {
+        env.push(("SystemRoot".into(), sys.windows.clone().into()));
+        env.push(("windir".into(), sys.windows.clone().into()));
+        env.push(("SystemDrive".into(), sys.windows[..2].to_string().into()));
+        env.push(("PATH".into(), sys.system32.clone().into()));
+    } else {
+        env.push(("PATH".into(), "".into()));
+    }
+    env
+}
+
+/// `msiexec /i <file> /passive /norestart`: the installer's progress bar,
+/// Windows' own permission prompt, no question of ours and never a restart
+/// of the computer. `System32\msiexec.exe` by full path.
+pub fn msiexec_command(system32: &Path, msi: &Path) -> (PathBuf, Vec<OsString>) {
+    (
+        system32.join("msiexec.exe"),
+        vec![
+            "/i".into(),
+            msi.as_os_str().to_owned(),
+            "/passive".into(),
+            "/norestart".into(),
+        ],
+    )
+}
+
+/// The waiter's arguments.
+pub fn waiter_args(s: &Staged, relaunch: bool, app_pid: u32) -> Vec<String> {
+    let mut v = vec![
+        FINISH_FLAG.to_string(),
+        "--wait-pid".into(),
+        app_pid.to_string(),
+        "--file".into(),
+        s.name.clone(),
+        "--version".into(),
+        s.version.clone(),
+        "--sha256".into(),
+        s.sha256.clone(),
+        "--size".into(),
+        s.size.to_string(),
+    ];
+    if relaunch {
+        v.push("--relaunch".into());
+    }
+    v
+}
+
+/// Reads the waiter's arguments back; anything unexpected is refused.
+pub fn parse_waiter_args(args: &[String]) -> Result<(Staged, bool, Option<u32>), String> {
+    let mut s = Staged {
+        version: String::new(),
+        name: String::new(),
+        sha256: String::new(),
+        size: 0,
+        notes_url: String::new(),
+    };
+    let mut relaunch = false;
+    let mut wait = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--file" => s.name = val()?,
+            "--version" => s.version = val()?,
+            "--sha256" => s.sha256 = val()?,
+            "--size" => s.size = val()?.parse().map_err(|_| "--size is not a number".to_string())?,
+            "--relaunch" => relaunch = true,
+            "--wait-pid" => wait = Some(val()?.parse().map_err(|_| "--wait-pid is not a number".to_string())?),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    if !s.valid() {
+        return Err("the update to install is not described correctly".into());
+    }
+    Ok((s, relaunch, wait))
+}
+
+/// SHA-256 of everything `r` reads, and how many bytes; stops past `cap`.
+pub fn hash_reader(r: &mut dyn Read, cap: u64) -> Result<(String, u64), String> {
+    let mut h = sha::Sha256::new()?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n = 0u64;
+    loop {
+        let got = r
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read the update: {e}"))?;
+        if got == 0 {
+            break;
+        }
+        n += got as u64;
+        if n > cap {
+            return Err("The update is larger than the signed manifest says, so it was not installed.".into());
+        }
+        h.update(&buf[..got])?;
+    }
+    Ok((h.finish()?, n))
+}
+
+/// The installer, the manifest and its signature, opened in the held
+/// folder so nobody can change, rename or delete them while held, each
+/// passing the owner and DACL rule, and the installer's size and SHA-256
+/// matching `s`. Keep the returned handles until `msiexec` has finished.
+pub fn hold_update(f: &Folder, s: &Staged) -> Result<Vec<std::fs::File>, String> {
+    if !s.valid() {
+        return Err("The update to install is not described correctly.".into());
+    }
+    let refuse =
+        "The updates folder or the downloaded installer can be changed by other accounts, so it was not installed.";
+    let mut msi = f.hold(&s.name).map_err(|_| refuse)?;
+    let (hash, size) = hash_reader(&mut msi, s.size)?;
+    if size != s.size || hash != s.sha256 {
+        return Err("The downloaded installer no longer matches the signed manifest, so it was not installed.".into());
+    }
+    let missing = "The signed manifest is missing beside the update, so it was not installed.";
+    let manifest = f.hold(MANIFEST).map_err(|_| missing)?;
+    let sig = f.hold(SIGNATURE).map_err(|_| missing)?;
+    Ok(vec![msi, manifest, sig])
+}
+
+/// Holds the kept manifest, its signature and every installer in the folder
+/// (nobody can change them meanwhile), refusing a link among them: the
+/// brain re-checks these files by name, and it must never be sent to a file
+/// or a network share the name only points at (R1-5).
+pub fn hold_kept(f: &Folder) -> Result<Vec<std::fs::File>, String> {
+    let mut held = Vec::new();
+    for name in f.names() {
+        if name.eq_ignore_ascii_case(MANIFEST) || name.eq_ignore_ascii_case(SIGNATURE) || name.to_lowercase().ends_with(".msi") {
+            held.push(f.hold(&name)?);
+        }
+    }
+    Ok(held)
+}
+
+/// What the waiter needs from the app (tests give their own).
+pub struct Launch {
+    /// `%LOCALAPPDATA%\Heffy`.
+    pub local: PathBuf,
+    /// The program copied as the waiter: this heffy.exe.
+    pub me: PathBuf,
+    pub system32: PathBuf,
+    /// The waiter's whole environment ([`minimal_env`]).
+    pub env: Vec<(OsString, OsString)>,
+    pub elevated: bool,
+}
+
+/// Hands the staged update to the waiter and returns: a copy of `me` in the
+/// held updates folder (checked byte for byte against `me` while held),
+/// started with the update's description and the minimal environment. The
+/// app quits right after.
+pub fn launch_in(l: &Launch, s: &Staged, relaunch: bool, app_pid: u32) -> Result<(), String> {
+    if l.elevated {
+        return Err(ADMIN.into());
+    }
+    let f = Folder::open(&l.local, false)?.ok_or(GONE)?;
+    // The installer is checked here first, so a bad file never starts anything.
+    drop(hold_update(&f, s)?);
+    let refuse = "The update helper could not be prepared safely, so nothing was installed.";
+    f.remove(WAITER);
+    {
+        let mut src = std::fs::File::open(&l.me).map_err(|e| format!("Could not prepare the update: {e}"))?;
+        let mut dst = f.create_new(WAITER).map_err(|_| refuse)?;
+        std::io::copy(&mut src, &mut dst).map_err(|e| format!("Could not prepare the update: {e}"))?;
+    }
+    let mut held = f.hold(WAITER).map_err(|_| refuse)?;
+    let (want, _) = hash_reader(&mut std::fs::File::open(&l.me).map_err(|e| e.to_string())?, u64::MAX)?;
+    let (got, _) = hash_reader(&mut held, u64::MAX)?;
+    if want != got {
+        return Err(refuse.into());
+    }
+    let mut cmd = Command::new(f.path().join(WAITER));
+    cmd.args(waiter_args(s, relaunch, app_pid))
+        .env_clear()
+        .envs(l.env.iter().cloned())
+        .current_dir(&l.system32)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Not in the app's kill-on-close job (it outlives the app), no console.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+    }
+    let started = cmd.spawn().or_else(|_| {
+        // Started inside a job that allows no breakaway: the waiter then ends
+        // with that job, which is still after this app has quit.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()
+    });
+    started.map_err(|e| format!("Could not start the update: {e}"))?;
+    drop(held);
+    Ok(())
+}
+
+/// What the waiter needs to install (tests give their own).
+pub struct Finish<'a> {
+    pub local: PathBuf,
+    pub system32: PathBuf,
+    /// heffy.exe to open again after Restart.
+    pub installed: Option<PathBuf>,
+    /// The installed Heffy's version (Windows Installer), if any.
+    pub installed_version: Option<String>,
+    pub elevated: bool,
+    /// `msiexec`'s environment ([`minimal_env`]).
+    pub env: Vec<(OsString, OsString)>,
+    /// The environment Heffy opens again with: the person's own.
+    pub reopen_env: Vec<(OsString, OsString)>,
+    /// `update verify` on the folder against a version (the brain, with this build's key).
+    pub verify: &'a dyn Fn(&Path, &str) -> Outcome,
+}
+
+/// The waiter (`heffy-handoff.exe --finish-update ...`), see [`finish_in`].
+pub fn finish(args: &[String]) -> Result<(), String> {
+    let (s, relaunch, app) = parse_waiter_args(args)?;
+    // The app quits right after starting this; the installer would end it
+    // anyway, but it gets to save its history first.
+    if let Some(pid) = app {
+        wait_for_exit(pid, Duration::from_secs(30));
+    }
+    let sys = freefall_windows::win::system_dirs();
+    let installed = installed_exe();
+    let brain = installed.clone();
+    let verify = move |dir: &Path, current: &str| -> Outcome {
+        let Some(exe) = brain.as_deref() else {
+            return Outcome::Failed(NO_BRAIN.into());
+        };
+        match run_installed(exe, &verify_args(current, dir), CHECK_TIMEOUT, &mut |_| {}) {
+            Ok(out) => parse(&out, current),
+            Err(e) => Outcome::Failed(e),
+        }
+    };
+    let env = minimal_env(std::env::vars_os(), &sys);
+    let f = Finish {
+        local: crate::settings::local_dir(),
+        system32: PathBuf::from(&sys.system32),
+        installed,
+        installed_version: msi::installed_version(),
+        elevated: folder::elevated(),
+        // Only a restart opens Heffy again; nothing reads the user's block otherwise.
+        reopen_env: if relaunch { win_env::user_env().unwrap_or_else(|| env.clone()) } else { env.clone() },
+        env,
+        verify: &verify,
+    };
+    finish_in(&s, relaunch, &f).map(|_| ())
+}
+
+/// Holds the folder, the installer, the manifest and the signature; the
+/// brain verifies them with this build's key against the newer of this
+/// app's and the installed version, and they must be the update the app
+/// handed over; the package's own ProductVersion must be that version. Only
+/// then `msiexec`, with everything still held. After Restart the installed
+/// Heffy opens again. Returns `msiexec`'s exit code, or None when nothing
+/// was installed.
+pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, String> {
+    if f.elevated {
+        // Nothing is touched, not even the log.
+        return Ok(None);
+    }
+    let folder = match Folder::open(&f.local, false) {
+        Ok(Some(folder)) => folder,
+        _ => {
+            reopen(relaunch, f, &|_| {});
+            return Ok(None);
+        }
+    };
+    let log = |m: &str| folder.log(m);
+    let held = match check_before_install(&folder, s, f) {
+        Ok(h) => h,
+        Err(e) => {
+            log(&format!("not installed: {e}"));
+            reopen(relaunch, f, &log);
+            return Ok(None);
+        }
+    };
+    let (program, margs) = msiexec_command(&f.system32, &folder.path().join(&s.name));
+    log(&format!("installing Heffy {}", s.version));
+    let code = Command::new(program)
+        .args(margs)
+        .env_clear()
+        .envs(f.env.iter().cloned())
+        .current_dir(&f.system32)
+        .status()
+        .map(|st| st.code().unwrap_or(-1))
+        .unwrap_or(-1);
+    drop(held);
+    // 0 done, 3010 done (a restart of Windows is due), 1602 the person said no;
+    // anything else (policy, a failed package, no msiexec) did not install it,
+    // and quitting must not start it again every time (G7).
+    log(&format!("msiexec ended with {code}"));
+    if code != 0 && code != MSI_RESTART_DUE {
+        let _ = folder.write(
+            DECLINED_FILE,
+            serde_json::json!({ "version": s.version }).to_string().as_bytes(),
+        );
+    }
+    reopen(relaunch, f, &log);
+    Ok(Some(code))
+}
+
+fn check_before_install(folder: &Folder, s: &Staged, f: &Finish) -> Result<Vec<std::fs::File>, String> {
+    let held = hold_update(folder, s)?;
+    let current = msi::newest(CURRENT, f.installed_version.clone());
+    let want = folder.path().join(&s.name);
+    match (f.verify)(folder.path(), &current) {
+        Outcome::Verified(o)
+            if Staged::of(&o)
+                == Staged {
+                    notes_url: o.notes_url.clone(),
+                    ..s.clone()
+                }
+                && o.path.as_deref().is_some_and(|p| same_path(p, &want)) => {}
+        Outcome::Failed(m) => return Err(m),
+        _ => return Err("The update failed its last check, so it was not installed.".into()),
+    }
+    match msi::package_version(&want) {
+        Some(v) if v == s.version => Ok(held),
+        _ => Err("The installer's own version is not the signed one, so it was not installed.".into()),
+    }
+}
+
+/// Waits up to `max` for process `pid` to end (no wait if it is gone).
+fn wait_for_exit(pid: u32, max: Duration) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: a handle with SYNCHRONIZE only, closed after the wait.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _ = WaitForSingleObject(h, max.as_millis().min(u32::MAX as u128) as u32);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, max);
+    }
+}
+
+/// After Restart: the installed heffy.exe, if only trusted accounts can
+/// change it, with the person's own environment.
+fn reopen(relaunch: bool, f: &Finish, log: &dyn Fn(&str)) {
+    if !relaunch {
+        return;
+    }
+    let Some(exe) = f.installed.as_deref() else { return };
+    if !freefall_windows::trust::only_trusted_can_write(exe) {
+        log("Heffy was not opened again: its program is not where only administrators can change it");
+        return;
+    }
+    let mut cmd = Command::new(exe);
+    if let Some(d) = exe.parent() {
+        cmd.current_dir(d);
+    }
+    match cmd
+        .env_clear()
+        .envs(f.reopen_env.iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => log("opened Heffy again"),
+        Err(e) => log(&format!("could not open Heffy again: {e}")),
+    }
+}
+
+// ------------------------------------------------------------------ SHA-256
+
+#[cfg(windows)]
+mod sha {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+        BCryptHashData,
+    };
+
+    /// Streaming SHA-256 with Windows' CNG.
+    pub struct Sha256(BCRYPT_HASH_HANDLE);
+
+    impl Sha256 {
+        pub fn new() -> Result<Sha256, String> {
+            let mut h = BCRYPT_HASH_HANDLE::default();
+            // SAFETY: the pseudo handle of the SHA-256 provider; no object buffer (CNG allocates).
+            let st = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, None, None, 0) };
+            if st.is_err() {
+                return Err("SHA-256 is not available".into());
+            }
+            Ok(Sha256(h))
+        }
+        pub fn update(&mut self, data: &[u8]) -> Result<(), String> {
+            // SAFETY: a live hash handle and a borrowed slice.
+            let st = unsafe { BCryptHashData(self.0, data, 0) };
+            if st.is_err() {
+                Err("SHA-256 failed".into())
+            } else {
+                Ok(())
+            }
+        }
+        pub fn finish(self) -> Result<String, String> {
+            let mut out = [0u8; 32];
+            // SAFETY: a live hash handle and a 32-byte output.
+            let st = unsafe { BCryptFinishHash(self.0, &mut out, 0) };
+            if st.is_err() {
+                return Err("SHA-256 failed".into());
+            }
+            Ok(out.iter().map(|b| format!("{b:02x}")).collect())
+        }
+    }
+
+    impl Drop for Sha256 {
+        fn drop(&mut self) {
+            // SAFETY: the handle made in new, destroyed once.
+            unsafe {
+                let _ = BCryptDestroyHash(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod sha {
+    pub struct Sha256;
+    impl Sha256 {
+        pub fn new() -> Result<Sha256, String> {
+            Err("SHA-256 is checked on Windows only".into())
+        }
+        pub fn update(&mut self, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn finish(self) -> Result<String, String> {
+            Err("SHA-256 is checked on Windows only".into())
+        }
+    }
+}
+
+// ------------------------------------------------------------ Windows bits
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+
+    /// FOLDERID_ProgramFiles (the 64-bit Program Files for a 64-bit app).
+    pub fn program_files() -> Option<PathBuf> {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+        // SAFETY: the returned string is freed with CoTaskMemFree.
+        unsafe {
+            let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            s.map(PathBuf::from)
+        }
+    }
+}
+
+/// The person's own environment, as Windows builds it for this account
+/// (`CreateEnvironmentBlock`, nothing inherited from the app or the waiter):
+/// what Heffy opens again with after Restart. `userenv.dll` is loaded from
+/// System32 only, when needed.
+mod win_env {
+    use std::ffi::OsString;
+
+    #[cfg(windows)]
+    pub fn user_env() -> Option<Vec<(OsString, OsString)>> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            fn GetCurrentProcess() -> *mut c_void;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        }
+        type Create = unsafe extern "system" fn(*mut *mut c_void, *mut c_void, i32) -> i32;
+        type Destroy = unsafe extern "system" fn(*mut c_void) -> i32;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_DUPLICATE: u32 = 0x0002;
+        let name: Vec<u16> = std::ffi::OsStr::new("userenv.dll")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: System32's userenv.dll; the block is read up to its double
+        // NUL and destroyed; the token is closed.
+        unsafe {
+            let m = LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), 0x800);
+            if m.is_null() {
+                return None;
+            }
+            let c = GetProcAddress(m, b"CreateEnvironmentBlock\0".as_ptr());
+            let d = GetProcAddress(m, b"DestroyEnvironmentBlock\0".as_ptr());
+            if c.is_null() || d.is_null() {
+                return None;
+            }
+            let (create, destroy): (Create, Destroy) = (std::mem::transmute(c), std::mem::transmute(d));
+            let mut token: *mut c_void = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) == 0 {
+                return None;
+            }
+            let mut block: *mut c_void = std::ptr::null_mut();
+            let ok = create(&mut block, token, 0) != 0;
+            CloseHandle(token);
+            if !ok || block.is_null() {
+                return None;
+            }
+            let mut out = Vec::new();
+            let mut p = block as *const u16;
+            loop {
+                let mut n = 0usize;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                if n == 0 {
+                    break;
+                }
+                out.extend(split_entry(std::slice::from_raw_parts(p, n)));
+                p = p.add(n + 1);
+            }
+            destroy(block);
+            Some(out)
+        }
+    }
+
+    #[cfg(windows)]
+    /// One `NAME=value` entry of an environment block, split on the raw
+    /// UTF-16 (a name may start with any letter, Cyrillic or accented ones
+    /// included; there is no UTF-8 to slice). Entries like `=C:=C:\...` start
+    /// with `=`: the name is what lies before the next `=`.
+    pub fn split_entry(entry: &[u16]) -> Option<(OsString, OsString)> {
+        use std::os::windows::ffi::OsStringExt;
+        let i = entry.iter().skip(1).position(|&c| c == u16::from(b'=')).map(|i| i + 1)?;
+        Some((OsString::from_wide(&entry[..i]), OsString::from_wide(&entry[i + 1..])))
+    }
+
+    #[cfg(not(windows))]
+    pub fn user_env() -> Option<Vec<(OsString, OsString)>> {
+        None
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "install_tests.rs"]
+mod install_tests;
+
+#[cfg(test)]
+mod page_tests {
+    use crate::contracts::UiAction;
+
+    /// What ui/app.js posts for updates.
+    #[test]
+    fn the_pages_update_messages_parse() {
+        let p = |s: &str| serde_json::from_str::<UiAction>(s).unwrap();
+        assert_eq!(p(r#"{"type":"check_updates"}"#), UiAction::CheckUpdates);
+        assert_eq!(p(r#"{"type":"restart_to_update"}"#), UiAction::RestartToUpdate { injected: true });
+        assert_eq!(p(r#"{"type":"quit"}"#), UiAction::Quit { injected: true });
+        assert_eq!(
+            p(r#"{"type":"update_notice","keep":false}"#),
+            UiAction::UpdateNotice { keep: false, injected: true }
+        );
+        assert_eq!(p(r#"{"type":"update_notice_shown"}"#), UiAction::UpdateNoticeShown);
+    }
+}

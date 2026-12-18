@@ -28,13 +28,18 @@
   Needs the Visual Studio C++ build tools (dumpbin and the redistributable
   folder) and the Windows SDK (rc.exe), as on the windows-latest runner.
 
-  It builds a file. It does not sign, upload or publish anything. It prints
-  the shipped executables, DLLs and .pyd files that are not signed (the app,
-  the client and some dependency wheels); Smart App Control judges those by
-  reputation.
+  It builds a file. It does not upload or publish anything. Given a
+  code-signing certificate (-SignCertThumbprint, or -SignAzureDlib with
+  -SignAzureMetadata), it signs heffy.exe, heffy-cli.exe and the MSI;
+  without one it builds them unsigned, as before, and says so. It prints
+  the shipped executables, DLLs and .pyd files that are not signed (some
+  dependency wheels, and the app and the client of an unsigned build);
+  Smart App Control judges those by reputation.
 
 .EXAMPLE
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
+.EXAMPLE
+  pwsh clients/windows/packaging/build-msi.ps1 -HostPython python -Version 0.3.0 -SignCertThumbprint <40 hex>
 #>
 param(
   # python.org stopped Windows binaries for 3.13 after 3.13.17 (security-only
@@ -44,12 +49,25 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.2.0",
+  # The MSI's ProductVersion: by default the tree's version, and when given
+  # (the release tag) it must be that version (Get-ReleaseVersion below).
+  [string] $Version = "",
   [string] $WixVersion = "5.0.2",
   # Where the stage, tools and MSI go (default: out\ next to this script). A
   # checkout in a deep folder can push the deepest brain files (onnxruntime's
   # byte-code) past Windows' 260-character path limit; pass a short folder then.
-  [string] $OutDir = ""
+  [string] $OutDir = "",
+  # Authenticode, optional (docs/releasing-updates.md). Either a certificate in
+  # the Windows certificate store (a hardware token's shows up there too)...
+  [ValidatePattern('^([0-9a-fA-F]{40})?$')] [string] $SignCertThumbprint = "",
+  [switch] $SignMachineStore,
+  # ...or Azure Artifact Signing: signtool's dlib and its metadata file.
+  [string] $SignAzureDlib = "",
+  [string] $SignAzureMetadata = "",
+  # signtool.exe to use (default: the newest in the Windows 10/11 SDK) and the
+  # RFC 3161 timestamp server (default: the signing service's own).
+  [string] $SignTool = "",
+  [string] $SignTimestampUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -91,6 +109,148 @@ function Protect-OutDir([string] $Path) {
     }
   }
 }
+# >>> signing (tests/test_windows_msi_signing.py runs this block on its own)
+# Authenticode, optional. With a certificate in the Windows certificate store
+# or with Azure Artifact Signing, heffy.exe, heffy-cli.exe and the MSI are
+# signed with SHA-256 file digests and an RFC 3161 timestamp, then checked
+# with signtool verify /pa and Windows' own signature check. With neither,
+# the build is the unsigned one it always was. No secret goes on signtool's
+# command line or into this log: a token asks for its PIN itself, Azure takes
+# its sign-in from the environment (DefaultAzureCredential), and a .pfx file
+# with a password is not accepted at all.
+$CodeSigningEku = "1.3.6.1.5.5.7.3.3"
+$AzureMetadataFields = @("Endpoint", "CodeSigningAccountName", "CertificateProfileName", "CorrelationId", "ExcludeCredentials")
+
+function Find-SignCert([string] $Thumbprint, [bool] $Machine) {
+  $Store = if ($Machine) { "LocalMachine" } else { "CurrentUser" }
+  Get-Item -LiteralPath "Cert:\$Store\My\$Thumbprint" -ErrorAction SilentlyContinue
+}
+
+# Why a certificate cannot sign Heffy, or $null when it can.
+function Test-SignCert($Cert, [string] $Thumbprint) {
+  if (-not $Cert) { return "there is no certificate $Thumbprint in the store" }
+  if (-not $Cert.HasPrivateKey) { return "certificate $Thumbprint has no private key on this PC (is the token plugged in?)" }
+  $Ekus = @($Cert.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId })
+  if ($Ekus -notcontains $CodeSigningEku) { return "certificate $Thumbprint is not a code-signing certificate" }
+  $Now = Get-Date
+  if ($Cert.NotBefore -gt $Now -or $Cert.NotAfter -lt $Now) {
+    return "certificate $Thumbprint is valid from $($Cert.NotBefore) to $($Cert.NotAfter), not today"
+  }
+  $null
+}
+
+function Find-SignTool([string] $Path) {
+  if ($Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "there is no signtool at $Path" }
+    return (Resolve-Path -LiteralPath $Path).Path
+  }
+  $Kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+  $Found = @(Get-ChildItem -LiteralPath $Kits -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -as [version] } | Sort-Object { [version] $_.Name } -Descending |
+    ForEach-Object { Join-Path $_.FullName "x64\signtool.exe" } | Where-Object { Test-Path -LiteralPath $_ })
+  if (-not $Found) { throw "signtool.exe was not found: install the Windows SDK or pass -SignTool" }
+  $Found[0]
+}
+
+# What to sign with, checked before the build starts; $null when nothing is set.
+function Get-SignPlan([string] $Thumbprint, [bool] $Machine, [string] $Dlib, [string] $Metadata, [string] $Tool, [string] $TimestampUrl) {
+  $Azure = [bool] ($Dlib -or $Metadata)
+  if (-not $Thumbprint -and -not $Azure) { return $null }
+  if ($Thumbprint -and $Azure) { throw "sign with -SignCertThumbprint or with Azure Artifact Signing, not both" }
+  if ($TimestampUrl -and -not [regex]::IsMatch($TimestampUrl, '^https?://[A-Za-z0-9.-]+(:\d+)?(/[^\s"]*)?$')) {
+    throw "-SignTimestampUrl must be a plain http or https address"
+  }
+  if ($Thumbprint) {
+    $Thumbprint = $Thumbprint.ToUpperInvariant()
+    $Why = Test-SignCert (Find-SignCert $Thumbprint $Machine) $Thumbprint
+    if ($Why) { throw "cannot sign: $Why" }
+    $With = @("/sha1", $Thumbprint, "/s", "My")
+    if ($Machine) { $With += "/sm" }
+    $Url = if ($TimestampUrl) { $TimestampUrl } else { "http://timestamp.digicert.com" }
+    $What = "certificate $Thumbprint from the " + $(if ($Machine) { "machine" } else { "user" }) + " store"
+  } else {
+    if (-not ($Dlib -and $Metadata)) { throw "Azure Artifact Signing needs both -SignAzureDlib and -SignAzureMetadata" }
+    if ((Split-Path -Leaf $Dlib) -ne "Azure.CodeSigning.Dlib.dll" -or -not (Test-Path -LiteralPath $Dlib -PathType Leaf)) {
+      throw "-SignAzureDlib must be the x64 Azure.CodeSigning.Dlib.dll"
+    }
+    if (-not (Test-Path -LiteralPath $Metadata -PathType Leaf)) { throw "there is no metadata file at $Metadata" }
+    try { $Meta = [IO.File]::ReadAllText($Metadata) | ConvertFrom-Json } catch { throw "the Azure metadata file is not JSON" }
+    $Fields = @($Meta.PSObject.Properties | ForEach-Object { $_.Name })
+    $Extra = @($Fields | Where-Object { $AzureMetadataFields -notcontains $_ })
+    if ($Extra) {
+      throw "the Azure metadata file may hold only $($AzureMetadataFields -join ', '), not $($Extra -join ', '): keep the sign-in in the environment"
+    }
+    foreach ($Field in @("Endpoint", "CodeSigningAccountName", "CertificateProfileName")) {
+      if ($Fields -notcontains $Field -or -not [string] $Meta.$Field) { throw "the Azure metadata file needs $Field" }
+    }
+    if (-not [regex]::IsMatch([string] $Meta.Endpoint, '^https://[a-z0-9-]+\.codesigning\.azure\.net/?$')) {
+      throw "the Azure endpoint must be https://<region>.codesigning.azure.net"
+    }
+    $With = @("/dlib", (Resolve-Path -LiteralPath $Dlib).Path, "/dmdf", (Resolve-Path -LiteralPath $Metadata).Path)
+    $Url = if ($TimestampUrl) { $TimestampUrl } else { "http://timestamp.acs.microsoft.com" }
+    $What = "Azure Artifact Signing, account $($Meta.CodeSigningAccountName), profile $($Meta.CertificateProfileName)"
+    $Thumbprint = ""
+  }
+  @{ Tool = (Find-SignTool $Tool); With = $With; Timestamp = $Url; What = $What; Thumbprint = $Thumbprint }
+}
+
+# Sign each file, then accept it only if signtool's /pa check and Windows'
+# own check both find a valid, timestamped signature by the planned signer.
+function Invoke-Sign($Plan, [string[]] $Files) {
+  foreach ($File in $Files) {
+    $Name = Split-Path -Leaf $File
+    & $Plan.Tool sign /fd SHA256 /tr $Plan.Timestamp /td SHA256 /d "Heffy" /du "https://github.com/arcticloud/heffy" @($Plan.With) $File
+    if ($LASTEXITCODE -ne 0) { throw "signtool could not sign $Name" }
+    & $Plan.Tool verify /pa $File
+    if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa does not accept $Name" }
+    $Sig = Get-AuthenticodeSignature -LiteralPath $File
+    if ($Sig.Status -ne "Valid") { throw "$Name is not validly signed after signing ($($Sig.Status))" }
+    if (-not $Sig.TimeStamperCertificate) { throw "$Name was signed without a timestamp" }
+    if ($Plan.Thumbprint -and $Sig.SignerCertificate.Thumbprint -ne $Plan.Thumbprint) {
+      throw "$Name is signed by $($Sig.SignerCertificate.Thumbprint), not by $($Plan.Thumbprint)"
+    }
+    Write-Host "  signed $Name"
+  }
+}
+# <<< signing
+
+# >>> version (tests/test_release_version.py runs this block on its own)
+# One version for a release, as scripts/ci/release_version.py checks it:
+# heffy.exe's own (clients/Cargo.toml, what it compares updates against), the
+# brain's (pyproject.toml, src/freefall/__init__.py) and the MSI's must agree,
+# or an installed Heffy would offer itself the same release again every day.
+function Read-TreeVersion([string] $Path, [string] $Pattern) {
+  $m = [regex]::Match([IO.File]::ReadAllText($Path), $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
+  if (-not $m.Success) { throw "no version in $Path" }
+  $m.Groups[1].Value
+}
+
+function Get-ReleaseVersion([string] $Root, [string] $Given) {
+  $found = [ordered]@{
+    'clients/Cargo.toml'       = Read-TreeVersion (Join-Path $Root 'clients/Cargo.toml') '\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"'
+    'pyproject.toml'           = Read-TreeVersion (Join-Path $Root 'pyproject.toml') '\[project\][^\[]*?^version\s*=\s*"([^"]+)"'
+    'src/freefall/__init__.py' = Read-TreeVersion (Join-Path $Root 'src/freefall/__init__.py') '^__version__\s*=\s*"([^"]+)"'
+  }
+  $tree = @($found.Values | Sort-Object -Unique)
+  if ($tree.Count -ne 1) {
+    throw ("the versions differ: " + (($found.Keys | ForEach-Object { "$_ $($found[$_])" }) -join ', '))
+  }
+  $tree = $tree[0]
+  if (-not [regex]::IsMatch($tree, '^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$')) { throw "version $tree is not MAJOR.MINOR.PATCH" }
+  if ($Given -and $Given -ne $tree) {
+    throw "-Version $Given is not the version in the tree ($tree): raise clients/Cargo.toml, pyproject.toml and src/freefall/__init__.py together"
+  }
+  $tree
+}
+# <<< version
+
+$Version = Get-ReleaseVersion $Root $Version
+Write-Host "Heffy $Version"
+
+$SignPlan = Get-SignPlan $SignCertThumbprint $SignMachineStore.IsPresent $SignAzureDlib $SignAzureMetadata $SignTool $SignTimestampUrl
+if ($SignPlan) { Write-Host "signing with $($SignPlan.What), timestamps from $($SignPlan.Timestamp)" }
+else { Write-Host "signing: none (no -SignCertThumbprint or -SignAzureDlib); heffy.exe, heffy-cli.exe and the MSI will be unsigned" }
+
 Protect-OutDir $Out
 
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
@@ -144,6 +304,8 @@ foreach ($Name in $Installed.Keys) {
   if (-not $Built.ContainsKey($Name)) { throw "cargo did not report $Name.exe" }
   Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin\$($Installed[$Name])")
 }
+# Signed in the stage, before the MSI packs them.
+if ($SignPlan) { Invoke-Sign $SignPlan @($Installed.Values | ForEach-Object { Join-Path $Stage "bin\$_" }) }
 $AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
   Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
 if ($AppOut.Count -ne 1) { throw "cargo did not report freefall-app's build-script folder" }
@@ -597,7 +759,13 @@ try {
   Pop-Location
 }
 
+if ($SignPlan) { Invoke-Sign $SignPlan @($Msi) }
+
 $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash
 Write-Host "built $Msi"
 Write-Host "sha256 $Hash"
-Write-Host "Not signed and not published. Install for a test with: msiexec /i `"$Msi`""
+if ($SignPlan) {
+  Write-Host "Signed with $($SignPlan.What); not published. Install for a test with: msiexec /i `"$Msi`""
+} else {
+  Write-Host "Not signed and not published. Install for a test with: msiexec /i `"$Msi`""
+}

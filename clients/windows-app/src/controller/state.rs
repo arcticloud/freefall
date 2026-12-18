@@ -380,6 +380,8 @@ pub struct Controller {
     /// endpoint's name.
     connect_typed: HashMap<String, crate::contracts::Secret>,
     connect_names: HashMap<String, String>,
+    /// Built-in updates (`updates.rs`).
+    upd: updates::Updates,
 }
 
 #[path = "model_step.rs"]
@@ -387,6 +389,8 @@ mod model_step;
 
 #[path = "on_this_pc.rs"]
 mod on_this_pc;
+#[path = "updates.rs"]
+mod updates;
 
 /// Wake word listening, as the controller drives it.
 #[derive(Clone, Debug, Default)]
@@ -847,6 +851,7 @@ impl Controller {
             wake_word: WakeWord::default(),
             connect_typed: HashMap::new(),
             connect_names: HashMap::new(),
+            upd: updates::Updates::default(),
         };
         ctl.view.settings_ask = ctl.ask_view();
         ctl.refresh_custom_keys();
@@ -968,6 +973,7 @@ impl Controller {
             self.connect();
         }
         self.check_models();
+        self.updates_start();
         self.refresh_view();
     }
 
@@ -1016,6 +1022,7 @@ impl Controller {
             }
         }
         self.history.save_due();
+        self.updates_tick();
         if self.conn == Conn::Connected && self.last_state.elapsed() >= CLIENT_STATE_EVERY {
             self.last_state = Instant::now();
             if let Some(pointer) = (self.ports.cursor)() {
@@ -1106,6 +1113,7 @@ impl Controller {
         self.view.speech_by_model =
             crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set));
         self.view.settings_ask = self.ask_view();
+        self.view.update = self.update_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
         self.view.cant_think = self.cant_think();
@@ -1507,6 +1515,7 @@ impl Controller {
             }
             Internal::Speech(m) => self.on_speech(m),
             Internal::Connect(m) => self.on_connect(m),
+            Internal::Update(m) => self.on_update(m),
         }
     }
 
@@ -1762,9 +1771,19 @@ impl Controller {
             | UiAction::KeepOnThisPc
             | UiAction::CancelOnThisPc
             | UiAction::RemoveOnThisPc) => self.on_this_pc_action(a),
+            a @ (UiAction::CheckUpdates
+            | UiAction::RestartToUpdate { .. }
+            | UiAction::UpdateNoticeShown
+            | UiAction::UpdateNotice { .. }) => self.on_update_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
-            UiAction::Quit => {
+            UiAction::Quit { injected } => {
                 log("quit");
+                if injected {
+                    // Quitting is always allowed; installing needs a real click.
+                    self.update_quit_ignored();
+                } else {
+                    self.update_on_quit();
+                }
                 self.shutdown();
                 self.quit = true;
                 self.effects.push(Effect::Quit);

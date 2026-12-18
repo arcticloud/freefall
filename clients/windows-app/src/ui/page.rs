@@ -844,6 +844,56 @@ mod tests {
         assert_eq!((a.size, a.font), (TextSize::default(), FontChoice::default()), "the overlay falls back too");
     }
 
+    /// G2: the tray's Quit forgets every earlier click before the menu opens,
+    /// and counts only a real click of either button on its own item or a
+    /// real key from after the menu opened.
+    #[test]
+    fn g2_the_tray_quit_counts_only_input_from_after_the_menu_opened() {
+        let win = include_str!("win.rs");
+        let tray = &win[win.find("fn tray_menu(&mut self)").unwrap()..];
+        let tray = &tray[..tray.find("fn cleanup(&mut self)").unwrap()];
+        let reset = tray.find("super::clicks::reset();").expect("the clicks are forgotten");
+        assert!(reset < tray.find("TrackPopupMenuEx(").unwrap(), "before the menu opens, not after");
+        let quit = &tray[tray.find("MENU_QUIT => {").unwrap()..];
+        assert!(quit.contains("take_real_click(super::clicks::Button::Left, quit_rect.as_ref())"));
+        assert!(quit.contains("take_real_click(super::clicks::Button::Right, quit_rect.as_ref())"));
+        assert!(quit.contains("recent_real_key(since)") && quit.contains("opened.elapsed()"));
+        assert!(!quit.contains("Left, None"), "a click anywhere counts again");
+    }
+
+    /// G8: the notice's two buttons are answer buttons (a real click with its
+    /// proof), and the shell checks that click like a question's Yes.
+    #[test]
+    fn g8_the_update_notice_answers_only_to_a_real_click() {
+        assert!(!JS.contains("send({ type: 'update_notice', keep"), "a bare notice answer is back");
+        let notice = JS.split("const noticeBtn = ").nth(1).unwrap().lines().next().unwrap();
+        assert!(notice.contains("answerButtons(") && notice.contains("type: 'update_notice', keep"));
+        assert_eq!(JS.matches("noticeBtn('").count(), 2);
+        let win = include_str!("win.rs");
+        let arm = &win[win.find("if let UiAction::UpdateNotice { injected, .. } = &mut a {").unwrap()..];
+        let arm = &arm[..arm.find("if let UiAction::RestartToUpdate").unwrap()];
+        assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)") && arm.contains("self.view.update.notice"));
+    }
+
+    /// G1: Restart (the card, the folded line, Settings) and the panel's Quit
+    /// send the proof of a real click (`injected: false` and the two points),
+    /// not a bare message, which the shell takes as made by a program.
+    #[test]
+    fn g1_restart_and_quit_buttons_carry_the_proof_of_a_real_click() {
+        assert!(!JS.contains("send({ type: 'restart_to_update' })"), "a bare restart message is back");
+        assert!(!JS.contains("iconBtn('power'"), "the panel's Quit is a plain icon button again");
+        let restart = JS.split("const restartBtn = ").nth(1).unwrap().lines().next().unwrap();
+        assert!(restart.contains("answerButtons(") && restart.contains("type: 'restart_to_update'"));
+        let quit = &JS[JS.find("const quitBtn = ").unwrap()..];
+        let quit = quit.split(";\n").next().unwrap();
+        assert!(quit.contains("answerButtons(") && quit.contains("() => ({ type: 'quit' })"));
+        // All three Restart places and the panel's Quit use them.
+        assert_eq!(JS.matches("restartBtn('").count(), 3);
+        assert!(JS.contains("h('div', { class: 'p-foot-row' }, goes, iconBtn('clock', 'History', 'open_history'), quitBtn)"));
+        // The proof is what answerButtons adds to the action.
+        assert!(JS.contains("send({ ...reply, injected: false, points: [...press.point, ...release] })"));
+    }
+
     /// N4, round 3: a long question grows the panel up to what fits on a
     /// 1366x768 screen above the taskbar, then its text scrolls in its own
     /// box. Yes waits for the settle time and for the text read to the end,
@@ -884,7 +934,7 @@ mod tests {
         let short = &short[..short.find("\n  }").unwrap()];
         assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
         // History, Quit, Live and the last result are still on the panel.
-        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
+        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("'Quit Heffy'") && panel.contains("quitBtn"));
         assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => {") && panel.contains("send({ type: 'live', on: !V.live_on });"));
         assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
         // And idle carries nothing else: no Recent list, no rows of text.
@@ -892,7 +942,9 @@ mod tests {
             assert!(!panel.contains(gone), "{gone} is back on the panel");
         }
         let top = &panel[panel.find("const top = ").unwrap()..];
-        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox)");
+        // UpdateCard shows only the notice before the first update check or an
+        // update that is ready to install, and folds to one line after Later.
+        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox)");
     }
 
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
@@ -1256,7 +1308,7 @@ mod tests {
         // sends itself.
         for a in &actions {
             assert!(
-                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit"].contains(&a.as_str()),
+                sent.contains(a.as_str()) || ["confirm_shown", "open_panel", "quit", "update_notice_shown"].contains(&a.as_str()),
                 "{a}: nothing sends it"
             );
         }

@@ -43,6 +43,8 @@ pub enum Internal {
     Speech(SpeechMsg),
     /// From the model step's worker (`freefall connect`).
     Connect(ConnectMsg),
+    /// From the update worker (`freefall update`).
+    Update(crate::update::UpdateMsg),
 }
 
 #[derive(Debug)]
@@ -233,6 +235,8 @@ pub struct Ports {
     pub speech_models: Box<dyn SpeechPort>,
     /// The brain's `connect` command (the model step).
     pub connect: Box<dyn ConnectPort>,
+    /// The brain's `update` command (built-in updates).
+    pub updates: Box<dyn crate::update::UpdatePort>,
     /// settings.json (`%APPDATA%\Heffy`).
     pub data_dir: PathBuf,
     /// history.json, memory.json (`%LOCALAPPDATA%\Heffy`, S10).

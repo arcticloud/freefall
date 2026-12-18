@@ -68,6 +68,7 @@ const MENU_OPEN: usize = 10;
 const MENU_SETTINGS: usize = 11;
 const MENU_HISTORY: usize = 12;
 const MENU_QUIT: usize = 13;
+const MENU_UPDATE: usize = 14;
 
 /// Panel width and the gap to the taskbar and screen edges, in DIP.
 const PANEL_WIDTH: f64 = 376.0;
@@ -307,6 +308,8 @@ pub struct Shell {
     panel_hidden_at: Option<Instant>,
     /// The question the panel last showed while it was open (U3-10).
     confirm_seen: Option<String>,
+    /// The first-check notice for updates was on screen in the panel (told once).
+    update_notice_told: bool,
     panel_anchor: Option<Rect>,
     /// The panel page's natural height, CSS px.
     panel_css_height: f64,
@@ -649,6 +652,7 @@ impl Shell {
             panel_visible: false,
             panel_hidden_at: None,
             confirm_seen: None,
+            update_notice_told: false,
             panel_anchor: None,
             panel_css_height: 560.0,
             wake_pending: Arc::new(AtomicBool::new(false)),
@@ -720,6 +724,18 @@ impl Shell {
         self.update_tip();
         self.push_view();
         self.note_confirm_shown();
+        self.note_update_notice();
+    }
+
+    /// The panel shows the updates notice now (open, its page loaded): the
+    /// controller is told once per run. That decides nothing: automatic
+    /// updates start only from the person's own answer.
+    fn note_update_notice(&mut self) {
+        if self.update_notice_told || !self.panel_visible || !self.hosts[0].ready || !self.view.update.notice {
+            return;
+        }
+        self.update_notice_told = true;
+        let _ = self.actions.send(UiAction::UpdateNoticeShown);
     }
 
     /// U3-10: the panel's card of a question became visible (the panel is
@@ -1326,6 +1342,9 @@ impl Shell {
                     self.post(i, &m);
                 }
             }
+            // Only the shell says the panel showed the updates notice
+            // (note_update_notice); it decides nothing either way.
+            PageMsg::Action(UiAction::UpdateNoticeShown) => {}
             PageMsg::Action(mut a) => {
                 if let UiAction::ConfirmReply { id, injected, .. } = &mut a {
                     // Only the panel shows the request, only for the request
@@ -1364,6 +1383,35 @@ impl Shell {
                         _ => false,
                     };
                     if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::UpdateNotice { injected, .. } = &mut a {
+                    // The first-check notice opts into network checks: the
+                    // same rule as a question's Yes, in the visible panel,
+                    // while it shows the notice.
+                    if kind != PageKind::Panel || !self.panel_visible || !self.view.update.notice || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::RestartToUpdate { injected } = &mut a {
+                    // "Restart" starts the installer: the same rule as a
+                    // question's Yes, in the visible panel or the Settings
+                    // window, while an update is waiting.
+                    let shown = self.view.update.phase == "ready";
+                    let here = match kind {
+                        PageKind::Panel => self.panel_visible,
+                        PageKind::Settings => true,
+                        _ => false,
+                    };
+                    if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::Quit { injected } = &mut a {
+                    // Quit installs a downloaded update: only a real click on
+                    // the panel's Quit counts for that; Quit itself always works.
+                    if kind != PageKind::Panel || !self.panel_visible || !panel_click(self.hosts[i].hwnd, json) {
                         *injected = true;
                     }
                 }
@@ -1507,6 +1555,7 @@ impl Shell {
             self.post(0, r#"{"type":"ui_shown"}"#);
         }
         self.note_confirm_shown();
+        self.note_update_notice();
     }
 
     fn place_panel(&mut self, raise: bool) {
@@ -1671,11 +1720,23 @@ impl Shell {
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Heffy"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings..."));
             let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History..."));
+            let (update_label, update_on) = tray_update_item(&self.view.update);
+            let _ = AppendMenuW(
+                menu,
+                if update_on { MF_STRING } else { MF_STRING | MF_GRAYED },
+                MENU_UPDATE,
+                &HSTRING::from(update_label),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Heffy"));
             let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
             let (x, y) = cursor();
             let _ = SetForegroundWindow(self.tray_hwnd);
+            // G2: Quit installs a downloaded update, so only input from after
+            // the menu opened counts for it: forget every click so far (the
+            // panel being closed does not do that) and note the time.
+            super::clicks::reset();
+            let opened = Instant::now();
             let guard = super::shield::tray_menu();
             let cmd = TrackPopupMenuEx(
                 menu,
@@ -1686,6 +1747,13 @@ impl Shell {
                 None,
             );
             let _ = PostMessageW(Some(self.tray_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            // Where the Quit item was (the last one), for the click's check.
+            let quit_rect = {
+                let mut r = RECT::default();
+                let last = GetMenuItemCount(Some(menu)) - 1;
+                let ok = last >= 0 && GetMenuItemRect(None, menu, last as u32, &mut r).is_ok();
+                (ok && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right, r.bottom])
+            };
             let _ = DestroyMenu(menu);
             drop(guard);
             match cmd.0 as usize {
@@ -1701,8 +1769,26 @@ impl Shell {
                     let _ = self.actions.send(UiAction::OpenHistory);
                     self.show_history();
                 }
+                MENU_UPDATE if self.view.update.phase == "ready" => {
+                    // The panel's card asks; the tray never restarts by itself.
+                    let _ = self.actions.send(UiAction::OpenPanel);
+                    self.show_panel();
+                }
+                MENU_UPDATE => {
+                    let _ = self.actions.send(UiAction::CheckUpdates);
+                    let _ = self.actions.send(UiAction::OpenSettings);
+                    self.show_page(PageKind::Settings, Some("about:updates"));
+                }
                 MENU_QUIT => {
-                    let _ = self.actions.send(UiAction::Quit);
+                    // Quit installs a downloaded update, so it must be the
+                    // person's own pick: a real click (either button, as the
+                    // menu takes both) on the item, or a real key, both from
+                    // after the menu opened.
+                    let since = opened.elapsed().as_secs_f64().min(super::clicks::MAX_AGE);
+                    let real = super::clicks::take_real_click(super::clicks::Button::Left, quit_rect.as_ref())
+                        || super::clicks::take_real_click(super::clicks::Button::Right, quit_rect.as_ref())
+                        || crate::hotkeys::recent_real_key(since);
+                    let _ = self.actions.send(UiAction::Quit { injected: !real });
                 }
                 _ => {}
             }
@@ -1768,5 +1854,37 @@ pub fn fatal(message: &str) {
     let text = HSTRING::from(message);
     unsafe {
         MessageBoxW(None, &text, w!("Heffy"), MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
+    }
+}
+
+/// The tray's updates item: its words and whether it can be clicked now.
+pub(super) fn tray_update_item(u: &crate::contracts::UpdateView) -> (String, bool) {
+    match u.phase.as_str() {
+        "checking" | "verifying" => ("Checking for updates...".into(), false),
+        "downloading" => match u.progress {
+            Some(p) => (format!("Downloading Heffy {} ({:.0}%)", u.version, p * 100.0), false),
+            None => (format!("Downloading Heffy {}", u.version), false),
+        },
+        "ready" => (format!("Restart to update to {}...", u.version), true),
+        "installing" => ("Installing the update...".into(), false),
+        _ => ("Check for updates...".into(), true),
+    }
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use crate::contracts::UpdateView;
+
+    #[test]
+    fn the_tray_item_follows_the_update() {
+        let at = |phase: &str, progress: Option<f64>| {
+            super::tray_update_item(&UpdateView { phase: phase.into(), version: "0.3.0".into(), progress, ..UpdateView::default() })
+        };
+        assert_eq!(at("idle", None), ("Check for updates...".into(), true));
+        assert_eq!(at("checking", None), ("Checking for updates...".into(), false));
+        assert_eq!(at("downloading", Some(0.42)), ("Downloading Heffy 0.3.0 (42%)".into(), false));
+        assert_eq!(at("ready", None), ("Restart to update to 0.3.0...".into(), true));
+        assert_eq!(at("installing", None), ("Installing the update...".into(), false));
+        assert_eq!(at("verifying", None), ("Checking for updates...".into(), false));
     }
 }

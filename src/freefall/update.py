@@ -364,6 +364,10 @@ class Found:
     manifest: Manifest
     asset: Asset
     release_url: str
+    # The signed bytes as fetched, kept beside a Windows download so the app
+    # can have them verified again right before it installs.
+    manifest_raw: bytes = b""
+    signature: bytes = b""
 
     def as_json(self, current: str, feed: Feed) -> dict:
         m, a = self.manifest, self.asset
@@ -454,7 +458,7 @@ def _find(feed: Feed, current: tuple[int, int, int], platform: str, keys: list[b
             "version": m.version,
             "message": f"Heffy {m.version} has no build for this computer ({platform}).",
         }
-    return Found(m, asset, feed.download_base + f"/{feed.repo}/releases/tag/{tag}")
+    return Found(m, asset, feed.download_base + f"/{feed.repo}/releases/tag/{tag}", manifest_raw, sig)
 
 
 # ---------------------------------------------------------------- download
@@ -465,10 +469,13 @@ def download(
     feed: Feed | None = None,
     timeout: float = TIMEOUT,
     progress: Callable[[int, int], None] | None = None,
+    keep_manifest: bool = False,
 ) -> dict:
     """Check again, then stream the installer into `to_dir` with the
     manifest's size as a hard cap and keep it only when its SHA-256 matches.
-    Writes nothing outside `to_dir`; a failed download leaves no file."""
+    Writes nothing outside `to_dir`; a failed download leaves no file.
+    `keep_manifest`: the signed manifest and its signature are kept beside
+    the installer, for `verify` right before it is installed (Windows)."""
     feed = feed or default_feed()
     current = parse_version(current_version)
     platform = platform or platform_id()
@@ -515,6 +522,9 @@ def download(
             raise UpdateError(
                 "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
             )
+        if keep_manifest:
+            for name, data in ((MANIFEST_NAME, found.manifest_raw), (SIGNATURE_NAME, found.signature)):
+                _write_replace(out_dir / name, data)
         os.replace(part, final)
         ok = True
     finally:
@@ -528,6 +538,122 @@ def download(
     return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
 
 
+def _write_replace(path: Path, data: bytes) -> None:
+    """Write a new file beside `path` and move it over: an existing link or
+    file at `path` is replaced, never written through."""
+    fd, tmp = tempfile.mkstemp(prefix=".keep-", suffix=".part", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _open_plain(path: Path):
+    """The file at `path` opened for reading as itself. A link, junction or
+    other reparse point in its place is refused, never followed: a link to a
+    network share would make Windows sign in to a stranger's server (R1-5)."""
+    link = UpdateError("A file beside the update is a link, not the file itself, so it was not installed.")
+    if os.name != "nt":
+        try:
+            return open(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb")
+        except FileNotFoundError:
+            raise
+        except OSError:
+            raise link from None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ, shared for reading only, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    h = kernel32.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80 | 0x00200000, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        code = ctypes.get_last_error()
+        if code in (2, 3):  # not found
+            raise FileNotFoundError(str(path))
+        raise OSError(code, "cannot open", str(path))
+    fd = msvcrt.open_osfhandle(h, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    fh = os.fdopen(fd, "rb")
+    if os.fstat(fh.fileno()).st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        fh.close()
+        raise link
+    return fh
+
+
+def _read_capped(path: Path, cap: int) -> bytes:
+    try:
+        with _open_plain(path) as fh:
+            data = fh.read(cap + 1)
+    except UpdateError:
+        raise
+    except FileNotFoundError:
+        raise UpdateError("The signed manifest is missing beside the update, so it was not installed.") from None
+    except OSError:
+        raise UpdateError("The signed manifest beside the update could not be read, so it was not installed.") from None
+    if len(data) > cap:
+        raise UpdateError("The manifest beside the update is too large, so it was not installed.")
+    return data
+
+
+# ------------------------------------------------------------------ verify
+def verify(current_version: str, from_dir: str | Path, platform: str | None = None, feed: Feed | None = None) -> dict:
+    """The check right before installing a kept download, with no request:
+    the manifest beside it must verify against this build's key, be newer
+    than `current_version` (the installed Heffy), name an installer for this
+    platform, and that file's size and SHA-256 must match it."""
+    feed = feed or default_feed()
+    current = parse_version(current_version)
+    platform = platform or platform_id()
+    keys = load_keys(feed.keys_file)
+    if not keys:
+        raise UpdateError("This build has no update key, so it cannot verify updates.")
+    d = Path(from_dir)
+    raw = _read_capped(d / MANIFEST_NAME, MAX_MANIFEST_BYTES)
+    sig = _read_capped(d / SIGNATURE_NAME, MAX_SIGNATURE_BYTES)
+    verify_signature(raw, sig, keys)  # before anything in it is trusted
+    m = parse_manifest(raw)
+    if parse_version(m.version) <= current:
+        raise UpdateError("The update is not newer than the installed Heffy, so it was not installed.")
+    a = m.assets.get(platform)
+    if a is None:
+        raise UpdateError(f"The signed manifest has no build for this computer ({platform}).")
+    path = d / a.name
+    digest, got = hashlib.sha256(), 0
+    bad = "The installer does not match the signed manifest, so it was not installed."
+    try:
+        with _open_plain(path) as fh:
+            while chunk := fh.read(1 << 20):
+                got += len(chunk)
+                if got > a.size:
+                    raise UpdateError(bad)
+                digest.update(chunk)
+    except FileNotFoundError:
+        raise UpdateError("The downloaded installer is missing, so it was not installed.") from None
+    except OSError:
+        # A folder, a locked file or no right to read it: not an installer.
+        raise UpdateError("The downloaded installer cannot be read, so it was not installed.") from None
+    if got != a.size or digest.hexdigest() != a.sha256:
+        raise UpdateError(bad)
+    found = Found(m, a, feed.download_base + f"/{feed.repo}/releases/tag/{m.tag}")
+    return {**found.as_json(current_version, feed), "status": "verified", "path": str(path)}
+
+
 # --------------------------------------------------------------------- CLI
 def cmd_update(args) -> int:
     """`freefall update check|download --json`: one JSON object on stdout. Exit 0
@@ -537,6 +663,8 @@ def cmd_update(args) -> int:
     try:
         if args.update_cmd == "check":
             out = check(current, args.platform)
+        elif args.update_cmd == "verify":
+            out = verify(current, args.dir, args.platform)
         else:
             report = None
             if getattr(args, "progress", False):
@@ -548,7 +676,9 @@ def cmd_update(args) -> int:
                         step["last"] = pct
                         print(json.dumps({"progress": got, "total": total}), file=sys.stderr, flush=True)
 
-            out = download(current, args.to, args.platform, progress=report)
+            out = download(
+                current, args.to, args.platform, progress=report, keep_manifest=getattr(args, "keep_manifest", False)
+            )
     except UpdateError as exc:
         # The releases page, so the app can offer "View releases".
         out = {"status": "error", "current": current, "error": str(exc), "releases_url": Feed().releases_page}
@@ -566,6 +696,8 @@ def cmd_update(args) -> int:
 
 
 def _sentence(out: dict) -> str:
+    if out["status"] == "verified":
+        return f"Heffy {out['version']} in {out['path']} is signed and whole."
     if out["status"] == "downloaded":
         return f"Heffy {out['version']} downloaded and verified: {out['path']}"
     return f"Heffy {out['version']} is available (you have {out['current']}). Notes: {out['notes_url']}"
@@ -583,6 +715,7 @@ def add_parser(sub) -> None:
     for name, text in (
         ("check", "say whether a verified newer release exists (one GET)"),
         ("download", "download the installer and verify it; prints its path"),
+        ("verify", "check a kept download against this build's key again, with no request"),
     ):
         sp = usub.add_parser(name, help=text)
         sp.add_argument("--json", action="store_true", help="print one JSON object")
@@ -591,4 +724,9 @@ def add_parser(sub) -> None:
         if name == "download":
             sp.add_argument("--to", required=True, metavar="DIR", help="folder for the verified file (created 0700)")
             sp.add_argument("--progress", action="store_true", help="JSON progress lines on stderr")
+            sp.add_argument(
+                "--keep-manifest", action="store_true", help="keep the signed manifest beside the file (for verify)"
+            )
+        if name == "verify":
+            sp.add_argument("--dir", required=True, metavar="DIR", help="the folder download --keep-manifest filled")
         sp.set_defaults(func=cmd_update)

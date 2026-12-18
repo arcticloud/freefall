@@ -20,6 +20,9 @@ use super::ports::*;
 use super::state::*;
 use crate::contracts::*;
 
+#[path = "update_tests.rs"]
+mod update_tests;
+
 struct FakeSession {
     tx: Sender<Inbound>,
     rx: Receiver<SessionEvent>,
@@ -318,6 +321,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         microphones: Box::new(Vec::new),
         speech_models: Box::new(FakeModels(rec.clone())),
         connect: Box::new(FakeConnect(rec.clone())),
+        updates: Box::new(update_tests::FakeUpdates),
         data_dir: dir.clone(),
         local_dir: dir.join("local"),
     };

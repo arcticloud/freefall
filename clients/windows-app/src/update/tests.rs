@@ -1,0 +1,593 @@
+//! The update rules that need no folder or process (`super`).
+
+use super::*;
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn answer(status: &str, version: &str, extra: &str) -> String {
+    format!(
+        r#"{{"status":"{status}","current":"0.2.0","version":"{version}","tag":"v{version}","platform":"windows-x64","notes_url":"https://github.com/arcticloud/heffy/releases/tag/v{version}","releases_url":"https://github.com/arcticloud/heffy/releases","asset":{{"name":"Heffy-windows-x64.msi","size":1234,"sha256":"{SHA}","publisher":null,"team_id":null}}{extra}}}"#
+    )
+}
+
+#[test]
+fn versions_are_strict_and_only_newer_counts() {
+    assert_eq!(version("1.2.3"), Some((1, 2, 3)));
+    for bad in [
+        "1.2",
+        "1.2.3.4",
+        "01.2.3",
+        "1.2.x",
+        "v1.2.3",
+        "1.2.3-rc1",
+        "",
+        " 1.2.3",
+        "1234567.0.0",
+    ] {
+        assert_eq!(version(bad), None, "{bad}");
+    }
+    assert!(is_newer("0.3.0", "0.2.9") && is_newer("0.2.10", "0.2.9") && is_newer("1.0.0", "0.99.99"));
+    assert!(!is_newer("0.2.0", "0.2.0"), "the same version is no update");
+    assert!(!is_newer("0.1.9", "0.2.0"), "never a downgrade");
+    assert!(!is_newer("0.3.0", "junk") && !is_newer("junk", "0.2.0"));
+}
+
+#[test]
+fn an_offer_is_read_and_checked_again() {
+    let o = parse(&format!("note: x\n{}\n", answer("available", "0.3.0", "")), "0.2.0");
+    let Outcome::Available(o) = o else { panic!("{o:?}") };
+    assert_eq!(
+        (o.version.as_str(), o.name.as_str(), o.size),
+        ("0.3.0", "Heffy-windows-x64.msi", 1234)
+    );
+    // No downgrade, even if the brain said available (the app's own check).
+    assert!(
+        matches!(parse(&answer("available", "0.2.0", ""), "0.2.0"), Outcome::Failed(m) if m.contains("not be newer"))
+    );
+    assert!(matches!(
+        parse(&answer("available", "0.1.0", ""), "0.2.0"),
+        Outcome::Failed(_)
+    ));
+    // A tag that is not the version, another platform, a bad hash or name: refused.
+    let bad = [
+        answer("available", "0.3.0", "").replace("\"tag\":\"v0.3.0\"", "\"tag\":\"v0.4.0\""),
+        answer("available", "0.3.0", "").replace("windows-x64\",\"notes", "macos-arm64\",\"notes"),
+        answer("available", "0.3.0", "").replace(SHA, "XYZ"),
+        answer("available", "0.3.0", "").replace("Heffy-windows-x64.msi", "..\\\\evil.msi"),
+        answer("available", "0.3.0", "").replace("Heffy-windows-x64.msi", "Heffy.exe"),
+        answer("available", "0.3.0", "").replace("\"size\":1234", "\"size\":0"),
+        answer("available", "0.3.0", "").replace("\"size\":1234", "\"size\":4294967296"),
+        "not json".into(),
+        "".into(),
+        r#"{"status":"surprise"}"#.into(),
+    ];
+    for b in bad {
+        assert!(matches!(parse(&b, "0.2.0"), Outcome::Failed(_)), "{b}");
+    }
+    // Links in the answer open only Heffy's GitHub pages.
+    let o = parse(
+        &answer("available", "0.3.0", "").replace(
+            "https://github.com/arcticloud/heffy/releases/tag/v0.3.0",
+            "https://evil.example/x",
+        ),
+        "0.2.0",
+    );
+    let Outcome::Available(o) = o else { panic!() };
+    assert_eq!(o.notes_url, RELEASES_URL);
+}
+
+#[test]
+fn a_download_must_name_its_file() {
+    let ok = answer(
+        "downloaded",
+        "0.3.0",
+        r#","path":"C:\\Users\\a\\AppData\\Local\\Heffy\\updates\\Heffy-windows-x64.msi""#,
+    );
+    assert!(matches!(parse(&ok, "0.2.0"), Outcome::Downloaded(o) if o.path.is_some()));
+    let other = answer("downloaded", "0.3.0", r#","path":"C:\\Users\\a\\Downloads\\other.msi""#);
+    assert!(matches!(parse(&other, "0.2.0"), Outcome::Failed(_)));
+    let relative = answer("downloaded", "0.3.0", r#","path":"Heffy-windows-x64.msi""#);
+    assert!(matches!(parse(&relative, "0.2.0"), Outcome::Failed(_)));
+}
+
+#[test]
+fn the_other_answers() {
+    assert_eq!(
+        parse(r#"{"status":"up_to_date","message":"Heffy is up to date."}"#, "0.2.0"),
+        Outcome::UpToDate("Heffy is up to date.".into())
+    );
+    assert!(matches!(
+        parse(r#"{"status":"no_key","message":"no key"}"#, "0.2.0"),
+        Outcome::NoKey(_)
+    ));
+    assert!(matches!(
+        parse(r#"{"status":"no_build","message":"none"}"#, "0.2.0"),
+        Outcome::NoBuild(_)
+    ));
+    assert_eq!(
+        parse(
+            r#"{"status":"error","error":"GitHub is limiting requests right now."}"#,
+            "0.2.0"
+        ),
+        Outcome::Failed("GitHub is limiting requests right now.".into())
+    );
+    assert_eq!(progress(r#"{"progress": 50, "total": 200}"#), Some(0.25));
+    assert_eq!(progress(r#"{"progress": 5, "total": 0}"#), None);
+    assert_eq!(progress("note: x"), None);
+}
+
+#[test]
+fn the_commands_name_this_platform_and_folder() {
+    assert_eq!(
+        check_args("0.2.0"),
+        [
+            "update",
+            "check",
+            "--json",
+            "--current",
+            "0.2.0",
+            "--platform",
+            "windows-x64"
+        ]
+    );
+    let d = download_args("0.2.0", Path::new(r"C:\u\updates"));
+    assert_eq!(&d[..2], ["update", "download"]);
+    assert!(d.windows(2).any(|w| w[0] == "--to" && w[1] == r"C:\u\updates"));
+    assert!(d.contains(&"--progress".to_string()) && d.contains(&"--keep-manifest".to_string()));
+    let v = verify_args("0.2.0", Path::new(r"C:\u\updates"));
+    assert_eq!(&v[..3], ["update", "verify", "--json"]);
+    assert!(v.windows(2).any(|w| w[0] == "--dir" && w[1] == r"C:\u\updates"));
+    assert!(v.windows(2).any(|w| w[0] == "--current" && w[1] == "0.2.0"));
+}
+
+#[test]
+fn the_daily_check_is_opt_in_and_daily() {
+    let now = 1_000_000.0;
+    assert!(!due(None, 0.0, now), "nothing before the notice was seen");
+    assert!(!due(Some(false), 0.0, now), "off is off");
+    assert!(due(Some(true), 0.0, now));
+    assert!(!due(Some(true), now - 3600.0, now));
+    assert!(due(Some(true), now - CHECK_EVERY, now));
+    assert!(due(Some(true), now + 3600.0, now), "a clock that went back");
+}
+
+#[test]
+fn the_waiter_reads_back_exactly_what_it_was_given() {
+    let s = Staged {
+        version: "0.3.0".into(),
+        name: "Heffy-windows-x64.msi".into(),
+        sha256: SHA.into(),
+        size: 9,
+        notes_url: String::new(),
+    };
+    let a = waiter_args(&s, true, 77);
+    assert_eq!(a[0], FINISH_FLAG);
+    assert_eq!(parse_waiter_args(&a[1..]), Ok((s.clone(), true, Some(77))));
+    assert_eq!(
+        parse_waiter_args(&waiter_args(&s, false, 5)[1..]),
+        Ok((s.clone(), false, Some(5)))
+    );
+    for bad in [
+        vec![
+            "--file",
+            r"..\x.msi",
+            "--version",
+            "0.3.0",
+            "--sha256",
+            SHA,
+            "--size",
+            "9",
+        ],
+        vec![
+            "--file",
+            r"C:\x.msi",
+            "--version",
+            "0.3.0",
+            "--sha256",
+            SHA,
+            "--size",
+            "9",
+        ],
+        vec!["--file", "x.msi", "--version", "0.3", "--sha256", SHA, "--size", "9"],
+        vec![
+            "--file",
+            "x.msi",
+            "--version",
+            "0.3.0",
+            "--sha256",
+            "abc",
+            "--size",
+            "9",
+        ],
+        vec!["--file", "x.msi", "--version", "0.3.0", "--sha256", SHA, "--size", "0"],
+        vec![
+            "--file",
+            "x.msi",
+            "--version",
+            "0.3.0",
+            "--sha256",
+            SHA,
+            "--size",
+            "9",
+            "--msi",
+            "y",
+        ],
+        vec!["--file"],
+    ] {
+        let v: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+        assert!(parse_waiter_args(&v).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn msiexec_runs_from_system32_quietly_and_never_restarts_windows() {
+    let (p, a) = msiexec_command(
+        Path::new(r"C:\Windows\system32"),
+        Path::new(r"C:\Users\a b\AppData\Local\Heffy\updates\Heffy-windows-x64.msi"),
+    );
+    assert_eq!(p, Path::new(r"C:\Windows\system32\msiexec.exe"));
+    let a: Vec<String> = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+    assert_eq!(
+        a,
+        [
+            "/i",
+            r"C:\Users\a b\AppData\Local\Heffy\updates\Heffy-windows-x64.msi",
+            "/passive",
+            "/norestart"
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_trusts_nothing_the_folder_says_by_itself() {
+    let local = std::env::temp_dir()
+        .join(format!("heffy-upd-{}", std::process::id()))
+        .join("Heffy");
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    // The manifest's version is read only to decide whether to verify at all.
+    assert_eq!(kept_version(&f), None);
+    f.write(MANIFEST, br#"{"version":"0.3.0","assets":{}}"#).unwrap();
+    assert_eq!(kept_version(&f).as_deref(), Some("0.3.0"));
+    f.write(MANIFEST, br#"{"version":"0.3"}"#).unwrap();
+    assert_eq!(kept_version(&f), None);
+    // A declined prompt counts for its own version only.
+    assert!(!declined(&f, "0.3.0"));
+    f.write(DECLINED_FILE, br#"{"version":"0.3.0"}"#).unwrap();
+    assert!(declined(&f, "0.3.0") && !declined(&f, "0.4.0"));
+    write_last_check(&f, 42.0);
+    assert_eq!(read_last_check(&f), 42.0);
+    // Cleaning keeps what is named, the log and the last check.
+    std::fs::write(f.path().join(".download-x.part"), b"zz").unwrap();
+    std::fs::write(f.path().join(WAITER), b"old").unwrap();
+    std::fs::write(f.path().join("Heffy-windows-x64.msi"), b"abcd").unwrap();
+    f.clean(&["Heffy-windows-x64.msi", MANIFEST]);
+    assert!(f.exists("Heffy-windows-x64.msi") && f.exists(MANIFEST) && f.exists(LAST_CHECK_FILE));
+    assert!(!f.exists(".download-x.part") && !f.exists(WAITER) && !f.exists(DECLINED_FILE));
+    drop(f);
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+}
+
+#[test]
+fn a_flood_on_stdout_is_drained_and_refused() {
+    let big = vec![b'x'; (MAX_ANSWER_BYTES + 4096) as usize];
+    let mut r = std::io::Cursor::new(big);
+    assert_eq!(read_capped(&mut r, MAX_ANSWER_BYTES), Err(UNREADABLE.to_string()));
+    assert_eq!(
+        r.position(),
+        MAX_ANSWER_BYTES + 4096,
+        "read to the end, so the writer never blocks"
+    );
+    let mut ok = std::io::Cursor::new(b"{\"status\":\"up_to_date\"}\n".to_vec());
+    assert_eq!(
+        read_capped(&mut ok, MAX_ANSWER_BYTES).unwrap(),
+        "{\"status\":\"up_to_date\"}\n"
+    );
+}
+
+#[test]
+fn the_waiter_and_msiexec_get_a_minimal_environment() {
+    let base: Vec<(OsString, OsString)> = [
+        ("HTTPS_PROXY", "http://proxy.example:8080"),
+        ("__COMPAT_LAYER", "RunAsAdmin"),
+        ("FREEFALL_DEV", "1"),
+        ("FREEFALL_BRAIN_CMD", r"C:\evil.exe"),
+        ("OPENAI_API_KEY", "sk-secret"),
+        ("PATH", r"C:\Users\a\bin;C:\Windows\system32"),
+        ("PATHEXT", ".EXE"),
+        ("LOCALAPPDATA", r"C:\Users\a\AppData\Local"),
+        ("APPDATA", r"\\server\share"),
+        ("TEMP", r"C:\Users\a\AppData\Local\Temp"),
+    ]
+    .iter()
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+    .collect();
+    let sys = freefall_windows::open::SystemDirs {
+        system32: r"C:\Windows\system32".into(),
+        windows: r"C:\Windows".into(),
+    };
+    let env = minimal_env(base, &sys);
+    let get = |n: &str| {
+        env.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(n))
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+    };
+    let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        ["LOCALAPPDATA", "PATH", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "WINDIR"]
+    );
+    assert_eq!(get("PATH").as_deref(), Some(r"C:\Windows\system32"));
+    assert_eq!(get("SystemRoot").as_deref(), Some(r"C:\Windows"));
+}
+
+/// The brain's own answers on the Windows path, as tests/test_update_windows.py
+/// recorded them (fake GitHub on 127.0.0.1, every trust rule exercised there).
+#[test]
+fn the_brains_real_answers_parse() {
+    let available = include_str!("../../../../tests/fixtures/update-windows/available.json");
+    let downloaded = include_str!("../../../../tests/fixtures/update-windows/downloaded.json");
+    let refused = include_str!("../../../../tests/fixtures/update-windows/error-signature.json");
+    let current = include_str!("../../../../tests/fixtures/update-windows/up_to_date.json");
+    let no_key = include_str!("../../../../tests/fixtures/update-windows/no_key.json");
+    let verified = include_str!("../../../../tests/fixtures/update-windows/verified.json");
+    let Outcome::Available(o) = parse(available, "0.2.0") else {
+        panic!("{available}")
+    };
+    assert_eq!(
+        (o.version.as_str(), o.name.as_str(), o.size),
+        ("0.3.0", "Heffy-windows-x64.msi", 60000)
+    );
+    assert_eq!(o.notes_url, "https://github.com/arcticloud/heffy/releases/tag/v0.3.0");
+    let Outcome::Downloaded(o) = parse(downloaded, "0.2.0") else {
+        panic!("{downloaded}")
+    };
+    assert_eq!(
+        o.path.as_deref(),
+        Some(Path::new(
+            r"C:\Users\you\AppData\Local\Heffy\updates\Heffy-windows-x64.msi"
+        ))
+    );
+    assert_eq!(
+        parse(refused, "0.2.0"),
+        Outcome::Failed("The update is not signed by Heffy's update key, so it was refused.".into())
+    );
+    assert_eq!(
+        parse(current, "0.3.0"),
+        Outcome::UpToDate("Heffy is up to date.".into())
+    );
+    assert!(matches!(parse(no_key, "0.2.0"), Outcome::NoKey(m) if m.contains("releases page")));
+    let Outcome::Verified(o) = parse(verified, "0.2.0") else {
+        panic!("{verified}")
+    };
+    assert_eq!((o.version.as_str(), o.size), ("0.3.0", 60000));
+    assert!(o.path.is_some());
+    assert!(
+        matches!(parse(verified, "0.3.0"), Outcome::Failed(_)),
+        "installed already"
+    );
+    // The same release, once this app is that version: refused, never reinstalled.
+    assert!(matches!(parse(available, "0.3.0"), Outcome::Failed(_)));
+    assert!(matches!(parse(downloaded, "0.4.0"), Outcome::Failed(_)));
+}
+
+/// No proxy, key, owner token or test feed from the app's environment
+/// reaches the brain's update command (it gets the helper environment).
+#[test]
+fn the_update_command_gets_no_proxy_key_or_test_feed() {
+    let base: Vec<(OsString, OsString)> = [
+        ("HTTPS_PROXY", "http://proxy.example:8080"),
+        ("http_proxy", "http://proxy.example:8080"),
+        ("ALL_PROXY", "socks5://proxy.example:1080"),
+        ("NO_PROXY", "*"),
+        ("FREEFALL_UPDATE_TEST_FEED", "http://127.0.0.1:1"),
+        ("FREEFALL_UPDATE_TEST_KEYS", r"C:\keys.json"),
+        ("OPENAI_API_KEY", "sk-secret"),
+        ("FREEFALL_OWNER_TOKEN", "t"),
+        ("SSLKEYLOGFILE", r"C:\keys.log"),
+        ("LOCALAPPDATA", r"C:\Users\a\AppData\Local"),
+    ]
+    .iter()
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+    .collect();
+    let env = crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs());
+    let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
+    for gone in [
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "FREEFALL_UPDATE_TEST_FEED",
+        "FREEFALL_UPDATE_TEST_KEYS",
+        "OPENAI_API_KEY",
+        "FREEFALL_OWNER_TOKEN",
+        "SSLKEYLOGFILE",
+    ] {
+        assert!(!names.iter().any(|n| n == gone), "{gone} reached the update command");
+    }
+    assert!(names.iter().any(|n| n == "LOCALAPPDATA"));
+}
+
+#[cfg(windows)]
+#[test]
+fn sha256_streams_like_the_known_answers() {
+    let (h, n) = hash_reader(&mut &b"abc"[..], 3).unwrap();
+    assert_eq!(
+        (h.as_str(), n),
+        ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3)
+    );
+    let (h, _) = hash_reader(&mut &b""[..], 0).unwrap();
+    assert_eq!(h, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert!(hash_reader(&mut &b"abcd"[..], 3).is_err(), "past the size cap");
+}
+
+/// The installer, its manifest and signature are held so nobody can change
+/// them, and only while the held installer still matches.
+#[cfg(windows)]
+#[test]
+fn the_install_check_holds_the_files_and_rehashes_the_installer() {
+    let local = std::env::temp_dir()
+        .join(format!("heffy-upd-held-{}", std::process::id()))
+        .join("Heffy");
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    let data = b"an installer";
+    let (sha, _) = hash_reader(&mut &data[..], 100).unwrap();
+    let s = Staged {
+        version: "0.3.0".into(),
+        name: "Heffy-windows-x64.msi".into(),
+        sha256: sha,
+        size: data.len() as u64,
+        notes_url: String::new(),
+    };
+    std::fs::write(f.path().join(&s.name), data).unwrap();
+    assert!(hold_update(&f, &s).unwrap_err().contains("manifest is missing"));
+    f.write(MANIFEST, b"{}").unwrap();
+    f.write(SIGNATURE, b"sig").unwrap();
+    let held = hold_update(&f, &s).expect("a matching file in a private folder");
+    for name in [s.name.as_str(), MANIFEST, SIGNATURE] {
+        let p = f.path().join(name);
+        assert!(std::fs::OpenOptions::new().write(true).open(&p).is_err(), "{name}");
+        assert!(std::fs::rename(&p, f.path().join("other")).is_err(), "{name}");
+        assert!(std::fs::remove_file(&p).is_err(), "{name}");
+        assert!(
+            std::fs::File::open(&p).is_ok(),
+            "others still read {name} (msiexec and the brain do)"
+        );
+    }
+    drop(held);
+    // A changed file (same size) is refused.
+    std::fs::write(f.path().join(&s.name), b"AN INSTALLER").unwrap();
+    assert!(hold_update(&f, &s).unwrap_err().contains("no longer matches"));
+    // A bigger one too, before it is read to the end.
+    std::fs::write(f.path().join(&s.name), b"an installer, and more").unwrap();
+    assert!(hold_update(&f, &s).is_err());
+    // A file others can write: refused before anything is read.
+    std::fs::write(f.path().join(&s.name), data).unwrap();
+    let st = std::process::Command::new("icacls")
+        .arg(f.path().join(&s.name))
+        .args(["/grant", "*S-1-1-0:M"])
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+    assert!(hold_update(&f, &s).unwrap_err().contains("other accounts"));
+    drop(f);
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+}
+
+/// R1-5: before the brain re-checks a kept download, its manifest, its
+/// signature and every installer in the folder are held, and a link in the
+/// place of any of them (to a file, or to a network share Windows would sign
+/// in to) is refused without the brain being asked at all.
+#[cfg(windows)]
+#[test]
+fn a_kept_download_is_held_and_a_link_among_its_files_is_refused() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = root.join("Heffy");
+    std::fs::create_dir_all(&root).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    for (name, data) in [(MANIFEST, &b"{}"[..]), (SIGNATURE, b"sig"), ("Heffy-windows-x64.msi", b"msi"), ("update.log", b"")] {
+        std::fs::write(f.path().join(name), data).unwrap();
+    }
+    {
+        let held = hold_kept(&f).expect("three plain files");
+        assert_eq!(held.len(), 3, "the manifest, the signature and the installer; not the log");
+        for name in [MANIFEST, SIGNATURE, "Heffy-windows-x64.msi"] {
+            let p = f.path().join(name);
+            assert!(std::fs::OpenOptions::new().write(true).open(&p).is_err(), "{name} cannot be written");
+            assert!(std::fs::remove_file(&p).is_err(), "{name} cannot be replaced");
+        }
+    }
+    for name in [MANIFEST, SIGNATURE, "Heffy-windows-x64.msi"] {
+        for target in [root.join("elsewhere.bin"), PathBuf::from(r"\\192.0.2.1\heffy\x")] {
+            std::fs::write(root.join("elsewhere.bin"), b"x").unwrap();
+            let p = f.path().join(name);
+            let kept = std::fs::read(&p).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            if std::os::windows::fs::symlink_file(&target, &p).is_err() {
+                std::fs::write(&p, kept).unwrap();
+                continue; // no right to make links here
+            }
+            assert!(hold_kept(&f).is_err(), "{name} -> {}", target.display());
+            std::fs::remove_file(&p).unwrap();
+            std::fs::write(&p, kept).unwrap();
+        }
+    }
+    drop(f);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G4: names compare as Windows compares them: a manifest or signature in
+/// capitals is still held and checked.
+#[cfg(windows)]
+#[test]
+fn a_kept_download_in_capitals_is_held_too() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-caps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = root.join("Heffy");
+    std::fs::create_dir_all(&root).unwrap();
+    let f = Folder::open(&local, true).unwrap().unwrap();
+    for name in ["HEFFY-UPDATE.JSON", "HEFFY-UPDATE.JSON.SIG", "HEFFY-WINDOWS-X64.MSI"] {
+        std::fs::write(f.path().join(name), b"x").unwrap();
+    }
+    assert_eq!(hold_kept(&f).unwrap().len(), 3);
+    drop(f);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G3 and G4: on an installed copy the worker's check, download and verify run
+/// the install's own brain and nothing found on PATH, and the verify holds the
+/// kept files first.
+#[test]
+fn the_update_worker_runs_only_the_installed_brain_and_holds_what_it_verifies() {
+    let src = include_str!("mod.rs");
+    let worker = &src[src.find("impl UpdateWorker {").unwrap()..];
+    let worker = &worker[..worker.find("impl UpdatePort for UpdateWorker").unwrap()];
+    assert!(!worker.contains("run(&me"), "a request runs through run_for, which never searches PATH on an install");
+    assert_eq!(worker.matches("run_for(installed, &me").count(), 3);
+    let verify = &worker[worker.find("UpdateReq::Verify").unwrap()..];
+    assert!(verify.contains("hold_kept(&f)"), "the kept files are held while the brain verifies them");
+    assert!(verify.find("hold_kept(&f)").unwrap() < verify.find("run_for(").unwrap());
+}
+
+#[test]
+fn an_install_without_its_brain_has_no_launcher_and_never_searches_path() {
+    let root = std::env::temp_dir().join(format!("heffy-upd-brain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+    let exe = root.join("bin").join("heffy.exe");
+    let all = |_: &Path| true;
+    assert_eq!(launcher_for(true, &exe, &all).unwrap_err(), NO_BRAIN);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G6: an environment name that starts with a letter outside ASCII (Cyrillic,
+/// accented) must not stop the installer from running.
+#[cfg(windows)]
+#[test]
+fn an_environment_entry_may_start_with_any_letter() {
+    let w = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+    let split = |t: &str| win_env::split_entry(&w(t));
+    let pair = |a: &str, b: &str| Some((std::ffi::OsString::from(a), std::ffi::OsString::from(b)));
+    assert_eq!(split("PATH=C:\\a;C:\\b"), pair("PATH", "C:\\a;C:\\b"));
+    assert_eq!(split("=C:=C:\\Users"), pair("=C:", "C:\\Users"));
+    assert_eq!(split("Ёж=1"), pair("Ёж", "1"));
+    assert_eq!(split("É=a=b"), pair("É", "a=b"));
+    assert_eq!(split("ПУТЬ=C:\\папка"), pair("ПУТЬ", "C:\\папка"));
+    assert_eq!(split("NOEQUALS"), None);
+}
+
+/// G6: the user's own environment is read only when Heffy is to open again.
+#[test]
+fn the_user_environment_is_read_only_for_a_restart() {
+    let src = include_str!("mod.rs");
+    assert!(src.contains("reopen_env: if relaunch { win_env::user_env()"));
+    assert!(!src.contains("reopen_env: win_env::user_env()"));
+}

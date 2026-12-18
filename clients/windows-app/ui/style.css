@@ -354,6 +354,18 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-notice .icon { color: var(--warn); }
 .p-notice .link { margin-left: auto; flex: none; font-size: 13px; }
 
+/* Built-in updates: the notice before the first check, and a downloaded update. */
+.p-upd { margin-top: 8px; padding: 12px 14px; border-radius: var(--r-card); background: var(--layer); border: 1px solid var(--stroke); flex: none; }
+.p-upd .u-head { display: flex; align-items: center; gap: 8px; }
+.p-upd .u-head .icon { width: 15px; height: 15px; color: var(--ink-2); flex: none; }
+.p-upd .u-title { font-weight: 600; font-size: 13.5px; line-height: 19px; }
+.p-upd .u-text { margin-top: 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-2); }
+.p-upd .u-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.p-upd-line .link { margin-left: auto; flex: none; font-size: 13px; }
+.r .lbl .u-said { margin-top: 4px; }
+.r .lbl .u-said.bad { color: var(--bad); }
+.lbl .progress { margin-top: 8px; max-width: 260px; }
+
 .ask {
   margin-top: 8px; height: 52px; border-radius: 26px; flex: none;
   background: var(--pill); border: 1px solid var(--stroke); box-shadow: var(--shadow-card);
