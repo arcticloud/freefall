@@ -1343,6 +1343,14 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::WorkIn { task_id, injected } = &mut a {
+                    // "Work in <app>" picks the app the launch step opened
+                    // for Background: the same rule as a question's Yes.
+                    let shown = self.view.opened.as_ref().is_some_and(|d| d.task_id == *task_id && d.button.is_some());
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::SettingsAnswer { injected, .. } = &mut a {
                     // U3-2: the same rule for "keep the file's settings?":
                     // the panel shows it, and one real click answers.

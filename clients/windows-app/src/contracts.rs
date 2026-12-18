@@ -443,6 +443,16 @@ pub enum UiAction {
         #[serde(default = "synthetic")]
         injected: bool,
     },
+    /// "Work in <app>" under the line that says the launch step opened it:
+    /// pick that app for Background (Share: Private, one app) and save it
+    /// with the seal. The same rule as `RunForReal`: only the person's own
+    /// click on the panel's button, never the model, a wake request or a
+    /// timer; the app is the one the panel shows, never one the page names.
+    WorkIn {
+        task_id: String,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     SaveSettings { settings: Settings },
     SaveKey { env: String, value: Secret },
     DeleteKey { env: String },
@@ -718,7 +728,26 @@ pub struct DryRunDone {
     pub line: String,
     /// Background acts on one app on Windows (Private mode with an app):
     /// none is picked, so "Do it for real" cannot run it yet and says so.
+    /// False for an `open`, which the launch step opens with no app picked.
     pub needs_app: bool,
+    /// The request was an `open` (an instant command): "Do it for real"
+    /// opens it for real even with no app picked.
+    pub opens: bool,
+}
+
+/// The launch step opened something for real ("Do it for me" with no app
+/// picked): what the panel says, and the app "Work in" picks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenedDone {
+    pub task_id: String,
+    /// What came up: the app's name ("Microsoft Edge"), the folder or the link.
+    pub name: String,
+    /// "Opened Microsoft Edge. To let me work inside it, press Work in Microsoft Edge."
+    pub line: String,
+    /// The button's words ("Work in Microsoft Edge"), when the app's window
+    /// came up and Private mode can pick it; None for a folder or a link.
+    pub button: Option<String>,
 }
 
 /// Why Heffy cannot think now, in plain words, and the one thing that fixes it.
@@ -753,6 +782,10 @@ pub struct AppView {
     /// button. None once anything else starts or the mode changes.
     #[serde(default)]
     pub dry_run: Option<DryRunDone>,
+    /// The last task opened something for real in the launch step: the line
+    /// and the "Work in" button. None once anything else starts.
+    #[serde(default)]
+    pub opened: Option<OpenedDone>,
     pub buddy: BuddyState,
     /// Brain label as sent (`Thinking`), for the status line.
     pub label: String,

@@ -338,11 +338,14 @@ fn asking(look: Appearance, q: &str, s: f64) -> Model {
 #[allow(clippy::too_many_arguments)]
 /// What the plane says when Heffy cannot do what was asked, and after a
 /// Dry-run: the words the controller sends (`controller::state`).
-const SAID: [(&str, BuddyState, &str); 4] = [
+const SAID: [(&str, BuddyState, &str); 6] = [
     ("cant-think-port", BuddyState::Error, "Another program has my port"),
     ("lost-brain", BuddyState::Error, "Lost my brain: ask again"),
     ("no-speech-model", BuddyState::Error, "No speech model yet"),
     ("dry-run-done", BuddyState::Done, "Dry run: nothing was clicked"),
+    // The launch step (TASK-OPEN-APP): the name is cut at 40 characters.
+    ("opened-app", BuddyState::Done, "Opened Microsoft Edge"),
+    ("opened-long", BuddyState::Done, "Opened Microsoft Visual Studio Code Ins\u{2026}"),
 ];
 
 /// `--states`: whole desktops with each line of [`SAID`], light and dark,

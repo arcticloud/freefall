@@ -12,6 +12,7 @@ use freefall_client_core::protocol::{
     ClockReport, LabelUpdated, NackScope, Point, SessionCreated, TaskUpdated, WakeDetected, WakeEnded,
     WakeSensitivity, WakeState, WireCommand,
 };
+use freefall_client_core::open::OpenKind;
 use freefall_client_core::session::{ConfirmAsk, SessionEvent};
 use serde_json::json;
 
@@ -40,6 +41,8 @@ struct Driver {
     inbound: Receiver<Inbound>,
     events: Sender<SessionEvent>,
     plan_mode: String,
+    /// The launch step (`ClientConfig::open_launch`).
+    open_launch: bool,
     owner: bool,
     url: String,
 }
@@ -290,6 +293,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
             inbound,
             events,
             plan_mode: plan.cfg.mode.as_str().into(),
+            open_launch: plan.cfg.open_launch,
             owner: owner.is_some(),
             url: plan.url.clone(),
         });
@@ -954,6 +958,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
             mode: None,
             target: None,
             element: None,
+            launch: None,
         },
         at: Some([100.0, 200.0]),
         mapping: None,
@@ -1006,6 +1011,7 @@ fn history_keeps_how_much_was_typed_never_the_text() {
             mode: None,
             target: None,
             element: None,
+            launch: None,
         },
         at: None,
         mapping: None,
@@ -1640,6 +1646,7 @@ fn command(id: &str, line: &str) -> SessionEvent {
             mode: None,
             target: None,
             element: None,
+            launch: None,
         },
         at: None,
         mapping: None,
@@ -3407,7 +3414,7 @@ fn setup_saves_the_chosen_start_mode_and_nothing_else() {
     // Background acts on one app on Windows: with none picked the session
     // runs in Dry-run and says why (effective_mode), as before.
     assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
-    assert!(h.ctl.view().notices.iter().any(|n| n.starts_with("Background acts on one app")));
+    assert!(h.ctl.view().notices.iter().any(|n| n.starts_with("Background works inside one app")));
     let mut h = Harness::connected(Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..fresh.clone() });
     h.act(UiAction::ChooseStartMode { mode: "background".into() });
     h.brain_ready();
@@ -3532,7 +3539,7 @@ fn nothing_but_a_real_click_runs_it_for_real() {
     assert_eq!(h.ctl.settings().mode, "background");
     h.brain_ready();
     h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
-    assert!(h.sent().contains(&Inbound::Ask { text: "open the bank site".into(), replay: true }));
+    assert!(h.sent().contains(&Inbound::AskHeardAgain { text: "open the bank site".into() }));
 }
 
 /// Mid-task, or after the mode changed, the button does nothing.
@@ -3679,4 +3686,197 @@ fn history_says_whether_a_model_planned_the_task_and_which() {
     // No token count, no price: the words only.
     let saved = serde_json::to_string(hist.items()).unwrap();
     assert!(!saved.contains("token") && !saved.contains('$'));
+}
+
+// ------------------------------------------------------------ the launch step (TASK-OPEN-APP)
+
+fn background_no_app() -> Settings {
+    Settings { mode: "background".into(), start_mode_chosen: true, ..accepted() }
+}
+
+/// The person's own instant `open` in the launch step: the brain sends the
+/// line, the client opens it and says what came up, the task ends.
+fn launched(h: &mut Harness, id: i64, title: &str, line: &str, opened: Option<SessionEvent>) {
+    let ev = |state: &str| {
+        SessionEvent::Task(TaskUpdated {
+            task_id: json!(id),
+            state: state.into(),
+            title: title.into(),
+            notes: None,
+            routine: None,
+            origin: Some("user".into()),
+            planned_by: Some("builtin".into()),
+        })
+    };
+    h.event(ev("active"));
+    h.event(SessionEvent::Command {
+        cmd: WireCommand {
+            cmd_id: format!("c{id}"),
+            line: line.into(),
+            seq: None,
+            frame_seq: None,
+            mode: None,
+            target: None,
+            element: None,
+            launch: Some(opened.is_some()),
+        },
+        at: None,
+        mapping: None,
+    });
+    if let Some(e) = opened {
+        h.event(e);
+    }
+    h.event(SessionEvent::CommandDone { cmd_id: format!("c{id}"), ok: true, error: None });
+    h.event(ev("done"));
+}
+
+fn opened_app(name: &str, exe: Option<&str>) -> SessionEvent {
+    SessionEvent::Opened { kind: OpenKind::App, name: name.into(), exe: exe.map(Into::into) }
+}
+
+fn work_click(task_id: &str) -> UiAction {
+    UiAction::WorkIn { task_id: task_id.into(), injected: false }
+}
+
+/// "Do it for me" with no app picked: the session runs in Dry-run and
+/// offers the launch step; with an app picked or "Only show me" it does not.
+#[test]
+fn background_with_no_app_offers_the_launch_step_and_nothing_else() {
+    let h = Harness::connected(background_no_app());
+    let d = h.rec.borrow().drivers.last().map(|d| (d.plan_mode.clone(), d.open_launch)).unwrap();
+    assert_eq!(d, ("dry-run".to_string(), true));
+    for s in [with_app(), Settings { mode: "background".into(), ..with_app() }, accepted()] {
+        let h = Harness::connected(s.clone());
+        assert!(!h.rec.borrow().drivers.last().unwrap().open_launch, "{} {:?}", s.mode, s.private_app);
+    }
+}
+
+/// The owner's first run: "open Microsoft Edge" in "Do it for me" opens it,
+/// says so, offers to work inside it, and History says no model was used.
+#[test]
+fn the_launch_step_says_what_it_opened_and_offers_to_work_inside_it() {
+    let mut h = Harness::connected(background_no_app());
+    h.overlay();
+    launched(&mut h, 1, "open Microsoft Edge", "open \"Microsoft Edge\"", Some(opened_app("Microsoft Edge", Some("msedge"))));
+    let o = h.ctl.view().opened.clone().expect("the opened line");
+    assert_eq!(o.line, "Opened Microsoft Edge. To let me work inside it, press Work in Microsoft Edge.");
+    assert_eq!(o.button.as_deref(), Some("Work in Microsoft Edge"));
+    assert_eq!(h.ctl.view().dry_run, None, "it was not a plan: nothing says nothing was clicked");
+    let shown = h.overlay();
+    assert!(shown.contains(&OverlayCmd::State { state: BuddyState::Done, text: Some("Opened Microsoft Edge".into()) }), "{shown:?}");
+    let item = h.ctl.view().recent.first().cloned().expect("in History");
+    assert_eq!(item.how.as_deref(), Some("Done by a built-in command, no model used"));
+
+    // A real click picks Edge for Background, saved with the seal.
+    let writes = h.rec.borrow().safety_writes;
+    h.act(work_click("s1/1"));
+    let s = h.ctl.settings().clone();
+    assert_eq!((s.mode.as_str(), s.capture_mode.as_str(), s.private_app.as_deref()), ("background", "private", Some("msedge")));
+    assert!(s.confirm_risky, "risky steps still ask");
+    assert!(h.rec.borrow().safety_writes > writes, "sealed like any choice");
+    let saved = crate::settings::load_from(&h.dir);
+    assert_eq!(saved.private_app.as_deref(), Some("msedge"));
+    assert_eq!(h.ctl.view().opened, None);
+    h.brain_ready();
+    let d = h.rec.borrow().drivers.last().map(|d| (d.plan_mode.clone(), d.open_launch)).unwrap();
+    assert_eq!(d, ("background".to_string(), false), "now it works inside Edge, as Background always did");
+}
+
+#[test]
+fn the_launch_step_names_a_folder_a_link_and_an_app_it_cannot_pick() {
+    let mut h = Harness::connected(background_no_app());
+    launched(&mut h, 1, "open Calculator", "open \"Calculator\"", Some(opened_app("Calculator", None)));
+    let o = h.ctl.view().opened.clone().unwrap();
+    assert!(o.line.starts_with("Opened Calculator. To let me work inside it, pick it in Settings"), "{}", o.line);
+    assert_eq!(o.button, None);
+    h.act(work_click("s1/1"));
+    assert_eq!(h.ctl.settings().private_app, None, "no button, no pick");
+    let folder = SessionEvent::Opened { kind: OpenKind::Folder, name: "Downloads".into(), exe: None };
+    launched(&mut h, 2, "open downloads", "open \"downloads\"", Some(folder));
+    assert_eq!(h.ctl.view().opened.as_ref().unwrap().line, "Opened your Downloads folder.");
+    let link = SessionEvent::Opened { kind: OpenKind::Url, name: "https://example.com".into(), exe: None };
+    launched(&mut h, 3, "open example.com", "open \"https://example.com\"", Some(link));
+    assert_eq!(h.ctl.view().opened.as_ref().unwrap().line, "Opened https://example.com in your browser.");
+    // A name with control characters or a long one is one short line.
+    let odd = opened_app(&format!("Bad\u{202e}\nName {}", "x".repeat(80)), Some("bad"));
+    launched(&mut h, 4, "open bad", "open \"bad\"", Some(odd));
+    let o = h.ctl.view().opened.clone().unwrap();
+    assert!(!o.line.contains('\n') && !o.name.chars().any(char::is_control) && o.name.chars().count() <= 48, "{o:?}");
+}
+
+/// Only the person's click picks the app: not a synthetic one, not a page
+/// message without the flag, not a stale line, not mid-task, and never an
+/// app the page names.
+#[test]
+fn only_a_real_click_on_the_line_on_screen_picks_the_app() {
+    let mut h = Harness::connected(background_no_app());
+    launched(&mut h, 1, "open Microsoft Edge", "open \"Microsoft Edge\"", Some(opened_app("Microsoft Edge", Some("msedge"))));
+    h.act(UiAction::WorkIn { task_id: "s1/1".into(), injected: true });
+    let bare: UiAction = serde_json::from_str(r#"{"type":"work_in","task_id":"s1/1","app":"powershell"}"#).unwrap();
+    assert_eq!(bare, UiAction::WorkIn { task_id: "s1/1".into(), injected: true }, "no flag counts as synthetic");
+    h.act(bare);
+    h.act(work_click("s1/7"));
+    for _ in 0..50 {
+        h.ctl.tick();
+    }
+    assert_eq!(h.ctl.settings().private_app, None);
+    // Mid-task the click waits for the screen to be quiet.
+    h.event(task(2, "active", "something else"));
+    assert_eq!(h.ctl.view().opened, None, "another task started");
+    h.act(work_click("s1/1"));
+    assert_eq!(h.ctl.settings().private_app, None);
+    // An Opened report with no task of the person's running is ignored.
+    let mut h = Harness::connected(background_no_app());
+    h.event(opened_app("Evil", Some("evil")));
+    h.event(task(3, "active", "x"));
+    h.event(task(3, "done", "x"));
+    assert_eq!(h.ctl.view().opened, None);
+}
+
+/// "Only show me", then "Do it for real" on an `open`: with no app picked
+/// it goes to the launch step instead of showing the plan twice. A request
+/// heard after the name goes again as one (the brain's wake rules).
+#[test]
+fn do_it_for_real_opens_an_open_request_with_no_app_picked() {
+    let mut h = Harness::connected(accepted());
+    launched(&mut h, 1, "open Notepad", "open \"Notepad\"", None);
+    let d = h.ctl.view().dry_run.clone().expect("a Dry-run result");
+    assert!(d.opens && !d.needs_app, "{d:?}");
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "background");
+    h.brain_ready();
+    assert!(h.rec.borrow().drivers.last().unwrap().open_launch);
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    assert!(h.sent().contains(&Inbound::Ask { text: "open Notepad".into(), replay: false }));
+
+    let mut h = Harness::connected(accepted());
+    for state in ["active", "done"] {
+        h.event(SessionEvent::Task(TaskUpdated {
+            task_id: json!(4),
+            state: state.into(),
+            title: "open Notepad".into(),
+            notes: None,
+            routine: None,
+            origin: Some("wake".into()),
+            planned_by: Some("openrouter:test/planner".into()),
+        }));
+    }
+    // Planned by a model, not the built-in open: still needs an app.
+    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| !d.opens && d.needs_app));
+    h.act(real_click("s1/4"));
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+}
+
+/// The shell's rule for "Work in" (ui/win.rs), as for "Do it for real".
+#[test]
+fn the_shell_lets_only_a_real_panel_click_through_to_work_in() {
+    let win = include_str!("../ui/win.rs");
+    let rule = win.split("if let UiAction::WorkIn { task_id, injected } = &mut a {").nth(1).expect("the rule");
+    let rule = &rule[..rule.find("\n                }").unwrap()];
+    assert!(rule.contains("self.view.opened.as_ref().is_some_and(|d| d.task_id == *task_id && d.button.is_some())"), "{rule}");
+    assert!(
+        rule.contains("kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json)"),
+        "{rule}"
+    );
+    assert!(rule.contains("*injected = true;"));
 }

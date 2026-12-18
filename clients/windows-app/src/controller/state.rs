@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::driver::Inbound;
+use freefall_client_core::open::OpenKind;
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{
@@ -45,6 +46,27 @@ pub const DRY_RUN_LINE: &str = "I only showed what I would do. Nothing was click
 /// above the companion is not used, because it is marked "AI model" (S14d)
 /// and these are Heffy's own words; the panel has the whole line.
 pub const DRY_RUN_PILL: &str = "Dry run: nothing was clicked";
+
+/// What the launch step says once it opened something (TASK-OPEN-APP), and
+/// the pill's short form ("Opened Microsoft Edge").
+pub fn opened_line(kind: OpenKind, name: &str, can_pick: bool) -> String {
+    match kind {
+        OpenKind::App if can_pick => {
+            format!("Opened {name}. To let me work inside it, press Work in {name}.")
+        }
+        OpenKind::App => format!(
+            "Opened {name}. To let me work inside it, pick it in Settings \u{2192} General: set Share to Private: one app."
+        ),
+        OpenKind::Folder => format!("Opened your {name} folder."),
+        _ => format!("Opened {name} in your browser."),
+    }
+}
+
+/// The name a launch line shows: one line, no control characters, short.
+fn shown_name(name: &str) -> String {
+    let one: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    cap(one.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), 48)
+}
 
 /// "Do it for real" with no app picked for Background.
 pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
@@ -263,6 +285,14 @@ pub struct Controller {
     /// rerun is theirs too. A wake request reruns as a replay, which the
     /// brain checks at least as strictly.
     dry_run_user: bool,
+    /// Tasks that sent an `open` line (so "Do it for real" with no app
+    /// picked opens it in the launch step).
+    open_tasks: HashSet<String>,
+    /// What the launch step opened, by task, until the task ends.
+    launches: HashMap<String, (OpenKind, String, Option<String>)>,
+    /// The app "Work in" picks: (task, program file name), with the
+    /// `view.opened` line that offers it. Never taken from the page.
+    work_in: Option<(String, String)>,
     /// The talk key is still held after its utterance ended with the
     /// connection (`end_waiting`): its release still closes the utterance in
     /// the driver, which otherwise keeps treating the next one as the lost
@@ -421,7 +451,11 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
         ),
         Some(Mode::Background) if private_app(s).is_none() => (
             Mode::DryRun,
-            Some("Background acts on one app: pick it in Settings (Private mode). Heffy runs in Dry run.".into()),
+            Some(
+                "Background works inside one app you pick in Settings (Private mode). Until then Heffy opens the apps, \
+                 folders and links you ask for and only shows the other steps."
+                    .into(),
+            ),
         ),
         Some(m) => (m, None),
         None => (
@@ -678,6 +712,9 @@ impl Controller {
             brain_moved: None,
             no_brain: None,
             dry_run_user: false,
+            open_tasks: HashSet::new(),
+            launches: HashMap::new(),
+            work_in: None,
             talk_cut: false,
             brain_failures: 0,
             pending: Vec::new(),
@@ -968,7 +1005,7 @@ impl Controller {
         self.view.cant_think = self.cant_think();
         let needs_app = private_app(&self.settings).is_none();
         if let Some(d) = self.view.dry_run.as_mut() {
-            d.needs_app = needs_app;
+            d.needs_app = needs_app && !d.opens;
         }
         self.view.wake.off = self.wake_off_reason();
         self.view.mode = self.settings.mode.clone();
@@ -1414,6 +1451,10 @@ impl Controller {
         cfg.confirmations = Some(s.confirm_risky);
         cfg.confirm_countdown = crate::seal::clamp_countdown(s.countdown);
         cfg.extra_capabilities = capabilities(&s);
+        // The launch step: Background picked, no app yet (effective_mode
+        // runs it in Dry-run); the person's own `open` opens for real.
+        cfg.open_launch =
+            mode == Mode::DryRun && Mode::parse(s.mode.trim()) == Some(Mode::Background) && private_app(&s).is_none();
         if let Some(t) = &target {
             cfg.scope = CaptureScope::Private {
                 display: t.display,
@@ -1487,6 +1528,7 @@ impl Controller {
             }
             UiAction::ChooseStartMode { mode } => self.choose_start_mode(&mode),
             UiAction::RunForReal { task_id, injected } => self.run_for_real(task_id, injected),
+            UiAction::WorkIn { task_id, injected } => self.work_in(task_id, injected),
             UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
                 Some(what) if self.busy() => self.refuse(what),
                 _ => self.save_settings(settings),
@@ -1912,6 +1954,8 @@ impl Controller {
         }
         self.settings.mode = mode.into();
         self.view.dry_run = None;
+        self.view.opened = None;
+        self.work_in = None;
         self.persist();
         if self.session.is_some() || self.conn != Conn::Off {
             self.connect();
@@ -1953,9 +1997,10 @@ impl Controller {
             self.refuse("the mode");
             return;
         }
-        if private_app(&self.settings).is_none() {
+        if private_app(&self.settings).is_none() && !d.opens {
             // Background would open as Dry-run again (effective_mode): the
-            // request is not rerun to show the same plan twice.
+            // request is not rerun to show the same plan twice. An `open`
+            // is the exception: the launch step opens it with no app.
             log("run for real: Background has no app to act on");
             self.notice(NEEDS_APP_LINE);
             return;
@@ -1972,7 +2017,44 @@ impl Controller {
             self.replays.push(d.title.clone());
             self.ask(&d.title, false);
         } else {
-            self.ask(&d.title, true);
+            // Heard after the name: the brain starts it as a wake request
+            // again, every wake rule but the Heard question this click answered.
+            self.ask_with(&d.title, Inbound::AskHeardAgain { text: d.title.clone() });
+        }
+    }
+
+    /// "Work in <app>": pick the app the launch step opened for Background
+    /// (Share: Private, one app), saved with the seal like any choice. The
+    /// person's own click only, on the line the panel shows, and only the app
+    /// the client reported: the page names none.
+    fn work_in(&mut self, task_id: String, injected: bool) {
+        if injected {
+            log("work in: a synthetic click was ignored");
+            self.trace("work_in:injected".into());
+            return;
+        }
+        let Some((_, exe)) = self.work_in.clone().filter(|(t, _)| *t == task_id) else {
+            log("work in: not the opened app on screen");
+            self.trace("work_in:stale".into());
+            return;
+        };
+        if self.busy() {
+            self.refuse("what Heffy shares");
+            return;
+        }
+        let name = self.view.opened.as_ref().map(|o| o.name.clone()).unwrap_or_else(|| exe.clone());
+        self.view.opened = None;
+        self.work_in = None;
+        self.view.dry_run = None;
+        self.settings.capture_mode = "private".into();
+        self.settings.private_app = Some(exe);
+        self.settings.mode = "background".into();
+        self.persist();
+        log("work in: Background in the opened app");
+        self.trace("work_in".into());
+        self.notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
+        if self.session.is_some() || self.conn != Conn::Off {
+            self.connect();
         }
     }
 
@@ -2134,6 +2216,21 @@ impl Controller {
             text: t.to_string(),
             replay,
         });
+    }
+
+    /// `ask`'s checks for another kind of request (`Inbound::AskHeardAgain`).
+    fn ask_with(&mut self, text: &str, msg: Inbound) {
+        if text.trim().is_empty() || !self.settings.disclosure_accepted {
+            return;
+        }
+        if let Some(c) = self.cant_think() {
+            log("ask: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
+            return;
+        }
+        self.replays.push(text.trim().to_string());
+        self.send_or_queue(msg);
     }
 
     // ------------------------------------------------------------ microphone
@@ -2863,6 +2960,11 @@ impl Controller {
                 if self.active_task.is_none() && !within(self.insert_pending, now, ACT_STUCK) {
                     self.act_seen = Some(now);
                 }
+                if verb == "open"
+                    && let Some(id) = &self.active_task
+                {
+                    self.open_tasks.insert(id.clone());
+                }
                 self.in_flight.insert(cmd.cmd_id.clone(), now);
                 self.cmd_lines.insert(cmd.cmd_id, cmd.line);
             }
@@ -3077,6 +3179,18 @@ impl Controller {
                 self.buddy(if accepted { BuddyState::Thinking } else { BuddyState::Idle }, None);
             }
             SessionEvent::Log(line) => log(&format!("session: {line}")),
+            SessionEvent::Opened { kind, name, exe } => {
+                // The launch step opened it for real (the client checked it).
+                let Some(id) = self.active_task.clone() else {
+                    return;
+                };
+                log(&format!("launch step: opened {}", kind.as_str()));
+                self.trace(format!("opened:{}", kind.as_str()));
+                let exe = exe.filter(|e| {
+                    !e.is_empty() && e.len() <= 64 && e.chars().all(|c| c.is_ascii_alphanumeric() || "._-+ ".contains(c))
+                });
+                self.launches.insert(id, (kind, shown_name(&name), exe));
+            }
         }
     }
 
@@ -3120,11 +3234,26 @@ impl Controller {
         // never for one the model added.
         let origin = rec.origin.clone();
         let ours = matches!(origin.as_deref(), None | Some("user") | Some("wake"));
-        let dry = (t.state == "done" && rec.mode == "dry-run" && ours)
-            .then(|| DryRunDone { task_id: key.clone(), title: rec.title.clone(), line: DRY_RUN_LINE.into(), needs_app: false });
+        // The launch step opened it for real: that is what it says instead.
+        let launched = if finished { self.launches.remove(&key) } else { None };
+        let opens = self.open_tasks.contains(&key) && rec.planned_by.as_deref() == Some("builtin");
+        let dry = (t.state == "done" && rec.mode == "dry-run" && ours && launched.is_none()).then(|| DryRunDone {
+            task_id: key.clone(),
+            title: rec.title.clone(),
+            line: DRY_RUN_LINE.into(),
+            needs_app: false,
+            opens,
+        });
+        if finished {
+            self.open_tasks.remove(&key);
+        }
         if t.state == "active" {
             if self.view.dry_run.as_ref().is_some_and(|d| d.task_id != key) {
                 self.view.dry_run = None;
+            }
+            if self.view.opened.as_ref().is_some_and(|d| d.task_id != key) {
+                self.view.opened = None;
+                self.work_in = None;
             }
             self.active_task = Some(key.clone());
         } else if finished && self.active_task.as_deref() == Some(key.as_str()) {
@@ -3149,9 +3278,21 @@ impl Controller {
             self.dry_run_user = origin.as_deref() != Some("wake");
             self.view.dry_run = Some(d);
         }
+        let mut pill = None;
+        if let Some((kind, name, exe)) = launched.filter(|_| t.state == "done") {
+            let button = exe.as_ref().filter(|_| kind == OpenKind::App).map(|_| format!("Work in {name}"));
+            self.work_in = exe.filter(|_| button.is_some()).map(|e| (key.clone(), e));
+            self.view.opened = Some(OpenedDone {
+                task_id: key.clone(),
+                line: opened_line(kind, &name, button.is_some()),
+                name: name.clone(),
+                button,
+            });
+            pill = Some(cap(&format!("Opened {name}"), 40));
+        }
         if t.state == "done" && self.view.buddy != BuddyState::Error {
             let dry = self.view.dry_run.as_ref().is_some_and(|d| d.task_id == key);
-            self.buddy(BuddyState::Done, dry.then(|| DRY_RUN_PILL.into()));
+            self.buddy(BuddyState::Done, pill.or_else(|| dry.then(|| DRY_RUN_PILL.into())));
         }
         if finished && self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);

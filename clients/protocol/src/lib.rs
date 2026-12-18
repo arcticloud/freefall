@@ -119,6 +119,11 @@ pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 /// whose input backend can open (`Input::can_open`). The brain plans open
 /// lines only for clients that send it (macOS clients always can).
 pub const CAP_OPEN: &str = "open";
+/// The launch step of "Do it for me": the person picked Background but no
+/// app yet, so the session runs in dry-run, and the person's own `open`
+/// (`WireCommand::launch`) opens for real. Sent only with [`CAP_OPEN`] and
+/// only when `ClientConfig::open_launch` is set.
+pub const CAP_OPEN_LAUNCH: &str = "open.launch";
 /// Live mode (`live.start`, continuous audio and frames).
 pub const CAP_LIVE: &str = "live";
 /// The brain may send the Live model's voice (media kind 3).
@@ -449,6 +454,10 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Only on an `open` line in the launch step (capability `open.launch`):
+    /// the person's own instant `open`, which the client opens for real.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

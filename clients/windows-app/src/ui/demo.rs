@@ -54,6 +54,7 @@ pub fn base_view() -> AppView {
         brain_unverified: false,
         cant_think: None,
         dry_run: None,
+        opened: None,
         settings_ask: None,
         buddy: BuddyState::Working,
         label: "Working".into(),
