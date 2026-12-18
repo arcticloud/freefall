@@ -187,6 +187,31 @@ pub fn find(controls: &[Control], said: &str) -> Found {
     }
 }
 
+/// `list` in reading order: top to bottom, a row being the controls whose top
+/// edge lies within `slack` of the row's highest one, each row left to right.
+fn rows<'a>(mut list: Vec<&'a Control>, slack: f64) -> Vec<&'a Control> {
+    let order = |a: &&Control, b: &&Control| {
+        a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])).then(a.name.cmp(&b.name))
+    };
+    list.sort_by(order);
+    let mut out: Vec<&Control> = Vec::with_capacity(list.len());
+    let mut row: Vec<&Control> = Vec::new();
+    let mut top = f64::NEG_INFINITY;
+    for c in list {
+        if !row.is_empty() && c.rect[1] - top >= slack {
+            row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]).then(a.rect[1].total_cmp(&b.rect[1])).then(a.name.cmp(&b.name)));
+            out.append(&mut row);
+        }
+        if row.is_empty() {
+            top = c.rect[1];
+        }
+        row.push(c);
+    }
+    row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]).then(a.rect[1].total_cmp(&b.rect[1])).then(a.name.cmp(&b.name)));
+    out.append(&mut row);
+    out
+}
+
 /// One numbered control and where its badge goes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Badge {
@@ -216,12 +241,11 @@ pub fn number(controls: &[Control], screen: [f64; 4], scale: f64) -> Vec<Badge> 
     // A click at the centre must land on this control, not a smaller one on top of it.
     let all = list.clone();
     list.retain(|c| !all.iter().any(|o| !std::ptr::eq(*o, *c) && area(o.rect) < area(c.rect) && contains(o.rect, center(c.rect))));
-    // Reading order: rows (within half a badge), then left to right.
-    list.sort_by(|a, b| {
-        let row = (a.rect[1] - b.rect[1]).abs() < badge_h / 2.0;
-        let key = |c: &Control| if row { c.rect[0] } else { c.rect[1] };
-        key(a).total_cmp(&key(b)).then(a.rect[0].total_cmp(&b.rect[0]))
-    });
+    // Reading order: rows (within half a badge of the row's first control),
+    // then left to right. Rows are made first and then sorted by a key of
+    // their own: a comparator that picks its axis from each pair's distance
+    // is not a total order and can make the sort panic.
+    list = rows(list, badge_h / 2.0);
     let rects: Vec<[f64; 4]> = list.iter().map(|c| c.rect).collect();
     let (hw, hh) = (badge_w / 2.0, badge_h / 2.0);
     let mut out: Vec<Badge> = Vec::new();
@@ -546,6 +570,43 @@ mod tests {
         );
         assert_eq!(n.pick(long_n, &fresh), Err(CONTROL_GONE));
         assert!(n.pick(open_n, &fresh).is_ok());
+    }
+
+    #[test]
+    fn offset_controls_are_numbered_in_one_stable_order_whatever_the_order_they_were_read_in() {
+        // SOL-11: (100,0), (50,8) and (0,16) at scale 1: the first two share a
+        // row, so do the last two, the first and last do not. A comparator that
+        // chooses its axis pair by pair has a cycle there.
+        let make = |order: [usize; 3]| {
+            let all = [
+                c("button", "Alpha", 100.0, 0.0, 40.0, 20.0),
+                c("button", "Beta", 50.0, 8.0, 40.0, 20.0),
+                c("button", "Gamma", 0.0, 16.0, 40.0, 20.0),
+            ];
+            let w: Vec<Control> = order.iter().map(|i| all[*i].clone()).collect();
+            number(&w, [0.0, 0.0, 1280.0, 800.0], 1.0).into_iter().map(|b| b.control.name).collect::<Vec<_>>()
+        };
+        let want = ["Beta", "Alpha", "Gamma"];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            assert_eq!(make(order), want, "read in the order {order:?}");
+        }
+    }
+
+    #[test]
+    fn a_staggered_window_of_many_controls_never_makes_the_sort_panic() {
+        // A diagonal ramp of controls 8 units apart in y and 50 in x, on
+        // several columns, read in a scrambled order.
+        let mut w = Vec::new();
+        for i in 0..300u32 {
+            let (col, k) = (i % 3, i / 3);
+            w.push(c("button", &format!("B{i}"), 20.0 + 400.0 * col as f64 + 50.0 * (k % 7) as f64, 8.0 * k as f64, 40.0, 6.0));
+        }
+        w.sort_by_key(|c| c.name.bytes().map(|b| b as u32).sum::<u32>() % 17);
+        let b = number(&w, [0.0, 0.0, 2000.0, 3000.0], 1.0);
+        assert!(!b.is_empty());
+        let again = number(&w.iter().rev().cloned().collect::<Vec<_>>(), [0.0, 0.0, 2000.0, 3000.0], 1.0);
+        let names = |v: &[Badge]| v.iter().map(|b| b.control.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&b), names(&again), "the order does not depend on how the list was read");
     }
 
     #[test]
