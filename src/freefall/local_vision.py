@@ -7,6 +7,13 @@ the runner from llama.cpp's GitHub release, the model from the publisher's
 repository on Hugging Face. Downloads resume where they stopped; a file gets
 its real name only after its hash matched.
 
+In an installed Heffy the runner is not downloaded at all: the installer puts
+it in Program Files\\Heffy\\brain\\runner (packaging/stage-runner.py, the
+same pinned files), where only administrators can change it, so no program
+of this user can add a library to it between the check and the start. Only
+a brain that runs from a source checkout downloads the runner, into the
+models folder.
+
 Every file the runner loads is pinned here too, and checked again at every
 start: the brain opens the program, its libraries and the model so that no
 one can change, move or delete them, hashes them through those handles and
@@ -182,8 +189,31 @@ def models_root() -> Path:
     return root()
 
 
+BUNDLED = "runner"  # <install>\\brain\\runner, next to <install>\\brain\\python
+NO_RUNNER = (
+    "This copy of Heffy came without the program that runs the model on this PC. "
+    "Install the latest Heffy from its site, then try again."
+)
+
+
+def installed_brain() -> bool:
+    """This brain is the one the installer put in Program Files:
+    <install>\\brain\\python\\python.exe. No variable of the environment
+    changes the answer."""
+    exe = Path(sys.executable)
+    return exe.parent.name.lower() == "python" and exe.parent.parent.name.lower() == "brain"
+
+
+def bundled_runner() -> Path | None:
+    """The runner the installer put next to this brain's Python, if any."""
+    if not installed_brain():
+        return None
+    d = Path(sys.executable).parent.parent / BUNDLED
+    return d if d.is_dir() else None
+
+
 def runner_dir() -> Path:
-    return models_root() / RUNNER.folder
+    return bundled_runner() or models_root() / RUNNER.folder
 
 
 def model_dir(spec: str) -> Path:
@@ -251,7 +281,11 @@ def _have(target: Path, size: int) -> int:
 def to_download(spec: str = DEFAULT) -> tuple[int, int]:
     """(bytes still to fetch, total bytes) of the runner and the model."""
     total = RUNNER.archive.size + sum(f.size for f in MODELS[spec].files)
-    have = RUNNER.archive.size if runner_installed() else _have(models_root() / RUNNER.archive.name, RUNNER.archive.size)
+    have = (
+        RUNNER.archive.size
+        if bundled_runner() or runner_installed()
+        else _have(models_root() / RUNNER.archive.name, RUNNER.archive.size)
+    )
     d = model_dir(spec)
     have += sum(_have(d / f.name, f.size) for f in MODELS[spec].files)
     return total - have, total
@@ -260,6 +294,8 @@ def to_download(spec: str = DEFAULT) -> tuple[int, int]:
 def problem(spec: str = DEFAULT) -> str | None:
     if not supported():
         return WINDOWS_ONLY
+    if installed_brain() and bundled_runner() is None:
+        return NO_RUNNER
     if not installed(spec):
         return f"The model {MODELS[spec].title} is not on this PC yet. Download it in Settings > Models."
     return None
@@ -501,18 +537,28 @@ def install(
         raise LocalVisionError(WINDOWS_ONLY)
     m = MODELS[spec]
     total = RUNNER.archive.size + sum(f.size for f in m.files)
+    if installed_brain() and bundled_runner() is None:
+        raise LocalVisionError(NO_RUNNER)
     http = client or download_client()
     root = models_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
         _guard_dir(root)
-        if runner_dir().exists():
+        if bundled_runner() is None and runner_dir().exists():
             _guard_dir(runner_dir())
         # A paused install can be killed while it unpacks: its folder stays.
         for left in root.glob(RUNNER.folder + ".*.tmp"):
             shutil.rmtree(left, ignore_errors=True)
         base = 0
-        if _runner_whole():
+        if bundled_runner() is not None:
+            if not _runner_whole():
+                raise LocalVisionError(
+                    "The program that came with Heffy for the model on this PC is damaged. Reinstall Heffy."
+                )
+            progress(RUNNER.archive.size, total)
+        elif installed_brain():
+            raise LocalVisionError(NO_RUNNER)
+        elif _runner_whole():
             progress(RUNNER.archive.size, total)
         else:
             z = root / RUNNER.archive.name
@@ -539,7 +585,8 @@ def remove(spec: str = DEFAULT) -> None:
     """The runner (stopped first) and the model, with any partial files."""
     stop()
     root = models_root()
-    for p in (runner_dir(), model_dir(spec)):
+    # The installer's runner is not ours to remove.
+    for p in ((model_dir(spec),) if bundled_runner() else (runner_dir(), model_dir(spec))):
         try:
             shutil.rmtree(p)
         except FileNotFoundError:
@@ -868,6 +915,23 @@ def _child_env(key: str) -> dict[str, str]:
     return env
 
 
+def _ascii_path(path: Path) -> str:
+    """`path` for a program that reads paths in the Windows code page: as it
+    is when it is ASCII, else its short (8.3) name."""
+    text = str(Path(os.path.abspath(path)))
+    if text.isascii():
+        return text
+    buf = ctypes.create_unicode_buffer(1024)
+    k = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
+    n = k.GetShortPathNameW(text, buf, len(buf)) if k else 0
+    if not n or n >= len(buf) or not buf.value.isascii():
+        raise LocalVisionError(
+            "Heffy cannot give the model to its program: the folder name has letters the program cannot read. "
+            "Keep the models in a folder with a plain Latin name (the FREEFALL_MODELS_DIR setting)."
+        )
+    return buf.value
+
+
 class Server:
     """One llama-server the brain started. `command` replaces the real
     program in tests (a fake server that is still our own child)."""
@@ -908,13 +972,20 @@ class Server:
         m = MODELS[self.spec]
         if self._command is not None:
             return [*self._command, "--port", str(self.port)]
+        if bundled_runner() is None:
+            # Relative ASCII paths from the runner's folder (in the models
+            # folder): the program cannot open a path outside the Windows
+            # code page (a Cyrillic user name).
+            model, mmproj = f"..\\{m.folder}\\{m.model.name}", f"..\\{m.folder}\\{m.mmproj.name}"
+        else:
+            # The runner is in Program Files, away from the models: whole
+            # paths, in their short ASCII form when the name has other letters.
+            model = _ascii_path(model_dir(self.spec) / m.model.name)
+            mmproj = _ascii_path(model_dir(self.spec) / m.mmproj.name)
         a = [
             str(runner_dir() / RUNNER.program),
             "--host", "127.0.0.1", "--port", str(self.port),
-            # Relative ASCII paths from the runner's folder: the program
-            # cannot open a path outside the Windows code page (a Cyrillic
-            # user name).
-            "--model", f"..\\{m.folder}\\{m.model.name}", "--mmproj", f"..\\{m.folder}\\{m.mmproj.name}",
+            "--model", model, "--mmproj", mmproj,
             # Two slots of 8192 tokens: the pointing question runs while
             # the plan is still being written, not after it.
             "--ctx-size", "16384", "--parallel", "2",

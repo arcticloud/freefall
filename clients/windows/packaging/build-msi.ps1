@@ -402,6 +402,16 @@ Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Re
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+# The program that runs the model on this PC (llama.cpp's llama-server and
+# the 22 libraries it loads, each pinned by SHA-256 in
+# src\freefall\local_vision.py): downloaded here, once, and installed into
+# Program Files next to the brain's Python. Installed Heffy never downloads a
+# program itself, so no other program of the user can add a library to a
+# folder the model's runner starts from.
+$RunnerOut = Join-Path $Stage "brain\runner"
+& $Python -I -B (Join-Path $Here "stage-runner.py") --out $RunnerOut --cache (Join-Path $Out "runner-cache")
+if ($LASTEXITCODE -ne 0) { throw "the runner for the model on this PC could not be staged" }
+if (-not (Test-Path -LiteralPath (Join-Path $RunnerOut "llama-server.exe"))) { throw "brain\runner has no llama-server.exe" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }

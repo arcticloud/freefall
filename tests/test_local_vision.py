@@ -213,6 +213,119 @@ def test_a_runner_zip_with_a_path_in_a_name_is_refused(catalogue, monkeypatch):
     assert not (lv.models_root().parent / "evil.exe").exists()
 
 
+# --- the runner that comes with Heffy [R1-1] ----------------------------------
+
+
+@pytest.fixture
+def program_files(catalogue, tmp_path, monkeypatch):
+    """An installed brain: <Heffy>\\brain\\python\\python.exe, with the runner
+    the installer put in <Heffy>\\brain\\runner (here: the catalogue's files)."""
+    brain = tmp_path / "Heffy" / "brain"
+    (brain / "python").mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(brain / "python" / "python.exe"))
+    return brain
+
+
+def put_runner(brain: Path) -> Path:
+    runner = brain / "runner"
+    runner.mkdir()
+    for name, data in {"llama-server.exe": b"MZ fake", "ggml-base.dll": b"dll"}.items():
+        (runner / name).write_bytes(data)
+    return runner
+
+
+def test_an_installed_brain_finds_the_runner_next_to_its_python_and_nowhere_else(program_files, monkeypatch):
+    assert lv.installed_brain() and lv.bundled_runner() is None
+    runner = put_runner(program_files)
+    assert lv.bundled_runner() == runner and lv.runner_dir() == runner
+    # Not a variable of the environment, and not a brain that runs from a checkout.
+    monkeypatch.setenv("FREEFALL_RUNNER_DIR", str(program_files.parent))
+    assert lv.runner_dir() == runner
+    monkeypatch.setattr(sys, "executable", str(program_files.parent / "python.exe"))
+    assert not lv.installed_brain() and lv.bundled_runner() is None
+    assert lv.runner_dir() == lv.models_root() / lv.RUNNER.folder
+
+
+def test_with_the_runner_from_the_installer_only_the_models_are_downloaded(program_files, catalogue):
+    put_runner(program_files)
+    total = lv.RUNNER.archive.size + 8000
+    assert lv.to_download("test") == (8000, total)
+    seen = []
+    lv.install("test", lambda done, t: seen.append(done), client=client(catalogue))
+    assert lv.installed("test")
+    assert all(not str(r.url).endswith("runner.zip") for r in catalogue.requests), "no program was downloaded"
+    assert not (lv.models_root() / lv.RUNNER.folder).exists()
+    assert seen[-1] == total
+    lv.remove("test")
+    assert (program_files / "runner" / "llama-server.exe").is_file(), "the installer's runner stays"
+    assert not lv.model_installed("test")
+
+
+def test_an_installed_brain_without_the_runner_never_downloads_a_program(program_files, catalogue):
+    assert "came without" in lv.problem("test")
+    with pytest.raises(lv.LocalVisionError, match="came without"):
+        lv.install("test", client=client(catalogue))
+    assert catalogue.requests == [], "nothing was downloaded, models included"
+
+
+def test_a_damaged_runner_from_the_installer_says_to_reinstall_heffy(program_files, catalogue):
+    runner = put_runner(program_files)
+    (runner / "ggml-base.dll").write_bytes(b"dlx")
+    with pytest.raises(lv.LocalVisionError, match="Reinstall Heffy"):
+        lv.install("test", client=client(catalogue))
+
+
+def test_the_runner_in_program_files_gets_absolute_paths_the_program_can_read(program_files, catalogue):
+    put_runner(program_files)
+    s = lv.Server("test")
+    a = s.args()
+    assert a[0] == str(program_files / "runner" / "llama-server.exe")
+    model = a[a.index("--model") + 1]
+    assert Path(model) == lv.model_dir("test") / "m.gguf" and model.isascii()
+    assert s.cwd() == program_files / "runner"
+
+
+def test_a_model_path_with_letters_outside_ascii_is_given_as_its_short_name(tmp_path):
+    folder = tmp_path / "\u041f\u0440\u0438\u0432\u0435\u0442"
+    folder.mkdir()
+    (folder / "m.gguf").write_bytes(b"x")
+    try:
+        short = lv._ascii_path(folder / "m.gguf")
+    except lv.LocalVisionError:
+        pytest.skip("this volume has no short names")
+    assert short.isascii() and Path(short).read_bytes() == b"x"
+    assert lv._ascii_path(tmp_path / "a.gguf") == str(tmp_path / "a.gguf")
+
+
+PACKAGING = Path(__file__).resolve().parents[1] / "clients" / "windows" / "packaging"
+
+
+def test_the_package_builder_puts_the_pinned_runner_in_the_install_folder(catalogue, tmp_path):
+    """[R1-1] stage-runner.py is what build-msi.ps1 runs: the pinned files of
+    the pinned archive, nothing else, in brain\\runner."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("stage_runner", PACKAGING / "stage-runner.py")
+    stage_runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stage_runner)
+    names = stage_runner.stage(tmp_path / "brain" / "runner", tmp_path / "cache", client(catalogue))
+    assert names == sorted(lv.RUNNER.files) == sorted(p.name for p in (tmp_path / "brain" / "runner").iterdir())
+    bad = _zip({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"DLL"})
+    catalogue.files[lv.RUNNER.archive.url] = bad
+    (tmp_path / "cache" / lv.RUNNER.archive.name).unlink()
+    with pytest.raises(lv.LocalVisionError):
+        stage_runner.stage(tmp_path / "brain2" / "runner", tmp_path / "cache", client(catalogue))
+
+
+def test_the_msi_scripts_stage_and_check_the_runner_and_the_notices_name_llama_cpp():
+    build = (PACKAGING / "build-msi.ps1").read_text(encoding="utf-8")
+    check = (PACKAGING / "check-msi.ps1").read_text(encoding="utf-8")
+    assert 'stage-runner.py") --out $RunnerOut' in build and 'Join-Path $Stage "brain\\runner"' in build
+    assert build.index("stage-runner.py") < build.index("Nothing in the package may name the checkout")
+    assert '"brain\\runner\\llama-server.exe"' in check
+    assert "llama.cpp" in (PACKAGING / "THIRD-PARTY-NOTICES.txt").read_text(encoding="ascii")
+
+
 # --- links planted before a write [R1-5] -------------------------------------
 
 
