@@ -674,8 +674,10 @@ class WireGate(SafetyGate):
                 # A risk score asked first: the question still names the
                 # control (and what the gate learned there) like any other.
                 runs = self.runs_rule(cmd, [el])
-                floor = runs[1] if runs is not None else self.floor(cmd, "", [el])
-                return replace(v, reason=floor or f"target is {ask['what']}")
+                if runs is not None:
+                    # What check_pointer keeps of a line that runs a program.
+                    return replace(v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1])
+                return replace(v, reason=self.floor(cmd, "", [el]) or f"target is {ask['what']}")
             return v
         tag = f"number {n}" if n is not None else "on a page or in a message"
         shown = v.action == "confirm" and (

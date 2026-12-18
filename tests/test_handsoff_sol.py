@@ -436,3 +436,22 @@ def test_a_numbered_run_button_keeps_its_number_and_the_run_a_program_warning_wh
             assert sent == ["click 55 16"]
 
     run(go())
+
+
+# ---------------------------------------------------------------- G3
+def test_a_named_run_button_keeps_the_run_a_program_warning_when_the_risk_check_asked(monkeypatch):
+    """G3: `click Run` (a name, no number) asked by the risk score used to
+    leave only coordinates in the question."""
+    Model(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 4}')
+
+    async def go():
+        async with client(decider="fake", capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "Run", "context": "Do you want to run this file?"}
+            sent, asked, _, _ = await say(ws, "click Run", controls=lambda q: {"found": found("Run")}, at=el)
+            assert len(asked) == 1, asked
+            q = asked[0].lower()
+            assert "runs or installs a program" in q and 'button "run"' in q, asked
+            assert "do you want to run this file?" in q, asked
+
+    run(go())
