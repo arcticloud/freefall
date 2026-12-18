@@ -465,8 +465,13 @@ function Install-Heffy {
         if ($held) { $held.Dispose() }
         if ($client) { $client.Dispose() }
         if ($stage) {
+            # Only what this script made, and never recursive: PowerShell 5.1
+            # follows a link into its target when it deletes recursively. The
+            # file goes while the folder is still held; an empty folder (or a
+            # link standing in for it, which is then removed itself) after.
+            if ($msi) { try { [IO.File]::Delete($msi) } catch { } }
             $stage.Handle.Dispose()
-            Remove-Item -LiteralPath $stage.Path -Recurse -Force -ErrorAction SilentlyContinue
+            try { [IO.Directory]::Delete($stage.Path) } catch { }
         }
     }
     switch ($code) {

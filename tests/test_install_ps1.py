@@ -555,6 +555,7 @@ def test_the_script_runs_no_other_code_and_changes_no_network_setting():
         r"Invoke-WebRequest",  # follows redirects to any host by itself
         r"Invoke-RestMethod",
         r"-OutFile",
+        r"-Recurse",  # PowerShell 5.1 follows a junction into its target when deleting
         r"WebClient",
     ):
         assert not re.search(banned, code, re.IGNORECASE), banned
