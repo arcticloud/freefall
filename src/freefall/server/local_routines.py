@@ -16,6 +16,7 @@ One step may be the blank: a `type` step whose words come with the request,
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from .. import instant_lang
@@ -48,8 +49,21 @@ def key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+def _shown(c: str) -> bool:
+    """One character of a name or step. The app keeps exactly this rule
+    (routines.rs `plain`): no control, line or paragraph separator, private
+    use or bidi override, but the joiners real names need (a ZWJ in an emoji,
+    a ZWNJ in Hindi or Arabic) are fine. `str.isprintable` is not this rule:
+    it refuses every format character and so refused the whole list."""
+    return not (
+        unicodedata.category(c) in ("Cc", "Cs", "Co", "Zl", "Zp")
+        or "\u202a" <= c <= "\u202e"
+        or "\u2066" <= c <= "\u2069"
+    )
+
+
 def _plain(s, limit: int) -> bool:
-    return isinstance(s, str) and 0 < len(s.strip()) <= limit and s.isprintable() and "\n" not in s
+    return isinstance(s, str) and 0 < len(s.strip()) <= limit and all(_shown(c) for c in s)
 
 
 def catalog(data: dict) -> dict[str, LocalRoutine]:

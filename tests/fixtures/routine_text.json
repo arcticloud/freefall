@@ -1,0 +1,16 @@
+[
+  ["two", true],
+  ["Caf\u00e9 \u6d4b\u8bd5", true],
+  ["\ud83d\udc68\u200d\ud83d\udcbb dev", true],
+  ["\u0915\u094d\u200c\u0937 \u0930\u0942\u091f\u0940\u0928", true],
+  ["\u0645\u0631\u062d\u0628\u0627\u200f \u0628\u0643", true],
+  ["zero\u200bwidth", true],
+  ["tab\there", false],
+  ["new\nline", false],
+  ["bell\u0007", false],
+  ["line\u2028sep", false],
+  ["para\u2029sep", false],
+  ["evil\u202etxt", false],
+  ["iso\u2066late", false],
+  ["private\ue000use", false]
+]

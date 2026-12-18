@@ -73,3 +73,22 @@ SAVE_HINT = [
 def test_finding9_save_hint_needs_a_count_or_commands(said, lang, hint):
     got = instant.match(said, platform="windows")
     assert (got is not None and got.kind == "save_hint") == hint
+
+
+# Finding 12 (earlier, not fixed): the app and the brain take the same text.
+import json
+from pathlib import Path
+
+from freefall.server import local_routines
+
+TEXTS = json.loads((Path(__file__).resolve().parent / "fixtures" / "routine_text.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("text, ok", TEXTS)
+def test_finding12_the_brain_takes_the_same_names_and_steps_as_the_app(text, ok):
+    row = dict(name=text, steps=[text])
+    if ok:
+        assert list(local_routines.catalog(dict(routines=[row]))) == [local_routines.key(text)]
+    else:
+        with pytest.raises(ValueError):
+            local_routines.catalog(dict(routines=[row]))

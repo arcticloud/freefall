@@ -110,9 +110,19 @@ fn tidy(step: &str) -> String {
     step.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// One character of a name or step, as the brain takes it
+/// (`local_routines._shown`, tests/fixtures/routine_text.json): no control, line
+/// or paragraph separator, private use or bidi override. Joiners real names need
+/// (a ZWJ in an emoji, a ZWNJ in Hindi or Arabic) are fine on both sides.
+fn shown(c: char) -> bool {
+    !(c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}'))
+}
+
 fn plain(s: &str, max: usize) -> bool {
     let n = s.trim().chars().count();
-    n > 0 && n <= max && !s.chars().any(char::is_control)
+    n > 0 && n <= max && s.chars().all(shown)
 }
 
 /// What the brain accepts in `local_routines.set` (local_routines.catalog).
@@ -484,6 +494,16 @@ mod tests {
         assert!(changed && r.list.len() == 1 && r.list[0].steps == vec!["type \"ferry tickets\"".to_string()]);
         let (_, changed) = apply(&mut r, &rec, &Typed::Delete { name: "search".into(), ru: false });
         assert!(changed && r.list.is_empty());
+    }
+
+    #[test]
+    fn the_text_rule_is_the_brains() {
+        let rows: Vec<(String, bool)> =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/routine_text.json")).unwrap();
+        assert!(rows.len() >= 10);
+        for (text, ok) in rows {
+            assert_eq!(plain(&text, 40), ok, "{text:?}");
+        }
     }
 
     #[test]
