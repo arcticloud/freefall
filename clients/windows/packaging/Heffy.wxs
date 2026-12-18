@@ -261,7 +261,7 @@
                  Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /t REG_SZ /d &quot;\&quot;[InstallDir]bin\heffy.exe\&quot;&quot; /f"
                  Before="WriteRunValue"
                  Sequence="execute"
-                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
     <CustomAction Id="WriteRunValue"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
@@ -273,7 +273,7 @@
                  Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /f"
                  Before="DeleteRunValue"
                  Sequence="execute"
-                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
     <CustomAction Id="DeleteRunValue"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
@@ -317,8 +317,8 @@
       <Custom Action="SaveDesktopShortcut" After="SaveMachineChoice" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
-      <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (NOT Installed OR CHOICECONFIRMED = &quot;1&quot;)" />
+      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
+      <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
       <Custom Action="RemoveRunValue" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveOptions" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
