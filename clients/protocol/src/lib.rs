@@ -35,6 +35,9 @@ pub mod ev {
     /// macOS app companion events; this skeleton does not send them yet.
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
+    /// The routines of instant commands the app saved (sent only to a brain
+    /// whose session.created says `local_routines`).
+    pub const LOCAL_ROUTINES_SET: &str = "local_routines.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
     /// the `draw` capability, which this client does not have yet.
@@ -71,7 +74,7 @@ pub mod ev {
     pub const WAKE_TEST_RESULT: &str = "wake.test.result";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 24] = [
+pub const CLIENT_TO_BRAIN: [&str; 25] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -89,6 +92,7 @@ pub const CLIENT_TO_BRAIN: [&str; 24] = [
     ev::AX_ELEMENTS,
     ev::MEMORY_SET,
     ev::ROUTINES_SET,
+    ev::LOCAL_ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
     ev::WAKE_START,
@@ -417,6 +421,9 @@ pub struct SessionCreated {
     /// The brain accepts `routines.set` from this client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routines: Option<bool>,
+    /// The brain accepts `local_routines.set`: routines of instant commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_routines: Option<bool>,
     /// The brain listens for a name (`wake.start`) for this client. Without
     /// it the client never sends `wake.start` nor a wake stream (S20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,10 +476,24 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Only with a `copy X Y W H` line: the picture to put on the clipboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<CopyImage>,
     /// Only on an `open` line in the launch step (capability `open.launch`):
     /// the person's own instant `open`, which the client opens for real.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<bool>,
+}
+
+/// `computer.commands` `image`: a region of the frame the brain cut, as PNG.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CopyImage {
+    /// base64 PNG
+    pub png: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -501,6 +522,10 @@ pub struct ConfirmRequest {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Say {
     pub text: String,
+    /// Heffy's own words, written with no model ("what can I say", the
+    /// routine list, the clipboard notice). Never on a model's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -541,6 +566,13 @@ pub struct TaskUpdated {
     /// `user` or `model`: the app's memory keeps only user tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The task ran on this computer with no model: `command` (an instant
+    /// command), `routine` (a saved routine) or `answer` (Heffy's own answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
+    /// It typed where a password may be: never saved in a routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
     /// How it was planned, once started: `builtin` (an instant command) or
     /// `routine` (no model called for either), else the planner's provider
     /// spec. Absent from older brains.

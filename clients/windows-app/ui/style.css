@@ -458,6 +458,22 @@ input[type="range"]:disabled { opacity: 0.4; }
 .sec-head .link { font-size: 12px; }
 .card { background: var(--layer); border: 1px solid var(--stroke); border-radius: var(--r-card); padding: 12px 14px; }
 .answer-text { font-family: var(--pf); font-size: var(--p-body); line-height: var(--p-lh); color: var(--ink); max-height: calc(var(--p-lh) * 6); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; white-space: pre-wrap; }
+/* Heffy's own answer (the command list, a routine) is shown whole; the activity scrolls. */
+.answer-text.full { display: block; -webkit-line-clamp: unset; max-height: none; overflow: visible; }
+/* The command list: a label over each group, the phrases to say as keys. */
+.answer-text.list { white-space: normal; }
+.say-list { display: flex; flex-direction: column; gap: 12px; }
+.say-intro { margin: 0; }
+.say-foot { margin: 0; color: var(--ink-2); font-size: var(--p-sm); line-height: 17px; }
+.say-label { margin-bottom: 5px; color: var(--ink-2); font-size: var(--p-sm); line-height: 16px; font-weight: 600; }
+.say-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
+.say-phrase { padding: 1px 8px; border: 1px solid var(--stroke-strong); border-radius: 6px; background: var(--subtle); color: var(--ink); font-size: 13px; line-height: 20px; }
+.say-line { display: flex; align-items: baseline; gap: 8px; }
+.say-line + .say-line { margin-top: 5px; }
+.say-line .say-phrase { flex: none; max-width: 60%; }
+.say-note { min-width: 0; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+.p-activity.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); }
+.panel.measure .p-activity.more { -webkit-mask-image: none; mask-image: none; }
 .answer-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .answer-actions .note { margin-left: auto; font-size: 12px; color: var(--ok); }
 

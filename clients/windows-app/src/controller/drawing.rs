@@ -85,7 +85,7 @@ pub fn hook(out: Sender<Internal>, wake: Wake, serial: u64) -> LineHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::protocol::ElementRef;
+    use freefall_client_core::protocol::{ElementRef, Mode};
 
     fn cmd(line: &str) -> WireCommand {
         WireCommand {
@@ -96,6 +96,7 @@ mod tests {
             mode: None,
             target: None,
             element: None,
+            image: None,
             launch: None,
         }
     }
@@ -107,6 +108,9 @@ mod tests {
                 frame: [960, 540],
             }),
             element: None,
+            session_mode: Mode::DryRun,
+            drive_consent: false,
+            bound: false,
         }
     }
 
@@ -121,7 +125,7 @@ mod tests {
         );
         assert_eq!(overlay_cmd(&cmd("clear"), &ctx()).unwrap(), Some(OverlayCmd::Clear));
         assert_eq!(
-            overlay_cmd(&cmd("erase @a"), &LineContext { mapping: None, element: None }).unwrap(),
+            overlay_cmd(&cmd("erase @a"), &LineContext { mapping: None, element: None, session_mode: Mode::DryRun, drive_consent: false, bound: false }).unwrap(),
             Some(OverlayCmd::Draw { command: json!({"line": "erase @a"}) })
         );
     }
@@ -154,7 +158,7 @@ mod tests {
     fn refusals_are_errors_the_brain_understands() {
         assert!(overlay_cmd(&cmd("box 1 2"), &ctx()).unwrap_err().starts_with("bad_command"));
         assert!(overlay_cmd(&cmd("label 1 2 \"enter your password\""), &ctx()).is_err());
-        let none = LineContext { mapping: None, element: None };
+        let none = LineContext { mapping: None, element: None, session_mode: Mode::DryRun, drive_consent: false, bound: false };
         assert_eq!(overlay_cmd(&cmd("box 1 2 3 4"), &none).unwrap_err(), "no_frame_mapping");
     }
 }

@@ -86,6 +86,9 @@ pub enum Inbound {
     Resume,
     /// Planner memory. The driver sends it again after every reconnect.
     Memory(String),
+    /// The routines of instant commands the app saved (the app sends them
+    /// again after every connect).
+    LocalRoutines(Vec<crate::protocol::brain::LocalRoutine>),
     InsertAnswer(String),
     Task {
         op: TaskOp,
@@ -974,6 +977,7 @@ fn request<T: Transport>(
             kept.memory = Some(text.clone());
             c.set_memory(&text)
         }
+        Inbound::LocalRoutines(list) => c.set_local_routines(&list),
         Inbound::InsertAnswer(text) => {
             if !c.insert_answer(&text)? {
                 out.send(SessionEvent::Log("nothing to insert".into()));
@@ -1051,6 +1055,7 @@ fn offline<T: Transport>(
             | Inbound::WakeSound(_)
             | Inbound::WakeStart { .. }
             | Inbound::WakeStop
+            | Inbound::LocalRoutines(_)
             | Inbound::WakeTestStart { .. }
             | Inbound::WakeTestStop => {}
             Inbound::ClientState { pointer, frontmost } => {

@@ -18,12 +18,22 @@
                                   (a little more: half of it)
     another page | one more page -> the same scroll again within 15 s, else one page down
 
+    screenshot                 -> copy 0 0 W H   (the frame Heffy sees, to the clipboard)
+    label <text>               -> label X Y "<text>"   (a note on the overlay, fades)
+    what can I say | help      -> the list below, in the person's language
+    routines | run <name> [with <words>]   -> saved routines (session.py)
+
+The same commands in Russian, Spanish, Portuguese, German, French, Chinese,
+Japanese, Korean, Arabic and Hindi come from phrase tables in data files
+(instant_lang.py, instant_phrases/), read as UTF-8 and matched just as
+strictly: the whole utterance or nothing.
+
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
 model wrote. Anything else, including a phrase that only looks like one of
-these ("open the settings and turn on dark mode", "type a reply to Anna"),
-returns None and goes to the model as before. No model, network or key is
-needed for a match.
+these ("open the settings and turn on dark mode", "type a reply to Anna",
+or the same request said in any other language), returns None and goes to the
+model as before. No model, network or key is needed for a match.
 """
 
 from __future__ import annotations
@@ -33,6 +43,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from . import instant_lang
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
@@ -46,6 +57,10 @@ MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
 PAGE_FRACTION = 0.85  # a page: this much of the frame height, so a little context stays
 MAX_PAGES = 10
+MAX_LABEL_WORDS = 6  # without quotes: more words read like a task for the model
+MAX_LABEL_CHARS = 80  # a note, not a page (the overlay draws up to draw.MAX_LABEL)
+# Kinds that post no input: the session answers them itself.
+SPOKEN = frozenset({"help", "routines", "save_hint"})
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
@@ -167,8 +182,10 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    # open | scroll | press | click | type | repeat | label | screenshot
+    # | help | routines | save_hint | run
+    kind: str
+    text: str = ""  # open: the name; type, label: the text; run: what follows the verb
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -176,6 +193,11 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    lang: str = "en"  # the language the phrase was said in (help answers in it)
+    named: bool = False  # run: the phrase said "routine", so an unknown name is an error, not a task
+
+
+_QUOTE_PAIRS = {"\u201c": "\u201d", "\xab": "\xbb", "\u201e": "\u201c", "\u300c": "\u300d", "\u300e": "\u300f", "\u2018": "\u2019", "\xbb": "\xab", "\u201a": "\u2018"}
 
 
 # The client capability for the launch step (TASK-OPEN-APP): the person
@@ -216,7 +238,7 @@ def _quoted(s: str) -> str | None:
     s = s.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
         return s[1:-1]
-    if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
+    if len(s) >= 2 and _QUOTE_PAIRS.get(s[0]) == s[-1]:
         return s[1:-1]
     return None
 
@@ -240,6 +262,185 @@ def match(
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
+    found = _match_en(text, last_scroll=last_scroll, now=now, platform=platform, app=app)
+    if found is not None and found.kind != "open":
+        return found
+    # "abre os downloads": the English and Spanish rules read a name "os
+    # downloads", the Portuguese table reads the Downloads folder. A folder or
+    # app a table knows wins, then the first reading.
+    first = None
+    hits = list(instant_lang.matches(text))
+    if any(h.command == "label" and _label_reads_like_task(h) for h in hits):
+        # One language reads "label this email as important" as a task: so
+        # do they all ("label" is a word in English and German alike).
+        hits = [h for h in hits if h.command != "label"]
+    for hit in hits:
+        data = _from_hit(hit, last_scroll=last_scroll, now=now, platform=platform, app=app)
+        if data is None:
+            continue
+        if data.kind != "open":
+            return data
+        named = instant_lang.open_name(hit.lang, hit.arg or "")
+        if named is not None and named.known:
+            return data
+        first = first or data
+    return found or first
+
+
+def _label_reads_like_task(hit) -> bool:
+    """An unquoted label that reads like a task in its language or in English."""
+    arg = (hit.arg or "").strip()
+    if _quoted(arg) is not None:
+        return False
+    return any(instant_lang.reads_like_task(code, arg, max_words=MAX_LABEL_WORDS) for code in {hit.lang, "en"})
+
+
+def _recent(last_scroll, now) -> tuple[int, int] | None:
+    """(dx, dy) of a scroll in the last 15 s, else None."""
+    if last_scroll is None or now is None:
+        return None
+    t, dx, dy = last_scroll
+    return (dx, dy) if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy) else None
+
+
+_DATA_SCROLL = {
+    "scroll_down": DEFAULT_NOTCHES,
+    "scroll_up": -DEFAULT_NOTCHES,
+    "scroll_down_bit": 1,
+    "scroll_up_bit": -1,
+    "scroll_down_lot": 8,
+    "scroll_up_lot": -8,
+}
+_DATA_PRESS = {"next_tab": ("control", "tab"), "prev_tab": ("control", "shift", "tab")}
+
+
+def _from_hit(hit, *, last_scroll, now, platform, app) -> Intent | None:
+    """The intent a phrase-table hit stands for, by the same rules as the
+    English grammar: browser keys only in a browser, a repeat only within 15 s
+    of a scroll, typed text only when it is quoted."""
+    c, lang = hit.command, hit.lang
+    if c in _DATA_SCROLL:
+        return Intent("scroll", dy=_DATA_SCROLL[c] * NOTCH_PX, lang=lang)
+    if c in ("page_down", "page_up"):
+        return Intent("scroll", pages=1.0 if c == "page_down" else -1.0, lang=lang)
+    if c in ("again", "little_more"):
+        if (recent := _recent(last_scroll, now)) is None:
+            return None  # "more (in Russian)" means nothing without a scroll just before
+        return Intent("repeat", dx=recent[0], dy=recent[1], scale=0.5 if c == "little_more" else 1.0, lang=lang)
+    if c == "another_page":
+        if (recent := _recent(last_scroll, now)) is not None:
+            return Intent("repeat", dx=recent[0], dy=recent[1], lang=lang)
+        return Intent("scroll", pages=1.0, lang=lang)
+    if c in _DATA_PRESS:
+        return Intent("press", keys=_DATA_PRESS[c], lang=lang)
+    if c in ("zoom_in", "zoom_out"):
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        return Intent("press", keys=(shortcut, "=" if c == "zoom_in" else "-"), lang=lang)
+    shortcut = {"new_tab": "new_tab", "back": "back", "forward": "forward", "reload": "reload", "find": "find"}
+    if c in shortcut or c == "undo":
+        name = shortcut.get(c, "undo")
+        if name in BROWSER_ONLY and not is_browser(app):
+            return None
+        return Intent("press", keys=_shortcut_keys(name, platform), lang=lang)
+    if c == "click":
+        return Intent("click", lang=lang)
+    if c == "double_click":
+        return Intent("click", count=2, lang=lang)
+    if c == "right_click":
+        return Intent("click", button="right", lang=lang)
+    if c in ("screenshot", "help", "routines"):
+        return Intent(c, lang=lang)
+    arg = (hit.arg or "").strip()
+    if c == "save_hint":
+        return Intent("save_hint", lang=lang)
+    if c in ("run", "run_named"):
+        if not arg or len(arg) > 200 or not arg.isprintable():
+            return None
+        return Intent("run", text=arg, lang=lang, named=c == "run_named")
+    if c == "label":
+        body = _quoted(arg)
+        if _label_reads_like_task(hit):
+            return None  # "label the photos by date and move them" is a task
+        body = (arg if body is None else body).strip()
+        if not body or len(body) > MAX_LABEL_CHARS or not body.isprintable():
+            return None
+        return Intent("label", text=body, lang=lang)
+    if c == "type":
+        # Only quoted text: "write a letter to Anna" in Russian is a task for
+        # the model; the same verb with quoted words types these words.
+        body = _quoted(arg)
+        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+            return None
+        return Intent("type", text=body, lang=lang)
+    if c == "press":
+        words = re.sub(r"\s(key|keys)$", "", arg, flags=re.I).replace("+", " ").split()
+        if not words or len(words) > 5:
+            return None
+        keys = parse_combo("+".join(words))
+        return Intent("press", keys=tuple(keys), lang=lang) if keys is not None else None
+    if c == "open":
+        return _open_intent(lang, arg)
+    return None
+
+
+_LATIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .'&+-]*$")
+_NATIVE_NAME = re.compile(r"^[^\W_][\w .'-]*$")
+# Languages whose app names are words between spaces, with a list of the
+# words that make a request a task; the rest open only the names they list.
+_NATIVE_OPEN = frozenset({"ru", "es", "pt", "fr"})
+# German writes every noun with a capital ("Letzte Rechnung \u00f6ffnen" is
+# "open the last invoice"), so a capital letter says nothing about an app:
+# German opens only the apps and folders its table names.
+_KNOWN_OPEN_ONLY = frozenset({"de"})
+
+
+def _mixed_scripts(name: str) -> bool:
+    """Letters of two scripts in one name ("This аnd" with a Cyrillic а):
+    a real program name is written in one."""
+    scripts = {unicodedata.name(c, "?").split()[0] for c in name if c.isalpha()}
+    return len(scripts) > 1
+
+
+def _open_intent(lang: str, arg: str) -> Intent | None:
+    if not any(c.isspace() for c in arg) and (link := instant_link(arg)) and link.startswith("https://"):
+        return Intent("open", text=link, lang=lang)
+    found = instant_lang.open_name(lang, arg)
+    if found is None:
+        return None
+    if found.known:
+        return Intent("open", text=found.known, lang=lang)
+    name = found.name
+    if lang in _KNOWN_OPEN_ONLY or found.tasky or len(name) > MAX_OPEN_CHARS or len(name.split()) > 3:
+        return None
+    if _LATIN_NAME.match(name):
+        # Latin letters: the English rules ("open Chrome" in any language).
+        if _ARTICLE.match(name) or _TASKY.search(name):
+            return None
+        return Intent("open", text=name, lang=lang)
+    if (
+        lang in _NATIVE_OPEN
+        and _NATIVE_NAME.match(name)
+        and name[0].isupper()
+        and not _mixed_scripts(name)
+        # An accented or look-alike letter does not get a task past the
+        # English rules ("abre Thís and That").
+        and not (_ARTICLE.match(name) or _TASKY.search(name))
+    ):
+        # A name as written, with its capital letter ("Yandex Browser" in
+        # Russian letters); lower-case words ("the last download") go to the model.
+        return Intent("open", text=name, lang=lang)  # a native name: the Start menu's own name
+    return None
+
+
+def _match_en(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+    app: str | None = None,
+) -> Intent | None:
+    """The English grammar (module docstring)."""
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
@@ -446,6 +647,14 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if intent.count == 2:
             return [f"double {x} {y}"]
         return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]
+    if k == "label":
+        # Where the person points, else the middle of what Heffy sees. It
+        # fades by itself like every drawing without `keep`.
+        return [f"label {x} {y} {quote(intent.text)}"]
+    if k == "screenshot":
+        # The whole frame Heffy sees, password fields already blacked out
+        # by the client: dispatch cuts the PNG from this very frame.
+        return [f"copy 0 0 {width} {height}"]
     raise InstantError(f"unknown instant command {k!r}")
 
 

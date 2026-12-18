@@ -22,7 +22,7 @@ use crate::media::{self, MediaKind};
 use crate::open;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
-use crate::protocol::brain::{AnswerInsert, LiveStart, MemorySet, TaskAction};
+use crate::protocol::brain::{AnswerInsert, LiveStart, LocalRoutine, LocalRoutinesSet, MemorySet, TaskAction};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -112,6 +112,9 @@ pub enum SessionEvent {
     Closed,
     Label(LabelUpdated),
     Say(String),
+    /// Heffy's own words (`say` with `local: true`): written on this
+    /// computer with no model. Only these may be shown as Heffy's answer.
+    HeffySaid(String),
     Task(TaskUpdated),
     /// A command is about to run. `at` is its target in global points.
     Command {
@@ -193,11 +196,27 @@ pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 /// What a [`LineHook`] gets with a command: the mapping of its frame and, for
 /// a `#N` line, the element's frame-pixel rectangle `[x, y, w, h]` from the
-/// table the command names.
+/// table the command names. A hook runs before the session's own mode check,
+/// so it gets what that check needs: a hook line that acts on this computer
+/// (the clipboard) calls [`LineContext::may_act`] first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineContext {
     pub mapping: Option<Mapping>,
     pub element: Option<[i64; 4]>,
+    /// The mode this session runs in (the person's choice, not the brain's).
+    pub session_mode: Mode,
+    pub drive_consent: bool,
+    /// Background has a target app bound.
+    pub bound: bool,
+}
+
+impl LineContext {
+    /// The session's mode check for a line in `cmd_mode`: Err in a dry run
+    /// asked to act, in Guide, in Background with no app, in Drive without
+    /// consent ([`safety::check_mode`]).
+    pub fn may_act(&self, cmd_mode: Option<Mode>) -> Result<(), String> {
+        safety::check_mode(self.session_mode, cmd_mode, self.drive_consent, self.bound)
+    }
 }
 
 /// Lines the client handles itself (the app's `x-draw` lines). Called on the
@@ -333,6 +352,8 @@ pub struct Client<T: Transport> {
     wake_requests: u64,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
+    /// The brain said in session.created that it takes `local_routines.set`.
+    brain_local_routines: bool,
     /// ... and that it can test the name (`wake_test`).
     brain_wake_test: bool,
     /// The name this client asked the brain to test (wake.test.start, no
@@ -439,6 +460,7 @@ impl<T: Transport> Client<T> {
             wake_request: false,
             wake_requests: 0,
             brain_wake: false,
+            brain_local_routines: false,
             brain_wake_test: false,
             wake_test_name: None,
             wake_test_on: false,
@@ -494,7 +516,13 @@ impl<T: Transport> Client<T> {
             let e = table.iter().find(|e| e.n == Some(r.n))?;
             Some([e.x, e.y, e.w, e.h])
         });
-        let ctx = LineContext { mapping, element };
+        let ctx = LineContext {
+            mapping,
+            element,
+            session_mode: self.cfg.mode,
+            drive_consent: self.cfg.drive_consent,
+            bound: self.binding().is_some(),
+        };
         self.line_hook.as_mut().and_then(|h| h(c, &ctx))
     }
 
@@ -559,6 +587,7 @@ impl<T: Transport> Client<T> {
         self.wake_heard = false;
         self.wake_request = false;
         self.brain_wake = false;
+        self.brain_local_routines = false;
         self.brain_wake_test = false;
         self.wake_test_name = None;
         self.wake_test_on = false;
@@ -919,6 +948,15 @@ impl<T: Transport> Client<T> {
         self.send(ev::MEMORY_SET, &MemorySet { text })
     }
 
+    /// The routines of instant commands the app saved. Not sent (and Ok) to a
+    /// brain that did not say in session.created that it takes them.
+    pub fn set_local_routines(&mut self, routines: &[LocalRoutine]) -> Result<(), String> {
+        if !self.brain_local_routines {
+            return Ok(());
+        }
+        self.send(ev::LOCAL_ROUTINES_SET, &LocalRoutinesSet { routines: routines.to_vec() })
+    }
+
     /// Activate, dismiss or finish a task by the brain's id.
     pub fn task_action(&mut self, op: TaskOp, task_id: &Value) -> Result<(), String> {
         self.clear_launch();
@@ -1234,6 +1272,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.session = Some(c.session.clone());
                 self.brain_wake = c.wake == Some(true);
+                self.brain_local_routines = c.local_routines == Some(true);
                 self.brain_wake_test = self.brain_wake && c.wake_test == Some(true);
                 self.emit(SessionEvent::Connected(c.clone()));
             }
@@ -1256,7 +1295,11 @@ impl<T: Transport> Client<T> {
                 if self.events.is_none() {
                     self.said.push(s.text.clone());
                 }
-                self.emit(SessionEvent::Say(s.text.clone()));
+                self.emit(if s.local == Some(true) {
+                    SessionEvent::HeffySaid(s.text.clone())
+                } else {
+                    SessionEvent::Say(s.text.clone())
+                });
             }
             BrainEvent::Error(e) => {
                 self.clear_launch();

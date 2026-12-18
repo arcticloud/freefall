@@ -1,0 +1,188 @@
+{
+  "lang": "pt",
+  "about": "Comandos em português (Brasil e Portugal) sem modelo. Os acentos são opcionais.",
+  "fold": "accents",
+  "with": ["com"],
+  "commands": {
+    "scroll_down": [
+      "(role|rola|rolar|desça|desce|descer|vá|vai|mova|desloque|desliza|deslize) [(a página|a tela)] (para baixo|pra baixo)",
+      "(para baixo|pra baixo|mais para baixo|mais pra baixo)",
+      "(desce|desça) [(a página|a tela)]"
+    ],
+    "scroll_up": [
+      "(role|rola|rolar|suba|sobe|subir|vá|vai|mova|desloque|desliza|deslize) [(a página|a tela)] (para cima|pra cima)",
+      "(para cima|pra cima|mais para cima|mais pra cima)",
+      "(sobe|suba) [(a página|a tela)]"
+    ],
+    "scroll_down_bit": [
+      "(role|rola) um (pouco|pouquinho) (para baixo|pra baixo)",
+      "(desce|desça) um (pouco|pouquinho) [(para baixo|pra baixo)]",
+      "(role|rola) (para baixo|pra baixo) um (pouco|pouquinho)",
+      "um (pouco|pouquinho) (para baixo|pra baixo|mais para baixo)"
+    ],
+    "scroll_up_bit": [
+      "(role|rola) um (pouco|pouquinho) (para cima|pra cima)",
+      "(sobe|suba) um (pouco|pouquinho) [(para cima|pra cima)]",
+      "(role|rola) (para cima|pra cima) um (pouco|pouquinho)",
+      "um (pouco|pouquinho) (para cima|pra cima|mais para cima)"
+    ],
+    "scroll_down_lot": [
+      "(role|rola) muito (para baixo|pra baixo)",
+      "(desce|desça) muito [(para baixo|pra baixo)]"
+    ],
+    "scroll_up_lot": [
+      "(role|rola) muito (para cima|pra cima)",
+      "(sobe|suba) muito [(para cima|pra cima)]"
+    ],
+    "page_down": [
+      "(página|tela) (para baixo|pra baixo)",
+      "(desce|desça|avança|avance) uma (página|tela) [(para baixo|pra baixo)]",
+      "(role|rola) uma (página|tela) (para baixo|pra baixo)"
+    ],
+    "page_up": [
+      "(página|tela) (para cima|pra cima)",
+      "(sobe|suba) uma (página|tela) [(para cima|pra cima)]",
+      "(role|rola) uma (página|tela) (para cima|pra cima)"
+    ],
+    "again": [
+      "de novo",
+      "outra vez",
+      "mais uma vez"
+    ],
+    "little_more": [
+      "(um pouco|um pouquinho) mais",
+      "mais um (pouco|pouquinho)"
+    ],
+    "another_page": [
+      "outra página",
+      "mais uma página"
+    ],
+    "next_tab": [
+      "[(vá|vai|muda|mude|passa|passe) para a] (próxima aba|aba seguinte|próxima guia)",
+      "[(vá|vai|muda|mude|passa|passe) para o] (próximo separador|separador seguinte)"
+    ],
+    "prev_tab": [
+      "[(vá|vai|volta|volte|muda|mude|passa|passe) para a] (aba anterior|guia anterior)",
+      "[(vá|vai|volta|volte|muda|mude|passa|passe) para o] separador anterior"
+    ],
+    "new_tab": [
+      "[(abra|abre|abrir)] [uma] (nova aba|aba nova|nova guia)",
+      "[(abra|abre|abrir)] [um] (novo separador|separador novo)"
+    ],
+    "back": [
+      "(voltar|volta|volte)",
+      "(volta|volte|voltar|vá|vai) (para trás|pra trás)",
+      "(para trás|pra trás)"
+    ],
+    "forward": [
+      "(avançar|avança|avance)",
+      "(vá|vai) (para frente|pra frente)"
+    ],
+    "reload": [
+      "(recarregar|recarrega|recarregue|atualizar|atualiza|atualize) [(a|esta) página]"
+    ],
+    "find": [
+      "(procurar|procura|procure|buscar|busca|busque) (na|nesta) página",
+      "(abra|abre|mostra|mostre) [a] (busca|barra de busca|pesquisa) [na página]"
+    ],
+    "undo": [
+      "(desfazer|desfaz|desfaça) [isso]"
+    ],
+    "zoom_in": [
+      "(aumentar|aumenta|aumente) [o] zoom",
+      "(ampliar|amplia|amplie)",
+      "mais zoom"
+    ],
+    "zoom_out": [
+      "(diminuir|diminui|diminua|reduzir|reduz|reduza) [o] zoom",
+      "menos zoom"
+    ],
+    "click": [
+      "(clica|clique|clicar|aperta|aperte) [(aqui|aí|ali|nisso)]"
+    ],
+    "double_click": [
+      "(clique duplo|duplo clique|clica duas vezes|clique duas vezes) [(aqui|aí|ali)]"
+    ],
+    "right_click": [
+      "(clique direito|clica com o botão direito|clique com o botão direito|botão direito) [(aqui|aí|ali)]"
+    ],
+    "screenshot": [
+      "[(tira|tire|faz|faça)] [uma] captura de tela",
+      "(tira|tire|faz|faça) um print [da tela]",
+      "print da tela",
+      "captura de ecrã"
+    ],
+    "help": [
+      "o que (eu posso|posso) dizer",
+      "(quais|que) comandos (existem|tem|há)",
+      "ajuda"
+    ],
+    "routines": [
+      "[(mostra|mostre|lista de)] [(minhas|as)] rotinas"
+    ]
+  },
+  "args": {
+    "run_named": ["(executa|execute|roda|rode|inicia|inicie) [a] rotina {x}"],
+    "run": ["(executa|execute) {x}"],
+    "save_hint": [
+      "(salva|salve|guarda|guarde) (os|as) últim(os|as) (1|2|3|4|5|6|7|8|dois|duas|três|quatro|cinco|seis|sete|oito) [(comandos|passos)] como {x}",
+      "(salva|salve|guarda|guarde) (os|as) últim(os|as) (comandos|passos) como {x}",
+      "(apaga|apague|exclui|exclua) a rotina {x}"
+    ],
+    "label": ["(etiqueta|rótulo|mostra o texto|mostre o texto) {x}"],
+    "type": ["(digita|digite|escreve|escreva) {x}"],
+    "press": ["(aperta|aperte|pressiona|pressione) [a tecla] {x}"],
+    "open": ["(abra|abre|abrir|inicia|inicie) {x}"]
+  },
+  "polite": {
+    "lead": ["por favor", "ei heffy", "heffy", "olha"],
+    "trail": ["por favor"]
+  },
+  "tasky": ["e", "ou", "depois", "em", "no", "na", "nos", "nas", "com", "para", "pra", "por", "de", "do", "da", "dos", "das", "a", "ao", "que", "se", "sobre", "quando", "onde", "como", "mas"],
+  "strip": {
+    "lead": ["a pasta de", "a pasta dos", "a pasta das", "a pasta", "pasta de", "pasta", "o", "a", "os", "as", "meu", "minha", "meus", "minhas", "o aplicativo", "o app", "o programa"],
+    "trail": []
+  },
+  "names": {
+    "downloads": "Downloads",
+    "transferências": "Downloads",
+    "documentos": "Documents",
+    "área de trabalho": "Desktop",
+    "imagens": "Pictures",
+    "fotos": "Pictures",
+    "música": "Music",
+    "músicas": "Music",
+    "vídeos": "Videos",
+    "explorador de arquivos": "File Explorer",
+    "explorador de ficheiros": "File Explorer",
+    "bloco de notas": "Notepad",
+    "calculadora": "Calculator",
+    "configurações": "Settings",
+    "definições": "Settings",
+    "gerenciador de tarefas": "Task Manager",
+    "gestor de tarefas": "Task Manager",
+    "painel de controle": "Control Panel",
+    "terminal": "Terminal"
+  },
+  "help": [
+    "O Heffy faz isto sozinho, sem modelo:",
+    "Rolar: “role para baixo”, “sobe um pouco”, “página para baixo”, “de novo”, “um pouco mais”",
+    "Abas: “próxima aba”, “aba anterior”, “nova aba”",
+    "No navegador: “voltar”, “avançar”, “recarregar a página”, “procurar nesta página”",
+    "Zoom: “aumentar o zoom”, “diminuir o zoom”",
+    "Mouse, onde está o ponteiro: “clique”, “clique duplo”, “clique direito”",
+    "Abrir: “abra downloads”, “abra o bloco de notas”",
+    "Teclas e texto: “aperte ctrl+t”, “digite «olá»”, “desfazer”",
+    "Tela: “captura de tela” copia o que o Heffy vê, e “etiqueta Olhe aqui” mostra uma nota",
+    "Rotinas: “minhas rotinas” lista todas, “execute a rotina NOME” executa uma",
+    "O resto vai para o seu modelo de IA."
+  ],
+  "text": {
+    "routines_title": "Suas rotinas:",
+    "routines_none": "Você ainda não tem rotinas. Execute alguns comandos, como “role para baixo” ou “próxima aba”, e depois digite “save last 2 as NOME” no painel do Heffy.",
+    "save_hint": "As rotinas são salvas e apagadas só no painel do Heffy: digite lá “save last 2 as NOME” ou “delete routine NOME”. Por voz você pode executá-las: “execute a rotina NOME”.",
+    "blank": "as suas palavras",
+    "routine_unknown": "Não existe uma rotina chamada “{name}”. Diga “minhas rotinas” para ouvir a lista.",
+    "routine_needs_words": "“{name}” digita as palavras que você acrescentar: diga “execute {name} com…” e as palavras."
+  }
+}

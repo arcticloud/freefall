@@ -740,6 +740,10 @@ pub struct HistoryItem {
     /// key (S17). Absent from items saved before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Ran on this PC with no AI model: "command" (an instant command),
+    /// "routine" (a saved routine) or "answer" (Heffy's own answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
     /// How it was done, in words: "Done by a built-in command, no model
     /// used" or "Planned by Claude Haiku 5.5" (`book::how_done`). Absent from
     /// items saved before and from tasks an older brain ran.
@@ -910,6 +914,10 @@ pub struct AppView {
     pub settings_ask: Option<SettingsAsk>,
     /// Last `say` text, shown in the answer card.
     pub answer: Option<String>,
+    /// Heffy wrote `answer` itself, with no AI model: a local command's
+    /// answer ("what can I say") or a typed routine command.
+    #[serde(default)]
+    pub answer_local: bool,
     /// What the user said, as transcribed.
     pub transcript: Option<String>,
     pub recent: Vec<HistoryItem>,

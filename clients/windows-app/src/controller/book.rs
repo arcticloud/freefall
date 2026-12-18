@@ -24,6 +24,8 @@ pub struct TaskRec {
     pub answer: Option<String>,
     /// The brain's task origin ("user", "wake", "model").
     pub origin: Option<String>,
+    /// Ran with no model ("command", "routine", "answer"): task.updated `local`.
+    pub local: Option<String>,
     /// The brain's `planned_by`, as sent.
     pub planned_by: Option<String>,
 }
@@ -67,6 +69,7 @@ impl TaskRec {
             steps: self.steps.iter().map(StepRec::text).collect(),
             answer: self.answer.clone(),
             origin: self.origin.clone().filter(|o| o == "wake"),
+            local: self.local.clone().filter(|l| ["command", "routine", "answer"].contains(&l.as_str())),
             how: self.planned_by.as_deref().and_then(how_done),
         }
     }
@@ -177,6 +180,8 @@ pub fn words(line: &str) -> String {
     let Ok(parsed) = lines::parse(line) else {
         return match first.to_ascii_lowercase().as_str() {
             "draw" | "x-draw" => "Drew".into(),
+            // A screenshot (or a region) to the clipboard (controller::clipboard).
+            "copy" => "Copied a picture to the clipboard".into(),
             "" => "A step".into(),
             _ => first,
         };
@@ -433,6 +438,7 @@ mod tests {
         assert_eq!(words("done"), "Done");
         assert_eq!(words("done \"Sent it\""), "Sent it");
         assert_eq!(words("weird thing"), "weird");
+        assert_eq!(words("copy 0 0 1280 800"), "Copied a picture to the clipboard");
         assert_eq!(words("open https://example.com/reset?token=abc#k"), "Opened https://example.com/reset");
     }
 

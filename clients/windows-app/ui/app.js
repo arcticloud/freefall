@@ -765,6 +765,61 @@
     return g;
   }
   const modeTitle = (m) => (MODES.find((x) => x.v === m) || { t: m }).t;
+  // Tasks that ran on this PC with no AI model (task.updated `local`): the
+  // History line and its tooltip.
+  const LOCAL_KIND = {
+    command: ['On this PC', 'Heffy ran this command itself. No AI model was asked.'],
+    routine: ['Saved routine', 'A routine you saved. Heffy ran its commands itself, with no AI model.'],
+    answer: ['Heffy\u2019s answer', 'Heffy answered this itself. No AI model was asked.'],
+  };
+
+  // Heffy's command list ("what can I say"), in any of its languages: a first
+  // line, then "Group: <q>phrase</q>, <q>phrase</q> ..." lines, then a last
+  // line. Each group becomes a label over its phrases; words between phrases
+  // ("copies what Heffy sees") stay as text. Null when the text is not such
+  // a list (a routine list, a saved-routine note): it shows as plain text.
+  const QUOTES = { '\u201c': '\u201d', '\u00ab': '\u00bb', '\u201e': '\u201c', '\u300c': '\u300d', '\u2018': '\u2019' };
+  const SEPARATOR = /^[\s,;\u060c\u3001\u3002\uff0c\uff1b]*$/;
+  // The words after a phrase, without the comma and a short joining word
+  // that only led to the next phrase (", and", "\u060c \u0648", ", \u0430").
+  const noteText = (t) => t.replace(/[,;\u060c\u3001\uff0c\uff1b]\s*\S{1,3}\s*$/u, '')
+    .replace(/^[\s,;\u060c\u3001\uff0c\uff1b]+|[\s,;\u060c\u3001\uff0c\uff1b]+$/gu, '');
+  function commandGroup(line) {
+    const chars = [...line];
+    const at = chars.findIndex((c) => QUOTES[c]);
+    if (at < 0) return null;
+    const head = chars.slice(0, at).join('').trim();
+    if (!/[:\uff1a]$/.test(head) || head.length > 48) return null;
+    const open = chars[at], close = QUOTES[open];
+    const says = [];
+    let text = '', inside = false;
+    for (const c of chars.slice(at)) {
+      if (!inside && c === open) {
+        if (says.length) says[says.length - 1].note = noteText(text);
+        text = ''; inside = true;
+      } else if (inside && c === close) { says.push({ say: text.trim(), note: '' }); text = ''; inside = false; }
+      else text += c;
+    }
+    if (inside || !says.length) return null;
+    says[says.length - 1].note = noteText(text);
+    return { label: head.slice(0, -1).trim(), says };
+  }
+  function commandList(text) {
+    const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const groups = lines.map(commandGroup);
+    if (groups.filter(Boolean).length < 3) return null;
+    const phrase = (p) => h('span', { class: 'say-phrase' }, p.say);
+    return h('div', { class: 'say-list', dir: 'auto' }, ...lines.map((l, i) => {
+      const g = groups[i];
+      if (!g) return h('p', { class: i ? 'say-foot' : 'say-intro' }, l);
+      // Phrases with words of their own ("copies what Heffy sees") get a row
+      // each; plain phrases wrap side by side.
+      const rows = g.says.some((p) => p.note)
+        ? g.says.map((p) => h('div', { class: 'say-line' }, phrase(p), p.note ? h('span', { class: 'say-note' }, p.note) : null))
+        : [h('div', { class: 'say-row' }, ...g.says.map(phrase))];
+      return h('div', { class: 'say-group' }, h('div', { class: 'say-label' }, g.label), ...rows);
+    }));
+  }
 
   // ---------------------------------------------------------------- controls
 
@@ -1042,11 +1097,14 @@
     // Activity: the task, the answer, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
     const copied = h('span', { class: 'note' });
+    // Heffy's own words (a command list, a saved routine) or the model's.
+    const answerHead = h('span', { title: 'Written by the AI model, not by Heffy' }, 'Answer from the AI model');
+    const insertBtn = button('Insert', 'small', () => send({ type: 'insert_answer' }), { title: 'Types the answer into the field you were in, through the safety checks, in the current mode.' });
     const answer = h('section', { class: 'p-sec' },
-      h('div', { class: 'sec-head' }, h('span', { title: 'Written by the AI model, not by Heffy' }, 'Answer from the AI model'), link('Dismiss', () => send({ type: 'dismiss_answer' }), 'quiet')),
+      h('div', { class: 'sec-head' }, answerHead, link('Dismiss', () => send({ type: 'dismiss_answer' }), 'quiet')),
       h('div', { class: 'card' }, answerText, h('div', { class: 'answer-actions' },
         button('Copy', 'small', () => { send({ type: 'copy_answer' }); setText(copied, 'Copied'); setTimeout(() => setText(copied, ''), 1600); }),
-        button('Insert', 'small', () => send({ type: 'insert_answer' }), { title: 'Types the answer into the field you were in, through the safety checks, in the current mode.' }),
+        insertBtn,
         copied)));
 
     const nowTitle = h('div', { class: 'title' });
@@ -1343,7 +1401,18 @@
       show(activity, !asking);
       show(foot, !asking);
       show(answer, !!v.answer);
-      setText(answerText, v.answer || '');
+      // Heffy's command list as groups of phrases; anything else as text.
+      if (answerText.dataset.text !== (v.answer || '') || answerText.dataset.local !== String(!!v.answer_local)) {
+        answerText.dataset.text = v.answer || '';
+        answerText.dataset.local = String(!!v.answer_local);
+        const list = v.answer_local ? commandList(v.answer) : null;
+        if (list) answerText.replaceChildren(list); else answerText.textContent = v.answer || '';
+        answerText.classList.toggle('list', !!list);
+      }
+      setText(answerHead, v.answer_local ? 'From Heffy' : 'Answer from the AI model');
+      answerHead.title = v.answer_local ? 'Heffy wrote this on this PC. No AI model was asked.' : 'Written by the AI model, not by Heffy';
+      answerText.classList.toggle('full', !!v.answer_local);
+      show(insertBtn, !v.answer_local);
 
       const waiting = !!v.task && (v.task.status === 'waiting' || v.buddy === 'waiting');
       trackSteps(v.task, waiting);
@@ -1378,7 +1447,14 @@
       const hgt = Math.ceil(Math.min(PANEL_MAX(), natural()));
       if (Math.abs(hgt - lastH) >= 1) { lastH = hgt; send({ type: 'ui_size', height: hgt }); }
       drawRead();
+      drawMore();
     }
+    // When the activity is taller than the window (a long command list), its
+    // bottom edge fades until it is scrolled to the end.
+    function drawMore() {
+      activity.classList.toggle('more', activity.scrollHeight - activity.scrollTop - activity.clientHeight > 4);
+    }
+    activity.addEventListener('scroll', drawMore, { passive: true });
     const ro = new ResizeObserver(() => { report(); fitButtons(cActions); fitButtons(aActions); });
     [top, actInner, foot, cDetail, panel].forEach((e) => ro.observe(e));
     // A hidden panel gets no resize callbacks; measure once now.
@@ -2348,7 +2424,7 @@
       list.replaceChildren(...(items.length ? groups.flatMap((g) => [h('h4', null, g.name)].concat(g.items.map((t) =>
         h('button', { class: 'hrow', type: 'button', role: 'option', 'aria-selected': String(t.id === selected), onclick: () => { selected = t.id; render(); } },
           glyph(statusGlyph(t.status)),
-          h('div', { class: 'tt' }, h('div', { class: 't' }, t.title), h('div', { class: 's' }, clock(t.started_at) + ' \u00B7 ' + modeTitle(t.mode) + (t.origin === 'wake' ? ' \u00B7 Heard by voice' : ''))),
+          h('div', { class: 'tt' }, h('div', { class: 't' }, t.title), h('div', { class: 's' }, clock(t.started_at) + ' \u00B7 ' + modeTitle(t.mode) + (t.origin === 'wake' ? ' \u00B7 Heard by voice' : '') + (LOCAL_KIND[t.local] ? ' \u00B7 ' + LOCAL_KIND[t.local][0] : ''))),
           h('span', { class: 'mono' }, duration(t.seconds)))))) : [h('div', { class: 'empty', style: { padding: '12px 10px' } }, query ? 'No tasks match your search' : 'No tasks yet')]));
       const t = items.find((x) => x.id === selected);
       if (!t) {
@@ -2363,11 +2439,13 @@
         h('div', { class: 'meta' }, statusTag, dayOf(t.started_at) + ' ' + clock(t.started_at), h('span', { class: 'sep' }, '\u00B7'), modeTitle(t.mode),
           t.origin === 'wake' ? h('span', { class: 'sep' }, '\u00B7') : null,
           t.origin === 'wake' ? h('span', { title: 'Heard after the wake word, not typed or said with the talk key. Any voice near the microphone can say the name.' }, 'Heard by voice') : null,
+          LOCAL_KIND[t.local] ? h('span', { class: 'sep' }, '\u00B7') : null,
+          LOCAL_KIND[t.local] ? h('span', { title: LOCAL_KIND[t.local][1] }, LOCAL_KIND[t.local][0]) : null,
           h('span', { class: 'sep' }, '\u00B7'), t.steps.length + (t.steps.length === 1 ? ' step' : ' steps'), h('span', { class: 'sep' }, '\u00B7'), duration(t.seconds)),
         // How it was done: a built-in command (no model) or the model that
         // planned it, on a quiet line of its own.
         t.how ? h('div', { class: 'how sel' }, icon(/no model/.test(t.how) ? 'command' : 'cpu'), t.how) : null,
-        t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5' } }, t.answer) : null,
+        t.answer ? h('div', { class: 'card sel', style: { 'margin-top': '16px', 'font-size': '13.5px', 'line-height': '1.5', 'white-space': 'pre-line' } }, t.answer) : null,
         h('div', { class: 'dsteps' }, t.steps.map((s, i) => h('div', { class: 'dstep' }, h('span', { class: 'n' }, String(i + 1)),
           glyph(i === t.steps.length - 1 && t.status !== 'done' ? 'failed' : 'done'), h('span', { class: 't sel' }, s)))),
         h('div', { class: 'actions' },

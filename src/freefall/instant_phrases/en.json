@@ -1,0 +1,91 @@
+{
+  "lang": "en",
+  "about": "English phrases beyond the grammar in instant.py: help, screenshot, label and routines.",
+  "with": ["with"],
+  "commands": {
+    "screenshot": [
+      "[take a] screenshot",
+      "take a screen shot",
+      "screen shot",
+      "copy the [whole] screen",
+      "(grab|capture) the screen"
+    ],
+    "help": [
+      "what can I (say|do)",
+      "what can you do [without a model]",
+      "what (commands|phrases) (are there|do you know|can I use)",
+      "(show|list) [the|all] commands",
+      "help",
+      "[show] help"
+    ],
+    "routines": [
+      "[show|list] [my|the] routines",
+      "what routines do I have"
+    ]
+  },
+  "args": {
+    "label": ["label {x}", "show [a] label {x}"],
+    "run": ["run {x}"],
+    "run_named": ["run [the] routine {x}"],
+    "save_hint": [
+      "save [the] last (1|2|3|4|5|6|7|8|one|two|three|four|five|six|seven|eight) [(command|commands|steps) ]as {x}",
+      "save [the] last (command|commands|steps) as {x}",
+      "(delete|remove) [the] routine {x}"
+    ]
+  },
+  "polite": {
+    "lead": ["please", "hey heffy", "heffy", "ok heffy", "can you", "could you"],
+    "trail": ["please"]
+  },
+  "help": [
+    "Heffy runs these by itself, with no model:",
+    "Scroll: “scroll down”, “scroll up a bit”, “page down”, “again”, “a little more”",
+    "Tabs: “next tab”, “previous tab”, “new tab”",
+    "In a browser: “go back”, “go forward”, “reload”, “find on this page”",
+    "Zoom: “zoom in”, “zoom out”",
+    "Mouse, at the pointer: “click”, “double click”, “right click”",
+    "Open: “open Downloads”, “open Notepad”",
+    "Keys and text: “press ctrl+t”, “type hello”, “undo”",
+    "Screen: “screenshot” copies what Heffy sees, “label Look here” shows a note",
+    "Routines: “routines” lists them, “run NAME” runs one",
+    "Anything else goes to your AI model."
+  ],
+  "text": {
+    "routines_title": "Your routines:",
+    "routines_none": "No routines yet. Run a few commands like “scroll down” or “next tab”, then type “save last 2 as NAME” in the Heffy panel.",
+    "save_hint": "Routines are saved and deleted only in the Heffy panel: type “save last 2 as NAME” or “delete routine NAME” there. By voice you can run them: “run NAME”.",
+    "blank": "the words you add",
+    "routine_unknown": "No routine is called “{name}”. Say “routines” to hear the list.",
+    "routine_needs_words": "“{name}” types the words you add: say “run {name} with…” and the words."
+  },
+  "tasky": [
+    "as",
+    "this",
+    "these",
+    "that",
+    "those",
+    "it",
+    "them",
+    "my",
+    "all",
+    "every",
+    "email",
+    "emails",
+    "mail",
+    "file",
+    "files",
+    "photo",
+    "photos",
+    "message",
+    "messages",
+    "folder",
+    "document",
+    "documents",
+    "with",
+    "for",
+    "to",
+    "in",
+    "on",
+    "by"
+  ]
+}

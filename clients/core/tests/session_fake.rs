@@ -233,6 +233,10 @@ fn a_line_hook_answers_the_lines_the_client_handles_itself() {
         "the frame's mapping comes with the line"
     );
     assert_eq!(ctx.element, None);
+    // The session's own mode check comes with it: a hook that acts runs it.
+    assert_eq!((ctx.session_mode, ctx.bound), (Mode::DryRun, false));
+    assert!(ctx.may_act(Some(Mode::Drive)).unwrap_err().contains("dry-run session"));
+    assert!(ctx.may_act(Some(Mode::DryRun)).is_ok());
     assert!(h.posted.borrow().is_empty());
 }
 

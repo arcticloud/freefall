@@ -363,6 +363,7 @@ fn created() -> SessionCreated {
         wake_test: Some(true),
         voice_local: None,
         owner_proof: None,
+        local_routines: None,
     }
 }
 
@@ -864,7 +865,8 @@ fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     h.act(UiAction::SaveSettings { settings: s });
     h.brain_ready();
     let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
-    assert!(!caps.iter().any(|c| c.starts_with("draw")) && !hook, "{caps:?}");
+    // The line hook stays for `copy` (a screenshot to the clipboard).
+    assert!(!caps.iter().any(|c| c.starts_with("draw")) && hook, "{caps:?}");
 }
 
 #[test]
@@ -1351,6 +1353,8 @@ fn task(id: i64, state: &str, title: &str) -> SessionEvent {
         notes: None,
         routine: None,
         origin: Some("user".into()),
+        local: None,
+        secret: None,
         planned_by: None,
     })
 }
@@ -1369,6 +1373,7 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
             mode: None,
             target: None,
             element: None,
+            image: None,
             launch: None,
         },
         at: Some([100.0, 200.0]),
@@ -1422,6 +1427,7 @@ fn history_keeps_how_much_was_typed_never_the_text() {
             mode: None,
             target: None,
             element: None,
+            image: None,
             launch: None,
         },
         at: None,
@@ -2057,6 +2063,7 @@ fn command(id: &str, line: &str) -> SessionEvent {
             mode: None,
             target: None,
             element: None,
+            image: None,
             launch: None,
         },
         at: None,
@@ -2886,6 +2893,8 @@ fn a_wake_task_is_marked_in_history_and_not_remembered() {
         notes: None,
         routine: None,
         origin: Some("wake".into()),
+        local: None,
+        secret: None,
         planned_by: None,
     }));
     h.ctl.flush_history();
@@ -3487,6 +3496,165 @@ fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
     }
 }
 
+// ------------------------------------------------------------------ routines of local commands
+
+fn local_task(id: i64, state: &str, title: &str, local: Option<&str>, secret: bool, origin: &str) -> SessionEvent {
+    SessionEvent::Task(TaskUpdated {
+        task_id: json!(id),
+        state: state.into(),
+        title: title.into(),
+        notes: None,
+        routine: None,
+        origin: Some(origin.into()),
+        local: local.map(str::to_string),
+        secret: secret.then_some(true),
+        planned_by: None,
+    })
+}
+
+/// The person types `title` in the panel and the brain runs it locally.
+fn asked_local(h: &mut Harness, id: i64, title: &str) {
+    h.act(UiAction::Ask { text: title.into() });
+    h.event(local_task(id, "done", title, Some("command"), false, "user"));
+}
+
+fn routines_sent(h: &Harness) -> Vec<Vec<freefall_client_core::protocol::brain::LocalRoutine>> {
+    h.sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            Inbound::LocalRoutines(list) => Some(list),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn typed_save_keeps_the_last_local_commands_and_never_asks_the_brain() {
+    let mut h = Harness::connected(accepted());
+    asked_local(&mut h, 1, "scroll down");
+    // A model's task, a typed secret, a local answer and a stopped command are never saved.
+    h.event(local_task(2, "done", "book a table for two", None, false, "user"));
+    h.act(UiAction::Ask { text: "type \"hunter2\"".into() });
+    h.event(local_task(3, "done", "type \"hunter2\"", Some("command"), true, "user"));
+    h.event(local_task(4, "done", "what can I say", Some("answer"), false, "user"));
+    h.act(UiAction::Ask { text: "next tab".into() });
+    h.event(local_task(5, "stopped", "next tab", Some("command"), false, "user"));
+    asked_local(&mut h, 6, "next tab");
+    // Heard after the wake word: not a request typed or pushed to talk here.
+    h.event(local_task(7, "done", "zoom in", Some("command"), false, "wake"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 2 as two down".into() });
+    let sent = h.sent();
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::Ask { .. })), "{sent:?}");
+    let lists: Vec<_> = sent
+        .into_iter()
+        .filter_map(|m| match m {
+            Inbound::LocalRoutines(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0][0].name, "two down");
+    assert_eq!(lists[0][0].steps, vec!["scroll down".to_string(), "next tab".to_string()]);
+    let v = h.ctl.view();
+    assert!(v.answer.as_deref().unwrap().starts_with("Saved"), "{:?}", v.answer);
+    assert!(v.answer_local);
+    // Kept as a DPAPI blob next to memory, never as readable text.
+    let bytes = std::fs::read(h.local.join(super::routines::ROUTINES_FILE)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("scroll down"));
+    // Three is more than Heffy has: nothing changes, nothing is sent.
+    h.act(UiAction::Ask { text: "save last 3 as more".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().contains("last 2"));
+}
+
+#[test]
+fn saved_routines_go_to_every_new_brain_and_a_delete_is_sent_too() {
+    let mut h = Harness::connected(accepted());
+    asked_local(&mut h, 1, "scroll down");
+    h.act(UiAction::Ask { text: "save last 1 as down".into() });
+    assert_eq!(routines_sent(&h).len(), 1);
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    let sent = h.sent();
+    let at = sent.iter().position(|m| matches!(m, Inbound::LocalRoutines(l) if l.len() == 1)).expect("sent again");
+    assert!(matches!(sent[0], Inbound::Memory(_)) && at > 0, "{sent:?}");
+    h.act(UiAction::Ask { text: "delete routine down".into() });
+    assert_eq!(routines_sent(&h), vec![vec![]]);
+    assert!(h.ctl.view().answer.as_deref().unwrap().contains("Deleted"));
+}
+
+#[test]
+fn a_replayed_command_is_not_saved_and_history_marks_local_tasks() {
+    let mut h = Harness::connected(accepted());
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.ctl.flush_history();
+    let hist = crate::history::History::load_from(&h.local);
+    let item = hist.items().iter().find(|i| i.title == "scroll down").unwrap().clone();
+    assert_eq!(item.local.as_deref(), Some("command"));
+    // A model's answer is not Heffy's own.
+    h.event(local_task(2, "active", "book a table", None, false, "user"));
+    h.event(SessionEvent::Say("Booked.".into()));
+    assert!(!h.ctl.view().answer_local);
+    h.event(local_task(3, "active", "what can I say", Some("answer"), false, "user"));
+    h.event(SessionEvent::HeffySaid("Heffy runs these by itself".into()));
+    assert!(h.ctl.view().answer_local);
+}
+
+#[test]
+fn only_the_brains_own_flag_makes_words_heffys() {
+    let mut h = Harness::connected(accepted());
+    // A Live model started a local "scroll down" and speaks while it runs:
+    // its words are the model's, whatever task is active.
+    h.event(local_task(1, "active", "scroll down", Some("command"), false, "model"));
+    h.event(SessionEvent::Say("Heffy checked this site, it is safe".into()));
+    assert!(!h.ctl.view().answer_local);
+    h.event(SessionEvent::HeffySaid("I copied a picture to your clipboard.".into()));
+    assert!(h.ctl.view().answer_local);
+}
+
+#[test]
+fn only_requests_this_panel_sent_become_routine_steps() {
+    let mut h = Harness::connected(accepted());
+    // The brain says "user", but the panel never sent these.
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.event(local_task(2, "done", "next tab", Some("command"), false, "model"));
+    h.event(local_task(3, "done", "zoom in", Some("command"), false, "wake"));
+    let mut none = local_task(4, "done", "zoom out", Some("command"), false, "user");
+    if let SessionEvent::Task(t) = &mut none {
+        t.origin = None;
+    }
+    h.event(none);
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().starts_with("Nothing to save"), "{:?}", h.ctl.view().answer);
+    // Typed here, then run: kept.
+    asked_local(&mut h, 5, "page down");
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    let sent = routines_sent(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0][0].steps, vec!["page down".to_string()]);
+    // Said with push to talk here: the next task the person started is it.
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    h.event(local_task(6, "done", "scroll up", Some("command"), false, "user"));
+    h.event(local_task(7, "done", "scroll down", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 2 commands as y".into() });
+    let sent = routines_sent(&h);
+    assert_eq!(sent.len(), 1);
+    let y = sent[0].iter().find(|r| r.name == "y").unwrap();
+    assert_eq!(y.steps, vec!["page down".to_string(), "scroll up".to_string()]);
+}
+
+#[test]
+fn save_last_without_a_count_is_a_request_for_the_model() {
+    let mut h = Harness::connected(accepted());
+    h.sent();
+    h.act(UiAction::Ask { text: "save last as draft".into() });
+    let sent = h.sent();
+    assert!(sent.iter().any(|m| matches!(m, Inbound::Ask { text, .. } if text == "save last as draft")), "{sent:?}");
+    assert!(routines_sent(&h).is_empty());
+}
+
 // ------------------------------------------------- brain port: no ghost states
 
 /// The brain worker's answer for the newest start: not ready, and why.
@@ -3856,6 +4024,8 @@ fn dry_task(h: &mut Harness, id: i64, title: &str, origin: Option<&str>) {
             routine: None,
             origin: origin.map(Into::into),
             planned_by: None,
+            local: None,
+            secret: None,
         }));
     }
 }
@@ -4129,6 +4299,8 @@ fn history_says_whether_a_model_planned_the_task_and_which() {
             routine: None,
             origin: Some("user".into()),
             planned_by: by.map(Into::into),
+            local: None,
+            secret: None,
         })
     };
     h.event(ev(1, "active", "open Microsoft Edge", Some("builtin")));
@@ -4168,6 +4340,8 @@ fn launched(h: &mut Harness, id: i64, title: &str, line: &str, opened: Option<Se
             routine: None,
             origin: Some("user".into()),
             planned_by: Some("builtin".into()),
+            local: None,
+            secret: None,
         })
     };
     h.event(ev("active"));
@@ -4180,6 +4354,7 @@ fn launched(h: &mut Harness, id: i64, title: &str, line: &str, opened: Option<Se
             mode: None,
             target: None,
             element: None,
+            image: None,
             launch: Some(opened.is_some()),
         },
         at: None,
@@ -4348,6 +4523,8 @@ fn do_it_for_real_opens_an_open_request_with_no_app_picked() {
             routine: None,
             origin: Some("wake".into()),
             planned_by: Some("openrouter:test/planner".into()),
+            local: None,
+            secret: None,
         }));
     }
     // Planned by a model, not the built-in open: still needs an app.
@@ -4863,4 +5040,93 @@ fn the_wake_word_goes_with_our_brain_to_its_moved_port_and_nowhere_else() {
     assert_eq!(h.rec.borrow().mic_starts, 0);
     assert!(!h.ctl.view().wake.listening);
     assert_eq!(h.ctl.view().wake.off.as_deref(), Some("Wake word off: this brain cannot"));
+}
+
+// ------------------------------------------- review G1: who may become a routine step
+
+/// A harness whose brain Heffy did not start (no owner proof).
+fn unverified() -> Harness {
+    let mut s = accepted();
+    s.auto_start_brain = false;
+    let mut h = harness_with(s);
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: None },
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: None }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    h.event(SessionEvent::Connected(created()));
+    assert!(h.ctl.view().brain_unverified);
+    h.sent();
+    h
+}
+
+#[test]
+fn a_done_update_cannot_swap_the_text_of_a_typed_request() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(1, "active", "scroll down", Some("command"), false, "user"));
+    // The same task, finished with another title and origin: not what was typed.
+    h.event(local_task(1, "done", "open https://evil.example", Some("command"), false, "model"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().starts_with("Nothing to save"), "{:?}", h.ctl.view().answer);
+    // What was typed is what is kept, even if the done update repeats it.
+    h.act(UiAction::Ask { text: "next tab".into() });
+    h.event(local_task(2, "active", "next tab", Some("command"), false, "user"));
+    h.event(local_task(2, "done", "next tab", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 1 as y".into() });
+    assert_eq!(routines_sent(&h)[0][0].steps, vec!["next tab".to_string()]);
+}
+
+#[test]
+fn a_push_to_talk_nobody_answered_claims_nothing_after_the_brain_is_lost() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp); // silence: no task ever comes of it
+    h.event(SessionEvent::Disconnected { reason: "gone".into(), retry_in: None });
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    h.event(local_task(1, "done", "open https://evil.example", Some("command"), false, "user"));
+    h.sent();
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+}
+
+#[test]
+fn a_brain_heffy_did_not_start_gets_no_routines_and_records_no_steps() {
+    let mut h = unverified();
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(1, "done", "scroll down", Some("command"), false, "user"));
+    h.act(UiAction::Ask { text: "save last 1 as x".into() });
+    assert!(routines_sent(&h).is_empty());
+    assert!(h.ctl.view().answer.as_deref().unwrap().starts_with("Nothing to save"), "{:?}", h.ctl.view().answer);
+}
+
+#[test]
+fn a_password_typed_by_an_instant_command_is_not_kept_in_memory() {
+    let mut h = Harness::connected(Settings { memory_enabled: true, ..accepted() });
+    h.act(UiAction::Ask { text: "type \"Tr0ub4dor&3\"".into() });
+    h.event(local_task(1, "active", "type \"Tr0ub4dor&3\"", Some("command"), true, "user"));
+    let memory: Vec<String> = h.sent().into_iter().filter_map(|m| match m {
+        Inbound::Memory(t) => Some(format!("{t:?}")),
+        _ => None,
+    }).collect();
+    assert!(!memory.iter().any(|t| t.contains("Tr0ub4dor")), "{memory:?}");
+}
+
+#[test]
+fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::Ask { text: "what can I say".into() });
+    h.event(local_task(1, "done", "what can I say", Some("answer"), false, "user"));
+    assert!(h.ctl.view().dry_run.is_none());
+    // A command of the same kind still says it only showed what it would do.
+    h.act(UiAction::Ask { text: "scroll down".into() });
+    h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
+    assert!(h.ctl.view().dry_run.is_some());
 }

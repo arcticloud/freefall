@@ -354,6 +354,23 @@ pub struct RoutinesSet {
     pub routines: Vec<Routine>,
 }
 
+/// One routine of instant commands the app saved: the commands as typed,
+/// and which `type` step takes the words said with the request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalRoutine {
+    pub name: String,
+    pub steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalRoutinesSet {
+    pub routines: Vec<LocalRoutine>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerInsert {
@@ -407,6 +424,7 @@ pub enum ClientEvent {
     AxElements(AxElements),
     MemorySet(MemorySet),
     RoutinesSet(RoutinesSet),
+    LocalRoutinesSet(LocalRoutinesSet),
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
     WakeStart(WakeStart),
@@ -450,6 +468,7 @@ impl ClientEvent {
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
+            ev::LOCAL_ROUTINES_SET => ClientEvent::LocalRoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             ev::WAKE_START => ClientEvent::WakeStart(d(kind, data)?),
@@ -482,6 +501,7 @@ impl ClientEvent {
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
+            ClientEvent::LocalRoutinesSet(_) => ev::LOCAL_ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
             ClientEvent::WakeStart(_) => ev::WAKE_START,
