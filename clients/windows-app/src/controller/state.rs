@@ -226,6 +226,10 @@ pub struct Controller {
     session_id: Option<String>,
     session_mode: String,
     brain_owned: bool,
+    /// The session URL of the brain this app started, this run (its port
+    /// may differ from `brain_url`), and why it moved there.
+    brain_at: Option<String>,
+    brain_moved: Option<String>,
     brain_failures: u32,
     pending: Vec<Inbound>,
     route: SharedRoute,
@@ -616,6 +620,8 @@ impl Controller {
             session_id: None,
             session_mode: "dry-run".into(),
             brain_owned: false,
+            brain_at: None,
+            brain_moved: None,
             brain_failures: 0,
             pending: Vec::new(),
             route: Arc::new(Mutex::new(Route::default())),
@@ -1004,6 +1010,8 @@ impl Controller {
         self.timers.retain(|(_, t)| *t != Timer::Reconnect);
         self.generation += 1;
         self.close_session();
+        self.brain_at = None;
+        self.brain_moved = None;
         if !self.settings.disclosure_accepted {
             self.conn = Conn::Off;
             self.effects.push(Effect::ShowOnboarding);
@@ -1142,6 +1150,8 @@ impl Controller {
             }
         };
         self.brain_owned = d.owned;
+        self.brain_at = d.url.filter(|_| d.owned);
+        self.brain_moved = d.moved.filter(|_| d.owned);
         if d.owned {
             self.after(BRAIN_CHECK_EVERY, Timer::BrainCheck);
         }
@@ -1185,7 +1195,12 @@ impl Controller {
             .then(|| super::drawing::hook(self.internal_tx.clone(), self.wake.clone(), serial));
         let plan = SessionPlan {
             cfg,
-            url: s.brain_url.trim().to_string(),
+            // Our own brain where it listens this run; else the URL in Settings.
+            url: self
+                .brain_at
+                .clone()
+                .filter(|_| self.brain_owned)
+                .unwrap_or_else(|| s.brain_url.trim().to_string()),
             background: mode == Mode::Background,
             target: target.as_ref().map(|t| t.binding),
             line_hook,
@@ -2383,7 +2398,7 @@ impl Controller {
                 // the key, a model install or an explicit retry can restart it.
                 self.view.brain = BrainView {
                     state: BrainState::Ready,
-                    detail: (!self.brain_owned).then(|| BRAIN_NOT_VERIFIED.into()),
+                    detail: if self.brain_owned { self.brain_moved.clone() } else { Some(BRAIN_NOT_VERIFIED.into()) },
                 };
                 self.view.brain_unverified = !self.brain_owned;
                 if !self.brain_owned {

@@ -41,6 +41,7 @@ struct Driver {
     events: Sender<SessionEvent>,
     plan_mode: String,
     owner: bool,
+    url: String,
 }
 
 impl Driver {
@@ -290,6 +291,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
             events,
             plan_mode: plan.cfg.mode.as_str().into(),
             owner: owner.is_some(),
+            url: plan.url.clone(),
         });
         Ok(Box::new(FakeSession { tx, rx }) as Box<dyn SessionPort>)
     });
@@ -390,6 +392,8 @@ impl Harness {
                 done: Some(BrainDone {
                     owned: true,
                     target: Ok(None),
+                    url: None,
+                    moved: None,
                 }),
             })
             .unwrap();
@@ -452,6 +456,45 @@ fn nothing_starts_before_the_disclosure_is_accepted() {
     assert!(crate::settings::load_from(&h.dir).disclosure_accepted, "saved");
 }
 
+/// The owner's 0.2.1 run: another program held the brain's port, so the
+/// brain Heffy started runs on another one this time. The session goes to
+/// that port (with the owner proof), Settings keep their URL, and Settings >
+/// Brain says why the port differs.
+#[test]
+fn the_session_goes_where_our_brain_runs_this_time() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    let generation = h.last_ensure_gen();
+    let line = crate::brainhost::moved_line(8765, Some("python.exe"), 50123);
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state: BrainState::Ready, detail: Some(line.clone()) },
+            done: Some(BrainDone {
+                owned: true,
+                target: Ok(None),
+                url: Some("ws://127.0.0.1:50123/v1/session".into()),
+                moved: Some(line.clone()),
+            }),
+        })
+        .unwrap();
+    h.ctl.tick();
+    {
+        let r = h.rec.borrow();
+        assert_eq!(r.drivers.len(), 1);
+        assert_eq!(r.drivers[0].url, "ws://127.0.0.1:50123/v1/session");
+        assert!(r.drivers[0].owner, "the proof goes with it");
+    }
+    h.event(SessionEvent::Connected(created()));
+    assert_eq!(h.ctl.view().brain.detail.as_deref(), Some(line.as_str()));
+    assert_eq!(h.ctl.settings().brain_url, "ws://127.0.0.1:8765/v1/session", "Settings keep their URL");
+    // A brain Heffy did not start is reached where Settings say.
+    let mut h = harness_with(Settings { auto_start_brain: false, ..accepted() });
+    h.ctl.start();
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers[0].url, "ws://127.0.0.1:8765/v1/session");
+}
+
 #[test]
 fn a_request_waits_for_the_connection_and_memory_goes_first() {
     let mut h = harness_with(accepted());
@@ -500,6 +543,8 @@ fn a_stale_brain_answer_is_ignored() {
             done: Some(BrainDone {
                 owned: true,
                 target: Ok(None),
+                url: None,
+                moved: None,
             }),
         })
         .unwrap();
@@ -525,6 +570,8 @@ fn a_failed_brain_says_why_and_drops_waiting_requests() {
             done: Some(BrainDone {
                 owned: false,
                 target: Ok(None),
+                url: None,
+                moved: None,
             }),
         })
         .unwrap();
@@ -1676,7 +1723,7 @@ fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
         .send(Internal::Brain {
             generation,
             view: BrainView { state: BrainState::Ready, detail: None },
-            done: Some(BrainDone { owned: false, target: Ok(None) }),
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None }),
         })
         .unwrap();
     h.ctl.tick();

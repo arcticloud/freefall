@@ -49,6 +49,12 @@ pub struct BrainDone {
     pub owned: bool,
     /// Private mode: the bound app instance and its display, or why not.
     pub target: Result<Option<Target>, String>,
+    /// Where the brain this app started listens this run, when it does: the
+    /// session connects there, not to `brain_url` (another port when a
+    /// program that is not our brain held that one).
+    pub url: Option<String>,
+    /// Why it runs on another port than the one in Settings, if it does.
+    pub moved: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

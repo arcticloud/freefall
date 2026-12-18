@@ -63,6 +63,7 @@ impl BrainWorker {
                                     })
                                 });
                                 let owned = host.is_ours() && settings.auto_start_brain;
+                                let (url, moved) = if owned { (host.url(), host.moved()) } else { (None, None) };
                                 for note in host.notes() {
                                     log(&format!("brain {note}"));
                                 }
@@ -76,7 +77,7 @@ impl BrainWorker {
                                 send(Internal::Brain {
                                     generation,
                                     view,
-                                    done: Some(BrainDone { owned, target }),
+                                    done: Some(BrainDone { owned, target, url, moved }),
                                 });
                             }
                             BrainReq::Check => {
