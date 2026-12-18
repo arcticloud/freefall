@@ -1391,7 +1391,9 @@ impl<T: Transport> Client<T> {
                 if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &d.confirm_id) {
                     let (_, text, origin) = self.launch_heard.take().unwrap();
                     if d.approved {
-                        self.launch_request = Some((text, origin));
+                        // A spoken yes is the person's yes: grant the same
+                        // one-use launch authority as a click.
+                        self.launch_request = Some((text, origin, true));
                     }
                 }
                 if d.approved && self.stopped {
