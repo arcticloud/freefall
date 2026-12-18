@@ -392,29 +392,37 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     # all the actions are deferred and impersonated. An upgrade skips neither
     # the saved options nor the Run value, while a full uninstall removes both.
     sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "CustomActionData"}
-    for action in ("SetSaveOptionsData", "SetWriteRunData", "SetDeleteRunData"):
+    saves = (
+        ("SetSaveStartWithWindowsData", "SaveStartWithWindows", "StartWithWindows", "STARTWITHWINDOWS"),
+        ("SetSaveDesktopShortcutData", "SaveDesktopShortcut", "DesktopShortcut", "DESKTOPSHORTCUT"),
+        ("SetSaveStartMenuShortcutData", "SaveStartMenuShortcut", "StartMenuShortcut", "STARTMENUSHORTCUT"),
+        ("SetSaveOpenAfterInstallData", "SaveOpenAfterInstall", "OpenAfterInstall", "OPENHEFFY"),
+    )
+    for set_action, ca_id, marker, prop in saves:
+        assert sets[set_action].get("Sequence") == "execute"
+        assert sets[set_action].get("Condition") == 'NOT REMOVE~="ALL"'
+        value = sets[set_action].get("Value")
+        assert f"/v {marker} " in value and f"/d [{prop}] " in value
+        assert "HKCU\\Software\\Heffy\\Installer" in value
+        (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
+        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
+        assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
+    for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
-    save = sets["SetSaveOptionsData"].get("Value")
-    for marker, prop in (
-        ("StartWithWindows", "STARTWITHWINDOWS"),
-        ("DesktopShortcut", "DESKTOPSHORTCUT"),
-        ("StartMenuShortcut", "STARTMENUSHORTCUT"),
-        ("OpenAfterInstall", "OPENHEFFY"),
-    ):
-        assert f"/v {marker} " in save and f"/d [{prop}] " in save
-    assert "HKCU\\Software\\Heffy\\Installer" in save
     assert "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" in sets["SetWriteRunData"].get("Value")
     assert 'STARTWITHWINDOWS = "1"' in sets["SetWriteRunData"].get("Condition")
     assert 'STARTWITHWINDOWS <> "1"' in sets["SetDeleteRunData"].get("Condition")
-    for ca_id, dll in (("SaveOptions", "WixQuietExec"), ("WriteRunValue", "WixQuietExec"), ("DeleteRunValue", "WixQuietExec"), ("RemoveOptions", "WixQuietExec")):
+    for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
-        assert ca.get("DllEntry") == dll and ca.get("Execute") == "deferred"
+        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
     seq = [c for s in pkg.findall(f"{W}InstallExecuteSequence") for c in s.findall(f"{W}Custom")]
     by_action = {c.get("Action"): c for c in seq}
-    assert by_action["SaveOptions"].get("Condition") == 'NOT REMOVE~="ALL"'
-    assert by_action["WriteRunValue"].get("After") == "SaveOptions"
+    for (_, ca_id, _, _), before in zip(saves, ["InstallFiles", "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"]):
+        assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
+        assert by_action[ca_id].get("After") == before
+    assert by_action["WriteRunValue"].get("After") == "SaveOpenAfterInstall"
     assert by_action["DeleteRunValue"].get("After") == "WriteRunValue"
     assert by_action["RemoveRunValue"].get("Before") == "RemoveFiles"
     assert by_action["RemoveOptions"].get("Before") == "RemoveFiles"

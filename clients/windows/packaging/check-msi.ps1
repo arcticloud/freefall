@@ -166,7 +166,8 @@ $WantRun = "`"$Want`""
 if ($RunValue -ne $WantRun) { throw "the installer's sign-in value is '$RunValue', expected '$WantRun'" }
 $SavedOptions = Get-ItemProperty -LiteralPath $MarkerKey -ErrorAction SilentlyContinue
 foreach ($Option in @("StartWithWindows", "DesktopShortcut", "StartMenuShortcut", "OpenAfterInstall")) {
-  if ($SavedOptions.$Option -ne "1") { throw "the installer did not save $Option as 1" }
+  $Value = if ($SavedOptions) { $SavedOptions.PSObject.Properties[$Option].Value }
+  if ($Value -ne "1") { throw "the installer did not save $Option as 1" }
 }
 Write-Host "installer options: sign-in and shortcuts on, saved for upgrades"
 

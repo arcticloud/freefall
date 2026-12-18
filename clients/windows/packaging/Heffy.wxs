@@ -185,12 +185,48 @@
          deferred and impersonated, so HKCU is the user's, not SYSTEM's. A
          missing Run value is fine. -->
     <SetProperty Id="CustomActionData"
-                 Action="SetSaveOptionsData"
-                 Value="&quot;[System64Folder]cmd.exe&quot; /d /c reg.exe add HKCU\Software\Heffy\Installer /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f &amp; reg.exe add HKCU\Software\Heffy\Installer /v DesktopShortcut /t REG_SZ /d [DESKTOPSHORTCUT] /f &amp; reg.exe add HKCU\Software\Heffy\Installer /v StartMenuShortcut /t REG_SZ /d [STARTMENUSHORTCUT] /f &amp; reg.exe add HKCU\Software\Heffy\Installer /v OpenAfterInstall /t REG_SZ /d [OPENHEFFY] /f"
-                 Before="SaveOptions"
+                 Action="SetSaveStartWithWindowsData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f"
+                 Before="SaveStartWithWindows"
                  Sequence="execute"
                  Condition="NOT REMOVE~=&quot;ALL&quot;" />
-    <CustomAction Id="SaveOptions"
+    <CustomAction Id="SaveStartWithWindows"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="CustomActionData"
+                 Action="SetSaveDesktopShortcutData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v DesktopShortcut /t REG_SZ /d [DESKTOPSHORTCUT] /f"
+                 Before="SaveDesktopShortcut"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveDesktopShortcut"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="CustomActionData"
+                 Action="SetSaveStartMenuShortcutData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartMenuShortcut /t REG_SZ /d [STARTMENUSHORTCUT] /f"
+                 Before="SaveStartMenuShortcut"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveStartMenuShortcut"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="CustomActionData"
+                 Action="SetSaveOpenAfterInstallData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v OpenAfterInstall /t REG_SZ /d [OPENHEFFY] /f"
+                 Before="SaveOpenAfterInstall"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveOpenAfterInstall"
                   BinaryRef="Wix4UtilCA_X64"
                   DllEntry="WixQuietExec"
                   Execute="deferred"
@@ -252,8 +288,11 @@
 
     <InstallExecuteSequence>
       <Custom Action="EndHeffyApp" Before="InstallValidate" />
-      <Custom Action="SaveOptions" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="WriteRunValue" After="SaveOptions" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot;" />
+      <Custom Action="SaveStartWithWindows" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveDesktopShortcut" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot;" />
       <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot;" />
       <Custom Action="RemoveRunValue" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveOptions" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
