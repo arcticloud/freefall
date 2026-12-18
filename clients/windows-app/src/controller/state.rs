@@ -14,7 +14,7 @@ use freefall_client_core::plan::Mapping;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{
     CAP_LIVE, CAP_VOICE_OUT, CAP_WAKE, InkDraw, Mode, NackScope, Sound, Speaker as Who, TaskUpdated,
-    WakeSensitivity,
+    WakeSensitivity, WakeTestState,
 };
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{ClientConfig, SessionEvent};
@@ -310,6 +310,14 @@ pub struct Controller {
     voice_local_brain: bool,
     /// The brain said in session.created that it listens for a name (S20).
     brain_wake: bool,
+    /// ... and that it can test the name (`wake_test`): only a brain Heffy
+    /// started gets `wake.test.start` (S20).
+    brain_wake_test: bool,
+    /// "Test the name", as the controller drives it.
+    wake_test: WakeTest,
+    /// How long after the test's own seconds it ends by itself if the
+    /// brain says nothing (shorter in tests).
+    wake_test_margin: Duration,
     /// How long the brain has to answer wake.start (S20; shorter in tests).
     wake_answer_wait: Duration,
     /// How long a request after the name may go without wake.ended (GLM W5).
@@ -389,6 +397,39 @@ struct WakeWord {
     /// What refused it last, in the header's words ("detector failed").
     fail: Option<&'static str>,
 }
+
+/// "Test the name" (Settings > Voice): the microphone opens only on the
+/// brain's `wake.test.state {on: true}` for the name asked (S20) and closes on
+/// any end; listening for the name waits meanwhile and comes back after.
+#[derive(Clone, Debug, Default)]
+struct WakeTest {
+    /// wake.test.start was sent and the brain's answer is awaited since then.
+    asked: Option<Instant>,
+    /// The name it was sent with.
+    word: Option<String>,
+    /// The microphone is open for the test.
+    mic: bool,
+    /// When the test's own seconds are over (the countdown).
+    until: Option<Instant>,
+}
+
+impl WakeTest {
+    fn running(&self) -> bool {
+        self.asked.is_some() || self.mic
+    }
+}
+
+/// The brain answers a test within its seconds plus its own 5 s wait for the
+/// microphone; past this margin on top, the app ends the test by itself.
+const WAKE_TEST_MARGIN: Duration = Duration::from_secs(6);
+/// The longest test the app keeps the microphone open for, whatever the
+/// brain says.
+const WAKE_TEST_MAX_S: f64 = 30.0;
+const WAKE_TEST_LOST: &str = "The connection to the brain was lost, so the test stopped.";
+const WAKE_TEST_NO_ANSWER: &str = "The brain did not start the test in time.";
+const WAKE_TEST_NO_RESULT: &str = "The brain did not say in time whether it heard the name.";
+/// Said when the talk key or Live is pressed during the test.
+const WAKE_TEST_BUSY: &str = "Heffy is testing its name. Wait for the result or press Cancel.";
 
 /// Spoken stops are counted over this long (S17).
 const WAKE_STOPS_SPAN: Duration = Duration::from_secs(600);
@@ -726,6 +767,9 @@ impl Controller {
             stopped: false,
             voice_local_brain: false,
             brain_wake: false,
+            brain_wake_test: false,
+            wake_test: WakeTest::default(),
+            wake_test_margin: WAKE_TEST_MARGIN,
             wake_answer_wait: WAKE_ANSWER_WAIT,
             wake_heard_max: WAKE_HEARD_MAX,
             desk_away: false,
@@ -880,6 +924,12 @@ impl Controller {
         self.wake_answer_wait = wait;
     }
 
+    /// Tests: how long past its seconds a test ends by itself.
+    #[cfg(test)]
+    pub fn set_wake_test_margin(&mut self, margin: Duration) {
+        self.wake_test_margin = margin;
+    }
+
     /// Tests: how long a request after the name may go without wake.ended.
     #[cfg(test)]
     pub fn set_wake_heard_max(&mut self, max: Duration) {
@@ -902,6 +952,7 @@ impl Controller {
             self.on_session(e);
         }
         self.run_timers();
+        self.sync_wake_test();
         self.sync_wake();
         if self.last_prune.elapsed() >= PRUNE_EVERY {
             self.last_prune = Instant::now();
@@ -1008,6 +1059,7 @@ impl Controller {
             d.needs_app = needs_app && !d.opens;
         }
         self.view.wake.off = self.wake_off_reason();
+        self.view.wake_test.available = self.brain_wake_test && self.conn == Conn::Connected && self.session.is_some();
         self.view.mode = self.settings.mode.clone();
         self.view.recent = self.history.recent(RECENT);
         self.view.task = self
@@ -1199,7 +1251,7 @@ impl Controller {
         if !s.wake_on || !self.wake_armed || !s.disclosure_accepted {
             return None;
         }
-        if self.view.wake.listening || self.wake_word.heard || self.listening || self.live_on {
+        if self.view.wake.listening || self.wake_word.heard || self.listening || self.live_on || self.wake_test.running() {
             return None;
         }
         let why = if self.desk_away {
@@ -1256,8 +1308,10 @@ impl Controller {
 
     fn close_session(&mut self) {
         self.brain_wake = false;
+        self.brain_wake_test = false;
         lock(&self.route).tx = None;
         self.wake_off(false);
+        self.wake_test_end("the brain is gone", Some(WAKE_TEST_LOST.into()), false);
         if let Some(s) = self.session.take() {
             s.close();
         }
@@ -1607,6 +1661,8 @@ impl Controller {
                 self.effects.push(Effect::ShowPanel);
             }
             UiAction::WakeSetup => self.arm_wake(),
+            UiAction::WakeTestStart { injected } => self.wake_test_start(injected),
+            UiAction::WakeTestStop => self.wake_test_end("cancelled", None, true),
             UiAction::CheckStt { spec, base_url } => self.check_stt(spec, base_url),
             // The real shell opens and hides its pages itself and forwards
             // the action; headless and tests get the effect from here.
@@ -2290,6 +2346,12 @@ impl Controller {
     }
 
     fn on_mic(&mut self, generation: u64, msg: MicMsg) {
+        if self.wake_test.mic && !(self.listening || self.live_on || self.wake_word.mic) {
+            if generation == self.mic_gen {
+                self.wake_test_mic(msg);
+            }
+            return;
+        }
         if !(self.listening || self.live_on || self.wake_word.mic) {
             return;
         }
@@ -2351,6 +2413,13 @@ impl Controller {
         self.talk_cut = false;
         self.ports.speech.stop();
         if self.listening || self.live_on {
+            return;
+        }
+        if self.wake_test.running() {
+            // The test's microphone is the test's: what is said goes to the
+            // detector only, never to a request.
+            log("talk: refused, testing the name");
+            self.notice(WAKE_TEST_BUSY);
             return;
         }
         if !self.settings.disclosure_accepted {
@@ -2421,6 +2490,11 @@ impl Controller {
             self.end_live(true);
             return;
         }
+        if self.wake_test.running() {
+            log("live: refused, testing the name");
+            self.notice(WAKE_TEST_BUSY);
+            return;
+        }
         if !self.settings.disclosure_accepted {
             self.wants_live = true;
             self.effects.push(Effect::ShowOnboarding);
@@ -2468,6 +2542,209 @@ impl Controller {
         log("live: off");
     }
 
+    // ------------------------------------------------------------ test the name
+
+    /// Why the test cannot start (or open the microphone) now, in one line.
+    fn wake_test_refusal(&mut self) -> Option<&'static str> {
+        Some(if !self.settings.disclosure_accepted {
+            "Finish setting up Heffy first."
+        } else if self.conn != Conn::Connected || self.session.is_none() {
+            "Heffy is not connected to its brain."
+        } else if !self.brain_owned {
+            "Heffy did not start this brain, so it does not test the name with it."
+        } else if !self.brain_wake_test {
+            "This brain cannot test the name (it is older than this app)."
+        } else if !self.view.wake.model.installed {
+            "The wake word detector is not on this PC yet. Download it first."
+        } else if self.wake_key().is_none() {
+            "The name is not valid. Pick another one first."
+        } else if self.ports.desk.away() {
+            "Windows is locked."
+        } else if self.listening {
+            "Let go of the talk key first."
+        } else if self.live_on {
+            "Stop Live before testing the name."
+        } else if self.wake_word.heard {
+            "Heffy is hearing a request. Try again in a moment."
+        } else if self.busy() {
+            "Heffy is doing a task. Wait until it ends, or stop it, then test the name."
+        } else {
+            return None;
+        })
+    }
+
+    /// The person's own click on "Test the name". Listening for the name
+    /// stops for the test (its detector hears nothing of it) and comes back
+    /// after it; the microphone opens only on the brain's answer.
+    fn wake_test_start(&mut self, injected: bool) {
+        if injected {
+            // A synthetic click, the model, a page message without the
+            // shell's mark: the microphone stays closed.
+            log("wake test: refused, not the person's own click");
+            self.trace("wake_test_refused:injected".into());
+            return;
+        }
+        if self.wake_test.running() {
+            return;
+        }
+        self.view.wake_test.result = None;
+        self.view.wake_test.error = None;
+        if let Some(why) = self.wake_test_refusal() {
+            log(&format!("wake test: refused: {why}"));
+            self.trace("wake_test_refused".into());
+            self.view.wake_test.error = Some(why.into());
+            return;
+        }
+        let Some((word, sens)) = self.wake_key() else { return };
+        self.wake_off(true);
+        self.ports.speech.stop();
+        self.send(Inbound::WakeTestStart {
+            words: vec![word.clone()],
+            sensitivity: WakeSensitivity::parse(&sens).unwrap_or(WakeSensitivity::Normal),
+        });
+        self.wake_test = WakeTest {
+            asked: Some(Instant::now()),
+            word: Some(word.clone()),
+            ..WakeTest::default()
+        };
+        let v = &mut self.view.wake_test;
+        v.starting = true;
+        v.word = Some(word);
+        log("wake test: asked the brain");
+        self.trace("wake_test_asked".into());
+    }
+
+    /// `wake.test.state`: on opens the microphone for the test (only for the
+    /// name asked, from the brain Heffy started, S20); off ends it.
+    fn wake_test_state(&mut self, t: WakeTestState) {
+        self.trace(format!("wake_test_state:{}", t.on));
+        if !self.wake_test.running() {
+            log("wake test: an answer for a test not asked for, ignored");
+            return;
+        }
+        if !t.on || t.error.is_some() {
+            let error = t.error.map(|e| cap(&e, MAX_NOTICE_CHARS));
+            self.wake_test_end("the brain ended it", error, true);
+            return;
+        }
+        let ours = self.wake_test.word.as_ref().is_some_and(|name| {
+            t.word
+                .as_deref()
+                .is_some_and(|w| w.trim().to_lowercase() == name.to_lowercase())
+        });
+        if !ours {
+            log("wake test: an answer for a name not asked for, ignored");
+            return;
+        }
+        if self.wake_test.mic {
+            return; // said again: the microphone is already open
+        }
+        if let Some(why) = self.wake_test_refusal() {
+            self.wake_test_end("refused at the answer", Some(why.into()), true);
+            return;
+        }
+        if self.wake_test.asked.is_some_and(|a| a.elapsed() >= self.wake_answer_wait) {
+            self.wake_test_end("late answer", Some(WAKE_TEST_NO_ANSWER.into()), true);
+            return;
+        }
+        if let Err(e) = self.start_mic(true) {
+            self.wake_test_end("microphone", Some(cap(&format!("The microphone is not available: {e}"), MAX_NOTICE_CHARS)), true);
+            return;
+        }
+        let secs = t.seconds.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(10.0).min(WAKE_TEST_MAX_S);
+        self.wake_test.asked = None;
+        self.wake_test.mic = true;
+        self.wake_test.until = Some(Instant::now() + Duration::from_secs_f64(secs));
+        let v = &mut self.view.wake_test;
+        v.starting = false;
+        v.on = true;
+        v.word = t.word.map(|w| cap(&w, 41));
+        v.seconds_left = Some(secs.ceil() as u32);
+        v.level_db = None;
+        v.gate_open = false;
+        // The red dot, in the tray and on the companion, as for the name.
+        self.overlay(OverlayCmd::Wake { on: true });
+        log("wake test: listening");
+    }
+
+    /// The microphone while it is open for the test: its problems end it.
+    fn wake_test_mic(&mut self, msg: MicMsg) {
+        match msg {
+            MicMsg::Opened { muted: true } => {
+                self.notice("Your microphone is muted in Windows, so the test cannot hear you.");
+            }
+            MicMsg::Failed(why) => {
+                log(&format!("wake test: microphone failed: {why}"));
+                self.wake_test_end("microphone", Some(cap(&format!("The microphone stopped: {why}"), MAX_NOTICE_CHARS)), true);
+            }
+            MicMsg::Level(_) | MicMsg::Opened { .. } | MicMsg::Stalled | MicMsg::Recovered => {}
+        }
+    }
+
+    /// Each pass: the test ends by itself when the connection, the lock or
+    /// the clock says so, and its countdown moves.
+    fn sync_wake_test(&mut self) {
+        if !self.wake_test.running() {
+            return;
+        }
+        if self.conn != Conn::Connected || self.session.is_none() || !self.brain_wake_test {
+            self.wake_test_end("disconnected", Some(WAKE_TEST_LOST.into()), false);
+            return;
+        }
+        if self.ports.desk.away() {
+            self.wake_test_end("Windows is locked", Some("Windows is locked.".into()), true);
+            return;
+        }
+        if self.wake_test.asked.is_some_and(|a| a.elapsed() >= self.wake_answer_wait) {
+            self.wake_test_end("no answer", Some(WAKE_TEST_NO_ANSWER.into()), true);
+            return;
+        }
+        if let Some(until) = self.wake_test.until {
+            let now = Instant::now();
+            if now >= until + self.wake_test_margin {
+                self.wake_test_end("out of time", Some(WAKE_TEST_NO_RESULT.into()), true);
+                return;
+            }
+            self.view.wake_test.seconds_left = Some(until.saturating_duration_since(now).as_secs_f64().ceil() as u32);
+        }
+    }
+
+    /// Ends the test, however it ended: the microphone closes, the brain is
+    /// told (`wake.test.stop`, while the connection lives) and listening for
+    /// the name comes back at the next pass if it is on (`sync_wake`).
+    fn wake_test_end(&mut self, why: &str, error: Option<String>, notify: bool) {
+        if !self.wake_test.running() {
+            return;
+        }
+        let had_mic = self.wake_test.mic;
+        self.wake_test = WakeTest::default();
+        if had_mic {
+            self.stop_mic();
+            // A tail chunk never waits for a reconnect, nor for the talk key.
+            let mut r = lock(&self.route);
+            r.muted = false;
+            r.buffer.clear();
+        }
+        if notify && self.conn == Conn::Connected && self.session.is_some() {
+            self.send(Inbound::WakeTestStop);
+        }
+        let v = &mut self.view.wake_test;
+        v.starting = false;
+        v.on = false;
+        v.seconds_left = None;
+        v.level_db = None;
+        v.gate_open = false;
+        if error.is_some() {
+            v.error = error;
+        }
+        if had_mic {
+            let on = self.view.wake.listening;
+            self.overlay(OverlayCmd::Wake { on });
+        }
+        log(&format!("wake test: ended ({why})"));
+        self.trace(format!("wake_test_end:{why}"));
+    }
+
     // ------------------------------------------------------------ wake word
 
     /// (name, sensitivity) as wake.start sends them; None when the name is not valid.
@@ -2487,6 +2764,7 @@ impl Controller {
             && self.session.is_some()
             && !self.listening
             && !self.live_on
+            && !self.wake_test.running()
             && self.brain_wake
             && !self.desk_away
             && self.view.wake.model.installed
@@ -2827,6 +3105,7 @@ impl Controller {
                 self.session_id = Some(created.session.clone());
                 self.voice_local_brain = created.voice_local == Some(true);
                 self.brain_wake = self.brain_owned && created.wake == Some(true);
+                self.brain_wake_test = self.brain_wake && created.wake_test == Some(true);
                 if self.brain_wake && self.view.wake.error.as_deref() == Some(WAKE_UNSUPPORTED) {
                     self.view.wake.error = None;
                 }
@@ -2876,7 +3155,9 @@ impl Controller {
                 self.trace("disconnected".into());
                 lock(&self.route).tx = None;
                 self.brain_wake = false;
+                self.brain_wake_test = false;
                 self.wake_off(false);
+                self.wake_test_end("disconnected", Some(WAKE_TEST_LOST.into()), false);
                 if self.conn == Conn::Connected {
                     self.conn = Conn::Connecting;
                 }
@@ -3133,6 +3414,31 @@ impl Controller {
             }
             SessionEvent::Resumed => self.stopped = false,
             SessionEvent::WakeState(w) => self.wake_state(w),
+            SessionEvent::WakeTestState(t) => self.wake_test_state(t),
+            SessionEvent::WakeTestLevel(l) => {
+                if self.wake_test.mic {
+                    self.view.wake_test.level_db = Some(l.db.clamp(-120.0, 0.0));
+                    self.view.wake_test.gate_open = l.open;
+                }
+            }
+            SessionEvent::WakeTestResult(r) => {
+                self.trace(format!("wake_test_result:{}", r.heard));
+                if !self.wake_test.running() {
+                    log("wake test: a result for a test not asked for, ignored");
+                    return;
+                }
+                // Only words on the Settings page: a result heard starts
+                // nothing (no "Heard", no task, no sound report).
+                log(&format!("wake test: {}", if r.heard { "heard" } else { "not heard" }));
+                self.view.wake_test.result = Some(WakeTestResultView {
+                    heard: r.heard,
+                    hint: cap(&r.hint, 20),
+                    message: cap(&r.message, MAX_NOTICE_CHARS),
+                    hint_text: r.hint_text.map(|t| cap(&t, MAX_NOTICE_CHARS)),
+                    level_db: r.level_db.clamp(-120.0, 0.0),
+                });
+                self.wake_test_end("result", None, true);
+            }
             SessionEvent::WakeDetected(d) => {
                 self.trace("wake_detected".into());
                 // S19: only the app's own stream counts: open, for the name it

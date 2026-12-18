@@ -421,6 +421,10 @@ pub struct SessionCreated {
     /// it the client never sends `wake.start` nor a wake stream (S20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<bool>,
+    /// The brain can test the name (`wake.test.start`), sent with `wake`.
+    /// Without it the client never sends `wake.test.start` (S20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_test: Option<bool>,
     /// Speech-to-text runs on this computer; Live is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,

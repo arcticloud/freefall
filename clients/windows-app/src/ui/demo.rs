@@ -105,6 +105,7 @@ pub fn base_view() -> AppView {
                 ..SpeechModelView::default()
             })
             .collect(),
+        wake_test: WakeTestView::default(),
         wake: WakeView {
             listening: true,
             heard: false,
