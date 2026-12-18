@@ -924,6 +924,39 @@ def _udp_rows() -> list[tuple[int, int, int]]:
     ]
 
 
+def _table6(tcp: bool) -> list[tuple[bytes, int, bytes, int, int]]:
+    """(local address, local port, remote address, remote port, process) of
+    every IPv6 TCP socket, or (local, port, b"", 0, process) of every IPv6 UDP one."""
+    import ctypes
+
+    iphlpapi = ctypes.WinDLL("iphlpapi")
+    af_inet6, klass, row = 23, (5 if tcp else 1), (56 if tcp else 28)
+    fn = iphlpapi.GetExtendedTcpTable if tcp else iphlpapi.GetExtendedUdpTable
+    size = ctypes.c_uint32(0)
+    fn(None, ctypes.byref(size), False, af_inet6, klass, 0)
+    for _ in range(5):
+        buf = ctypes.create_string_buffer(size.value + 4096)
+        size = ctypes.c_uint32(len(buf))
+        if fn(buf, ctypes.byref(size), False, af_inet6, klass, 0) == 0:
+            break
+    else:
+        raise OSError("the IPv6 socket table kept growing")
+    raw = buf.raw
+    out = []
+    for i in range(int.from_bytes(raw[:4], "little")):
+        r = raw[4 + row * i : 4 + row * (i + 1)]
+        port = lambda b: int.from_bytes(b, "little") & 0xFFFF  # noqa: E731
+        if tcp:
+            out.append((r[0:16], port(r[20:24]), r[24:40], port(r[44:48]), int.from_bytes(r[52:56], "little")))
+        else:
+            out.append((r[0:16], port(r[20:24]), b"", 0, int.from_bytes(r[24:28], "little")))
+    return out
+
+
+def _loopback6(addr: bytes) -> bool:
+    return addr == b"\0" * 15 + b"\1" or (addr[:12] == b"\0" * 10 + b"\xff\xff" and addr[12] == 127)
+
+
 def process_tree(root: int) -> set[int]:
     """`root` and every process that descends from it (Toolhelp snapshot)."""
     import ctypes
@@ -965,11 +998,20 @@ def _loopback(addr: int) -> bool:
     return addr & 0xFF == 127
 
 
-def endpoints_off_this_pc(tcp: list, udp: list, pids: set[int], own: int) -> list:
-    """What `pids` hold that is not on 127.0.0.0/8: a socket bound to another
-    address (0.0.0.0 included) or connected to one. The test process itself
-    is judged by what it is connected to only."""
+def endpoints_off_this_pc(tcp: list, udp: list, pids: set[int], own: int, tcp6: list = (), udp6: list = ()) -> list:
+    """What `pids` hold that is not on 127.0.0.0/8 or ::1: a socket bound to
+    another address (0.0.0.0 and :: included) or connected to one, IPv4 and
+    IPv6. The test process itself is judged by what it is connected to only."""
     bad = []
+    for laddr, lport, raddr, rport, pid in tcp6:
+        if pid not in pids:
+            continue
+        connected_out = raddr != b"\0" * 16 and not _loopback6(raddr)
+        if connected_out or (pid != own and not _loopback6(laddr)):
+            bad.append(("tcp6", pid, laddr, lport, raddr, rport))
+    for laddr, lport, _, _, pid in udp6:
+        if pid in pids and pid != own and not _loopback6(laddr):
+            bad.append(("udp6", pid, laddr, lport))
     for laddr, lport, raddr, rport, pid in tcp:
         if pid not in pids:
             continue
@@ -1006,27 +1048,77 @@ def test_the_endpoint_check_sees_what_it_is_for():
     finally:
         child.kill()
         child.wait()
+    # IPv6 too: a child on `::` (every address), and one connected out over ::1 only.
+    child6 = subprocess.Popen(
+        [PYTHON, "-c", "import socket,time;s=socket.socket(socket.AF_INET6);s.bind(('::',0));s.listen();u=socket.socket(socket.AF_INET6,socket.SOCK_DGRAM);u.bind(('::',0));print(1,flush=True);time.sleep(30)"],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        child6.stdout.readline()
+        pids = process_tree(os.getpid())
+        bad = endpoints_off_this_pc([], [], pids, os.getpid(), _table6(True), _table6(False))
+        assert {b[0] for b in bad if b[1] == child6.pid} == {"tcp6", "udp6"}, bad
+    finally:
+        child6.kill()
+        child6.wait()
+    assert _loopback6(b"\0" * 15 + b"\1") and not _loopback6(b"\0" * 16) and not _loopback6(b"\x20\x01" + b"\0" * 14)
+
+
+class WatchSockets:
+    """Reads the operating system's socket tables, IPv4 and IPv6, TCP and UDP,
+    every few milliseconds for as long as it runs: a connection that opens
+    and closes during the start or one request is caught, not only what is
+    left at the end. Judged: this process and every process under it."""
+
+    def __init__(self, own: int):
+        self.own, self.bad, self.samples, self.listener_seen = own, [], 0, False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _once(self) -> None:
+        pids = process_tree(self.own)
+        tcp, udp = lv._tcp_rows(), _udp_rows()
+        found = endpoints_off_this_pc(tcp, udp, pids, self.own, _table6(True), _table6(False))
+        self.bad += [b for b in found if b not in self.bad]
+        self.listener_seen = self.listener_seen or any(r[4] in pids and r[4] != self.own for r in tcp)
+        self.samples += 1
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._once()
+            self._stop.wait(0.02)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *a):
+        self._stop.set()
+        self._thread.join()
+        self._once()
 
 
 def test_a_whole_task_leaves_no_socket_of_the_runner_or_the_brain_off_this_pc(tmp_path, no_network, monkeypatch):
     """The runner is a program of its own: the operating system's socket tables, not
-    Python's `socket`, say what it and the brain hold while a task runs."""
+    Python's `socket`, say what it and the brain hold while a task runs, from
+    its start to its end."""
     import os
 
     jpeg, _ = lv.sample_screen()
     srv = fake_server(tmp_path, plan='click "Save button"\\ndone "saved"\\n||done "saved"\\n', point="[640, 703]")
-    srv.start(timeout=30)
-    try:
-        brain, backend = _brain(lvp.LocalVisionProvider("qwen3-vl-2b", server=srv), jpeg, monkeypatch)
-        result = asyncio.run(brain.run("Click the Save button"))
-        pids = process_tree(os.getpid())
-        assert srv.pid() in pids
-        tcp, udp = lv._tcp_rows(), _udp_rows()
-        mine = [r for r in tcp if r[4] == srv.pid()]
-        assert any(r[1] == srv.port for r in mine), "the runner's listener was seen (the check is not empty)"
-        assert endpoints_off_this_pc(tcp, udp, pids, own=os.getpid()) == []
-    finally:
-        srv.stop()
+    with WatchSockets(os.getpid()) as watch:  # from before the runner starts
+        srv.start(timeout=30)
+        try:
+            brain, backend = _brain(lvp.LocalVisionProvider("qwen3-vl-2b", server=srv), jpeg, monkeypatch)
+            result = asyncio.run(brain.run("Click the Save button"))
+            pids = process_tree(os.getpid())
+            assert srv.pid() in pids
+            mine = [r for r in lv._tcp_rows() if r[4] == srv.pid()]
+            assert any(r[1] == srv.port for r in mine), "the runner's listener was seen (the check is not empty)"
+        finally:
+            srv.stop()
+    assert watch.samples > 3 and watch.listener_seen, "the watch looked while the runner lived"
+    assert watch.bad == []
     assert result.status == "done" and no_network == []
 
 
@@ -1039,28 +1131,28 @@ def test_the_real_model_clicks_save_with_the_network_off(monkeypatch, no_network
     whole task through Heffy's planner prompt, offline."""
     monkeypatch.setenv("FREEFALL_MODELS_DIR", str(REAL))
     lv.stop()
-    ms, device = lv.check()
-    jpeg, (x0, y0, x1, y1) = lv.sample_screen()
     import os
 
-    try:
-        brain, backend = _brain(lvp.LocalVisionProvider("qwen3-vl-2b"), jpeg, monkeypatch)
-        asyncio.run(brain.run("Click the Save button"))
-        # [R1-10] The native runner is judged by the operating system's tables,
-        # with the brain, while it still runs.
-        runner = lv._server
-        assert runner is not None and runner.running()
-        pids = process_tree(os.getpid())
-        assert runner.pid() in pids
-        assert endpoints_off_this_pc(lv._tcp_rows(), _udp_rows(), pids, own=os.getpid()) == []
-        # [R1-10] And the speech model on this PC really recognises, offline.
-        from freefall.audio import local_speech
+    # [R1-10][G-F10] The native runner is judged by the operating system's
+    # tables (IPv4 and IPv6, TCP and UDP), sampled from before it starts to
+    # after the speech model has run, with the brain.
+    with WatchSockets(os.getpid()) as watch:
+        ms, device = lv.check()
+        jpeg, (x0, y0, x1, y1) = lv.sample_screen()
+        try:
+            brain, backend = _brain(lvp.LocalVisionProvider("qwen3-vl-2b"), jpeg, monkeypatch)
+            asyncio.run(brain.run("Click the Save button"))
+            runner = lv._server
+            assert runner is not None and runner.running()
+            assert runner.pid() in process_tree(os.getpid())
+            # And the speech model on this PC really recognises, offline.
+            from freefall.audio import local_speech
 
-        if local_speech.installed("gigaam:v4"):
-            local_speech._run("gigaam:v4", bytes(2 * 16000), 16000)
-            assert endpoints_off_this_pc(lv._tcp_rows(), _udp_rows(), process_tree(os.getpid()), own=os.getpid()) == []
-    finally:
-        lv.stop()
+            if local_speech.installed("gigaam:v4"):
+                local_speech._run("gigaam:v4", bytes(2 * 16000), 16000)
+        finally:
+            lv.stop()
+    assert watch.listener_seen and watch.bad == [], watch.bad
     downs = [e for e in backend.posted if e.kind == "mouse_down"]
     assert downs and x0 <= downs[0].x <= x1 and y0 <= downs[0].y <= y1, (downs, brain.confirmed)
     assert no_network == []
