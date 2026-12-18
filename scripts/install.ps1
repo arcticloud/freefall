@@ -7,15 +7,17 @@
 #      $env:HEFFY_VERSION, e.g. v0.2.0) into memory and takes the one line
 #      for Heffy-windows-x64.msi;
 #   2. downloads the installer into a new folder only this user, SYSTEM and
-#      Administrators may open. Every redirect is checked before it is
-#      followed: only HTTPS to github.com, objects.githubusercontent.com or
+#      Administrators may open, and holds that folder open (it is checked not
+#      to be a link, to sit at its real path and to be empty) until the
+#      install is over. Every redirect is checked before it is followed: only
+#      HTTPS to github.com, objects.githubusercontent.com or
 #      release-assets.githubusercontent.com;
 #   3. keeps the installer open from the moment it is written, so nothing can
 #      change, delete or rename it, checks its SHA-256 through that open file
 #      and stops when it differs;
 #   4. runs the normal Windows Installer on it (msiexec from System32), which
 #      shows its own window and asks for administrator rights (UAC) once, and
-#      lets go of the file and deletes the folder after it;
+#      lets go of the folder and the file and deletes the folder after it;
 #   5. prints the next step.
 # It runs no other downloaded code, changes no proxy or security setting, and
 # installs nothing when anything above fails. Works in Windows PowerShell 5.1
@@ -77,8 +79,76 @@ function Get-HeffyExpectedHash {
     return $found[0]
 }
 
+function Initialize-HeffyNative {
+    # A small helper PowerShell cannot do alone: open a folder without letting
+    # anyone rename or delete it, and see whether it is a link and where it
+    # really is.
+    if ('HeffyNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class HeffyNative
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct Stamp { public uint Low; public uint High; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ByHandleInfo
+    {
+        public uint Attributes;
+        public Stamp Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleInfo info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+
+    // A folder opened for reading, sharing read and write but not delete. Others
+    // may use what is inside it, but while the handle is open nobody can rename,
+    // move or delete the folder, or any folder above it. (An open for attributes
+    // only would not count: Windows lets those pass any sharing rule.) With
+    // follow = false a link is opened itself, not what it points to.
+    public static SafeFileHandle Open(string path, bool follow)
+    {
+        uint flags = 0x02000000 | (follow ? 0u : 0x00200000u); // BACKUP_SEMANTICS, OPEN_REPARSE_POINT
+        SafeFileHandle h = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, flags, IntPtr.Zero);
+        if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not open " + path);
+        return h;
+    }
+
+    public static bool IsLink(SafeFileHandle handle)
+    {
+        ByHandleInfo info;
+        if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return (info.Attributes & 0x400) != 0;
+    }
+
+    // Where the handle really is, links resolved, as C:\... (null for a network path).
+    public static string FinalPath(SafeFileHandle handle)
+    {
+        StringBuilder text = new StringBuilder(1024);
+        uint n = GetFinalPathNameByHandleW(handle, text, (uint)text.Capacity, 0);
+        if (n == 0 || n >= text.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+        string path = text.ToString();
+        if (path.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) return null;
+        return path.StartsWith("\\\\?\\") ? path.Substring(4) : path;
+    }
+}
+'@
+}
+
 function New-HeffyClient {
-    # Redirects are followed by Get-HeffyResponse, one checked hop at a time.
     Add-Type -AssemblyName System.Net.Http
     $handler = New-Object System.Net.Http.HttpClientHandler
     $handler.AllowAutoRedirect = $false
@@ -144,10 +214,8 @@ function Read-HeffySums {
     }
 }
 
-function New-HeffyStage {
-    # A new folder in TEMP, made with its permissions in place: only this
-    # user, SYSTEM and Administrators, nothing inherited from TEMP.
-    try { Add-Type -AssemblyName System.IO.FileSystem.AccessControl -ErrorAction Stop } catch { }
+function Get-HeffyStageSecurity {
+    # Only this user, SYSTEM and Administrators, nothing inherited from TEMP.
     $security = New-Object Security.AccessControl.DirectorySecurity
     $security.SetAccessRuleProtection($true, $false)
     $owners = @(
@@ -159,15 +227,76 @@ function New-HeffyStage {
         $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
         $security.AddAccessRule($rule)
     }
-    $path = Join-Path ([IO.Path]::GetTempPath()) ('heffy-install-' + [Guid]::NewGuid().ToString('N'))
+    return $security
+}
+
+function Get-HeffyAccess {
+    param([string] $Path)
+    $acl = 'System.IO.FileSystemAclExtensions' -as [type]
+    if ($acl) { return $acl::GetAccessControl([IO.DirectoryInfo]::new($Path)) }
+    return [IO.Directory]::GetAccessControl($Path)
+}
+
+function Open-HeffyStage {
+    # Open the download folder $Path and keep it open, so nobody can rename,
+    # move, delete or replace it (or a folder above it) with a link until the
+    # handle is disposed. Only then is it checked: not a link, really at
+    # $Path, empty, and with exactly the permissions made for it. A folder
+    # swapped in before this point fails one of these. Returns the handle.
+    param([string] $Path)
+    $handle = [HeffyNative]::Open($Path, $false)
+    try {
+        if ([HeffyNative]::IsLink($handle)) { throw 'it is a link' }
+        $real = [HeffyNative]::FinalPath($handle)
+        if (-not $real -or $real -ine $Path) { throw "it is really at $real" }
+        if ([IO.Directory]::GetFileSystemEntries($Path).Length -ne 0) { throw 'it is not empty' }
+        $acl = Get-HeffyAccess $Path
+        $want = Get-HeffyStageSids
+        $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        if (-not $acl.AreAccessRulesProtected -or (($rules -join ',') -ne ($want -join ','))) { throw 'its permissions are not the ones made for it' }
+    } catch {
+        $handle.Dispose()
+        throw "The download folder $Path cannot be trusted ($($_.Exception.Message)), so the download was stopped. Nothing was installed."
+    }
+    return $handle
+}
+
+function Get-HeffyStageSids {
+    $sids = @(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
+        'S-1-5-18',
+        'S-1-5-32-544'
+    )
+    return @($sids | Sort-Object -Unique)
+}
+
+function New-HeffyStage {
+    # A new folder in TEMP, made with its permissions in place and then held
+    # open (Open-HeffyStage). TEMP itself is first resolved to where it really
+    # is, so a link or an 8.3 name in the way cannot move the folder later.
+    # Returns @{ Path; Handle }: dispose Handle when the install is over.
+    Initialize-HeffyNative
+    try { Add-Type -AssemblyName System.IO.FileSystem.AccessControl -ErrorAction Stop } catch { }
+    $probe = [HeffyNative]::Open([IO.Path]::GetTempPath(), $true)
+    try { $temp = [HeffyNative]::FinalPath($probe) } finally { $probe.Dispose() }
+    if (-not $temp) { throw 'The TEMP folder is on a network path, so Heffy cannot be installed from it. Nothing was installed.' }
+    $path = Join-Path $temp ('heffy-install-' + [Guid]::NewGuid().ToString('N'))
     if ([IO.Directory]::Exists($path)) { throw "$path already exists. Nothing was installed." }
+    $security = Get-HeffyStageSecurity
     $acl = 'System.IO.FileSystemAclExtensions' -as [type]
     if ($acl) {
         [void] $acl::Create([IO.DirectoryInfo]::new($path), $security)
     } else {
         [void] [IO.Directory]::CreateDirectory($path, $security)
     }
-    return $path
+    try {
+        $handle = Open-HeffyStage $path
+    } catch {
+        # A link is removed itself, never followed; an empty folder is removed.
+        try { [IO.Directory]::Delete($path) } catch { }
+        throw
+    }
+    return @{ Path = $path; Handle = $handle }
 }
 
 function Save-HeffyInstaller {
@@ -242,15 +371,16 @@ function Install-Heffy {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Heffy installs on Windows only.' }
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'Heffy needs 64-bit Windows 10 or 11.' }
     Test-HeffySource $BaseUrl
-    $stage = New-HeffyStage
+    $stage = $null
     $client = $null
     $held = $null
     try {
+        $stage = New-HeffyStage
         $client = New-HeffyClient
         Write-Host "Downloading $HeffyAsset from $BaseUrl ..."
         $sums = Read-HeffySums $client "$BaseUrl/$HeffySums" $BaseUrl
         $expected = Get-HeffyExpectedHash $sums $HeffyAsset
-        $msi = Join-Path $stage $HeffyAsset
+        $msi = Join-Path $stage.Path $HeffyAsset
         $held = Save-HeffyInstaller $client "$BaseUrl/$HeffyAsset" $BaseUrl $msi $expected
         Write-Host "Checked: the SHA-256 of $HeffyAsset matches $HeffySums."
         Write-Host 'Starting the Heffy installer. Windows will ask for administrator rights once.'
@@ -258,7 +388,10 @@ function Install-Heffy {
     } finally {
         if ($held) { $held.Dispose() }
         if ($client) { $client.Dispose() }
-        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        if ($stage) {
+            $stage.Handle.Dispose()
+            Remove-Item -LiteralPath $stage.Path -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     switch ($code) {
         0 { }

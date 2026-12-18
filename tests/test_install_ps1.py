@@ -43,6 +43,21 @@ if ($lines[-1] -ne 'Install-Heffy') { throw 'install.ps1 must end with Install-H
 . ([scriptblock]::Create(($lines[0..($lines.Count - 2)] -join "`n")))
 function Start-Process { throw 'the test must never start a real program' }
 $script:calls = @()
+$script:early = $null
+$realSave = ${function:Save-HeffyInstaller}
+function Save-HeffyInstaller {
+    # What another program could do while the download folder is still empty,
+    # before the installer is written: rename or delete it (to put a link in
+    # its place), or rename the folder it sits in.
+    $stage = [IO.Path]::GetDirectoryName($args[3])
+    $parent = [IO.Path]::GetDirectoryName($stage)
+    $e = @{ stageRenamable = $true; stageDeletable = $true; parentRenamable = $true }
+    try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $e.stageRenamable = $false }
+    try { [IO.Directory]::Delete($stage) } catch { $e.stageDeletable = $false }
+    try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $e.parentRenamable = $false }
+    $script:early = $e
+    & $realSave @args
+}
 function Invoke-HeffyMsi {
     param([string] $Msi)
     $stage = [IO.Path]::GetDirectoryName($Msi)
@@ -54,6 +69,9 @@ function Invoke-HeffyMsi {
     try { [IO.File]::Move($Msi, "$Msi.swap"); [IO.File]::Move("$Msi.swap", $Msi) } catch { $renamable = $false }
     $folderRenamable = $true
     try { [IO.Directory]::Move($stage, "$stage-swap"); [IO.Directory]::Move("$stage-swap", $stage) } catch { $folderRenamable = $false }
+    $parentRenamable = $true
+    $parent = [IO.Path]::GetDirectoryName($stage)
+    try { [IO.Directory]::Move($parent, "$parent-swap"); [IO.Directory]::Move("$parent-swap", $parent) } catch { $parentRenamable = $false }
     $ext = 'System.IO.FileSystemAclExtensions' -as [type]
     if ($ext) { $acl = $ext::GetAccessControl([IO.DirectoryInfo]::new($stage)) } else { $acl = [IO.Directory]::GetAccessControl($stage) }
     $sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
@@ -63,7 +81,7 @@ function Invoke-HeffyMsi {
     try { $hex = -join ($sha.ComputeHash($f) | ForEach-Object { $_.ToString('x2') }) } finally { $f.Dispose() }
     $script:calls += @{
         msi = $Msi; sha = $hex; writable = $writable; deletable = $deletable; renamable = $renamable
-        folderRenamable = $folderRenamable; protected = $acl.AreAccessRulesProtected; sids = $sids; files = $files
+        folderRenamable = $folderRenamable; parentRenamable = $parentRenamable; protected = $acl.AreAccessRulesProtected; sids = $sids; files = $files
         me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     }
     return $MsiExit
@@ -75,6 +93,7 @@ try {
     $result.error = $_.Exception.Message
 }
 $result.calls = @($script:calls)
+$result.early = $script:early
 [IO.File]::WriteAllText($Log, ($result | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 """
 
@@ -146,13 +165,19 @@ def publish(folder: Path, msi: bytes, sums: str | None = None) -> str:
     return digest
 
 
-def install(shell, tmp_path, base, msi_exit=0):
+def install(shell, tmp_path, base, msi_exit=0, temp_link=False):
+    """`temp_link`: TEMP is a junction to the real temp folder, as it can be
+    on a PC with a redirected profile."""
     harness = tmp_path / "harness.ps1"
     harness.write_text(HARNESS, encoding="ascii")
     log = tmp_path / "log.json"
     temp = tmp_path / "temp"
     temp.mkdir(exist_ok=True)
-    env = {**os.environ, "TEMP": str(temp), "TMP": str(temp)}
+    env_temp = temp
+    if temp_link:
+        env_temp = tmp_path / "temp-link"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(env_temp), str(temp)], check=True, capture_output=True)
+    env = {**os.environ, "TEMP": str(env_temp), "TMP": str(env_temp)}
     env.pop("HEFFY_VERSION", None)
     env.pop("PSModulePath", None)  # each PowerShell finds its own modules, as in a fresh terminal
     run = subprocess.run(
@@ -197,6 +222,66 @@ def test_nothing_can_swap_the_checked_installer(shell, tmp_path, release):
     assert call["protected"] is True, "the folder does not inherit the TEMP folder's permissions"
     assert sorted(call["sids"]) == sorted([call["me"], "S-1-5-18", "S-1-5-32-544"]), call
     assert call["files"] == [ASSET] or call["files"] == ASSET, call
+    assert not call["parentRenamable"], "the folders above cannot be renamed either"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_download_folder_is_held_before_anything_is_written(shell, tmp_path, release):
+    """The folder cannot be renamed or deleted (to put a link or another
+    folder in its place) while it is still empty, nor the folder above it
+    renamed (Sol review 2, 1)."""
+    publish(release.folder, os.urandom(1024))
+    r = install(shell, tmp_path, release.base)
+    assert r["error"] is None, r
+    assert r["early"] == {"stageRenamable": False, "stageDeletable": False, "parentRenamable": False}, r["early"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_temp_folder_that_is_a_link_still_works_and_the_real_path_is_used(shell, tmp_path, release):
+    publish(release.folder, os.urandom(1024))
+    r = install(shell, tmp_path, release.base, temp_link=True)
+    assert r["error"] is None, r
+    (call,) = r["calls"]
+    assert Path(call["msi"]).parent.parent.resolve() == (tmp_path / "temp").resolve()
+    assert "temp-link" not in call["msi"], call["msi"]
+
+
+def open_stage(shell_code: str) -> list[str]:
+    out = run_ps(shell_code)
+    return out.stdout.split("|")
+
+
+def test_a_folder_swapped_in_before_it_was_held_is_refused(tmp_path):
+    """Open-HeffyStage fails for a link, a folder that is not empty and a
+    folder with other permissions than the ones made for it, and accepts the
+    folder made for it (Sol review 2, 1)."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "x.msi").write_bytes(b"fake")
+    inherited = tmp_path / "inherited"
+    inherited.mkdir()
+    code = (
+        "Initialize-HeffyNative;"
+        "function T($p) { try { $h = Open-HeffyStage $p; $h.Dispose(); 'ok' } catch { $_.Exception.Message } };"
+        f"T '{link}'; T '{full}'; T '{inherited}';"
+        "$g = Join-Path ([IO.Path]::GetTempPath()) ('heffy-test-' + [Guid]::NewGuid().ToString('N'));"
+        "$s = Get-HeffyStageSecurity;"
+        "$a = 'System.IO.FileSystemAclExtensions' -as [type];"
+        "if ($a) { [void] $a::Create([IO.DirectoryInfo]::new($g), $s) } else { [void] [IO.Directory]::CreateDirectory($g, $s) };"
+        "$f = [HeffyNative]::FinalPath(([HeffyNative]::Open($g, $true)));"
+        "T $f; [IO.Directory]::Delete($f)"
+    )
+    out = run_ps(code)
+    lines = [ln for ln in out.stdout.splitlines() if ln.strip()]
+    assert len(lines) == 4, (out.stdout, out.stderr)
+    assert "it is a link" in lines[0] and "cannot be trusted" in lines[0], lines[0]
+    assert "it is not empty" in lines[1], lines[1]
+    assert "permissions" in lines[2], lines[2]
+    assert lines[3] == "ok", lines[3]
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -317,6 +402,18 @@ def test_the_github_hosts_allow_list():
     assert out.stdout.split() == ["yes", "yes", "yes"] + ["no"] * 8 + ["yes", "no"], out.stderr
 
 
+def run_ps_file(code: str, tmp_path: Path) -> subprocess.CompletedProcess:
+    """The same, from a file: for code with functions (a piped script is read line by line)."""
+    lines = SCRIPT.read_text(encoding="utf-8").rstrip().splitlines()[:-1]
+    path = tmp_path / "check.ps1"
+    path.write_text("\n".join(lines) + "\n$ErrorActionPreference='Stop'\n" + code, encoding="utf-8-sig")
+    env = {k: v for k, v in os.environ.items() if k != "PSModulePath"}
+    return subprocess.run(
+        [SHELLS[0], "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+        env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+    )
+
+
 def run_ps(code: str) -> subprocess.CompletedProcess:
     lines = SCRIPT.read_text(encoding="utf-8").rstrip().splitlines()[:-1]
     prelude = "\n".join(lines)
@@ -325,7 +422,7 @@ def run_ps(code: str) -> subprocess.CompletedProcess:
         [SHELLS[0], "-NoProfile", "-NonInteractive", "-Command", "-"],
         env=env,
         input=prelude + "\n$ErrorActionPreference='Stop'\n" + code,
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
 
 
