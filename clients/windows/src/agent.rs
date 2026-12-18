@@ -460,6 +460,77 @@ mod tests {
         );
     }
 
+    /// What OpenCode's own schema (a part of it is copied into the tests
+    /// folder, with its source and date) says is wrong with `config`'s MCP
+    /// servers: the current place is `mcp.servers.<name>`, and a server
+    /// directly under `mcp` is the deprecated V1 form.
+    fn opencode_schema_errors(config: &Value) -> Vec<String> {
+        let schema: Value = serde_json::from_str(include_str!("../tests/opencode-config-mcp.schema.json")).unwrap();
+        let mcp_schema = &schema["properties"]["mcp"];
+        let local = &schema["$defs"]["Mcp.LocalConfigEncoded"];
+        let mut errors = Vec::new();
+        for (key, value) in config["mcp"].as_object().into_iter().flatten() {
+            if mcp_schema["properties"].get(key).is_none() {
+                assert_eq!(mcp_schema["additionalProperties"]["deprecated"], true);
+                errors.push(format!("mcp.{key}: a server directly under mcp is deprecated"));
+                continue;
+            }
+            if key != "servers" {
+                continue;
+            }
+            let server_ref = &mcp_schema["properties"]["servers"]["additionalProperties"]["anyOf"][0]["$ref"];
+            assert_eq!(server_ref, "#/$defs/Mcp.LocalConfigEncoded");
+            for (name, entry) in value.as_object().into_iter().flatten() {
+                let Some(entry) = entry.as_object() else {
+                    errors.push(format!("mcp.servers.{name}: not an object"));
+                    continue;
+                };
+                for required in local["required"].as_array().unwrap() {
+                    if !entry.contains_key(required.as_str().unwrap()) {
+                        errors.push(format!("mcp.servers.{name}: {required} is missing"));
+                    }
+                }
+                assert_eq!(local["additionalProperties"], false);
+                for (field, v) in entry {
+                    let prop = &local["properties"][field];
+                    let fits = match prop["type"].as_str() {
+                        Some("string") => v.is_string() && prop["enum"].as_array().is_none_or(|e| e.contains(v)),
+                        Some("array") => v
+                            .as_array()
+                            .is_some_and(|a| prop["items"]["type"] == "string" && a.iter().all(Value::is_string)),
+                        Some("boolean") => v.is_boolean(),
+                        Some("object") => v.is_object(),
+                        _ => false,
+                    };
+                    if !fits {
+                        errors.push(format!("mcp.servers.{name}.{field}: not allowed by the schema"));
+                    }
+                }
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn the_opencode_entry_fits_opencodes_own_schema() {
+        let v: Value = serde_json::from_str(&print_config(Client::OpenCode, Path::new(EXE))).unwrap();
+        assert_eq!(opencode_schema_errors(&v), Vec::<String>::new());
+        assert!(!v["mcp"]["servers"]["heffy"].is_null());
+        // The shape the review asked for is OpenCode's deprecated V1 form.
+        let v1 = json!({"mcp": {"heffy": {"type": "local", "command": [EXE, "mcp"], "enabled": true}}});
+        assert_eq!(
+            opencode_schema_errors(&v1),
+            ["mcp.heffy: a server directly under mcp is deprecated"]
+        );
+        let wrong = json!({"mcp": {"servers": {"heffy": {"type": "stdio", "command": EXE, "args": ["mcp"]}}}});
+        assert_eq!(
+            opencode_schema_errors(&wrong).len(),
+            3,
+            "{:?}",
+            opencode_schema_errors(&wrong)
+        );
+    }
+
     #[test]
     fn the_printed_path_has_no_verbatim_prefix() {
         assert_eq!(

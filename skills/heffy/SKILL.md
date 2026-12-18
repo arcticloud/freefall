@@ -103,12 +103,14 @@ and if a `heffy` entry is already there, replace only that one. Where the entry 
 
 - In Claude Code, run `claude mcp add --transport stdio --scope user heffy -- "C:\Program Files\Heffy\bin\heffy-cli.exe" mcp`,
   or merge the printed `mcpServers.heffy` into the project's `.mcp.json`.
-- In Codex, run `codex mcp add heffy -- "C:\Program Files\Heffy\bin\heffy-cli.exe" mcp`, or add the printed
-  `[mcp_servers.heffy]` table to `~/.codex/config.toml`. The printed table also sets `startup_timeout_sec = 30`,
-  because Heffy's first start can take longer than Codex's default 10 seconds.
+- In Codex, add the printed `[mcp_servers.heffy]` table to `~/.codex/config.toml`. Don't use `codex mcp add` for
+  Heffy. The table sets `startup_timeout_sec = 30`, which that command leaves out, and Heffy's first start can
+  take longer than Codex's default 10 seconds. If a `heffy` entry was added with the command before, replace its
+  table with the printed one.
 - In Cursor, merge the printed `mcpServers.heffy` into `~/.cursor/mcp.json`, or `.cursor/mcp.json` in the project.
 - In OpenCode, merge the printed `mcp.servers.heffy` into `opencode.json` in the project, or into
-  `~/.config/opencode/opencode.json`.
+  `~/.config/opencode/opencode.json`. That is where OpenCode 2 keeps servers. OpenCode version 1 reads them
+  directly under `mcp`, so if the config already has servers there, put the same object at `mcp.heffy` instead.
 
 Keep the path quoted or in a JSON array, because it contains a space. In JSON every backslash is doubled, and the
 printed entry already does that. After the change, the person may need to restart the tool so it picks up the server.
