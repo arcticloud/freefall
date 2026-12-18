@@ -1736,7 +1736,7 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        if self.judged_point.is_some() && presses_where_the_pointer_is(&events) {
+        if self.cfg.mode == Mode::Drive && self.judged_point.is_some() && presses_where_the_pointer_is(&events) {
             // Read the real pointer right now: whatever came before (a move, a
             // click or typing through UI Automation, the person's own hand),
             // it must be at the point the gate judged.
@@ -1826,9 +1826,8 @@ impl<T: Transport> Client<T> {
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
         let mut events = std::mem::take(&mut self.deferred_moves);
-        match self.monitor.as_mut() {
-            Some(m) => events.extend(m()),
-            None => return Ok(Decision::Ignore),
+        if let Some(m) = self.monitor.as_mut() {
+            events.extend(m());
         }
         let mut strongest = Decision::Ignore;
         for e in events {

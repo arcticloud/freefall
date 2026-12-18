@@ -319,6 +319,22 @@ fn a_hold_after_a_real_move_still_works_and_a_real_click_moves_the_pointer() {
 }
 
 #[test]
+fn a_background_press_does_not_compare_the_pointer_with_the_judged_point() {
+    // G6: in Windows Background mode a move/click/scroll posts window messages
+    // and leaves the real cursor alone; hold/release must not fail with
+    // pointer_not_there just because the person's cursor is elsewhere.
+    let (mut c, mut brain, h, _, _) = session(Mode::Background, true, None);
+    let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
+    let (_, r) = run(&mut brain, &mut c, json!([bg("c1", "move 50 60")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    *h.cursor.borrow_mut() = Some([400.0, 400.0]); // the person's own pointer
+    let (_, r) = run(&mut brain, &mut c, json!([bg("c2", "hold mouse")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    let (_, r) = run(&mut brain, &mut c, json!([bg("c3", "release mouse")]));
+    assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+}
+
+#[test]
 fn a_press_with_no_point_checks_where_the_real_pointer_is_after_any_step() {
     // SOL2-1: move, then something that does not touch the pointer (typing
     // through UI Automation, the person's own hand): the person's pointer is

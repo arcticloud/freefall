@@ -376,7 +376,8 @@ pub fn focus_report(
             // of, the dialog is then marked as not read in full.
             // A dialog with no text of its own (only its title) may warn in
             // something that is not text: not read in full either.
-            context_cut = a.texts.len() > FOCUS_DIALOG_TEXTS || a.texts.is_empty();
+            let named_texts = a.texts.iter().filter(|t| !t.trim().is_empty()).count();
+            context_cut = a.texts.len() > FOCUS_DIALOG_TEXTS || named_texts == 0;
             for t in std::iter::once(&a.name).chain(a.texts.iter().take(FOCUS_DIALOG_TEXTS)) {
                 context_cut |= clean(t).chars().count() > FOCUS_CONTEXT_CHARS;
                 let t = clip(t, FOCUS_CONTEXT_CHARS);
@@ -524,6 +525,12 @@ mod tests {
         assert!(!focus_report(control::BUTTON, false, "OK", "", &[dialog_with(few)]).context_cut);
         let short = dialog_with(vec!["Delete 3 files permanently?".into()]);
         assert!(!focus_report(control::BUTTON, false, "OK", "", &[short]).context_cut);
+        // Empty text nodes still fill the read slots: more nodes than were
+        // read is cut, and a dialog with no named text at all is cut too.
+        let blanks: Vec<String> = (0..=FOCUS_DIALOG_TEXTS).map(|_| String::new()).collect();
+        assert!(focus_report(control::BUTTON, false, "OK", "", &[dialog_with(blanks)]).context_cut);
+        let no_text: Vec<String> = (0..FOCUS_DIALOG_TEXTS).map(|_| String::new()).collect();
+        assert!(focus_report(control::BUTTON, false, "OK", "", &[dialog_with(no_text)]).context_cut);
     }
 
     #[test]

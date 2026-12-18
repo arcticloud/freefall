@@ -333,7 +333,6 @@ fn dialog_texts(uia: &IUIAutomation, d: &IUIAutomationElement) -> Vec<String> {
             .filter_map(|i| found.GetElement(i).ok())
             .filter(|t| !t.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true))
             .map(|t| bstr(t.CurrentName()))
-            .filter(|s| !s.trim().is_empty())
             .collect()
     }
 }

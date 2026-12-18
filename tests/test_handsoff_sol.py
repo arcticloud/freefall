@@ -529,6 +529,54 @@ def test_a_click_found_locally_in_a_dialog_whose_text_was_cut_asks(monkeypatch):
             whole = {"role": "button", "title": "Search", "context": "Notice"}
             sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=whole)
             assert asked == [] and sent == ["click 55 16"], (sent, asked)
+            long = {
+                "role": "button",
+                "title": "Search",
+                "context": "Notice " + "x" * 190 + " This will erase everything on the drive.",
+            }
+            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=long)
+            assert len(asked) == 1, (sent, asked)
+
+    run(go())
+
+
+# ---------------------------------------------------------------- G5
+
+
+def test_a_retry_after_an_uncertain_step_keeps_the_run_warning_and_dialog(monkeypatch):
+    """G5: after `ax_uncertain`, a named Run button asked by a risk score must
+    still say it runs a program, name the button and show the dialog, along
+    with "may already have happened"."""
+    Model(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 4}')
+
+    async def go():
+        async with client(decider="fake", capabilities=FIND) as (ws, s):
+            s.may_have_acted = ("click", "click 55 16", (55, 16))
+            el = {"role": "button", "title": "Run", "context": "Do you want to run this file?"}
+            sent, asked, _, _ = await say(ws, "click Run", controls=lambda q: {"found": found("Run")}, at=el)
+            assert len(asked) == 1, asked
+            q = asked[0].lower()
+            assert "may already" in q and "runs or installs a program" in q, asked
+            assert 'button "run"' in q and "do you want to run this file?" in q, asked
+            assert sent == ["click 55 16"]
+
+    run(go())
+
+
+def test_a_numbered_click_keeps_the_dialog_text_even_when_it_is_not_a_risky_keyword(monkeypatch):
+    """G5: a risk score that asks first must not make the question fall back
+    to the bare control name without the dialog text."""
+    Model(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 4}')
+
+    async def go():
+        async with client(decider="fake", capabilities=FIND) as (ws, s):
+            el = {"role": "button", "title": "OK", "context": "¿Seguro que quiere continuar?"}
+            sent, asked, _, _ = await say(ws, "click 2", controls=picks({"found": found("OK", n=2)}), at=el)
+            assert len(asked) == 1, asked
+            assert "¿Seguro que quiere continuar?" in asked[0] and 'button "OK"' in asked[0], asked
+            assert sent == ["click 55 16"]
 
     run(go())
 

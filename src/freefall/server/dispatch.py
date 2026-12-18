@@ -28,7 +28,7 @@ from ..commands import (
     parse_line,
     wire_line,
 )
-from ..elements import _clean_text
+from ..elements import _clean_text, _clean_text_cut
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import URL_REASONS, MODIFIER_KEYS, SafetyGate, _unside, shown_line, visible
@@ -625,9 +625,12 @@ class WireGate(SafetyGate):
             if floor:
                 return replace(v, action="confirm", reason=floor)
             if names_control(report):
-                if not self.screenshots and report.get("context_cut") is True:
-                    # The dialog text the client sent is not whole and no
-                    # screenshot shows the rest: what it warns about is unknown.
+                if not self.screenshots and (
+                    report.get("context_cut") is True or _clean_text_cut(report.get("context"))
+                ):
+                    # The dialog text the client sent is not whole (cut by the
+                    # client or by the server's text cap) and no screenshot
+                    # shows the rest: what it warns about is unknown.
                     return replace(
                         v,
                         action="confirm",
@@ -706,7 +709,7 @@ class WireGate(SafetyGate):
                 if runs is not None:
                     # What check_pointer keeps of a line that runs a program.
                     return replace(v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1])
-                return replace(v, reason=self.floor(cmd, "", [el]) or f"target is {ask['what']}")
+                return replace(v, reason=self.floor(cmd, "", [el]) or f"target is {self._describe(cmd, '', [el])}")
             return v
         tag = f"number {n}" if n is not None else "on a page or in a message"
         shown = v.action == "confirm" and (
@@ -724,7 +727,7 @@ class WireGate(SafetyGate):
             # dialog's text and its link's address belong in the question.
             runs = self.runs_rule(cmd, [el])
             floor = runs[1] if runs is not None else self.floor(cmd, "", [el])
-            reason = f"{floor}, {tag}" if floor else f"target is {ask['what']}, {tag}"
+            reason = f"{floor}, {tag}" if floor else f"target is {self._describe(cmd, '', [el])}, {tag}"
             if runs is not None:
                 # What check_pointer keeps of a line that runs a program: the
                 # question leads with the whole reason, number included.
@@ -745,17 +748,25 @@ class WireGate(SafetyGate):
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
+        ask = getattr(s, "ask_first", None)
+        if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:
+            v = await self.ask_about(cmd, v, ask)
         if self.repeats_uncertain(cmd) and v.action != "deny":
             # An uncertain step is never repeated unasked, whatever it was.
             # What the gate learned about the target stays in the question.
             kept = v.runs or (
-                v.reason if v.action == "confirm" and v.reason.startswith(("target is ", UNKNOWN_UNDER_POINTER)) else ""
+                v.reason
+                if v.action == "confirm"
+                and (
+                    v.terminal
+                    or v.reason.startswith(
+                        ("target is ", UNKNOWN_UNDER_POINTER, "the focused element", "runs ", *URL_REASONS)
+                    )
+                )
+                else ""
             )
             reason = f"{MAY_HAVE_ACTED}; {kept}" if kept else MAY_HAVE_ACTED
             v = replace(v, action="confirm", reason=reason, asks=reason, runs=reason if v.runs else "")
-        ask = getattr(s, "ask_first", None)
-        if ask and v.action != "deny" and cmd.verb in POINTER_ASKS:
-            v = await self.ask_about(cmd, v, ask)
         # S14a: computer.safety.started goes out once the gate decided, and
         # names where the line will act only when the gate lets it through
         # unasked. A line that asks shows no point before the person answered

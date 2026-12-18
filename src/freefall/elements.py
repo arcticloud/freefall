@@ -66,18 +66,30 @@ def _printable_chars(text: str) -> Iterator[str]:
             yield " "
 
 
-def _clean_text(v: Any) -> str | None:
-    """One line of printable text, capped; None when empty or not a string.
-    Format characters (zero-width space and joiners, soft hyphen, direction
-    marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
-    the safety gate instead of "Se nd"."""
+def _clean_text_uncut(v: Any) -> str | None:
+    """One line of printable text, without the length cap of `_clean_text`."""
     if not isinstance(v, str):
         return None
     # Format characters are never printable. A printable label still needs
     # its spaces collapsed before applying the length cap.
     if not v.isprintable():
         v = "".join(_printable_chars(v))
-    return " ".join(v.split())[:MAX_TEXT] or None
+    return " ".join(v.split())
+
+
+def _clean_text(v: Any) -> str | None:
+    """One line of printable text, capped; None when empty or not a string.
+    Format characters (zero-width space and joiners, soft hyphen, direction
+    marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
+    the safety gate instead of "Se nd"."""
+    out = _clean_text_uncut(v)
+    return out[:MAX_TEXT] or None if out is not None else None
+
+
+def _clean_text_cut(v: Any) -> bool:
+    """Would `_clean_text(v)` have cut the text at `MAX_TEXT`?"""
+    out = _clean_text_uncut(v)
+    return out is not None and len(out) > MAX_TEXT
 
 
 def _int(v: Any) -> int | None:
