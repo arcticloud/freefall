@@ -36,6 +36,10 @@ pub const MAX_BUBBLE_CHARS: usize = 600;
 /// The longest status-pill text and confirmation summary.
 pub const MAX_LABEL_CHARS: usize = 80;
 pub const MAX_SUMMARY_CHARS: usize = 600;
+/// The top status pill lingers this long after a task finishes, then goes.
+pub const TOP_LINGER: f64 = 2.0;
+/// Fade-in and fade-out of the top status pill, seconds.
+pub const TOP_FADE: f64 = 0.18;
 
 /// `text` cut to `max` characters with an ellipsis: its start, or with
 /// `tail` its end.
@@ -197,6 +201,50 @@ pub enum ConfirmButton {
     Panel,
 }
 
+/// Which part of the compact top status pill a click hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopButton {
+    /// Opening the panel.
+    Body,
+    /// Stop the current task and hide the pill.
+    Stop,
+}
+
+/// The compact status pill at the top centre: Listening, Working, Waiting
+/// or Paused, with Stop. It stays a short moment after a task ends and is
+/// hidden while a confirmation pill asks the question.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopStatus {
+    pub state: BuddyState,
+    pub label: String,
+    pub start: f64,
+    pub hide_at: Option<f64>,
+    pub dismissed: bool,
+    /// The status is active (one of the four pill states), not lingering.
+    pub live: bool,
+}
+
+impl Default for TopStatus {
+    fn default() -> Self {
+        TopStatus {
+            state: BuddyState::Idle,
+            label: String::new(),
+            start: 0.0,
+            hide_at: None,
+            dismissed: false,
+            live: false,
+        }
+    }
+}
+
+/// States that show the compact top status pill.
+pub fn top_state(s: BuddyState) -> bool {
+    matches!(
+        s,
+        BuddyState::Listening | BuddyState::Working | BuddyState::Waiting | BuddyState::Paused
+    )
+}
+
 pub struct Model {
     pub state: BuddyState,
     pub label: String,
@@ -222,6 +270,8 @@ pub struct Model {
     pub wake_on: bool,
     pub bubble: Option<Bubble>,
     pub confirm: Option<Confirm>,
+    /// The compact top status pill's own state (UX-3b).
+    pub top: TopStatus,
     /// Where the next pill stands (fractions), instead of a random spot:
     /// tests and the demo.
     pub fixed_place: Option<(f64, f64)>,
@@ -275,6 +325,7 @@ impl Model {
             wake_on: false,
             bubble: None,
             confirm: None,
+            top: TopStatus::default(),
             fixed_place: None,
             ripple: None,
             burst_start: None,
@@ -409,6 +460,86 @@ impl Model {
             self.burst_start = Some(now);
         }
         self.state_reset = matches!(s, BuddyState::Error | BuddyState::Done).then_some(now + 4.0);
+        self.update_top(s, now);
+    }
+
+    /// Keep the compact top pill in step with the companion's state.
+    fn update_top(&mut self, s: BuddyState, now: f64) {
+        if top_state(s) {
+            // Stop hides the pill until a new task starts (Listening or
+            // Working); a Stopped/Paused notice right after Stop stays hidden.
+            let resume = self.top.dismissed && matches!(s, BuddyState::Listening | BuddyState::Working);
+            if resume {
+                self.top.dismissed = false;
+                self.top.start = now;
+            } else if !self.top.live {
+                self.top.start = now;
+            }
+            self.top.state = s;
+            self.top.label = self.label.clone();
+            self.top.hide_at = None;
+            self.top.live = true;
+        } else if self.top.live {
+            self.top.live = false;
+            self.top.hide_at = Some(now + TOP_LINGER);
+            if !self.label.is_empty() {
+                self.top.state = s;
+                self.top.label = self.label.clone();
+            } else {
+                self.top.state = BuddyState::Done;
+                self.top.label = BuddyState::Done.word().to_string();
+            }
+        } else if self.top.hide_at.is_some_and(|h| now < h) && !self.label.is_empty() {
+            // Still lingering: show the latest words, keep the deadline.
+            self.top.state = s;
+            self.top.label = self.label.clone();
+        }
+    }
+
+    /// Whether the compact top status pill is on screen at `now`. It is
+    /// hidden while a confirmation pill waits (no duplicate question).
+    pub fn top_visible(&self, now: f64) -> bool {
+        if self.confirm.is_some() || self.top.dismissed {
+            return false;
+        }
+        self.top.live || self.top.hide_at.is_some_and(|h| now < h)
+    }
+
+    /// Opacity of the compact top status pill at `now` (fade in and out).
+    pub fn top_alpha(&self, now: f64) -> f64 {
+        if !self.top_visible(now) {
+            return 0.0;
+        }
+        let a = ((now - self.top.start) / TOP_FADE).clamp(0.0, 1.0);
+        self.top
+            .hide_at
+            .map_or(a, |h| a.min(((h - now) / TOP_FADE).clamp(0.0, 1.0)))
+    }
+
+    pub fn top_shown_state(&self) -> BuddyState {
+        self.top.state
+    }
+
+    pub fn top_shown_label(&self) -> &str {
+        &self.top.label
+    }
+
+    /// A click on the compact top pill: its body opens the panel, Stop
+    /// stops the task and hides the pill at once.
+    pub fn click_top(&mut self, button: TopButton, now: f64) -> Option<UiAction> {
+        if !self.top_visible(now) {
+            return None;
+        }
+        match button {
+            TopButton::Body => Some(UiAction::OpenPanel),
+            TopButton::Stop => {
+                self.top.dismissed = true;
+                self.top.live = false;
+                self.top.hide_at = None;
+                self.log.push("top pill: stop".into());
+                Some(UiAction::Stop)
+            }
+        }
     }
 
     fn bubble(&mut self, text: String, say: bool, now: f64) {
@@ -710,6 +841,9 @@ impl Model {
             }
             _ => 0.0,
         };
+        if self.top.hide_at.is_some_and(|h| now >= h) {
+            self.top.hide_at = None;
+        }
         if self.state_reset.is_some_and(|r| now > r) {
             self.state_reset = None;
             self.set_state(BuddyState::Idle, None, now);
@@ -750,6 +884,16 @@ impl Model {
             && !self.hold_until.is_some_and(|h| now < h)
     }
 
+    fn top_animating(&self, now: f64) -> bool {
+        if !self.top_visible(now) {
+            return false;
+        }
+        if now - self.top.start < TOP_FADE {
+            return true;
+        }
+        self.top.hide_at.is_some_and(|h| h - now < TOP_FADE)
+    }
+
     /// Whether the next frame differs from this one at `pointer`: when false
     /// and `next_event` is None the loop sleeps until a command arrives.
     pub fn animating(&self, pointer: Vec2, scale: f64, now: f64) -> bool {
@@ -762,6 +906,7 @@ impl Model {
             || self.burst_start.is_some()
             || self.shake != 0.0
             || self.confirm.is_some()
+            || self.top_animating(now)
             || (self.mic_level - self.mic_raw).abs() > 0.0
             || matches!(self.state, BuddyState::Listening | BuddyState::Thinking)
             || self.flip != self.facing
@@ -785,6 +930,18 @@ impl Model {
         }
         if let Some(h) = self.hold_until {
             take(h);
+        }
+        if self.top_visible(self.time) {
+            let mut future = |v: f64| {
+                if v > self.time {
+                    take(v);
+                }
+            };
+            future(self.top.start + TOP_FADE);
+            if let Some(h) = self.top.hide_at {
+                future(h - TOP_FADE);
+                future(h);
+            }
         }
         if let (false, Some(n)) = companion::activity(self.companion.art(self.art_key()), self.state_age(self.time)) {
             take(self.last_state_change + n);
@@ -1143,6 +1300,61 @@ mod tests {
         assert!(b.expired(10.0));
         m.advance(Vec2::default(), 1.0, 10.0);
         assert!(m.bubble.is_none());
+    }
+
+    /// UX-3b: the compact top pill shows for Listening, Working, Waiting
+    /// and Paused, hides while a question waits, opens the panel on its
+    /// body, stops on Stop and lingers ~2 s after the task ends.
+    #[test]
+    fn top_pill_shows_status_opens_panel_stops_and_lingers() {
+        let mut m = Model::new();
+        let p = Vec2::new(100.0, 100.0);
+        assert!(!m.top_visible(0.0), "idle at start");
+        for s in [
+            BuddyState::Listening,
+            BuddyState::Working,
+            BuddyState::Waiting,
+            BuddyState::Paused,
+        ] {
+            m.apply(OverlayCmd::State { state: s, text: None }, 1.0, p, 1.0);
+            assert!(m.top_visible(1.0), "{s:?}");
+            assert_eq!(m.top_shown_state(), s);
+        }
+        // The body opens the panel and the pill stays.
+        assert_eq!(m.click_top(TopButton::Body, 1.0), Some(UiAction::OpenPanel));
+        assert!(m.top_visible(1.0));
+        // Stop sends Stop and hides it until a new task starts.
+        assert_eq!(m.click_top(TopButton::Stop, 1.0), Some(UiAction::Stop));
+        assert!(!m.top_visible(1.0));
+        assert_eq!(m.click_top(TopButton::Body, 1.0), None);
+        // A "Stopped" notice after Stop stays hidden.
+        m.apply(OverlayCmd::State { state: BuddyState::Paused, text: Some("Stopped".into()) }, 1.1, p, 1.0);
+        assert!(!m.top_visible(1.1), "Stopped notice after Stop");
+        // A new task brings it back.
+        m.apply(OverlayCmd::State { state: BuddyState::Working, text: Some("Opening Mail".into()) }, 2.0, p, 1.0);
+        assert!(m.top_visible(2.0) && m.top_shown_label() == "Opening Mail");
+        // A confirmation pill replaces it; after the answer it is back.
+        confirm(&mut m, 2.1);
+        assert!(!m.top_visible(2.1), "no duplicate with the confirmation pill");
+        m.apply(OverlayCmd::ConfirmDone { id: "c1".into() }, 2.2, p, 1.0);
+        // The question put the companion in Waiting, which is a status.
+        assert!(m.top_visible(3.0));
+        // Finishing the task lingers ~2 s, then it disappears.
+        m.apply(OverlayCmd::State { state: BuddyState::Done, text: Some("Done".into()) }, 4.0, p, 1.0);
+        assert!(m.top_visible(4.0) && m.top_visible(5.9));
+        assert!((m.top_alpha(4.0) - 0.0).abs() < 1e-9, "fades in");
+        assert!(m.top_alpha(4.1) > 0.0);
+        m.advance(p, 1.0, 5.99);
+        assert!(m.top_visible(5.99), "not yet at 2 s");
+        m.advance(p, 1.0, 6.0);
+        assert!(!m.top_visible(6.0), "gone after 2 s");
+        assert!(m.top.hide_at.is_none());
+        // An idle finish shows Done for the short linger instead of a blank.
+        m.apply(OverlayCmd::State { state: BuddyState::Working, text: None }, 7.0, p, 1.0);
+        m.apply(OverlayCmd::State { state: BuddyState::Idle, text: None }, 8.0, p, 1.0);
+        assert!(m.top_visible(8.5));
+        assert_eq!(m.top_shown_label(), "Done");
+        assert!(!m.top_visible(10.01));
     }
 
     #[test]

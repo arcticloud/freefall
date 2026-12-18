@@ -75,6 +75,68 @@ pub fn status_pill(m: &dyn Measure, text: &str, wave: bool, bounds: &Rect) -> St
     }
 }
 
+/// The compact status pill at the top centre of a monitor (UX-3b):
+/// dot (or listening bars), one line of status and a Stop button. Points
+/// relative to the monitor's top-left; `s` = its px per pt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopPill {
+    pub rect: Rect,
+    pub dot: (f64, f64),
+    pub text: Rect,
+    pub stop: Rect,
+    pub stop_text: Rect,
+    pub wave: bool,
+}
+
+pub const TOP_MIN_W: f64 = 240.0;
+pub const TOP_MAX_W: f64 = 320.0;
+pub const TOP_HEIGHT: f64 = size::PILL_H;
+pub const TOP_Y: f64 = 10.0;
+pub const TOP_EDGE: f64 = 8.0;
+pub const TOP_STOP: &str = "Stop";
+const TOP_PAD_L: f64 = 12.0;
+const TOP_PAD_R: f64 = 6.0;
+const TOP_MARK_GAP: f64 = 8.0;
+const TOP_STOP_GAP: f64 = 10.0;
+const TOP_STOP_PAD: f64 = 12.0;
+const TOP_STOP_MIN_W: f64 = 56.0;
+const TOP_STOP_INSET_Y: f64 = 4.0;
+
+/// Lays out the top-centre status pill on a monitor (`bounds` = the monitor
+/// in points relative to its top-left). Its width stays between 240 and 320
+/// DIP where the monitor has room; the words are one line and never move the
+/// pill off the monitor.
+pub fn top_pill(m: &dyn Measure, label: &str, wave: bool, bounds: &Rect, s: f64) -> TopPill {
+    let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
+    let mark = if wave { STATUS_WAVE } else { STATUS_DOT };
+    let (tw, th) = m.measure(label, Font::Status, UNBOUNDED, 1);
+    let tw = up(tw, s);
+    let (sw, sh) = m.measure(TOP_STOP, Font::Status, UNBOUNDED, 1);
+    let sw = up(sw, s);
+    let stop_w = (sw + 2.0 * TOP_STOP_PAD).max(TOP_STOP_MIN_W);
+    let h = TOP_HEIGHT;
+    let avail = (bounds.w - 2.0 * TOP_EDGE).max(1.0);
+    let max_w = TOP_MAX_W.min(avail);
+    let min_w = TOP_MIN_W.min(max_w);
+    let natural = TOP_PAD_L + mark + TOP_MARK_GAP + tw + TOP_STOP_GAP + stop_w + TOP_PAD_R;
+    let w = natural.clamp(min_w, max_w);
+    let rect = clamp_x(Rect::new(bounds.x + (bounds.w - w) / 2.0, bounds.y + TOP_Y, w, h), bounds);
+    let cy = rect.y + h / 2.0;
+    let dot = (rect.x + TOP_PAD_L + mark / 2.0, cy);
+    let text_x = rect.x + TOP_PAD_L + mark + TOP_MARK_GAP;
+    let stop_h = (h - 2.0 * TOP_STOP_INSET_Y).max(18.0);
+    let stop = Rect::new(rect.right() - TOP_PAD_R - stop_w, cy - stop_h / 2.0, stop_w, stop_h);
+    let text_w = (stop.x - TOP_STOP_GAP - text_x).max(1.0).min(tw.max(1.0));
+    let text = Rect::new(text_x, cy - th / 2.0, text_w, th);
+    let stop_text = Rect::new(
+        stop.center().x - sw / 2.0,
+        cy - sh / 2.0,
+        sw,
+        sh,
+    );
+    TopPill { rect, dot, text, stop, stop_text, wave }
+}
+
 /// The question pill (round 3): countdown ring, the question, a divider,
 /// No and Yes; or, when the question cannot be shown whole, the handover
 /// form: "Heffy has a question for you" and "Open the panel", no Yes.
@@ -712,6 +774,45 @@ pub mod tests {
         let long = bubble(&Fake, &"word ".repeat(80), &screen(), false);
         assert!(long.body.w <= size::BUBBLE_MAX_W + 3.0);
         assert_eq!(long.text.h, 64.0, "four lines at most");
+    }
+
+    /// UX-3b: the compact top pill is top-centre, 240..320 DIP wide, one
+    /// line, with Stop on its right and every part inside the capsule.
+    #[test]
+    fn the_top_pill_is_compact_top_centre_with_stop() {
+        let bounds = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        for (label, wave) in [
+            ("Listening", true),
+            ("Working", false),
+            ("Waiting for you", false),
+            ("Paused", false),
+            ("Opening the quarterly report in Excel", false),
+        ] {
+            let p = top_pill(&Fake, label, wave, &bounds, 1.0);
+            assert!(p.rect.w >= TOP_MIN_W && p.rect.w <= TOP_MAX_W, "{label}: {:?}", p.rect);
+            assert!((p.rect.center().x - bounds.center().x).abs() < 1e-9, "{label}: {:?}", p.rect);
+            assert_eq!(p.rect.y, TOP_Y);
+            assert_eq!(p.rect.h, TOP_HEIGHT);
+            assert_eq!(p.wave, wave);
+            assert!(p.dot.0 > p.rect.x && p.text.x > p.dot.0);
+            assert!(p.text.right() <= p.stop.x - TOP_STOP_GAP + 1e-9, "{label}: {:?} {:?}", p.text, p.stop);
+            assert!(p.stop.right() <= p.rect.right(), "{label}");
+            assert!(p.stop.x >= p.rect.x && p.stop_text.x >= p.stop.x && p.stop_text.right() <= p.stop.right() + 1e-9);
+            assert_eq!(p.stop_text.y.round(), (p.stop.center().y - p.stop_text.h / 2.0).round());
+            assert!(p.text.x >= p.rect.x && p.text.right() <= p.stop.x);
+        }
+        // A narrow monitor keeps the pill inside it and the Stop button whole.
+        let narrow = Rect::new(0.0, 0.0, 360.0, 640.0);
+        let p = top_pill(&Fake, "Waiting for you", false, &narrow, 1.0);
+        assert!(p.rect.x >= TOP_EDGE && p.rect.right() <= narrow.right() - TOP_EDGE, "{:?}", p.rect);
+        assert!(p.stop.right() <= p.rect.right() && p.stop.w >= TOP_STOP_MIN_W);
+        // At 2x the geometry stays in DIPs (the pixel rounding differs by
+        // less than a point).
+        let hi = top_pill(&Fake, "Working", false, &bounds, 2.0);
+        let lo = top_pill(&Fake, "Working", false, &bounds, 1.0);
+        assert!((hi.rect.w - lo.rect.w).abs() <= 1.0, "{:?} {:?}", hi.rect, lo.rect);
+        assert!((hi.rect.center().x - bounds.center().x).abs() < 1e-9);
+        assert!((hi.stop.w - lo.stop.w).abs() <= 1.0);
     }
 
     /// S14d: the model's words carry the model's mark; drawings near the

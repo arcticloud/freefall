@@ -468,7 +468,8 @@ pub enum UiAction {
     TalkDown,
     TalkUp,
     Live { on: bool },
-    /// Stop the current task (the panel's Stop, the tray, or the stop key).
+    /// Stop the current task (the panel's Stop, the tray, the stop key, or
+    /// the compact overlay status pill's Stop).
     Stop,
     /// Answer to a `confirm.request`. `injected` is true when the click was
     /// synthetic (`SendInput`): the controller ignores those.
@@ -1036,7 +1037,9 @@ pub struct UpdateView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OverlayCmd {
-    /// Status pill near the buddy cursor. `text` overrides the state word.
+    /// Status pill near the buddy cursor, and the compact top status pill
+    /// (Listening, Working, Waiting, Paused) with its Stop button. `text`
+    /// overrides the state word.
     State { state: BuddyState, text: Option<String> },
     MicLevel { level: f32 },
     /// Reply bubble (`say`), fades after a few seconds.

@@ -4,7 +4,7 @@
 //! and stop when nothing does: an idle companion costs ~0 % CPU.
 
 use super::anim::{Rect, Vec2};
-use super::model::{ConfirmButton, Model};
+use super::model::{ConfirmButton, Model, TopButton};
 use super::render::{Gfx, Target, build_scene};
 use super::theme::Palette;
 use super::{Msg, Options, WM_OVERLAY_WAKE};
@@ -214,9 +214,13 @@ struct Overlay {
     capture_visible: bool,
     shown: bool,
     press: Option<(ConfirmButton, bool, f64)>,
+    top_press: Option<(TopButton, bool, f64)>,
     hover: Option<ConfirmButton>,
+    top_hover: Option<TopButton>,
     /// Global px rects of the pill and its buttons, from the last frame.
     pill_px: Option<(Rect, Option<Rect>, Rect)>,
+    /// Global px rects of the compact top status pill and its Stop button.
+    top_px: Option<(Rect, Rect)>,
     /// The summary fits the pill: its third button is Yes, not "Open panel".
     pill_fits: bool,
     /// Submitted a full-opacity frame for this question on its monitor.
@@ -313,6 +317,7 @@ impl Overlay {
     fn rebuild(&mut self) {
         self.pill_drawn = false;
         self.press = None;
+        self.top_press = None;
         for s in self.surfaces.drain(..) {
             unsafe {
                 let _ = DestroyWindow(s.hwnd);
@@ -356,7 +361,9 @@ impl Overlay {
             C::Confirm { .. } => {
                 self.pill_drawn = false;
                 self.press = None;
+                self.top_press = None;
                 self.pill_px = None;
+                self.top_px = None;
                 // Keep the pill above windows that went top-most since.
                 for s in &self.surfaces {
                     unsafe {
@@ -402,12 +409,29 @@ impl Overlay {
         }
     }
 
-    /// Clicks pass through everywhere except over the confirmation pill:
-    /// only the window under the pointer, only while the pointer is on it.
+    /// Which part of the compact top status pill is under `p`.
+    fn top_button_at(&self, p: Vec2) -> Option<TopButton> {
+        let (body, stop) = self.top_px?;
+        if stop.inset(-2.0, -2.0).contains(p) {
+            Some(TopButton::Stop)
+        } else if body.inset(-2.0, -2.0).contains(p) {
+            Some(TopButton::Body)
+        } else {
+            None
+        }
+    }
+
+    /// Clicks pass through everywhere except over the confirmation pill or
+    /// the compact status pill: only the window under the pointer, only
+    /// while the pointer is on it.
     fn update_click(&mut self, p: Vec2) {
-        let over =
-            self.model.confirm.is_some() && self.pill_px.is_some_and(|(r, _, _)| r.inset(-2.0, -2.0).contains(p));
         let now = self.now();
+        let over_confirm =
+            self.model.confirm.is_some() && self.pill_px.is_some_and(|(r, _, _)| r.inset(-2.0, -2.0).contains(p));
+        let over_top = self.model.confirm.is_none()
+            && self.model.top_visible(now)
+            && self.top_px.is_some_and(|(r, _)| r.inset(-2.0, -2.0).contains(p));
+        let over = over_confirm || over_top;
         // U3-4: only the mouse arms Yes. `real`: the hook saw the mouse
         // itself end its last move here (SetCursorPos and SendInput do
         // not count); `tainted`: a program moved the pointer since the last
@@ -419,14 +443,19 @@ impl Overlay {
         let away = super::model::AWAY_PT * self.scale_at(p);
         let far = self.pill_px.is_some_and(|(r, _, _)| !r.inset(-away, -away).contains(p));
         // Hovering pauses the countdown only for the mouse.
-        self.model.hover_confirm(over && real, now);
-        let hover = if over { self.button_at(p) } else { None };
+        self.model.hover_confirm(over_confirm && real, now);
+        let hover = if over_confirm { self.button_at(p) } else { None };
         self.model.pointer(hover, far, real && self.pill_drawn, tainted, now);
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
         }
-        HAND.with(|h| h.set(hover.is_some()));
+        let top_hover = if over_top { self.top_button_at(p) } else { None };
+        if top_hover != self.top_hover {
+            self.top_hover = top_hover;
+            self.dirty = true;
+        }
+        HAND.with(|h| h.set(hover.is_some() || top_hover.is_some()));
         for s in &mut self.surfaces {
             let want = over && s.rect.contains(p);
             if want != s.clickable {
@@ -447,15 +476,32 @@ impl Overlay {
             match e {
                 Event::Move => self.update_click(p),
                 Event::Down { injected } => {
-                    self.press = self.button_at(p).map(|b| (b, injected, self.now()));
-                    if self.press.is_none() {
-                        // A press off the pill: give the clicks back at once.
-                        self.pill_px = None;
-                        self.update_click(p);
+                    let at = self.now();
+                    let top = if self.model.confirm.is_none() { self.top_button_at(p) } else { None };
+                    if let Some(b) = top {
+                        self.top_press = Some((b, injected, at));
+                        self.press = None;
+                    } else {
+                        self.top_press = None;
+                        self.press = self.button_at(p).map(|b| (b, injected, at));
+                        if self.press.is_none() {
+                            // A press off the pills: give the clicks back at once.
+                            self.pill_px = None;
+                            self.update_click(p);
+                        }
                     }
                 }
                 Event::Up { injected } => {
-                    if let Some((b, inj, at)) = self.press.take() {
+                    if let Some((b, _inj, at)) = self.top_press.take() {
+                        if self.top_button_at(p) == Some(b) {
+                            if let Some(a) = self.model.click_top(b, at) {
+                                self.log(&format!("top pill click: {a:?}"));
+                                let _ = self.actions.send(a);
+                            }
+                            self.dirty = true;
+                            self.update_click(p);
+                        }
+                    } else if let Some((b, inj, at)) = self.press.take() {
                         if self.button_at(p) == Some(b) {
                             // The model restarts the settle on an unarmed
                             // press. Every armed Yes also needs both edges.
@@ -501,8 +547,10 @@ impl Overlay {
         }
         let mons: Vec<(Rect, f64)> = self.surfaces.iter().map(|s| (s.rect, s.scale)).collect();
         let pal = self.pal;
-        let scene = build_scene(&self.model, &self.gfx.text, pal, mons, p, self.hover);
+        let mut scene = build_scene(&self.model, &self.gfx.text, pal, mons, p, self.hover);
+        scene.top_hover = self.top_hover;
         self.pill_px = scene.confirm_px();
+        self.top_px = scene.top_px();
         // U3-4: the engine keeps the pointer this far from a waiting pill.
         freefall_windows::pillguard::set(self.pill_px.map(|(r, _, _)| {
             let m = super::model::PILL_GUARD_PT * self.scale_at(Vec2::new(r.x, r.y));
@@ -625,8 +673,11 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
             t0: Instant::now(),
             shown: true,
             press: None,
+            top_press: None,
             hover: None,
+            top_hover: None,
             pill_px: None,
+            top_px: None,
             pill_fits: false,
             pill_drawn: false,
             pill_logged: false,
@@ -684,13 +735,15 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
             if let Some(t) = ov.model.next_event() {
                 timeout = (((t - now) * 1000.0).ceil().max(1.0)) as u32;
             }
-            if ov.model.follow && ov.model.visible && ov.shown {
+            if ((ov.model.follow && ov.model.visible) || ov.model.top_visible(now)) && ov.shown {
                 timeout = timeout.min(50);
             }
             let _ = MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            // A pointer move while idle: a frame only if the companion must follow.
+            // A pointer move while idle: a frame only if the companion must
+            // follow or the top status pill can be clicked.
             let np = cursor();
-            if np != ov.last_pointer && ov.model.animating(np, ov.scale_at(np), ov.now()) {
+            let nnow = ov.now();
+            if np != ov.last_pointer && (ov.model.animating(np, ov.scale_at(np), nnow) || ov.model.top_visible(nnow)) {
                 ov.dirty = true;
             }
         }

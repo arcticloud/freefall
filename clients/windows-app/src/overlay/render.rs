@@ -6,8 +6,8 @@
 
 use super::anim::{Rect, Vec2, polyline};
 use super::draw::{self, Block, Item, Shape};
-use super::layout::{self, BubbleLayout, ConfirmHome, ConfirmPill, Measure, StatusPill};
-use super::model::{ConfirmButton, Model};
+use super::layout::{self, BubbleLayout, ConfirmHome, ConfirmPill, Measure, StatusPill, TopPill};
+use super::model::{ConfirmButton, Model, TopButton};
 use super::theme::{Font, Palette, Rgba};
 use crate::companion::{self, Cap, Companion, Join, Seg};
 use crate::contracts::BuddyState;
@@ -365,6 +365,14 @@ impl Scene<'_> {
         let c = self.confirm.as_ref()?;
         let h = &self.home;
         Some((h.to_px(c.rect), c.no.map(|r| h.to_px(r)), h.to_px(c.yes)))
+    }
+
+    /// Global px rects of the compact top status pill and its Stop button.
+    pub fn top_px(&self) -> Option<(Rect, Rect)> {
+        let t = self.top.as_ref()?;
+        let (mon, s) = (self.top_mon, self.top_s);
+        let at = |r: Rect| Rect::new(mon.x + r.x * s, mon.y + r.y * s, r.w * s, r.h * s);
+        Some((at(t.rect), at(t.stop)))
     }
 
     /// Global px rect of a group-space (pt from the body centre) rect.
@@ -783,6 +791,18 @@ impl Gfx {
         if m.visible && (sc.group_bounds().intersects(&mon) || !m.trail.is_empty() || m.ripple.is_some()) {
             self.companion(sc, base);
         }
+        // The compact status pill at the top centre, independent of the
+        // companion and shown even while the companion is hidden.
+        if let Some(t) = &sc.top {
+            if sc.top_px().is_some_and(|(r, _)| r.intersects(&mon)) {
+                self.set_xf(mat_mul(
+                    scale(sc.top_s),
+                    mat_mul(translate(sc.top_mon.x, sc.top_mon.y), base),
+                ));
+                self.top_pill(sc, t);
+                self.set_xf(IDENTITY);
+            }
+        }
         // The confirmation on top of everything, in its own place, shown
         // even while the companion is hidden: a question nobody can see
         // must not be answerable.
@@ -978,6 +998,58 @@ impl Gfx {
                 &coll,
             )
         }
+    }
+
+    /// UX-3b: the compact status pill at the top centre of the monitor:
+    /// graphite capsule, dot (or red listening bars), one line of words and
+    /// a Stop button.
+    fn top_pill(&mut self, sc: &Scene, p: &TopPill) {
+        let pal = sc.pal;
+        let m = sc.model;
+        let a = sc.top_alpha.clamp(0.0, 1.0);
+        if a <= 0.001 {
+            return;
+        }
+        let r = p.rect.h / 2.0;
+        if p.wave {
+            self.shadow(12.0, pal.rec.alpha(0.28 * a), 4.0, |g| g.fill_rrect(p.rect, r, Rgba::BLACK));
+            self.shadow(2.0, Rgba::BLACK.alpha(0.12 * a), 1.0, |g| g.fill_rrect(p.rect, r, Rgba::BLACK));
+            self.fill_rrect(p.rect, r, pal.rec.alpha(a));
+            let lvl = m.mic_level.clamp(0.0, 1.0);
+            for i in 0..5 {
+                let ph = sc.time * 5.0 + i as f64 * 1.3;
+                let shape = [0.45, 0.8, 1.0, 0.7, 0.5][i];
+                let h = (4.0 + 12.0 * shape * (0.35 + 0.65 * lvl) * (0.75 + 0.25 * ph.sin())).clamp(4.0, 14.0);
+                let x = p.dot.0 - layout::STATUS_WAVE / 2.0 + i as f64 * 5.0;
+                let bar = Rect::new(x, p.dot.1 - h / 2.0, 3.0, h);
+                self.fill_rrect(bar, 1.5, Rgba::WHITE.alpha(a));
+            }
+        } else {
+            self.surface(p.rect, r, &pal, a, false);
+            self.fill_circle(Vec2::new(p.dot.0, p.dot.1), 3.5, pal.dot(m.top_shown_state()).alpha(a));
+        }
+        let ink = if p.wave { Rgba::WHITE } else { pal.ink };
+        self.text(
+            m.top_shown_label(),
+            Font::Status,
+            p.text.w + 2.0,
+            1,
+            Vec2::new(p.text.x, p.text.y),
+            ink.alpha(a),
+        );
+        let face = if sc.top_hover == Some(TopButton::Stop) { pal.button_hover } else { pal.button };
+        self.fill_rrect(p.stop, p.stop.h / 2.0, face.alpha(a));
+        let low = if pal.dark { pal.button_edge } else { pal.button_edge_low };
+        let top = if pal.dark { pal.button_edge_low } else { pal.button_edge };
+        self.button_edge(p.stop, top.alpha(a), low.alpha(a));
+        self.text(
+            layout::TOP_STOP,
+            Font::Status,
+            p.stop_text.w + 2.0,
+            1,
+            Vec2::new(p.stop_text.x, p.stop_text.y),
+            pal.ink.alpha(a),
+        );
     }
 
     /// The prototype's status capsule: "Listening" is the red pill with
@@ -1597,6 +1669,11 @@ pub fn build_scene<'a>(
         pill: None,
         confirm: None,
         home: layout::confirm_home(&monitors, model.confirm.as_ref().map(|c| c.place)),
+        top: None,
+        top_mon: Rect::default(),
+        top_s: 1.0,
+        top_alpha: 0.0,
+        top_hover: None,
         bubble: None,
         hover,
         pointer,
@@ -1625,6 +1702,17 @@ pub fn build_scene<'a>(
             }
         }
         sc.confirm = Some(pill);
+    }
+    // The compact top status pill: on the companion's monitor (or the
+    // pointer's when the companion is hidden), hidden while a question waits.
+    if model.top_visible(model.time) {
+        let (top_mon, top_s) = if model.visible { (mon, s) } else { sc.monitor_of(pointer) };
+        let bounds = Rect::new(0.0, 0.0, top_mon.w / top_s, top_mon.h / top_s);
+        let wave = model.top_shown_state() == BuddyState::Listening;
+        sc.top = Some(layout::top_pill(text, model.top_shown_label(), wave, &bounds, top_s));
+        sc.top_mon = top_mon;
+        sc.top_s = top_s;
+        sc.top_alpha = model.top_alpha(model.time) as f32;
     }
     // While a question waits, the pill and the companion's asking drawing
     // say so: no status capsule beside them (the prototype), and with it no
@@ -1661,6 +1749,7 @@ pub fn surface_draws(sc: &Scene, r: Rect, p: Vec2) -> bool {
     let m = sc.model;
     (m.visible && (sc.group_bounds().intersects(&r) || !m.trail.is_empty() || m.ripple.is_some()))
         || sc.confirm_px().is_some_and(|(pill, _, _)| pill.intersects(&r))
+        || sc.top_px().is_some_and(|(pill, _)| pill.intersects(&r))
         || m.board.items.iter().any(|it| {
             if it.place.free {
                 r.contains(p)
@@ -1715,6 +1804,42 @@ mod tests {
         assert!(sc.confirm_px().is_some(), "the pill is laid out");
         assert!(surface_draws(&sc, mons[0].0, p), "and drawn on the pointer's monitor");
         assert!(!surface_draws(&sc, mons[1].0, p));
+    }
+
+    /// UX-3b: the compact top pill lies top-centre, is drawn even while the
+    /// companion is hidden, and hides while a confirmation pill waits.
+    #[test]
+    fn the_top_status_pill_is_top_centre_and_yields_to_a_question() {
+        use crate::contracts::OverlayCmd;
+        let text = Text::new().expect("DirectWrite");
+        let mons = vec![(Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0)];
+        let p = Vec2::new(300.0, 300.0);
+        let mut m = Model::new();
+        m.apply(
+            OverlayCmd::State { state: BuddyState::Working, text: Some("Opening Mail".into()) },
+            0.0,
+            p,
+            1.0,
+        );
+        m.advance(p, 1.0, 0.5);
+        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+        let (rect, stop) = sc.top_px().expect("top pill laid out");
+        assert!(rect.w >= 240.0 && rect.w <= 320.0, "{rect:?}");
+        assert!((rect.center().x - 960.0).abs() < 0.5 && rect.y <= 24.0, "{rect:?}");
+        assert!(surface_draws(&sc, mons[0].0, p));
+        assert!(stop.x >= rect.x && stop.right() <= rect.right(), "stop inside: {stop:?}");
+        assert!(sc.pill.is_some(), "the companion capsule stays");
+        m.apply(OverlayCmd::Show { visible: false }, 0.6, p, 1.0);
+        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+        assert!(sc.top_px().is_some() && surface_draws(&sc, mons[0].0, p), "shown with companion hidden");
+        m.apply(
+            OverlayCmd::Confirm { id: "c1".into(), summary: "Send it?".into(), seconds: 8.0, more: false },
+            0.7,
+            p,
+            1.0,
+        );
+        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+        assert!(sc.top_px().is_none() && sc.confirm_px().is_some(), "no duplicate pill");
     }
 
     /// While a question waits, no status capsule stands by the companion:
