@@ -3181,7 +3181,13 @@ fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
     h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
     assert_nothing_waits(&mut h, "talking when the connection dropped");
     h.act(UiAction::TalkUp);
-    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })), "no half request later");
+    // The release goes to the driver that cut it, once, so it ends its
+    // interrupted utterance (it answers `offline`, never a half request),
+    // and no sound follows it.
+    let sent = h.sent();
+    assert_eq!(sent.iter().filter(|m| matches!(m, Inbound::AudioEnd { .. })).count(), 1, "{sent:?}");
+    assert!(!sent.iter().any(|m| matches!(m, Inbound::Audio(_))), "no sound after the cut");
+    assert_ne!(h.ctl.view().buddy, BuddyState::Thinking);
 
     // 7. A request said after the name when the connection drops.
     let mut h = Harness::listening_for_name(wake_on());
@@ -3575,4 +3581,42 @@ fn the_shell_lets_only_a_real_panel_click_through_to_run_for_real() {
         "{rule}"
     );
     assert!(rule.contains("*injected = true;"));
+}
+
+/// Merge 5 seam: the driver marks an utterance cut by a dropped connection
+/// as interrupted until its release (`Talk::Interrupted`). The screen ends
+/// the listening at once, and the key's release still reaches that driver,
+/// so the next utterance is not taken for the lost one's tail; the driver's
+/// `offline` answer is what the screen shows then.
+#[test]
+fn a_talk_cut_by_the_connection_still_closes_in_the_driver_on_release() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    assert!(h.ctl.view().listening);
+    h.sent();
+    h.event(SessionEvent::Disconnected { reason: "socket closed".into(), retry_in: None });
+    assert_nothing_waits(&mut h, "held when the connection dropped");
+    h.act(UiAction::TalkUp);
+    let ends: Vec<_> = h.sent().into_iter().filter(|m| matches!(m, Inbound::AudioEnd { .. })).collect();
+    assert_eq!(ends.len(), 1, "the release closes the cut utterance in the driver");
+    assert_ne!(h.ctl.view().buddy, BuddyState::Thinking, "no thinking for a cut utterance");
+    let said = "The connection dropped while you were speaking. Please repeat your request.";
+    h.event(SessionEvent::Error { code: "offline".into(), message: said.into() });
+    assert_eq!(h.ctl.view().buddy, BuddyState::Error);
+    assert!(h.ctl.view().notices.iter().any(|n| n == said));
+    // Once only: the next press and release are an ordinary request.
+    h.act(UiAction::TalkUp);
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })));
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    assert!(h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })));
+
+    // A session that closed: nothing to close, nothing queued for the next.
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    h.event(SessionEvent::Closed);
+    h.act(UiAction::TalkUp);
+    assert!(h.rec.borrow().drivers.iter().all(|d| !d.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. }))));
 }

@@ -263,6 +263,12 @@ pub struct Controller {
     /// rerun is theirs too. A wake request reruns as a replay, which the
     /// brain checks at least as strictly.
     dry_run_user: bool,
+    /// The talk key is still held after its utterance ended with the
+    /// connection (`end_waiting`): its release still closes the utterance in
+    /// the driver, which otherwise keeps treating the next one as the lost
+    /// one's tail (`Talk::Interrupted`). The driver answers with its
+    /// `offline` error, which the screen shows.
+    talk_cut: bool,
     brain_failures: u32,
     pending: Vec<Inbound>,
     route: SharedRoute,
@@ -672,6 +678,7 @@ impl Controller {
             brain_moved: None,
             no_brain: None,
             dry_run_user: false,
+            talk_cut: false,
             brain_failures: 0,
             pending: Vec::new(),
             route: Arc::new(Mutex::new(Route::default())),
@@ -1029,6 +1036,7 @@ impl Controller {
         if self.listening {
             self.stop_mic();
             self.listening = false;
+            self.talk_cut = self.session.is_some();
             waiting = true;
             log("talk: ended, no brain");
         }
@@ -2243,6 +2251,7 @@ impl Controller {
 
     /// Push to talk pressed: silence Freefall, resume after a stop, open the mic.
     pub fn talk_down(&mut self) {
+        self.talk_cut = false;
         self.ports.speech.stop();
         if self.listening || self.live_on {
             return;
@@ -2288,6 +2297,13 @@ impl Controller {
     /// pointer (a spoken "click here" lands there). Like macOS, a short
     /// press still ends the utterance; the brain ignores an empty one.
     pub fn talk_up(&mut self) {
+        if std::mem::take(&mut self.talk_cut) && !self.listening {
+            // Only to the driver that lost the utterance, never queued.
+            let pointer = (self.ports.cursor)();
+            self.send(Inbound::AudioEnd { pointer });
+            log("talk: released after the connection dropped");
+            return;
+        }
         if !self.listening || self.live_on {
             return;
         }
