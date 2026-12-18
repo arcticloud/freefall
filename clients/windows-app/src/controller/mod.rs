@@ -278,7 +278,7 @@ fn first_run_talk_key() -> Option<String> {
     // (on by default); use that answer for a new profile, not the app's
     // off default that would undo it on the first start. Seal the install
     // stamp too, so later edits of the unprotected marker are ignored.
-    let (launch_at_login, installer_stamp) = match crate::autostart::installed_transfer() {
+    let (launch_at_login, installer_stamp) = match crate::autostart::setup_choice() {
         Some((on, stamp)) => (on, stamp),
         None => (Settings::new_install().launch_at_login, None),
     };

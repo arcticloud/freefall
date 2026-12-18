@@ -407,13 +407,20 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
         assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
-    # Each install run writes a stamp in the same protected transfer; the app
-    # seals it so a later edit of only the marker is ignored.
+    # Each install run writes a per-run stamp and the choice to machine-wide
+    # HKLM from non-impersonated (SYSTEM) actions; a normal-user edit of HKCU
+    # cannot forge the stamp. ProductCode alone is per-release, so Date and
+    # Time make a repeat/repair run of the same package distinct.
     stamp_set = sets["SetSaveChoiceStampData"].get("Value")
-    assert "/v ChoiceStamp " in stamp_set and "/d \"[ProductCode]\" " in stamp_set
-    (stamp_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveChoiceStamp"]
-    assert stamp_ca.get("DllEntry") == "WixQuietExec" and stamp_ca.get("Execute") == "deferred"
-    assert stamp_ca.get("Impersonate") == "yes" and stamp_ca.get("Return") == "ignore"
+    assert "HKLM\\Software\\Heffy\\Installer" in stamp_set
+    assert "/v ChoiceStamp " in stamp_set and "/d \"[ProductCode][Date][Time]\" " in stamp_set
+    machine_choice_set = sets["SetSaveMachineStartWithWindowsData"].get("Value")
+    assert "HKLM\\Software\\Heffy\\Installer" in machine_choice_set
+    assert "/v StartWithWindows " in machine_choice_set and "/d [STARTWITHWINDOWS] " in machine_choice_set
+    for ca_id in ("SaveChoiceStamp", "SaveMachineStartWithWindows"):
+        (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
+        assert ca.get("DllEntry") == "WixQuietExec" and ca.get("Execute") == "deferred"
+        assert ca.get("Impersonate") == "no" and ca.get("Return") == "ignore"
     for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
@@ -426,9 +433,17 @@ def test_the_options_page_and_upgrades_keep_the_choices():
         assert ca.get("Impersonate") == "yes" and ca.get("Return") == "ignore"
     seq = [c for s in pkg.findall(f"{W}InstallExecuteSequence") for c in s.findall(f"{W}Custom")]
     by_action = {c.get("Action"): c for c in seq}
-    for (_, ca_id, _, _), before in zip(saves, ["InstallFiles", "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"]):
+    for (_, ca_id, _, _), before in zip(
+        saves,
+        ["InstallFiles", "SaveMachineStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut"],
+    ):
         assert by_action[ca_id].get("Condition") == 'NOT REMOVE~="ALL"'
         assert by_action[ca_id].get("After") == before
+    assert by_action["SaveChoiceStamp"].get("After") == "SaveStartWithWindows"
+    assert by_action["SaveMachineStartWithWindows"].get("After") == "SaveChoiceStamp"
+    # WiX Custom accepts only one scheduling attribute (Before or After).
+    for custom in seq:
+        assert not (custom.get("Before") and custom.get("After")), custom.attrib
     assert by_action["WriteRunValue"].get("After") == "SaveOpenAfterInstall"
     assert by_action["DeleteRunValue"].get("After") == "WriteRunValue"
     assert by_action["RemoveRunValue"].get("Before") == "RemoveFiles"

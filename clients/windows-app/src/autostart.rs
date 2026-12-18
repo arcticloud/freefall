@@ -7,18 +7,29 @@
 //!
 //! The installer also keeps its chosen value in
 //! `HKCU\Software\Heffy\Installer\StartWithWindows` ("1" or "0"), so an
-//! upgrade shows the same choice and the app starts with the choice the
-//! person made in the installer. Turning the setting on or off in Heffy
+//! upgrade shows the same choice. Turning the setting on or off in Heffy
 //! updates that value too, so the next upgrade keeps the app's choice.
+//!
+//! HKCU is writable by any program running as the person, so after the first
+//! sealed copy it is not a trust boundary for changing `launch_at_login`.
+//! The elevated installer writes its choice together with a unique per-run
+//! stamp to `HKLM\Software\Heffy\Installer`; the app seals the stamp it
+//! consumed in Credential Manager and accepts a post-setup change only when
+//! that machine-wide stamp differs. A later edit of any HKCU value is ignored.
 
 use std::path::Path;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const VALUE_NAME: &str = "Heffy";
-/// Written by the installer and by [`apply`], read by [`installed_choice`].
+/// HKCU marker written by the installer and by [`apply`], read for the
+/// installer's upgrade page and as first-setup fallback for an older MSI.
 pub const INSTALL_KEY: &str = r"Software\Heffy\Installer";
+/// HKLM trust boundary written by the non-impersonated (SYSTEM) installer
+/// actions. A normal-user process may read it but cannot change it.
+pub const INSTALL_MACHINE_KEY: &str = r"Software\Heffy\Installer";
 pub const INSTALL_CHOICE_VALUE: &str = "StartWithWindows";
-/// Written by each installer run; the app seals the value it has consumed.
+/// Written by each installer run (ProductCode + Date + Time); the app seals
+/// the value it has consumed in its protected copy.
 pub const INSTALL_STAMP_VALUE: &str = "ChoiceStamp";
 
 /// What the Run value holds: the exe, quoted, no arguments.
@@ -35,17 +46,21 @@ fn parse_choice(text: &str) -> Option<bool> {
 }
 
 #[cfg(windows)]
-fn read_install_string(name: &str) -> Option<String> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+fn read_install_string(
+    root: windows::Win32::System::Registry::HKEY,
+    key_path: &str,
+    name: &str,
+) -> Option<String> {
+    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::HSTRING;
 
-    let key = HSTRING::from(INSTALL_KEY);
+    let key = HSTRING::from(key_path);
     let name = HSTRING::from(name);
-    let mut buf = [0u16; 128];
+    let mut buf = [0u16; 256];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             &key,
             &name,
             RRF_RT_REG_SZ,
@@ -62,11 +77,26 @@ fn read_install_string(name: &str) -> Option<String> {
     }
 }
 
-/// The installer's choice and the stamp of the install run that wrote it.
+/// The unprotected HKCU marker and legacy stamp, if any.
 #[cfg(windows)]
 pub fn installed_transfer() -> Option<(bool, Option<String>)> {
-    let choice = parse_choice(&read_install_string(INSTALL_CHOICE_VALUE)?)?;
-    Some((choice, read_install_string(INSTALL_STAMP_VALUE)))
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let choice = parse_choice(&read_install_string(HKEY_CURRENT_USER, INSTALL_KEY, INSTALL_CHOICE_VALUE)?)?;
+    Some((choice, read_install_string(HKEY_CURRENT_USER, INSTALL_KEY, INSTALL_STAMP_VALUE)))
+}
+
+/// The installer's trusted choice and per-run stamp from HKLM.
+#[cfg(windows)]
+pub fn installed_machine_transfer() -> Option<(bool, String)> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let choice = parse_choice(&read_install_string(
+        HKEY_LOCAL_MACHINE,
+        INSTALL_MACHINE_KEY,
+        INSTALL_CHOICE_VALUE,
+    )?)?;
+    let stamp = read_install_string(HKEY_LOCAL_MACHINE, INSTALL_MACHINE_KEY, INSTALL_STAMP_VALUE)?;
+    let stamp = stamp.trim();
+    (!stamp.is_empty()).then(|| (choice, stamp.to_string()))
 }
 
 /// The sign-in choice the installer last wrote for this user, if any.
@@ -81,26 +111,46 @@ pub fn installed_transfer() -> Option<(bool, Option<String>)> {
 }
 
 #[cfg(not(windows))]
+pub fn installed_machine_transfer() -> Option<(bool, String)> {
+    None
+}
+
+#[cfg(not(windows))]
 pub fn installed_choice() -> Option<bool> {
     None
 }
 
-/// Whether this marker value is a fresh installer handoff rather than a
-/// later edit of the unprotected key. The first start (no sealed copy) takes
-/// it as initial setup. Once a copy is sealed, only a new installer stamp
-/// (a protected one-time transfer) can change the choice; a marker value with
-/// the already consumed stamp or with no stamp is ignored.
-pub fn installer_choice_is_fresh(
+/// First setup: prefer the trusted HKLM installer handoff (with its per-run
+/// stamp), and fall back to the old HKCU marker so an MSI without the machine
+/// pair still gives task E the installer's answer once.
+pub fn setup_choice() -> Option<(bool, Option<String>)> {
+    if let Some((on, stamp)) = installed_machine_transfer() {
+        return Some((on, Some(stamp)));
+    }
+    installed_transfer()
+}
+
+/// The only installer choice allowed to change the protected settings after
+/// the first sealed copy: the trusted HKLM choice paired with a new per-run
+/// stamp. Once that stamp is sealed, arbitrary HKCU edits (choice or stamp)
+/// are ignored. Without HKLM (older MSI), HKCU is read only when no protected
+/// copy exists yet.
+pub fn trusted_installer_transfer(
     had_protected_copy: bool,
     stored_stamp: Option<&str>,
-    marker_stamp: Option<&str>,
-) -> bool {
-    if !had_protected_copy {
-        return true;
-    }
-    match (stored_stamp, marker_stamp) {
-        (stored, Some(marker)) => stored != Some(marker),
-        (_, None) => false,
+    machine: Option<(bool, &str)>,
+    legacy_choice: Option<bool>,
+) -> Option<(bool, Option<String>)> {
+    match machine {
+        Some((on, stamp)) => {
+            if !had_protected_copy || stored_stamp != Some(stamp) {
+                Some((on, Some(stamp.to_string())))
+            } else {
+                None
+            }
+        }
+        None if !had_protected_copy => legacy_choice.map(|on| (on, None)),
+        None => None,
     }
 }
 
@@ -185,6 +235,7 @@ mod tests {
         );
         assert_eq!(VALUE_NAME, "Heffy");
         assert_eq!(INSTALL_KEY, r"Software\Heffy\Installer");
+        assert_eq!(INSTALL_MACHINE_KEY, r"Software\Heffy\Installer");
         assert_eq!(INSTALL_CHOICE_VALUE, "StartWithWindows");
         assert_eq!(INSTALL_STAMP_VALUE, "ChoiceStamp");
     }
@@ -198,18 +249,33 @@ mod tests {
     }
 
     #[test]
-    fn only_a_first_install_or_a_new_installer_stamp_may_change_the_sealed_choice() {
-        // First setup (no protected copy) takes the installer's answer even
-        // with no stamp from an older MSI.
-        assert!(installer_choice_is_fresh(false, None, None));
-        assert!(installer_choice_is_fresh(false, Some("A"), Some("A")));
-        // After sealing, an arbitrary 0/1 in HKCU with the same stamp or no
-        // stamp at all changes nothing.
-        assert!(!installer_choice_is_fresh(true, Some("A"), Some("A")));
-        assert!(!installer_choice_is_fresh(true, Some("A"), None));
-        assert!(!installer_choice_is_fresh(true, None, None));
-        // A new install run writes a new stamp: a one-time transfer.
-        assert!(installer_choice_is_fresh(true, Some("A"), Some("B")));
-        assert!(installer_choice_is_fresh(true, None, Some("B")));
+    fn only_a_first_install_or_a_new_trusted_installer_run_may_change_the_sealed_choice() {
+        // First setup (no protected copy) takes the trusted machine pair.
+        assert_eq!(
+            trusted_installer_transfer(false, None, Some((true, "run1")), Some(false)),
+            Some((true, Some("run1".into())))
+        );
+        // An older MSI without HKLM still gives first setup its HKCU answer.
+        assert_eq!(
+            trusted_installer_transfer(false, None, None, Some(false)),
+            Some((false, None))
+        );
+        // Once sealed with run1, any HKCU values are ignored while HKLM still
+        // has run1, even if the HKCU marker and HKCU stamp were forged.
+        assert_eq!(trusted_installer_transfer(true, Some("run1"), Some((false, "run1")), Some(true)), None);
+        // A later run of the installer (including a repair of the same
+        // package) writes a new HKLM stamp and transfers its choice once.
+        assert_eq!(
+            trusted_installer_transfer(true, Some("run1"), Some((false, "run2")), Some(true)),
+            Some((false, Some("run2".into())))
+        );
+        // An old protected copy with no stamp accepts the first trusted pair.
+        assert_eq!(
+            trusted_installer_transfer(true, None, Some((true, "run1")), Some(false)),
+            Some((true, Some("run1".into())))
+        );
+        // Without HKLM and with a sealed copy, the HKCU marker is ignored.
+        assert_eq!(trusted_installer_transfer(true, Some("run1"), None, Some(false)), None);
+        assert_eq!(trusted_installer_transfer(true, None, None, Some(true)), None);
     }
 }

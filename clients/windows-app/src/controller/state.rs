@@ -759,21 +759,28 @@ impl Controller {
                 running
             }
         };
-        // The installer's own page asks whether Heffy should start with
-        // Windows; an install or upgrade stores that choice and a stamp for
-        // that install run under HKCU\Software\Heffy\Installer. The app
-        // seals the stamp it has consumed in its protected copy: the first
-        // setup takes the answer, and later only a new installer stamp is a
-        // one-time transfer. Editing only StartWithWindows after startup
-        // cannot overwrite the sealed choice.
+        // The installer's page asks whether Heffy should start with Windows.
+        // The elevated installer writes that choice and a per-run stamp to
+        // HKLM (readable, not writable by a normal-user process), and also
+        // keeps the HKCU marker for its own upgrade page. The app seals the
+        // stamp it has consumed in its protected copy: after first setup,
+        // only a new trusted HKLM stamp can change the sealed choice, and any
+        // edit of HKCU values alone is ignored.
         if settings_ask.is_none() {
-            if let Some((on, stamp)) = crate::autostart::installed_transfer() {
-                let fresh = crate::autostart::installer_choice_is_fresh(
-                    had_protected_copy,
-                    settings.installer_stamp.as_deref(),
-                    stamp.as_deref(),
-                );
-                if fresh && (settings.launch_at_login != on || settings.installer_stamp != stamp) {
+            let machine = crate::autostart::installed_machine_transfer();
+            let legacy = if had_protected_copy || machine.is_some() {
+                None
+            } else {
+                crate::autostart::installed_choice()
+            };
+            let transfer = crate::autostart::trusted_installer_transfer(
+                had_protected_copy,
+                settings.installer_stamp.as_deref(),
+                machine.as_ref().map(|(on, stamp)| (*on, stamp.as_str())),
+                legacy,
+            );
+            if let Some((on, stamp)) = transfer {
+                if settings.launch_at_login != on || settings.installer_stamp != stamp {
                     let changed = settings.launch_at_login != on;
                     settings.launch_at_login = on;
                     settings.installer_stamp = stamp;
