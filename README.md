@@ -1,5 +1,7 @@
 # Heffy
 
+**English** · [Русский](docs/i18n/README.ru.md) · [Español](docs/i18n/README.es.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md) · [简体中文](docs/i18n/README.zh-CN.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [हिन्दी](docs/i18n/README.hi.md) · [العربية](docs/i18n/README.ar.md)
+
 Heffy is a voice and screen assistant for Windows. You hold Ctrl+Space, say what you want done, and Heffy does it on your screen: it finds the button, clicks it, types the text, scrolls the page. Before anything you cannot take back, like sending a message, deleting a file or paying, it stops and asks you first.
 
 It is free and open source under the MIT licence. You can read more about it at [heffy.dev](https://heffy.dev).
