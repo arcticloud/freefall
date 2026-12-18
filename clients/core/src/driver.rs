@@ -80,13 +80,16 @@ pub enum Inbound {
         id: String,
         ok: bool,
     },
-    /// B2: the client's voice answer readiness and real output-level verdict
-    /// for an open confirmation (`confirm.voice`). `ready` listening only when
-    /// the brain allowed a spoken answer and the question finished playing.
+    /// B2: the client's voice answer readiness, real output-level verdict and
+    /// the wall-clock interval it covers for an open confirmation
+    /// (`confirm.voice`). `ready` listening only when the brain allowed a
+    /// spoken answer and the question finished playing.
     ConfirmVoice {
         id: String,
         ready: bool,
         sound: Sound,
+        sound_from: Option<Instant>,
+        sound_to: Option<Instant>,
     },
     /// The Stop button: like Esc twice.
     Stop,
@@ -970,7 +973,7 @@ fn request<T: Transport>(
             c.answer_confirm(&id, true).map(drop)
         }
         Inbound::Confirm { id, ok } => c.answer_confirm(&id, ok).map(drop),
-        Inbound::ConfirmVoice { id, ready, mut sound } => {
+        Inbound::ConfirmVoice { id, ready, mut sound, sound_from, sound_to } => {
             // S17: a spoken yes to a wake question needs a frame from after
             // the request, just like a click. Without one, report the output
             // level as unknown so the brain does not take the answer.
@@ -982,7 +985,11 @@ fn request<T: Transport>(
                 kept.wake_unframed = Some(why);
                 sound = Sound::Unknown;
             }
-            c.send_confirm_voice(&id, ready, sound)
+            // The coverage interval stays the measured one; the brain compares
+            // it with the answer audio timestamps and treats unknown as bad.
+            let from = sound_from.map(|t| c.timestamp_at(t));
+            let to = sound_to.map(|t| c.timestamp_at(t));
+            c.send_confirm_voice(&id, ready, sound, from, to)
         }
         Inbound::Stop => c.user_stop(),
         Inbound::Resume => {

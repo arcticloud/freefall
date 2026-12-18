@@ -563,6 +563,7 @@ class Session(WakeListening):
             # for but not listening (refused, failed): dropped, never kept.
             if self.wake is not None or self.wake_test is not None:
                 self._wake_in = payload  # receive() feeds it off the event loop (S23)
+                self._wake_ts = ts
             return
         if kind == 2:
             if len(payload) % 2:
@@ -764,7 +765,8 @@ class Session(WakeListening):
             self.media(msg)
             if self._wake_in is not None:
                 payload, self._wake_in = self._wake_in, None
-                await self.wake_audio(payload)
+                ts, self._wake_ts = self._wake_ts, 0.0
+                await self.wake_audio(payload, ts)
             if self._wake_out:
                 await self.wake_flush()
             return

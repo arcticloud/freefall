@@ -1428,6 +1428,43 @@ fn sent_within(brain: &mut Brain, wait: Duration, until: &str) -> Vec<(String, V
     seen
 }
 
+/// B2 re-review: the driver converts the controller's measured wall-clock
+/// interval to the same client session clock as media headers, so the brain
+/// can check that a silent report covers the answer audio.
+#[test]
+fn confirm_voice_reports_its_measured_interval_on_the_media_clock() {
+    let (h, mut brain, _) = held_wake_driver(i32::MAX);
+    let before = Instant::now();
+    h.send(Inbound::WakeAudio(vec![1; 960]));
+    let media = sent_within(&mut brain, T, "media");
+    let audio_ts = media
+        .iter()
+        .find(|(k, d)| k == "media" && d["kind"] == json!(2))
+        .and_then(|(_, d)| d["ts"].as_f64())
+        .expect("audio media timestamp");
+    let after = Instant::now();
+    h.send(Inbound::ConfirmVoice {
+        id: "v1".into(),
+        ready: true,
+        sound: Sound::Silent,
+        sound_from: Some(before),
+        sound_to: Some(after),
+    });
+    let seen = sent_within(&mut brain, T, "confirm.voice");
+    let report = seen
+        .iter()
+        .find(|(k, _)| k == "confirm.voice")
+        .map(|(_, d)| d)
+        .expect("confirm.voice");
+    let from = report["sound_from"].as_f64().expect("sound_from");
+    let to = report["sound_to"].as_f64().expect("sound_to");
+    assert!(from <= to, "{report}");
+    assert!(from <= audio_ts && audio_ts <= to, "{report} vs audio ts {audio_ts}");
+    assert_eq!(report["ready"], json!(true));
+    assert_eq!(report["sound"], json!("silent"));
+    h.shutdown();
+}
+
 #[test]
 fn the_wake_stream_never_waits_in_the_talk_key_buffer() {
     let (h, mut brain, _) = held_wake_driver(i32::MAX);

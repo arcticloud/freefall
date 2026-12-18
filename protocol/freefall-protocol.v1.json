@@ -333,14 +333,16 @@
     },
     "ConfirmVoice": {
       "x-events": ["confirm.voice"], "x-direction": "client-to-brain", "x-swift": "ConfirmVoice",
-      "description": "Sent by a client that can answer a confirmation by voice (only while its wake stream is open and Heffy's own question has finished playing). ready true: the client is listening and the brain may take a spoken yes or no for this confirm_id within a few seconds. ready false: the current output level changed; sound is the latest real peak-meter verdict for this computer (silent, playing, unknown). A spoken yes counts only while sound is silent, and only if the question was sent with voice true. A client that never sends confirm.voice (older, or voice off) answers by click only.",
+      "description": "Sent by a client that can answer a confirmation by voice (only while its wake stream is open and Heffy's own question has finished playing). ready true: the client is listening and the brain may take a spoken yes or no for this confirm_id within a few seconds. ready false: the current output level changed; sound is the latest real peak-meter verdict for this computer (silent, playing, unknown). sound_from and sound_to are the client-clock interval (same clock as media ts) over which that verdict was measured; both or neither are sent, and the brain takes a spoken yes only after a report whose silent interval covers the answer audio's media timestamps. A spoken yes counts only while sound is silent, and only if the question was sent with voice true. A client that never sends confirm.voice (older, or voice off) answers by click only.",
       "type": "object", "required": ["confirm_id", "ready", "sound"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "ready": {"type": "boolean"},
-        "sound": {"enum": ["silent", "playing", "unknown"]}
+        "sound": {"enum": ["silent", "playing", "unknown"]},
+        "sound_from": {"type": "number", "minimum": 0, "description": "Optional: start of the client-clock interval the peak-meter verdict covers."},
+        "sound_to": {"type": "number", "minimum": 0, "description": "Optional: end of the client-clock interval the peak-meter verdict covers; not before sound_from."}
       },
-      "examples": [{"confirm_id": "0004", "ready": true, "sound": "silent"},
+      "examples": [{"confirm_id": "0004", "ready": true, "sound": "silent", "sound_from": 1.2, "sound_to": 1.7},
                    {"confirm_id": "0004", "ready": false, "sound": "playing"}]
     },
     "ClientState": {

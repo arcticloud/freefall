@@ -254,6 +254,13 @@ commands, saved routines, History replays, MCP and Live still use the
 session's normal mode and scope. A replay the person explicitly starts from
 a preview of a wake request keeps its wake origin.
 
+A client's `confirm.voice` may carry `sound_from` and `sound_to`, the
+client-clock interval its peak-meter verdict covers (the same clock as media
+`ts`). While silent, the Windows client repeats this report so the interval
+reaches the answer audio. A spoken yes or no counts only when the silent
+interval covers the media timestamps of that answer's audio; a stale silent
+sent before the audio ended, or a client without coverage, cannot approve it.
+
 A paired wake request can open directly when the client reports silence
 and has a fresh frame. When playback is present or unknown, the Heard
 question still needs the person's approval. The launch path checks the

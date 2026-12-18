@@ -23,6 +23,18 @@ use crate::contracts::*;
 #[path = "update_tests.rs"]
 mod update_tests;
 
+/// Voice reports sent by the controller, without the timestamp values.
+fn voice_reports(sent: &[Inbound]) -> Vec<(String, bool, freefall_client_core::protocol::Sound, Option<std::time::Instant>, Option<std::time::Instant>)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            Inbound::ConfirmVoice { id, ready, sound, sound_from, sound_to } => {
+                Some((id.clone(), *ready, *sound, *sound_from, *sound_to))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 struct FakeSession {
     tx: Sender<Inbound>,
     rx: Receiver<SessionEvent>,
@@ -2867,30 +2879,35 @@ fn a_safe_question_is_asked_and_answered_by_voice_only_when_silent() {
     std::thread::sleep(std::time::Duration::from_millis(450));
     h.ctl.tick();
     let sent = h.sent();
+    let reports = voice_reports(&sent);
     assert!(
-        sent.contains(&Inbound::ConfirmVoice {
-            id: "v1".into(),
-            ready: true,
-            sound: Sound::Silent,
+        reports.iter().any(|(id, ready, sound, from, to)| {
+            id == "v1" && *ready && *sound == Sound::Silent && from.is_some() && to.is_some()
         }),
         "{sent:?}"
     );
     // A real sound while listening is reported, so a spoken yes cannot count.
     h.rec.borrow_mut().sound_peak = Some(0.3);
     h.ctl.tick();
-    assert!(h.sent().contains(&Inbound::ConfirmVoice {
-        id: "v1".into(),
-        ready: true,
-        sound: Sound::Playing,
-    }));
+    let sent = h.sent();
+    let reports = voice_reports(&sent);
+    assert!(
+        reports.iter().any(|(id, ready, sound, from, to)| {
+            id == "v1" && *ready && *sound == Sound::Playing && from.is_some() && to.is_some()
+        }),
+        "{sent:?}"
+    );
     // A quiet browser stream (meter below the playing threshold) is silent.
     h.rec.borrow_mut().sound_peak = Some(0.001);
     h.ctl.tick();
-    assert!(h.sent().contains(&Inbound::ConfirmVoice {
-        id: "v1".into(),
-        ready: true,
-        sound: Sound::Silent,
-    }));
+    let sent = h.sent();
+    let reports = voice_reports(&sent);
+    assert!(
+        reports.iter().any(|(id, ready, sound, from, to)| {
+            id == "v1" && *ready && *sound == Sound::Silent && from.is_some() && to.is_some()
+        }),
+        "{sent:?}"
+    );
     // The brain answered by voice: the card closes, no click reply follows.
     h.event(SessionEvent::ConfirmDone {
         confirm_id: "v1".into(),
@@ -2901,6 +2918,43 @@ fn a_safe_question_is_asked_and_answered_by_voice_only_when_silent() {
     h.sent();
     h.ctl.tick();
     assert!(!h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })));
+}
+
+/// B2 re-review: continuous silence coverage is kept fresh without a state
+/// change. The next report covers the audio that arrived after the previous
+/// one, so a stale silent cannot approve a late spoken answer.
+#[test]
+fn silence_coverage_keeps_reaching_later_audio_until_the_question_ends() {
+    use freefall_client_core::protocol::Sound;
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Click the blue button".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: true,
+        detail: None,
+    }));
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    h.ctl.tick();
+    h.sent();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    h.ctl.tick();
+    assert!(voice_reports(&h.sent()).is_empty(), "not due yet");
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    h.ctl.tick();
+    let reports = voice_reports(&h.sent());
+    let (_, ready, sound, from, to) = reports
+        .into_iter()
+        .find(|(id, _, _, _, _)| id == "c1")
+        .expect("a periodic coverage report");
+    assert!(ready && sound == Sound::Silent);
+    assert!(from.is_some() && to.is_some());
+    assert!(to.unwrap() > from.unwrap(), "the interval covers real time");
 }
 
 /// B2: the dangerous ones (send, delete, pay, password) are askable by

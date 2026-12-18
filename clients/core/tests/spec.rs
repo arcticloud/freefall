@@ -179,6 +179,8 @@ fn client_payloads_fit_the_spec() {
             confirm_id: "c".into(),
             ready: true,
             sound: Sound::Silent,
+            sound_from: Some(1.0),
+            sound_to: Some(2.0),
         },
     );
     keys_fit(

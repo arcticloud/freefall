@@ -183,6 +183,12 @@ pub const CAP_DRAW: &str = "draw";
 pub const CAP_DRAW_VISIBLE: &str = "draw.visible";
 /// The History page shows `recent` in full; the panel the first three.
 const RECENT: usize = crate::history::CAP;
+/// B2: while a voice question listens in silence, report coverage often
+/// enough that the answer audio ending after the last report is confirmed.
+const VOICE_REPORT_EVERY: Duration = Duration::from_millis(200);
+/// B2: never keep one cumulative silent verdict longer than the meter history
+/// is comfortable certifying; a fresh 500 ms window starts after this.
+const VOICE_COVER_MAX: Duration = Duration::from_secs(20);
 const SHORT: usize = 40;
 
 /// What the windows must do. The real loop applies these to the shell and
@@ -233,6 +239,11 @@ struct Pending {
     voice: bool,
     /// The last `confirm.voice` sent for this question (ready, real level).
     voice_sent: Option<(bool, Sound)>,
+    /// Continuous silence coverage start for the current ready spell, and
+    /// when the last report went out (periodic reports keep coverage current
+    /// through audio that ends long after the first report).
+    voice_from: Option<Instant>,
+    voice_sent_at: Option<Instant>,
     /// The whole text the summary clipped, as shown (N4).
     detail: Option<String>,
 }
@@ -3270,15 +3281,20 @@ impl Controller {
     }
 
     /// B2: tell the brain when this client listens for a spoken yes/no to an
-    /// open question, and the real output level meanwhile. Wait until Heffy's
-    /// own question finished playing and its short tail passed; a question
-    /// with no wake stream or voice is click-only (no message at all).
+    /// open question, the real output level meanwhile and the exact interval
+    /// that verdict covers. Wait until Heffy's own question finished playing
+    /// and its short tail passed; a question with no wake stream or voice is
+    /// click-only (no message at all). While silent, repeat the report so the
+    /// covered interval keeps reaching the latest answer audio and the brain
+    /// never has to rely on a stale silent.
     fn sync_confirm_voice(&mut self) {
         let Some(c) = self.confirm.as_ref() else { return };
         if !c.voice {
             return;
         }
         let sent = c.voice_sent;
+        let prev_from = c.voice_from;
+        let sent_at = c.voice_sent_at;
         let id = c.id.clone();
         let now = Instant::now();
         let can = self.conn == Conn::Connected
@@ -3292,33 +3308,54 @@ impl Controller {
         let speaking = self.ports.speech.speaking();
         let mute_left = self.wake_word.mute_until.is_some_and(|t| now < t);
         let muted = lock(&self.route).muted;
-        let want = if can && !speaking && !mute_left && !muted {
-            // Real output peak meter over the last moment (not the open stream):
-            // a quiet stream, Heffy's own voice excluded, is silent.
-            let from = now.checked_sub(wakesound::NOW_WINDOW).unwrap_or(now);
+        let want;
+        let cover;
+        if can && !speaking && !mute_left && !muted {
+            // Real output peak meter over a continuous interval since this
+            // silent spell began (not the open stream): a quiet stream,
+            // Heffy's own voice excluded, is silent. Keeping the same start
+            // catches any sound between reports.
+            let continuous = sent == Some((true, Sound::Silent));
+            let from = if continuous {
+                prev_from
+                    .filter(|f| now.saturating_duration_since(*f) <= VOICE_COVER_MAX)
+                    .unwrap_or_else(|| now.checked_sub(wakesound::NOW_WINDOW).unwrap_or(now))
+            } else {
+                now.checked_sub(wakesound::NOW_WINDOW).unwrap_or(now)
+            };
             let readings = self.ports.sound.readings(from);
             let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
-            (true, sound)
+            want = (true, sound);
+            cover = Some((from, now));
         } else if can && sent.is_some() && (speaking || mute_left || muted) {
             // Already listening, but Heffy is speaking now (or muted): pause
             // answers until the stream is unmuted again.
-            (false, Sound::Unknown)
+            want = (false, Sound::Unknown);
+            cover = None;
         } else if !can && sent.is_some() {
-            (false, Sound::Unknown)
+            want = (false, Sound::Unknown);
+            cover = None;
         } else {
             return;
         };
-        if sent == Some(want) {
+        let changed = sent != Some(want);
+        let periodic = want == (true, Sound::Silent)
+            && sent_at.is_some_and(|t| now.saturating_duration_since(t) >= VOICE_REPORT_EVERY);
+        if !changed && !periodic {
             return;
         }
         if let Some(c) = self.confirm.as_mut() {
             c.voice_sent = Some(want);
+            c.voice_sent_at = Some(now);
+            c.voice_from = if want == (true, Sound::Silent) { cover.map(|(from, _)| from) } else { None };
         }
         self.trace(format!("confirm_voice:{}:{:?}", want.0, want.1));
         self.send(Inbound::ConfirmVoice {
             id,
             ready: want.0,
             sound: want.1,
+            sound_from: cover.map(|(from, _)| from),
+            sound_to: cover.map(|(_, to)| to),
         });
     }
 
@@ -3711,6 +3748,8 @@ impl Controller {
                     wake: a.wake,
                     voice,
                     voice_sent: None,
+                    voice_from: None,
+                    voice_sent_at: None,
                     detail: a
                         .detail
                         .as_deref()
