@@ -53,11 +53,18 @@ def speech_state(cfg) -> dict:
 
 
 def screen_state(session) -> dict:
-    """{"frames", "held"}: heffy_observe needs a frame and no hold (the app
-    holds frames while it may not show the screen, and until a new frame
-    arrives after that). `held` is the app's own short reason."""
-    hold = session.frame_hold()
-    return {"frames": session.ring.newest() is not None, "held": hold[0] if hold else None}
+    """{"frames", "held", "stale"}: heffy_observe needs a frame, no hold (the
+    app holds frames while it may not show the screen, and until a new frame
+    arrives after that) and, after Stop, a frame shown after it. `held` is the
+    app's own short reason; `stale` is true when the newest frame is older than
+    the last Stop, the same test heffy_observe waits on."""
+    from .server.session import shown_at
+
+    newest = session.ring.newest()
+    hold = session.frame_hold(newest)
+    after = session.fresh_after
+    stale = newest is not None and hold is None and after is not None and shown_at(newest) <= after
+    return {"frames": newest is not None, "held": hold[0] if hold else None, "stale": stale}
 
 
 def listed(model: str, models: list[dict], vendor: str = "") -> bool:

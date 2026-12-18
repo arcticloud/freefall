@@ -168,8 +168,8 @@ def brain_and_app(answer: dict | None, port: int, port_open: bool) -> tuple[dict
 
 
 def screen_check(health: dict | None) -> dict:
-    """status: ready | held | no_frames | unknown. heffy_observe fails in
-    every case but ready, so the check is required."""
+    """status: ready | held | no_frames | stale | unknown. heffy_observe fails
+    in every case but ready, so the check is required."""
     if health is None or not isinstance(health.get("screen"), dict):
         return check(False, "unknown", "The screen is unknown until the app is connected.", START_APP)
     screen = health["screen"]
@@ -186,6 +186,13 @@ def screen_check(health: dict | None) -> dict:
             "no_frames",
             "The app is connected, but it has not sent a picture of the screen yet, so Heffy cannot see it.",
             "Wait a few seconds after Heffy starts. If it stays like this, quit Heffy from its tray icon and start it again.",
+        )
+    if screen.get("stale"):
+        return check(
+            False,
+            "stale",
+            "Heffy was just stopped, and the app has not sent a new picture of the screen since, so Heffy would be looking at an old one.",
+            "Wait a few seconds and run doctor again. If it stays like this, quit Heffy from its tray icon and start it again.",
         )
     return check(True, "ready", "The app is sending the screen, so Heffy can see it.")
 

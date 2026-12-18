@@ -265,7 +265,7 @@ def test_doctor_says_not_ready_while_the_app_holds_the_screen(monkeypatch):
         async with app_with_control(monkeypatch) as (ws, s, endpoint):
             monkeypatch.setattr(server, "socket_path", mcp.socket_path)
             ready = (await raw(endpoint, {"op": "health"}))["value"]["screen"]
-            assert ready == {"frames": True, "held": None}
+            assert ready == {"frames": True, "held": None, "stale": False}
             await send(ws, "client.state", held=[], frontmost_app=None, pointer={"x": 1, "y": 1}, frames_held="private window")
             await asyncio.sleep(0.05)
             assert (await raw(endpoint, {"op": "health"}))["value"]["screen"]["held"] == "private window"
@@ -275,6 +275,41 @@ def test_doctor_says_not_ready_while_the_app_holds_the_screen(monkeypatch):
             assert report["ok"] is False and report["checks"]["screen"]["status"] == "held"
             observe = await raw(endpoint, {"op": "observe"})
             assert "held" in str(observe.get("error"))
+
+    asyncio.run(run())
+
+
+def test_doctor_waits_for_a_fresh_frame_after_stop_like_observe_does(monkeypatch):
+    """After heffy_stop the newest frame is old: heffy_observe waits for a
+    newer one, so doctor says "stale" and not ready until it arrives
+    (Sol review 2, 5)."""
+    from test_server import frame as make_frame
+
+    from freefall import doctor_report
+
+    def screen(s):
+        report = doctor_report.report(s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False)
+        return report["checks"]["screen"], report["ok"]
+
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            monkeypatch.setattr(server, "socket_path", mcp.socket_path)
+            assert (await raw(endpoint, {"op": "stop"}))["value"] == {"stopped": True}
+            health = (await raw(endpoint, {"op": "health"}))["value"]["screen"]
+            assert health == {"frames": True, "held": None, "stale": True}
+            check, ok = await asyncio.to_thread(screen, s)
+            assert check["status"] == "stale" and not check["ok"] and check["required"] and ok is False
+            assert check["fix"]
+            await asyncio.sleep(0.02)
+            await ws.send(make_frame(seq=18, color="black"))
+            await send(ws, "media.frame.meta", seq=18, display=1)
+            for _ in range(100):
+                if not (await raw(endpoint, {"op": "health"}))["value"]["screen"]["stale"]:
+                    break
+                await asyncio.sleep(0.02)
+            check, _ = await asyncio.to_thread(screen, s)
+            assert check["status"] == "ready" and check["ok"]
+            assert "jpeg" in (await raw(endpoint, {"op": "observe"}))["value"]
 
     asyncio.run(run())
 
