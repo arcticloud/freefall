@@ -1527,7 +1527,9 @@ class Session(WakeListening):
         front = self.state.get("frontmost_app")
         app = self.target_app or (front if isinstance(front, str) else None)
         step = instant.match(said, last_scroll=self.instant_scroll(), now=self.clock.now(), platform=self.platform, app=app)
-        if step is None or step.kind in instant.SPOKEN or step.kind == "run":
+        # A click lands at a pointer the person gave for one request: a saved
+        # routine never replays it, on a screen the steps before it changed.
+        if step is None or step.kind in instant.SPOKEN or step.kind in ("run", "click"):
             return None
         return step
 
@@ -1607,6 +1609,9 @@ class Session(WakeListening):
                     b.executor.launch = True
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).
+                # A saved routine takes no pointer: its steps change the screen.
+                if saved is not None:
+                    pointer = None
                 b.user_pointed = pointer is not None
                 texts = [None] if saved is None else saved[0].texts()
                 seq = None
@@ -1643,19 +1648,21 @@ class Session(WakeListening):
                     if step.kind == "type" and self.typing_secret(b):
                         self.secret_tasks.add(t.id)
                     lines = instant.plan(step, frame.width, frame.height, self.pointer_px(frame, pointer))
+                    before_scroll = self.last_scroll
                     await self.publish_tasks()
                     if launch:
                         await b.raw(lines, task=request)
                     else:
                         await b.raw(lines)
-                    if step.kind in ("scroll", "repeat"):
-                        self.last_instant_scroll = self.last_scroll
                     expected += len(lines)
                     seq = frame.seq
                     if len(b.timings) < expected or any(
                         m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings
                     ):
                         break
+                    # Only a scroll that ran is Heffy's own: "again" repeats it.
+                    if step.kind in ("scroll", "repeat") and self.last_scroll is not before_scroll:
+                        self.last_instant_scroll = self.last_scroll
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or cut_short or len(b.timings) < expected:
