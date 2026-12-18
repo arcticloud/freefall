@@ -1391,7 +1391,9 @@ impl<T: Transport> Client<T> {
                 if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &d.confirm_id) {
                     let (_, text, origin) = self.launch_heard.take().unwrap();
                     if d.approved {
-                        self.launch_request = Some((text, origin));
+                        // A spoken yes is the person's yes: grant the same
+                        // one-use launch authority as a click.
+                        self.launch_request = Some((text, origin, true));
                     }
                 }
                 if d.approved && self.stopped {
@@ -1469,12 +1471,18 @@ impl<T: Transport> Client<T> {
                         && self.launch_voice.is_some_and(|(origin, until, direct)| {
                             direct && t.origin.as_deref() == Some(origin) && Instant::now() < until
                         });
+                    // B3: a heard task keeps the full wording in its title,
+                    // wake name included; the confirmed request has the name
+                    // stripped off.
+                    let heard = without_wake_name(&t.title, self.wake_name.as_deref());
                     if direct {
                         let (origin, _, _) = self.launch_voice.take().unwrap();
                         self.launch_task = Some((key.clone(), t.title.clone(), origin));
                     } else if let Some((request, origin, _)) = self.launch_request.take() {
-                        self.launch_task = (builtin && t.origin.as_deref() == Some(origin) && t.title == request)
-                            .then_some((key.clone(), request, origin));
+                        let matches = builtin
+                            && t.origin.as_deref() == Some(origin)
+                            && (t.title == request || heard == request);
+                        self.launch_task = matches.then_some((key.clone(), t.title.clone(), origin));
                     } else if !builtin || self.launch_task.as_ref().is_some_and(|(id, title, origin)| id != &key || title != &t.title || t.origin.as_deref() != Some(*origin)) {
                         self.launch_task = None;
                     }
@@ -1857,8 +1865,11 @@ impl<T: Transport> Client<T> {
     /// Only an installed app by name, a home folder or an HTTP(S) link can
     /// reach the launcher. Other commands still use the usual mode and scope.
     fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
-        if !self.launch_step() || self.live_on()
-            || !self.launch_task.as_ref().is_some_and(|(_, request, _)| open::launch_matches(request, text)) {
+        let wake = self.wake_name.as_deref();
+        let allowed = self.launch_task.as_ref().is_some_and(|(_, request, _)| {
+            open::launch_matches(without_wake_name(request, wake), text)
+        });
+        if !self.launch_step() || self.live_on() || !allowed {
             return Err(open::LAUNCH_REFUSED.into());
         }
         let ok = match link {
@@ -2109,6 +2120,25 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
     }
+}
+
+/// Strip the configured wake name and punctuation said with it from the
+/// title of a heard task, leaving the request as the person said it.
+fn without_wake_name<'a>(title: &'a str, name: Option<&str>) -> &'a str {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return title.trim();
+    };
+    let head = title.trim_start();
+    let count = name.chars().count();
+    let prefix: String = head.chars().take(count).collect();
+    if prefix.to_lowercase() != name.to_lowercase() {
+        return head;
+    }
+    let rest = head.char_indices().nth(count).map_or("", |(i, _)| &head[i..]);
+    rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '\u{2014}' | '.' | '!')
+    })
+    .trim()
 }
 
 /// A new spoken request can authorize only the immediate transcription.

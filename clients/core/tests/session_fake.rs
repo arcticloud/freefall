@@ -1542,6 +1542,44 @@ fn a_wake_launch_during_playback_still_needs_a_physical_yes() {
 }
 
 #[test]
+fn a_spoken_yes_to_a_wake_launch_grants_the_same_one_use_launch() {
+    use freefall_client_core::protocol::{Sound, WakeStart};
+    let (mut c, mut brain, h, _, _) = launch_session(true);
+    c.start_wake(&WakeStart { words: vec!["Хеффи".into()], sensitivity: None }).unwrap();
+    brain.expect(ev::WAKE_START);
+    brain.say("wake.state", json!({"on":true,"word":"Хеффи"}));
+    c.pump(T).unwrap();
+    brain.say("wake.detected", json!({"word":"Хеффи","at":1.0}));
+    c.pump(T).unwrap();
+    brain.say("wake.ended", json!({"heard":true}));
+    c.pump(T).unwrap();
+    assert!(c.take_wake_request());
+    c.send_wake_sound(Sound::Playing).unwrap();
+    brain.expect(ev::WAKE_SOUND);
+    brain.say(
+        ev::CONFIRM_REQUEST,
+        json!({"confirm_id":"heard", "summary":"Heard: открой Edge", "wake":true, "voice":true, "countdown_s":30}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.pending_confirms(), vec!["heard".to_string()]);
+    // B2: the brain resolved the question from the spoken yes itself, so the
+    // client gets confirm.done and sends no confirm.reply.
+    brain.say(ev::CONFIRM_DONE, json!({"confirm_id":"heard", "approved":true}));
+    c.pump(T).unwrap();
+    assert!(c.pending_confirms().is_empty());
+    assert!(brain.idle(), "a spoken answer must not send a click reply");
+    // B1: the next wake task gets the same one-use launch as after a click.
+    brain.say(
+        ev::TASK_UPDATED,
+        json!({"task_id":"t1","state":"active","title":"Хеффи, открой Edge","origin":"wake","planned_by":"builtin","local":"command"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(command(&mut brain, &mut c, launch_cmd("Edge"))[0]["ok"], true);
+    assert_eq!(command(&mut brain, &mut c, launch_cmd("Edge"))[0]["ok"], false);
+    assert_eq!(h.opened.borrow().len(), 1);
+}
+
+#[test]
 fn a_wake_launch_on_a_silent_pc_consumes_its_authority_once() {
     use freefall_client_core::protocol::{Sound, WakeStart};
     let (mut c, mut brain, h, _, _) = launch_session(true);

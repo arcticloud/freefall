@@ -4299,6 +4299,7 @@ fn the_mode_hint_under_a_confirmation_does_not_answer_it() {
         summary: "Delete the file?".into(),
         seconds: 10.0,
         wake: false,
+        voice: false,
         detail: None,
     }));
     let id = h.ctl.view().background_hint.clone().unwrap();

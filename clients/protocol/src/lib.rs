@@ -107,7 +107,7 @@ pub const CLIENT_TO_BRAIN: [&str; 26] = [
     ev::WAKE_TEST_START,
     ev::WAKE_TEST_STOP,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 22] = [
+pub const BRAIN_TO_CLIENT: [&str; 23] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
