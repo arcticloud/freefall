@@ -32,8 +32,7 @@
   <div class="wrap nav-in">
     <a class="mark" href="../" aria-label="Heffy home"><img src="../assets/ch/plane/idle-s.webp" width="174" height="126" alt="">Heffy</a>
     <nav class="nav-links" aria-label="Site">
-      <a href="../#work">Watch it work</a>
-      <a href="../#safety">Safety</a>
+      <a href="../">Home</a>
       <a href="../#models">Models</a>
       <a href="./" aria-current="page">Alternatives</a>
     </nav>
@@ -56,7 +55,7 @@
     <div class="picks">
       <article class="pick h">
         <h2 class="who h3"><span class="ml hf"><img src="../assets/ch/plane/idle-s.webp" width="174" height="126" alt=""></span>Heffy</h2>
-        <p>Pick it if you want to say “Heffy” and the job, on Windows, and want it to ask before anything you can’t undo.</p>
+        <p>Pick it if you want to say “Heffy” and the job, on Windows, and want it to ask you before it sends, deletes or pays. That’s on by default.</p>
       </article>
       <article class="pick">
         <h2 class="who h3"><span class="ml" aria-hidden="true">O</span>Opensky</h2>
@@ -68,7 +67,7 @@
       </article>
       <article class="pick">
         <h2 class="who h3"><span class="ml"><svg aria-hidden="true"><use href="#oai"/></svg></span>OpenAI Skydive</h2>
-        <p>Pick it if you’re on a Mac and already pay for ChatGPT Pro. It has no Windows version yet.</p>
+        <p>Pick it if you have a Mac with macOS 26 or later and ChatGPT Pro or a Business Premium seat. Pro doesn’t include it in the EEA, the UK or Switzerland, and there’s no Windows version yet.</p>
       </article>
     </div>
   </div>
@@ -94,7 +93,7 @@
           <tr><th scope="row">Runs on Windows</th>
             <td class="h" data-label="Heffy"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Yes, Windows only</span></span></td>
             <td data-label="Opensky"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Yes, also Mac and Linux</span></span></td>
-            <td data-label="DeskDive"><span class="a"><svg class="g part"><use href="#part"/></svg><span class="sr">Partly: </span><span>Yes, tested most on Linux</span></span></td>
+            <td data-label="DeskDive"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Yes, tested most on Linux</span></span></td>
             <td data-label="Skydive"><span class="a"><svg class="g no"><use href="#no"/></svg><span class="sr">No: </span><span>Mac only, Windows “soon”</span></span></td></tr>
           <tr><th scope="row">Windows download</th>
             <td class="h" data-label="Heffy"><span class="a"><svg class="g part"><use href="#part"/></svg><span class="sr">Partly: </span><span>87&nbsp;MB, unsigned for now</span></span></td>
@@ -107,7 +106,7 @@
             <td data-label="DeskDive"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>API key or local model</span></span></td>
             <td data-label="Skydive"><span class="a"><svg class="g no"><use href="#no"/></svg><span class="sr">No: </span><span>OpenAI’s models only</span></span></td></tr>
           <tr><th scope="row">Works offline</th>
-            <td class="h" data-label="Heffy"><span class="a"><svg class="g part"><use href="#part"/></svg><span class="sr">Partly: </span><span>With Ollama or LM Studio</span></span></td>
+            <td class="h" data-label="Heffy"><span class="a"><svg class="g part"><use href="#part"/></svg><span class="sr">Partly: </span><span>Local model and speech</span></span></td>
             <td data-label="Opensky"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Yes, one 1.9&nbsp;GB download</span></span></td>
             <td data-label="DeskDive"><span class="a"><svg class="g part"><use href="#part"/></svg><span class="sr">Partly: </span><span>With Ollama and Whisper</span></span></td>
             <td data-label="Skydive"><span class="a"><svg class="g no"><use href="#no"/></svg><span class="sr">No: </span><span>No, it streams to OpenAI</span></span></td></tr>
@@ -121,7 +120,7 @@
             <td data-label="Opensky"><span class="a"><svg class="g no"><use href="#no"/></svg><span class="sr">No: </span><span>No</span></span></td>
             <td data-label="DeskDive"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Yes, prints its own setup</span></span></td>
             <td data-label="Skydive"><span class="a"><svg class="g no"><use href="#no"/></svg><span class="sr">No: </span><span>Not in OpenAI’s docs</span></span></td></tr>
-          <tr><th scope="row">Asks before risky steps</th>
+          <tr><th scope="row">Asks first, by default</th>
             <td class="h" data-label="Heffy"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Before send, delete, pay</span></span></td>
             <td data-label="Opensky"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Before send, buy, delete</span></span></td>
             <td data-label="DeskDive"><span class="a"><svg class="g ok"><use href="#ok"/></svg><span class="sr">Yes: </span><span>Before destructive clicks</span></span></td>
@@ -135,6 +134,7 @@
       </table>
     </div>
     <p class="key" aria-hidden="true"><span><svg class="g ok"><use href="#ok"/></svg>Yes</span><span><svg class="g part"><use href="#part"/></svg>Partly, or with extra setup</span><span><svg class="g no"><use href="#no"/></svg>No</span></p>
+    <p class="note">You can turn the questions off in Heffy and in Opensky. A few Heffy steps ask even then: closing an app, window or tab (its close and quit shortcuts too), a command run in a terminal, the Run box or Task Manager, and opening a program or script file.</p>
 
     <details class="src" id="sources"><summary>Where these facts come from <span>Checked on 18 December 2026</span></summary>
       <div class="cols">
@@ -168,14 +168,14 @@
   <div class="wrap">
     <div class="head">
       <div><p class="label">Plainly</p><h2>Where each one is ahead&nbsp;today.</h2></div>
-      <p class="lead"><b>No app wins every row.</b> Here’s what the others do better right now, and what Heffy does that they don’t.</p>
+      <p class="lead"><b>No app wins every row.</b> Here’s what the others do better right now, and where Heffy is ahead.</p>
     </div>
     <div class="two">
       <article class="card list">
         <h3>The others are ahead here</h3>
         <ul>
           <li><b>Opensky’s Windows installer is signed.</b> Heffy’s isn’t signed yet, so Windows SmartScreen warns you before it runs.</li>
-          <li><b>Opensky runs fully offline after one 1.9&nbsp;GB download.</b> With Heffy you install Ollama or LM Studio yourself for that.</li>
+          <li><b>Opensky runs fully offline after one 1.9&nbsp;GB download.</b> With Heffy you install Ollama or LM Studio yourself and download a speech model in Settings&nbsp;&gt; Voice.</li>
           <li><b>Opensky and DeskDive also run on Mac and Linux.</b> Heffy runs only on Windows, and a Mac version is on the way.</li>
           <li><b>DeskDive is a 5.7&nbsp;MB download made for coding agents.</b> It prints its own MCP setup. Heffy has an MCP server, but for now you add it by hand.</li>
         </ul>
@@ -184,9 +184,8 @@
         <h3>Heffy is ahead here</h3>
         <ul>
           <li><b>You start it by saying its name.</b> A small model on your PC listens for “Heffy”. Opensky and Skydive wait for a shortcut, and DeskDive listens in a session you start from a terminal.</li>
-          <li><b>Some steps always ask,</b> even with confirmations turned off: closing an app, typing into a terminal, opening a program file.</li>
-          <li><b>Passwords stay out of screenshots.</b> Heffy paints password fields black before a screenshot goes to the model, and if it can’t find them, it doesn’t send the screenshot at all.</li>
-          <li><b>Your keys stay in Windows Credential Manager,</b> not in a settings file.</li>
+          <li><b>It blacks out password fields.</b> Before a screenshot goes to the model, Heffy paints over every password field that Windows UI Automation reports. A field an app doesn’t report to UI Automation can still end up in the picture.</li>
+          <li><b>Your keys stay in Windows Credential Manager.</b> Opensky encrypts the keys it saves too, with Electron’s safeStorage, while DeskDive reads them from a plain text file you write.</li>
         </ul>
       </article>
     </div>
