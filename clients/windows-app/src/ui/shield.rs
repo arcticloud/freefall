@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
@@ -246,11 +246,18 @@ fn visible(_: isize) -> bool {
 /// true means the model may see Heffy even in frames. Outside a grab every
 /// window is visible to capture; during a grab the others are hidden.
 #[cfg(windows)]
-pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, visible: bool) -> Result<(), String> {
+pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result<(), String> {
     let key = hwnd.0 as isize;
     let mut s = lock();
-    let hide = s.track(key, visible);
-    apply(key, hide, &mut s)
+    let hide = s.track(key, see);
+    let was_hidden = s.hidden.contains(&key);
+    let result = apply(key, hide, &mut s);
+    // A mid-grab change of `see_freefall` (or a new window tracked) can
+    // change what capture may show; the next frame must be composed after it.
+    if hide != was_hidden && visible(key) {
+        s.note_changed_at(Instant::now());
+    }
+    result
 }
 
 /// Forgets a window Heffy destroyed.
@@ -389,6 +396,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::time::Duration;
 
     #[test]
     fn a_refused_window_holds_frames_while_it_shows() {
