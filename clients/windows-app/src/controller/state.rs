@@ -3403,10 +3403,10 @@ impl Controller {
                     state: BrainState::Starting,
                     detail: Some(match retry_in {
                         Some(d) => format!(
-                            "Lost the brain ({reason}). Trying again in {:.0} s.",
+                            "Lost the connection ({reason}). Trying again in {:.0} s.",
                             d.as_secs_f64().ceil()
                         ),
-                        None => format!("Lost the brain: {reason}"),
+                        None => format!("Lost the connection: {reason}"),
                     }),
                 };
                 if self.live_on {
