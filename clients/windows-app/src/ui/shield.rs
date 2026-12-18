@@ -723,13 +723,14 @@ mod tests {
         v = s.version();
         s.note_changed_at(Instant::now());
         assert_ne!(s.version(), v);
-        v = s.version();
-        s.forget(7);
-        assert_ne!(s.version(), v);
+        s.report(11, true, false);
         // Reading the refusal (held) is not itself a window change.
         v = s.version();
         assert_eq!(s.held(|_| Some(true)), Some(HELD));
         assert_eq!(s.version(), v);
+        v = s.version();
+        s.forget(7);
+        assert_ne!(s.version(), v);
     }
 
     /// A wrapper that runs `action` after the inner backend took the frame,
