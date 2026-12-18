@@ -1386,6 +1386,14 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::UpdateNotice { injected, .. } = &mut a {
+                    // The first-check notice opts into network checks: the
+                    // same rule as a question's Yes, in the visible panel,
+                    // while it shows the notice.
+                    if kind != PageKind::Panel || !self.panel_visible || !self.view.update.notice || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::RestartToUpdate { injected } = &mut a {
                     // "Restart" starts the installer: the same rule as a
                     // question's Yes, in the visible panel or the Settings

@@ -861,6 +861,20 @@ mod tests {
         assert!(!quit.contains("Left, None"), "a click anywhere counts again");
     }
 
+    /// G8: the notice's two buttons are answer buttons (a real click with its
+    /// proof), and the shell checks that click like a question's Yes.
+    #[test]
+    fn g8_the_update_notice_answers_only_to_a_real_click() {
+        assert!(!JS.contains("send({ type: 'update_notice', keep"), "a bare notice answer is back");
+        let notice = JS.split("const noticeBtn = ").nth(1).unwrap().lines().next().unwrap();
+        assert!(notice.contains("answerButtons(") && notice.contains("type: 'update_notice', keep"));
+        assert_eq!(JS.matches("noticeBtn('").count(), 2);
+        let win = include_str!("win.rs");
+        let arm = &win[win.find("if let UiAction::UpdateNotice { injected, .. } = &mut a {").unwrap()..];
+        let arm = &arm[..arm.find("if let UiAction::RestartToUpdate").unwrap()];
+        assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)") && arm.contains("self.view.update.notice"));
+    }
+
     /// G1: Restart (the card, the folded line, Settings) and the panel's Quit
     /// send the proof of a real click (`injected: false` and the two points),
     /// not a bare message, which the shell takes as made by a program.

@@ -912,6 +912,8 @@
   // ---------------------------------------------------------------- Updates
   // Restart installs the downloaded update: like Yes on a question, only a
   // real click from the mouse presses it, and the shell checks the click.
+  // The notice's answer opts in or out of network checks: a real click too (G8).
+  const noticeBtn = (label, cls, keep) => answerButtons(() => 0, () => true)(label, cls, () => ({ type: 'update_notice', keep }));
   const restartBtn = (label, cls, opts) => answerButtons(() => 0, () => true)(label, cls, () => ({ type: 'restart_to_update' }), opts);
   // Built-in updates (src/update.rs). The panel shows one card: the notice
   // before the first automatic check, or a downloaded update with Restart.
@@ -929,8 +931,8 @@
     const nTitle = h('div', { class: 'u-title' }, 'Keep Heffy up to date?');
     const nText = h('div', { class: 'u-text' }, 'Heffy can check GitHub once a day for a new version and download it. Nothing is checked until you say yes. An update installs when you quit Heffy, after Windows asks you. GitHub only sees your internet address, never what you say or do in Heffy.');
     const nActions = h('div', { class: 'u-actions' },
-      button('No thanks', '', () => send({ type: 'update_notice', keep: false })),
-      button('Turn on', 'primary', () => send({ type: 'update_notice', keep: true })));
+      noticeBtn('No thanks', '', false),
+      noticeBtn('Turn on', 'primary', true));
     const notice = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Updates' }, h('div', { class: 'u-head' }, icon('download'), nTitle), nText, nActions);
     const rTitle = h('div', { class: 'u-title' });
     const rText = h('div', { class: 'u-text' }, 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');

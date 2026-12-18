@@ -285,7 +285,7 @@ fn the_first_check_notice_decides_nothing_until_it_is_answered() {
     h.ctl.tick();
     assert!(rec(|r| r.reqs.is_empty()), "still no check without an answer");
     // Only a button decides.
-    h.act(UiAction::UpdateNotice { keep: false });
+    h.act(UiAction::UpdateNotice { keep: false, injected: false });
     assert_eq!(h.ctl.settings().update_auto, Some(false));
     assert!(!h.ctl.view().update.notice);
     // Shown again later: a decision is never overridden.
@@ -297,7 +297,7 @@ fn the_first_check_notice_decides_nothing_until_it_is_answered() {
 fn turn_on_closes_the_notice_and_starts_automatic_checks() {
     let mut h = Harness::connected(accepted());
     h.act(UiAction::UpdateNoticeShown);
-    h.act(UiAction::UpdateNotice { keep: true });
+    h.act(UiAction::UpdateNotice { keep: true, injected: false });
     assert_eq!(h.ctl.settings().update_auto, Some(true));
     assert_eq!(crate::settings::load_present(&h.dir).0.update_auto, Some(true));
     assert!(!h.ctl.view().update.notice);
@@ -619,4 +619,23 @@ fn a_download_that_fails_while_one_waits_checks_the_waiting_one_again() {
     update(&mut h, UpdateMsg::Verified(Outcome::Verified(Offer { path: Some(path), ..offer("0.9.0") })));
     let v = h.ctl.view().update.clone();
     assert_eq!((v.phase.as_str(), v.version.as_str()), ("ready", "0.9.0"));
+}
+
+/// G8: the notice's answer opts into or out of network checks, so a click a
+/// program made (or one during a task) changes nothing.
+#[test]
+fn a_synthetic_or_busy_answer_to_the_notice_changes_nothing() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::UpdateNotice { keep: true, injected: true });
+    assert_eq!(h.ctl.settings().update_auto, None);
+    assert!(h.ctl.view().update.notice);
+    let a: UiAction = serde_json::from_str(r#"{"type":"update_notice","keep":true}"#).unwrap();
+    assert_eq!(a, UiAction::UpdateNotice { keep: true, injected: true });
+    h.act(a);
+    assert_eq!(h.ctl.settings().update_auto, None);
+    // During a task even a real click waits.
+    h.event(super::task(1, "active", "read the page"));
+    assert!(h.ctl.busy());
+    h.act(UiAction::UpdateNotice { keep: true, injected: false });
+    assert_eq!(h.ctl.settings().update_auto, None);
 }

@@ -1285,7 +1285,7 @@ mod page_tests {
         assert_eq!(p(r#"{"type":"quit"}"#), UiAction::Quit { injected: true });
         assert_eq!(
             p(r#"{"type":"update_notice","keep":false}"#),
-            UiAction::UpdateNotice { keep: false }
+            UiAction::UpdateNotice { keep: false, injected: true }
         );
         assert_eq!(p(r#"{"type":"update_notice_shown"}"#), UiAction::UpdateNoticeShown);
     }

@@ -316,7 +316,13 @@ impl Controller {
                 // only when the person turns them on, on the notice or in
                 // Settings (R1-7). Until then the setting stays unset.
             }
-            UiAction::UpdateNotice { keep } => {
+            UiAction::UpdateNotice { injected: true, .. } => {
+                log("update: the notice was answered by a program, so nothing changed");
+            }
+            UiAction::UpdateNotice { .. } if self.busy() => {
+                log("update: the notice was answered during a task, so nothing changed");
+            }
+            UiAction::UpdateNotice { keep, .. } => {
                 let want = Some(keep);
                 if self.settings.update_auto != want {
                     log(if keep {

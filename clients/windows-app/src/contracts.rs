@@ -597,8 +597,15 @@ pub enum UiAction {
     /// The panel showed the first-check notice (sent by the shell while the
     /// panel is visible): automatic updates start unless turned off.
     UpdateNoticeShown,
-    /// The notice's buttons: keep automatic updates, or turn them off.
-    UpdateNotice { keep: bool },
+    /// The notice's buttons: keep automatic updates, or turn them off. That
+    /// opts into (or out of) network checks, so only the person's own click
+    /// counts: the shell sets `injected` unless the mouse hook saw a real click
+    /// on the button, and a missing flag counts as synthetic (G8).
+    UpdateNotice {
+        keep: bool,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     /// The panel lost focus / Esc in the panel.
     HidePanel,
     /// Quit Heffy. With a downloaded update this also installs it, so that
