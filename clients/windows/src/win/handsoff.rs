@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
 use super::probe;
-use crate::handsoff::{self, Attempt, FocusField, Hands, HitElement};
+use crate::handsoff::{self, Attempt, FocusField, Guard, Hands, HitElement, PressOps, TypeOps};
 use crate::uia::{Patterns, UiaAct};
 
 const CONNECT_MS: u32 = 100;
@@ -279,36 +279,18 @@ impl HandsOff {
     }
 
     /// Press without the pointer.
-    pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt {
+    pub fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>, guard: Guard) -> Attempt {
         self.last_set = None;
         let Some((e, act, focusable)) = self.plan_press(x, y, target) else {
             return Attempt::Skip;
         };
-        // SAFETY: UIA calls on the live element checked above.
-        unsafe {
-            if focusable && !self.acting(|| self.focus(&e)) {
-                return Attempt::Skip;
-            }
-            // Getting the pattern does nothing yet; only a failed call may have acted.
-            macro_rules! call {
-                ($p:ty, $id:expr, $m:ident, $what:literal) => {
-                    match self.acting(|| e.GetCurrentPatternAs::<$p>($id)) {
-                        Err(_) => return Attempt::Skip,
-                        Ok(p) => self.acting(|| p.$m()).map_err(|err| format!("{} failed ({err})", $what)),
-                    }
-                };
-            }
-            let done = match act {
-                UiaAct::Invoke => call!(IUIAutomationInvokePattern, UIA_InvokePatternId, Invoke, "Invoke"),
-                UiaAct::Toggle => call!(IUIAutomationTogglePattern, UIA_TogglePatternId, Toggle, "Toggle"),
-                UiaAct::Select => call!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, Select, "Select"),
-                _ => return Attempt::Skip,
-            };
-            match done {
-                Ok(()) => Attempt::Done("ax-press"),
-                Err(why) => Attempt::Uncertain(why),
-            }
-        }
+        let mut ops = PressCalls {
+            me: self,
+            e,
+            act,
+            pattern: None,
+        };
+        handsoff::press_sequence(&mut ops, focusable, guard)
     }
 
     /// The focused field, read as `handsoff::type_text` needs it.
@@ -396,26 +378,23 @@ impl HandsOff {
     }
 
     /// Set the value and put the caret at its end.
-    pub fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt {
+    pub fn type_text(&mut self, text: &str, target: Option<TargetBinding>, guard: Guard) -> Attempt {
         let Some((e, value)) = self.plan_type(text, target) else {
             self.last_set = None;
             return Attempt::Skip;
         };
         self.last_set = None;
-        // SAFETY: ValuePattern and TextPattern on the live, focused, non-password field checked above.
-        unsafe {
-            let Ok(p) = self.acting(|| e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)) else {
-                return Attempt::Skip;
-            };
-            if let Err(err) = self.acting(|| p.SetValue(&BSTR::from(value.as_str()))) {
-                return Attempt::Uncertain(format!("SetValue failed ({err})"));
-            }
-            if !self.acting(|| Self::caret_to_end(&e)).unwrap_or(false) {
-                return Attempt::Uncertain("the text was set but the caret could not be put at its end".into());
-            }
+        let mut ops = TypeCalls {
+            me: self,
+            e: e.clone(),
+            value: value.clone(),
+            pattern: None,
+        };
+        let done = handsoff::type_sequence(&mut ops, guard);
+        if done == Attempt::Done("ax-value") {
+            self.last_set = Some((e, value));
         }
-        self.last_set = Some((e, value));
-        Attempt::Done("ax-value")
+        done
     }
 
     /// Any other line ran: typing no longer goes on where this client left it.
@@ -424,12 +403,97 @@ impl HandsOff {
     }
 }
 
-impl Hands for HandsOff {
-    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt {
-        HandsOff::press(self, x, y, target)
+/// A press on a live element: what `handsoff::press_sequence` calls.
+struct PressCalls<'a> {
+    me: &'a HandsOff,
+    e: IUIAutomationElement,
+    act: UiaAct,
+    pattern: Option<Pat>,
+}
+
+enum Pat {
+    Invoke(IUIAutomationInvokePattern),
+    Toggle(IUIAutomationTogglePattern),
+    Select(IUIAutomationSelectionItemPattern),
+}
+
+impl PressOps for PressCalls<'_> {
+    fn focus(&mut self) -> Result<bool, String> {
+        // SAFETY: UIA calls on the live element checked by `plan_press`.
+        Ok(self.me.acting(|| unsafe { self.me.focus(&self.e) }))
     }
-    fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt {
-        HandsOff::type_text(self, text, target)
+
+    fn pattern(&mut self) -> bool {
+        // Getting the pattern does nothing yet; only a failed call may have acted.
+        // SAFETY: UIA calls on the live element checked by `plan_press`.
+        self.pattern = self.me.acting(|| unsafe {
+            match self.act {
+                UiaAct::Invoke => self.e.GetCurrentPatternAs(UIA_InvokePatternId).ok().map(Pat::Invoke),
+                UiaAct::Toggle => self.e.GetCurrentPatternAs(UIA_TogglePatternId).ok().map(Pat::Toggle),
+                UiaAct::Select => self.e.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok().map(Pat::Select),
+                _ => None,
+            }
+        });
+        self.pattern.is_some()
+    }
+
+    fn call(&mut self) -> Result<(), String> {
+        let Some(p) = &self.pattern else {
+            return Err("no pattern".into());
+        };
+        // SAFETY: the pattern was taken from the live element above.
+        let (r, what) = self.me.acting(|| unsafe {
+            match p {
+                Pat::Invoke(p) => (p.Invoke(), "Invoke"),
+                Pat::Toggle(p) => (p.Toggle(), "Toggle"),
+                Pat::Select(p) => (p.Select(), "Select"),
+            }
+        });
+        r.map_err(|err| format!("{what} failed ({err})"))
+    }
+}
+
+/// A value set on a live field: what `handsoff::type_sequence` calls.
+struct TypeCalls<'a> {
+    me: &'a HandsOff,
+    e: IUIAutomationElement,
+    value: String,
+    pattern: Option<IUIAutomationValuePattern>,
+}
+
+impl TypeOps for TypeCalls<'_> {
+    fn pattern(&mut self) -> bool {
+        // SAFETY: UIA calls on the live, focused, non-password field checked by `plan_type`.
+        self.pattern = self
+            .me
+            .acting(|| unsafe { self.e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok());
+        self.pattern.is_some()
+    }
+
+    fn set_value(&mut self) -> Result<(), String> {
+        let Some(p) = &self.pattern else {
+            return Err("no pattern".into());
+        };
+        // SAFETY: the pattern was taken from the live element above.
+        self.me
+            .acting(|| unsafe { p.SetValue(&BSTR::from(self.value.as_str())) })
+            .map_err(|e| e.to_string())
+    }
+
+    fn caret_to_end(&mut self) -> Result<bool, String> {
+        // SAFETY: TextPattern on the live field.
+        self.me
+            .acting(|| unsafe { HandsOff::caret_to_end(&self.e) })
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Hands for HandsOff {
+    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>, guard: Guard) -> Attempt {
+        HandsOff::press(self, x, y, target, guard)
+    }
+    fn type_text(&mut self, text: &str, target: Option<TargetBinding>, guard: Guard) -> Attempt {
+        HandsOff::type_text(self, text, target, guard)
     }
     fn forget(&mut self) {
         HandsOff::forget(self)

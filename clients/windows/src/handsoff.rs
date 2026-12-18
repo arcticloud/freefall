@@ -20,6 +20,12 @@
 //! last, and text without control characters (a Tab or a Return moves focus
 //! or submits, which setting a value never does).
 //!
+//! Every check of real input is made again right before each call that
+//! changes anything, and right before real input (`Guard`): the reads in
+//! between can take a while, and the person may have changed windows,
+//! entered Private mode's app boundary or pressed a modifier meanwhile.
+//! Once the keyboard focus has been set, nothing counts as "not yet acted".
+//!
 //! Once a pattern call is made, it is never repeated with real input: a call
 //! that fails or times out may have acted (a slow handler, a modal dialog),
 //! so the step stops with `ax_uncertain` and the brain looks again. Real
@@ -196,9 +202,15 @@ pub fn front_of(front: Option<isize>, own: bool, last: &mut Option<isize>, alive
     }
 }
 
+/// Every check real input must pass (modifiers held, Heffy's own windows and
+/// pill, the Private target, the window in front), made now.
+pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+
 /// What one try at a step without the pointer came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attempt {
+    /// A check failed before anything was changed: that error, nothing sent.
+    Refused(String),
     /// Nothing was called: not a control a pattern presses the way a click
     /// would, another app, a field whose caret cannot be placed, or no
     /// answer within the time cap.
@@ -223,8 +235,8 @@ pub enum Next {
 
 /// The live side of [`step`]: `win/handsoff.rs` on Windows, a fake in tests.
 pub trait Hands {
-    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Attempt;
-    fn type_text(&mut self, text: &str, target: Option<TargetBinding>) -> Attempt;
+    fn press(&mut self, x: f64, y: f64, target: Option<TargetBinding>, guard: Guard) -> Attempt;
+    fn type_text(&mut self, text: &str, target: Option<TargetBinding>, guard: Guard) -> Attempt;
     /// Typing no longer goes on where this client left it.
     fn forget(&mut self);
 }
@@ -232,27 +244,34 @@ pub trait Hands {
 /// A Drive batch, after every check of real input passed: a single left
 /// click or a typed text goes to `hands`; real input only when they called
 /// nothing, and never when `required` (the session promised this batch
-/// would not use the pointer and let the person's mouse moves pass).
+/// would not use the pointer and let the person's mouse moves pass). `guard`
+/// is every check of real input, made again after the hands' slow reads and
+/// right before real input is sent.
 pub fn step(
     hands: &mut impl Hands,
     events: &[PlannedEvent],
     target: Option<TargetBinding>,
     nothing_held: bool,
     required: bool,
+    guard: Guard,
 ) -> Next {
     let attempt = if !nothing_held {
         Attempt::Skip
     } else {
         match events {
-            [PlannedEvent::Unicode { text }] => hands.type_text(text, target),
+            [PlannedEvent::Unicode { text }] => hands.type_text(text, target, guard),
             _ => match plan::single_left_click(events) {
-                Some((x, y)) => hands.press(x, y, target),
+                Some((x, y)) => hands.press(x, y, target, guard),
                 None => Attempt::Skip,
             },
         }
     };
     match attempt {
         Attempt::Done(via) => Next::Done(via),
+        Attempt::Refused(why) => {
+            hands.forget();
+            Next::Stop(why)
+        }
         Attempt::Uncertain(why) => {
             hands.forget();
             Next::Stop(format!("{AX_UNCERTAIN}: {why}; it may have acted, look at the screen again"))
@@ -265,13 +284,105 @@ pub fn step(
         }
         Attempt::Skip => {
             hands.forget();
-            Next::Real
+            // The reads above took time: real input stands only if every
+            // check still holds now.
+            match guard() {
+                Ok(()) => Next::Real,
+                Err(why) => Next::Stop(why),
+            }
         }
+    }
+}
+
+/// The calls a press makes on a live element, in `press_sequence`'s order.
+pub trait PressOps {
+    /// Give the control the keyboard focus, as a click would: whether it landed.
+    fn focus(&mut self) -> Result<bool, String>;
+    /// Get the pattern that does the press: false when it is not there.
+    fn pattern(&mut self) -> bool;
+    /// The press itself (Invoke, Toggle or Select).
+    fn call(&mut self) -> Result<(), String>;
+}
+
+/// A press through a pattern: `guard` before the first call that changes
+/// anything and again right before the press. Once the focus has been set
+/// (or tried: a slow `SetFocus` may land late) the step has acted, so from
+/// then on nothing is a clean `Skip` or `Refused`: it is `Uncertain` and the
+/// brain looks again.
+pub fn press_sequence(ops: &mut impl PressOps, focusable: bool, guard: Guard) -> Attempt {
+    if let Err(why) = guard() {
+        return Attempt::Refused(why);
+    }
+    let mut acted = false;
+    if focusable {
+        acted = true;
+        match ops.focus() {
+            Ok(true) => {}
+            Ok(false) => return Attempt::Uncertain("the control did not take the keyboard focus".into()),
+            Err(e) => return Attempt::Uncertain(format!("SetFocus failed ({e})")),
+        }
+    }
+    let stop = |why: String| {
+        if acted {
+            Attempt::Uncertain(format!("{why} after the focus moved"))
+        } else {
+            Attempt::Refused(why)
+        }
+    };
+    if !ops.pattern() {
+        return if acted {
+            Attempt::Uncertain("the control gave no pattern after the focus moved".into())
+        } else {
+            Attempt::Skip
+        };
+    }
+    if let Err(why) = guard() {
+        return stop(why);
+    }
+    match ops.call() {
+        Ok(()) => Attempt::Done("ax-press"),
+        Err(why) => Attempt::Uncertain(why),
+    }
+}
+
+/// The calls a typed text makes on a live field, in `type_sequence`'s order.
+pub trait TypeOps {
+    /// Get the value pattern: false when it is not there.
+    fn pattern(&mut self) -> bool;
+    fn set_value(&mut self) -> Result<(), String>;
+    /// Put the caret at the end of the text and check it is there.
+    fn caret_to_end(&mut self) -> Result<bool, String>;
+}
+
+/// Typing by value: `guard` before the value is set and again before the
+/// caret is moved (once the value is set the step has acted).
+pub fn type_sequence(ops: &mut impl TypeOps, guard: Guard) -> Attempt {
+    if let Err(why) = guard() {
+        return Attempt::Refused(why);
+    }
+    if !ops.pattern() {
+        return Attempt::Skip;
+    }
+    if let Err(why) = guard() {
+        return Attempt::Refused(why);
+    }
+    if let Err(e) = ops.set_value() {
+        return Attempt::Uncertain(format!("SetValue failed ({e})"));
+    }
+    if let Err(why) = guard() {
+        return Attempt::Uncertain(format!("{why} after the value was set"));
+    }
+    match ops.caret_to_end() {
+        Ok(true) => Attempt::Done("ax-value"),
+        Ok(false) => Attempt::Uncertain("the text was set but the caret could not be put at its end".into()),
+        Err(e) => Attempt::Uncertain(format!("the text was set but the caret could not be put at its end ({e})")),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use control::*;
 
@@ -376,11 +487,11 @@ mod tests {
         forgot: u32,
     }
     impl Hands for FakeHands {
-        fn press(&mut self, x: f64, y: f64, _t: Option<TargetBinding>) -> Attempt {
+        fn press(&mut self, x: f64, y: f64, _t: Option<TargetBinding>, _g: Guard) -> Attempt {
             self.asked.push(format!("press {x} {y}"));
             self.answer.clone()
         }
-        fn type_text(&mut self, text: &str, _t: Option<TargetBinding>) -> Attempt {
+        fn type_text(&mut self, text: &str, _t: Option<TargetBinding>, _g: Guard) -> Attempt {
             self.asked.push(format!("type {text}"));
             self.answer.clone()
         }
@@ -395,6 +506,9 @@ mod tests {
             forgot: 0,
         }
     }
+    fn fine() -> Result<(), String> {
+        Ok(())
+    }
     fn click() -> Vec<PlannedEvent> {
         use freefall_client_core::lines::Button;
         vec![
@@ -408,38 +522,38 @@ mod tests {
     fn a_pattern_that_failed_is_never_repeated_with_real_input() {
         // Review 1: Invoke timed out but the slow handler sent the mail.
         let mut h = hands(Attempt::Uncertain("Invoke timed out".into()));
-        let next = step(&mut h, &click(), None, true, false);
+        let next = step(&mut h, &click(), None, true, false, &fine);
         let Next::Stop(e) = next else { panic!("{next:?}") };
         assert!(e.starts_with("ax_uncertain: Invoke timed out"), "{e}");
         assert_eq!(h.asked, ["press 140 115"]);
         let mut h = hands(Attempt::Uncertain("SetValue timed out".into()));
         let typed = [PlannedEvent::Unicode { text: "100".into() }];
-        assert!(matches!(step(&mut h, &typed, None, true, false), Next::Stop(e) if e.starts_with("ax_uncertain")));
+        assert!(matches!(step(&mut h, &typed, None, true, false, &fine), Next::Stop(e) if e.starts_with("ax_uncertain")));
     }
 
     #[test]
     fn a_promised_step_that_can_no_longer_be_done_without_the_pointer_stops() {
         // Review 4: the person's moves were let pass because of the promise.
         let mut h = hands(Attempt::Skip);
-        assert!(matches!(step(&mut h, &click(), None, true, true), Next::Stop(e) if e.starts_with("not_hands_off")));
+        assert!(matches!(step(&mut h, &click(), None, true, true, &fine), Next::Stop(e) if e.starts_with("not_hands_off")));
         // Something held: the hands are not even asked, and still no real click.
         let mut h = hands(Attempt::Done("ax-press"));
-        assert!(matches!(step(&mut h, &click(), None, false, true), Next::Stop(_)));
+        assert!(matches!(step(&mut h, &click(), None, false, true, &fine), Next::Stop(_)));
         assert!(h.asked.is_empty());
     }
 
     #[test]
     fn real_input_only_when_nothing_was_called_and_nothing_promised() {
         let mut h = hands(Attempt::Skip);
-        assert_eq!(step(&mut h, &click(), None, true, false), Next::Real);
+        assert_eq!(step(&mut h, &click(), None, true, false, &fine), Next::Real);
         assert_eq!(h.forgot, 1);
         let mut h = hands(Attempt::Done("ax-press"));
-        assert_eq!(step(&mut h, &click(), None, true, false), Next::Done("ax-press"));
+        assert_eq!(step(&mut h, &click(), None, true, false, &fine), Next::Done("ax-press"));
         // A double click or a drag is never for the hands.
         let mut h = hands(Attempt::Done("ax-press"));
         let mut two = click();
         two.extend(click());
-        assert_eq!(step(&mut h, &two, None, true, false), Next::Real);
+        assert_eq!(step(&mut h, &two, None, true, false, &fine), Next::Real);
         assert!(h.asked.is_empty());
     }
 
@@ -550,5 +664,144 @@ mod tests {
             ]
         );
         assert_eq!(list(&root, &[7, 9]).len(), 4, "a Store app's content process is listed too");
+    }
+
+    // ----- SOL-2: the checks of real input are made again, late
+
+    use std::cell::Cell;
+
+    /// A guard that passes `ok` times and then refuses with `why`.
+    fn guard_ok_for(ok: u32, why: &'static str) -> (impl Fn() -> Result<(), String>, Rc<Cell<u32>>) {
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let g = move || {
+            calls.set(calls.get() + 1);
+            if calls.get() > ok { Err(why.to_string()) } else { Ok(()) }
+        };
+        (g, seen)
+    }
+
+    #[test]
+    fn real_input_after_the_slow_reads_is_checked_again_and_refused_when_the_person_moved_on() {
+        // The reads came to Skip, but meanwhile another app came to the front:
+        // the first typed character of a secret must not go there.
+        let mut h = hands(Attempt::Skip);
+        let (guard, calls) = guard_ok_for(0, "off_target_window");
+        let typed = [PlannedEvent::Unicode { text: "secret".into() }];
+        assert_eq!(step(&mut h, &typed, None, true, false, &guard), Next::Stop("off_target_window".into()));
+        assert_eq!(calls.get(), 1);
+        // Nothing to ask the hands (a key press, a drag, something held): real input is still checked.
+        let mut h = hands(Attempt::Done("ax-press"));
+        let (guard, _) = guard_ok_for(0, "bad_command: release Shift, Ctrl, Alt and Win before Heffy types");
+        assert!(matches!(step(&mut h, &click(), None, false, false, &guard), Next::Stop(e) if e.starts_with("bad_command")));
+        // Every check still holds: real input as before.
+        let (guard, _) = guard_ok_for(1, "never");
+        assert_eq!(step(&mut hands(Attempt::Skip), &click(), None, true, false, &guard), Next::Real);
+    }
+
+    #[derive(Default)]
+    struct Press {
+        calls: Vec<&'static str>,
+        landed: bool,
+        has_pattern: bool,
+        fails: bool,
+    }
+    impl PressOps for Press {
+        fn focus(&mut self) -> Result<bool, String> {
+            self.calls.push("focus");
+            Ok(self.landed)
+        }
+        fn pattern(&mut self) -> bool {
+            self.calls.push("pattern");
+            self.has_pattern
+        }
+        fn call(&mut self) -> Result<(), String> {
+            self.calls.push("call");
+            if self.fails { Err("Invoke failed".into()) } else { Ok(()) }
+        }
+    }
+    fn press_ops() -> Press {
+        Press { landed: true, has_pattern: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_press_checks_before_the_focus_moves_and_again_before_the_press() {
+        // Changed before anything was touched: refused, no call made.
+        let mut ops = press_ops();
+        let (g, _) = guard_ok_for(0, "off_target_window");
+        assert_eq!(press_sequence(&mut ops, true, &g), Attempt::Refused("off_target_window".into()));
+        assert!(ops.calls.is_empty());
+        // The focus moved, then the person changed window: it acted, so uncertain, never a clean skip.
+        let mut ops = press_ops();
+        let (g, _) = guard_ok_for(1, "off_target_window");
+        let a = press_sequence(&mut ops, true, &g);
+        assert!(matches!(&a, Attempt::Uncertain(e) if e.contains("off_target_window") && e.contains("focus")), "{a:?}");
+        assert_eq!(ops.calls, ["focus", "pattern"], "no press");
+        // A control a click does not focus: nothing acted yet, so a clean refusal.
+        let mut ops = press_ops();
+        let (g, _) = guard_ok_for(1, "off_target_window");
+        assert_eq!(press_sequence(&mut ops, false, &g), Attempt::Refused("off_target_window".into()));
+        assert_eq!(ops.calls, ["pattern"]);
+        // Everything holds: focused, pattern, press.
+        let mut ops = press_ops();
+        let (g, calls) = guard_ok_for(2, "never");
+        assert_eq!(press_sequence(&mut ops, true, &g), Attempt::Done("ax-press"));
+        assert_eq!(ops.calls, ["focus", "pattern", "call"]);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn after_the_focus_was_set_nothing_is_not_yet_acted() {
+        // The focus did not land (a slow SetFocus may land late), or the pattern
+        // is gone: a real click after that would be a second action.
+        let mut ops = Press { landed: false, has_pattern: true, ..Default::default() };
+        assert!(matches!(press_sequence(&mut ops, true, &fine), Attempt::Uncertain(_)));
+        let mut ops = Press { landed: true, has_pattern: false, ..Default::default() };
+        assert!(matches!(press_sequence(&mut ops, true, &fine), Attempt::Uncertain(_)));
+        // Before any focus move: a missing pattern is a clean skip, as before.
+        let mut ops = Press { landed: true, has_pattern: false, ..Default::default() };
+        assert_eq!(press_sequence(&mut ops, false, &fine), Attempt::Skip);
+        let mut ops = Press { landed: true, has_pattern: true, fails: true, ..Default::default() };
+        assert!(matches!(press_sequence(&mut ops, true, &fine), Attempt::Uncertain(e) if e == "Invoke failed"));
+    }
+
+    #[derive(Default)]
+    struct Typing {
+        calls: Vec<&'static str>,
+        has_pattern: bool,
+        caret: bool,
+    }
+    impl TypeOps for Typing {
+        fn pattern(&mut self) -> bool {
+            self.calls.push("pattern");
+            self.has_pattern
+        }
+        fn set_value(&mut self) -> Result<(), String> {
+            self.calls.push("set");
+            Ok(())
+        }
+        fn caret_to_end(&mut self) -> Result<bool, String> {
+            self.calls.push("caret");
+            Ok(self.caret)
+        }
+    }
+
+    #[test]
+    fn typing_by_value_checks_before_the_value_and_before_the_caret() {
+        let mut ops = Typing { has_pattern: true, caret: true, ..Default::default() };
+        let (g, _) = guard_ok_for(1, "off_target_window");
+        assert_eq!(type_sequence(&mut ops, &g), Attempt::Refused("off_target_window".into()));
+        assert_eq!(ops.calls, ["pattern"], "the value was not set");
+        // The value is set, then the window changes: it acted.
+        let mut ops = Typing { has_pattern: true, caret: true, ..Default::default() };
+        let (g, _) = guard_ok_for(2, "off_target_window");
+        assert!(matches!(type_sequence(&mut ops, &g), Attempt::Uncertain(e) if e.contains("value was set")));
+        assert_eq!(ops.calls, ["pattern", "set"]);
+        let mut ops = Typing { has_pattern: true, caret: true, ..Default::default() };
+        assert_eq!(type_sequence(&mut ops, &fine), Attempt::Done("ax-value"));
+        let mut ops = Typing { has_pattern: true, caret: false, ..Default::default() };
+        assert!(matches!(type_sequence(&mut ops, &fine), Attempt::Uncertain(_)));
+        let mut ops = Typing::default();
+        assert_eq!(type_sequence(&mut ops, &fine), Attempt::Skip);
     }
 }

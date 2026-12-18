@@ -227,12 +227,13 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 }
 
 impl WinInput {
-    fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+    /// Every check of real input: no modifier the person holds, never
+    /// Heffy's own windows or pill, and in Private mode only the target's
+    /// window. Read fresh on every call: the reads UI Automation makes
+    /// between two calls can take a while, and the person may have moved on.
+    fn checks(held: &Held, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<(), String> {
         // SAFETY: GetAsyncKeyState only reads key state.
-        keys::modifier_guard(
-            &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
-            &keys::held_vks(&self.held),
-        )?;
+        keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held))?;
         let mut cursor = POINT::default();
         // SAFETY: plain reads; results are checked before use.
         let (cursor, front) = unsafe {
@@ -247,22 +248,32 @@ impl WinInput {
         // on or near a waiting confirmation pill, click-through or not (U3-4).
         let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y)) || crate::pillguard::covers(x, y);
         keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
-        let (screen, layout) = screen_and_layout();
         if let Some(target) = target {
+            let (_, layout) = screen_and_layout();
             // Private mode: no system shortcut leaves the bound app (S11a),
             // keys judged on the layout they are sent with (N2).
-            keys::require_no_system_keys(events, &self.held, &layout_fn(layout))?;
+            keys::require_no_system_keys(events, held, &layout_fn(layout))?;
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
             let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
             keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
+        Ok(())
+    }
+
+    fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        let held = &self.held;
+        let guard = || Self::checks(held, events, target);
+        guard()?;
+        let (screen, layout) = screen_and_layout();
         // Every check of real input passed: where UI Automation does exactly
         // what this click or this typing would, it does it and the person's
-        // pointer and keyboard stay theirs (`crate::handsoff`). A pattern
-        // call that may have acted, or a promised step that now needs the
-        // pointer, stops here: never repeated with real input.
-        match crate::handsoff::step(&mut self.hands, events, target, self.held.is_empty(), self.require) {
+        // pointer and keyboard stay theirs (`crate::handsoff`). The checks run
+        // again after its slow reads and before each call that changes
+        // anything, and right before real input. A pattern call that may have
+        // acted, or a promised step that now needs the pointer, stops here:
+        // never repeated with real input.
+        match crate::handsoff::step(&mut self.hands, events, target, held.is_empty(), self.require, &guard) {
             Next::Done(via) => return Ok(via),
             Next::Stop(why) => return Err(why),
             Next::Real => {}
