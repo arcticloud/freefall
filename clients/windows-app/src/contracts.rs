@@ -319,6 +319,10 @@ pub struct WakeView {
     pub heard_as: Vec<String>,
     /// Why it does not listen.
     pub error: Option<String>,
+    /// On in Settings but not listening now: the header's short reason
+    /// ("Wake word off: no brain"); None while it listens, while it is off
+    /// in Settings, or while the talk key or Live has the microphone.
+    pub off: Option<String>,
     /// Paused: Windows is locked, disconnected or on the secure desktop (S21).
     pub paused: bool,
     /// Who gets the audio after the name, in plain words (S22); empty while off.
@@ -673,6 +677,19 @@ pub struct SettingsAsk {
     pub changes: Vec<(String, String, String)>,
 }
 
+/// Why Heffy cannot think now, in plain words, and the one thing that fixes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CantThink {
+    /// What the pill and the header say ("Another program is using my port").
+    pub short: String,
+    /// The card's second line: the cause and what to do.
+    pub line: String,
+    /// The button that fixes it: `connect` (Connect a brain), `retry`
+    /// (start the brain again) or `brain` (Settings > Brain).
+    pub fix: String,
+}
+
 /// One snapshot of everything the panel shows. Sent to WebView2 as JSON
 /// (`{"type":"view", ...}`) whenever it changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -682,6 +699,12 @@ pub struct AppView {
     /// whose it is; the panel says so (S7b).
     #[serde(default)]
     pub brain_unverified: bool,
+    /// Why Heffy cannot think now, from what the app knows (a program on
+    /// its port, no key, a key the provider refused, a brain that stopped):
+    /// the panel's "I can't think" card and the pill say it. None while a
+    /// brain is connected or on its way.
+    #[serde(default)]
+    pub cant_think: Option<CantThink>,
     pub buddy: BuddyState,
     /// Brain label as sent (`Thinking`), for the status line.
     pub label: String,

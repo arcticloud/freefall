@@ -394,6 +394,7 @@ impl Harness {
                     target: Ok(None),
                     url: None,
                     moved: None,
+                    held_by: None,
                 }),
             })
             .unwrap();
@@ -475,6 +476,7 @@ fn the_session_goes_where_our_brain_runs_this_time() {
                 target: Ok(None),
                 url: Some("ws://127.0.0.1:50123/v1/session".into()),
                 moved: Some(line.clone()),
+                held_by: None,
             }),
         })
         .unwrap();
@@ -545,6 +547,7 @@ fn a_stale_brain_answer_is_ignored() {
                 target: Ok(None),
                 url: None,
                 moved: None,
+                held_by: None,
             }),
         })
         .unwrap();
@@ -572,6 +575,7 @@ fn a_failed_brain_says_why_and_drops_waiting_requests() {
                 target: Ok(None),
                 url: None,
                 moved: None,
+                held_by: None,
             }),
         })
         .unwrap();
@@ -1723,7 +1727,7 @@ fn a_brain_the_app_did_not_start_is_shown_as_not_verified() {
         .send(Internal::Brain {
             generation,
             view: BrainView { state: BrainState::Ready, detail: None },
-            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None }),
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: None }),
         })
         .unwrap();
     h.ctl.tick();
@@ -1790,6 +1794,13 @@ impl Harness {
 
     fn chunk(&self, b: u8) {
         (lock(&self.mic.1).as_mut().unwrap())(vec![b; 4]);
+    }
+
+    /// The open microphone reports a failure.
+    fn mic_fails(&mut self, why: &str) {
+        let generation = self.ctl.mic_gen_for_test();
+        self.internal.send(Internal::Mic { generation, msg: MicMsg::Failed(why.into()) }).unwrap();
+        self.ctl.tick();
     }
 }
 
@@ -3054,4 +3065,245 @@ fn the_panel_and_the_pill_get_the_same_question_at_every_size_and_font() {
             }
         }
     }
+}
+
+// ------------------------------------------------- brain port: no ghost states
+
+/// The brain worker's answer for the newest start: not ready, and why.
+fn brain_result(h: &mut Harness, state: BrainState, detail: &str, held_by: Option<&str>) {
+    let generation = h.last_ensure_gen();
+    h.internal
+        .send(Internal::Brain {
+            generation,
+            view: BrainView { state, detail: Some(detail.into()) },
+            done: Some(BrainDone { owned: false, target: Ok(None), url: None, moved: None, held_by: held_by.map(Into::into) }),
+        })
+        .unwrap();
+    h.ctl.tick();
+}
+
+/// After a request is dropped: nothing says Heffy listens or thinks, the
+/// talk key's microphone is closed, and the pill says why.
+fn assert_nothing_waits(h: &mut Harness, what: &str) {
+    let v = h.ctl.view().clone();
+    assert!(
+        !matches!(v.buddy, BuddyState::Thinking | BuddyState::Listening | BuddyState::Working),
+        "{what}: the screen still says {:?}",
+        v.buddy
+    );
+    assert!(!v.listening && !v.wake.heard, "{what}: still listening");
+    let r = h.rec.borrow();
+    assert_eq!(r.mic_starts, r.mic_stops, "{what}: the microphone is closed");
+}
+
+/// The last thing the companion's pill says.
+fn pill_says(h: &mut Harness) -> Option<(BuddyState, Option<String>)> {
+    h.overlay().into_iter().rev().find_map(|c| match c {
+        OverlayCmd::State { state, text } => Some((state, text)),
+        _ => None,
+    })
+}
+
+/// A brain that needs no key (the demo model): only the port can stop it.
+fn keyless() -> Settings {
+    Settings { provider: "fake:demo".into(), ..accepted() }
+}
+
+const PORT_LINE: &str = "python.exe (process 45504) listens on port 8765 on every network address, so Heffy will not send your screen to that port.";
+
+/// The owner's 0.2.1 run, and every other way a request can lose its
+/// brain: each ends on screen the moment it is dropped, with the reason,
+/// and nothing keeps saying "listening" or "thinking".
+#[test]
+fn every_way_a_request_is_dropped_ends_on_screen_with_the_reason() {
+    // 1. The talk key with the port taken: nothing is recorded, the pill
+    //    and the panel say why at once.
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    brain_result(&mut h, BrainState::Foreign, PORT_LINE, Some("python.exe"));
+    h.overlay();
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.rec.borrow().mic_starts, 0, "nothing is recorded without a brain");
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Another program has my port".into()))));
+    let ct = h.ctl.view().cant_think.clone().expect("a reason");
+    assert_eq!(ct.line, "I can\u{2019}t think right now: another program is using my port. Quit python.exe, or open Settings \u{2192} Brain.");
+    assert_eq!(ct.fix, "brain");
+    assert!(h.ctl.view().notices.contains(&ct.line), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::TalkUp);
+    assert_nothing_waits(&mut h, "talk with the port taken");
+    assert!(h.sent().is_empty() && h.rec.borrow().drivers.is_empty(), "nothing went anywhere");
+    // The same for a typed request and for Live.
+    h.act(UiAction::Ask { text: "open edge".into() });
+    h.act(UiAction::Live { on: true });
+    assert_nothing_waits(&mut h, "typed request and Live with the port taken");
+    assert!(!h.ctl.view().live_on && h.rec.borrow().drivers.is_empty());
+
+    // 2. The talk key held while the brain starts, then the start fails.
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening, "a brain is on its way: it listens");
+    brain_result(&mut h, BrainState::Foreign, PORT_LINE, Some("python.exe"));
+    assert_nothing_waits(&mut h, "held while the brain failed to start");
+    assert_eq!(h.ctl.view().buddy, BuddyState::Error);
+    h.act(UiAction::TalkUp);
+    assert_nothing_waits(&mut h, "released after the failure");
+
+    // 3. Said and released while the brain starts (thinking), then it fails.
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    brain_result(&mut h, BrainState::Failed, "The brain did not start within 60 s, so Heffy stopped it.", None);
+    assert_nothing_waits(&mut h, "a request that waited for a brain that failed");
+    assert_eq!(pill_says(&mut h).map(|p| p.0), Some(BuddyState::Error));
+
+    // 4. A typed request while the brain starts, then no key.
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    h.act(UiAction::Ask { text: "open edge".into() });
+    brain_result(&mut h, BrainState::Failed, "Heffy has no OpenRouter key yet. Connect a brain to start.", None);
+    assert_nothing_waits(&mut h, "a typed request and no key");
+
+    // 5. Connected, said, thinking; the connection drops.
+    let mut h = Harness::connected(keyless());
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
+    assert_nothing_waits(&mut h, "thinking when the connection dropped");
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Error, Some("Lost my brain: ask again".into()))));
+
+    // 6. The talk key held when the connection drops.
+    let mut h = Harness::connected(keyless());
+    h.act(UiAction::TalkDown);
+    h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
+    assert_nothing_waits(&mut h, "talking when the connection dropped");
+    h.act(UiAction::TalkUp);
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })), "no half request later");
+
+    // 7. A request said after the name when the connection drops.
+    let mut h = Harness::listening_for_name(wake_on());
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
+    h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: None });
+    assert_nothing_waits(&mut h, "a wake request when the connection dropped");
+
+    // 8. Thinking about a wake request when the session closes.
+    let mut h = Harness::listening_for_name(wake_on());
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    h.event(SessionEvent::Closed);
+    assert_nothing_waits(&mut h, "thinking when the session closed");
+
+    // 9. A task running when our brain exits.
+    let mut h = Harness::connected(keyless());
+    h.event(SessionEvent::Label(LabelUpdated { label: "Working".into(), detail: None }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Working);
+    h.internal.send(Internal::BrainExited("The brain stopped (code 1).".into())).unwrap();
+    h.ctl.tick();
+    assert_nothing_waits(&mut h, "working when the brain exited");
+    let ct = h.ctl.view().cant_think.clone().expect("a reason");
+    assert!(ct.line.contains("my brain stopped") && ct.fix == "retry", "{ct:?}");
+
+    // 10. Live when the connection drops.
+    let mut h = Harness::connected(keyless());
+    h.act(UiAction::Live { on: true });
+    assert!(h.ctl.view().live_on);
+    h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: None });
+    assert_nothing_waits(&mut h, "Live when the connection dropped");
+    assert!(!h.ctl.view().live_on);
+
+    // Nothing waited: a reconnect says nothing on the pill.
+    let mut h = Harness::connected(keyless());
+    h.overlay();
+    h.event(SessionEvent::Disconnected { reason: "reset".into(), retry_in: Some(std::time::Duration::from_secs(1)) });
+    assert!(!matches!(pill_says(&mut h), Some((BuddyState::Error, _))), "an idle reconnect is not an error");
+}
+
+/// The "I can't think" card gets the real cause and the one button that
+/// fixes it: a program on the port (Settings > Brain), no key (Connect a
+/// brain), a key the provider refused (Connect a brain), a brain that
+/// stopped (Retry). Nothing while a brain is connected or starting.
+#[test]
+fn the_cant_think_card_says_the_real_cause_with_its_one_fix() {
+    let mut h = harness_with(keyless());
+    h.ctl.start();
+    assert_eq!(h.ctl.view().cant_think, None, "starting is not a failure");
+    brain_result(&mut h, BrainState::Foreign, PORT_LINE, None);
+    let ct = h.ctl.view().cant_think.clone().unwrap();
+    assert_eq!((ct.fix.as_str(), ct.line.contains("Quit it, or open Settings")), ("brain", true), "{ct:?}");
+
+    let mut h = harness_with(Settings { provider: "anthropic:claude-haiku-5-5".into(), ..accepted() });
+    h.ctl.start();
+    assert!(h.ctl.view().connect.needed.is_some(), "no Anthropic key");
+    brain_result(&mut h, BrainState::Failed, "Heffy has no Anthropic key yet. Connect a brain to start.", None);
+    let ct = h.ctl.view().cant_think.clone().unwrap();
+    assert_eq!(ct.fix, "connect");
+    assert!(ct.line.starts_with("I can\u{2019}t think right now: ") && ct.line.contains("Anthropic"), "{ct:?}");
+
+    // The provider refused the saved key at its check.
+    h.ctl.view_mut_for_test().connect.checks.insert(
+        "anthropic".into(),
+        CheckView {
+            target: "anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+            ok: false,
+            problem: Some("key".into()),
+            message: "Anthropic did not accept this key.".into(),
+            pinged: false,
+        },
+    );
+    h.ctl.tick();
+    let ct = h.ctl.view().cant_think.clone().unwrap();
+    assert_eq!(ct.short, "My key was refused");
+    assert!(ct.line.contains("Anthropic did not accept this key.") && ct.fix == "connect", "{ct:?}");
+
+    let mut h = Harness::connected(keyless());
+    assert_eq!(h.ctl.view().cant_think, None, "connected");
+    h.internal.send(Internal::BrainExited("The brain exited (code 3). Details: brain.log".into())).unwrap();
+    h.ctl.tick();
+    let ct = h.ctl.view().cant_think.clone().unwrap();
+    assert_eq!((ct.short.as_str(), ct.fix.as_str()), ("My brain stopped", "retry"));
+}
+
+/// S20 and the owner's "it does not answer to its name": with the wake word
+/// on in Settings and not listening, the header has the short reason and the
+/// tray's dot (it follows `wake.listening`) is off; listening brings both back.
+#[test]
+fn the_wake_word_says_why_it_is_not_listening() {
+    let mut h = harness_with(Settings { wake_on: true, ..keyless() });
+    h.ctl.start();
+    h.internal.send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None })).unwrap();
+    h.ctl.tick();
+    brain_result(&mut h, BrainState::Foreign, PORT_LINE, Some("python.exe"));
+    let v = h.ctl.view().clone();
+    assert!(!v.wake.listening, "no dot");
+    assert_eq!(v.wake.off.as_deref(), Some("Wake word off: no brain"));
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+
+    let mut h = Harness::listening_for_name(wake_on());
+    assert!(h.ctl.view().wake.listening);
+    assert_eq!(h.ctl.view().wake.off, None, "listening: no reason, the dot is on");
+    // The detector refuses.
+    h.event(SessionEvent::WakeState(WakeState { on: false, word: None, heard_as: None, error: Some("The detector could not start.".into()) }));
+    assert!(!h.ctl.view().wake.listening);
+    assert_eq!(h.ctl.view().wake.off.as_deref(), Some("Wake word off: detector failed"));
+
+    // The microphone stops.
+    let mut h = Harness::listening_for_name(wake_on());
+    h.mic_fails("device removed");
+    assert!(!h.ctl.view().wake.listening);
+    assert_eq!(h.ctl.view().wake.off.as_deref(), Some("Wake word off: microphone closed"));
+
+    // The talk key has the microphone: that is not "off".
+    let mut h = Harness::listening_for_name(wake_on());
+    h.act(UiAction::TalkDown);
+    assert_eq!(h.ctl.view().wake.off, None);
+    // Off in Settings: nothing to explain.
+    let mut h = Harness::connected(keyless());
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().wake.off, None);
 }

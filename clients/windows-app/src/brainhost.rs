@@ -233,6 +233,8 @@ pub struct BrainHost {
     /// Seeds the config fingerprint; per process, never persisted.
     seed: RandomState,
     running: Option<Running>,
+    /// Who held the brain's port when the last `ensure` gave up on it.
+    held_by: Option<String>,
 }
 
 struct Running {
@@ -270,6 +272,7 @@ impl BrainHost {
             listeners,
             seed: RandomState::new(),
             running: None,
+            held_by: None,
         }
     }
 
@@ -330,6 +333,7 @@ impl BrainHost {
             }
         };
         let place = format!("{}:{}", addr.ip(), addr.port());
+        self.held_by = None;
 
         if !s.auto_start_brain {
             self.stop();
@@ -427,7 +431,14 @@ impl BrainHost {
             moved = Some(line);
             at = next;
         }
+        self.held_by = self.holder(addr).or_else(|| self.holder(at));
         last.unwrap_or_else(|| BrainView { state: BrainState::Foreign, detail: Some(self.foreign_detail(addr)) })
+    }
+
+    /// The program that held the brain's port when the last start gave up
+    /// on it ("python.exe"), for the panel's reason.
+    pub fn held_by(&self) -> Option<String> {
+        self.held_by.clone()
     }
 
     /// The name of a program listening at `addr` ("python.exe"), or its

@@ -26,6 +26,21 @@ use super::wakesound;
 use crate::contracts::*;
 use crate::history::History;
 
+/// What stopped the brain, as far as the app knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoBrain {
+    /// A program that is not our brain holds its port (and the ports it
+    /// moved to): its name when the TCP table says.
+    Port(Option<String>),
+    /// Our brain started and then exited: why.
+    Stopped(String),
+    /// It could not start: the line the host gave.
+    Failed(String),
+}
+
+/// What the pill says while a request ends because the brain went away.
+const LOST_BRAIN: &str = "Lost my brain: ask again";
+
 /// `client` in session.create.
 pub const CLIENT_NAME: &str = concat!(
     "freefall-app/",
@@ -230,6 +245,9 @@ pub struct Controller {
     /// may differ from `brain_url`), and why it moved there.
     brain_at: Option<String>,
     brain_moved: Option<String>,
+    /// Why the last start or session ended without a brain (for the panel's
+    /// reason and the talk key's answer); None while one runs or starts.
+    no_brain: Option<NoBrain>,
     brain_failures: u32,
     pending: Vec<Inbound>,
     route: SharedRoute,
@@ -317,6 +335,8 @@ struct WakeWord {
     last_sound: Option<Sound>,
     /// Spoken stops heard lately (S17: the panel counts them).
     stops: Vec<Instant>,
+    /// What refused it last, in the header's words ("detector failed").
+    fail: Option<&'static str>,
 }
 
 /// Spoken stops are counted over this long (S17).
@@ -345,6 +365,19 @@ fn cap(text: &str, max: usize) -> String {
     }
     let cut: String = text.chars().take(max - 1).collect();
     format!("{cut}\u{2026}")
+}
+
+/// "Heffy has no key" -> "heffy has no key" is wrong for names, so only
+/// a leading article or pronoun word is lowered; anything else stays.
+fn lower_first(text: &str) -> String {
+    let t = text.trim();
+    let first = t.split_whitespace().next().unwrap_or("");
+    if ["The", "A", "An", "No", "It", "This", "That", "There", "Another", "Your", "Port", "Process"].contains(&first) {
+        let mut c = t.chars();
+        c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    } else {
+        t.to_string()
+    }
 }
 
 fn short(text: &str) -> String {
@@ -622,6 +655,7 @@ impl Controller {
             brain_owned: false,
             brain_at: None,
             brain_moved: None,
+            no_brain: None,
             brain_failures: 0,
             pending: Vec::new(),
             route: Arc::new(Mutex::new(Route::default())),
@@ -710,6 +744,14 @@ impl Controller {
     }
     pub fn view(&self) -> &AppView {
         &self.view
+    }
+    #[cfg(test)]
+    pub fn view_mut_for_test(&mut self) -> &mut AppView {
+        &mut self.view
+    }
+    #[cfg(test)]
+    pub fn mic_gen_for_test(&self) -> u64 {
+        self.mic_gen
     }
     pub fn conn(&self) -> &Conn {
         &self.conn
@@ -900,6 +942,8 @@ impl Controller {
         self.view.settings_ask = self.ask_view();
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
+        self.view.cant_think = self.cant_think();
+        self.view.wake.off = self.wake_off_reason();
         self.view.mode = self.settings.mode.clone();
         self.view.recent = self.history.recent(RECENT);
         self.view.task = self
@@ -944,11 +988,111 @@ impl Controller {
     }
 
     fn fail_pending(&mut self, why: &str) {
-        if !self.pending.is_empty() {
+        let waiting = !self.pending.is_empty();
+        if waiting {
             log(&format!("dropped {} waiting requests: {why}", self.pending.len()));
         }
         self.pending.clear();
         lock(&self.route).buffer.clear();
+        let short = self.cant_think().map_or_else(|| why.to_string(), |c| c.short);
+        if self.end_waiting(&short) || waiting {
+            self.show_error(&short);
+        }
+    }
+
+    /// A request that was being said or waited for has no brain any more:
+    /// the microphone the talk key opened closes, a request said after the
+    /// name ends, and the screen stops saying Heffy listens or thinks. True
+    /// when something was waiting (the caller shows why, `short`).
+    fn end_waiting(&mut self, short: &str) -> bool {
+        let mut waiting = false;
+        if self.listening {
+            self.stop_mic();
+            self.listening = false;
+            waiting = true;
+            log("talk: ended, no brain");
+        }
+        if self.wake_word.heard {
+            self.wake_word.heard = false;
+            self.view.wake.heard = false;
+            waiting = true;
+        }
+        if !self.live_on && matches!(self.view.buddy, BuddyState::Thinking | BuddyState::Listening | BuddyState::Working) {
+            waiting = true;
+        }
+        if waiting {
+            self.show_error(short);
+        }
+        waiting
+    }
+
+    /// Why Heffy cannot think now, from what it knows, or None while a
+    /// brain is connected or on its way.
+    fn cant_think(&self) -> Option<CantThink> {
+        let say = |short: &str, line: String, fix: &str| {
+            Some(CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {line}"), fix: fix.into() })
+        };
+        if !self.settings.disclosure_accepted {
+            return None;
+        }
+        let vendor = model_step::vendor_of(&self.settings.provider);
+        let refused = self.view.connect.checks.get(&vendor).filter(|c| {
+            !c.ok && c.problem.as_deref() == Some("key") && self.settings.provider.ends_with(&format!(":{}", c.model))
+        });
+        if let Some(c) = refused {
+            return say("My key was refused", format!("{} {}", lower_first(&c.message), "Paste a working key in Connect a brain."), "connect");
+        }
+        if let Some(n) = &self.view.connect.needed {
+            if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
+                return say("No brain connected", lower_first(n), "connect");
+            }
+        }
+        if !matches!(self.conn, Conn::Failed(_)) {
+            return None;
+        }
+        match &self.no_brain {
+            Some(NoBrain::Port(who)) => say(
+                "Another program has my port",
+                format!(
+                    "another program is using my port. Quit {}, or open Settings \u{2192} Brain.",
+                    who.as_deref().unwrap_or("it")
+                ),
+                "brain",
+            ),
+            Some(NoBrain::Stopped(why)) => say("My brain stopped", format!("my brain stopped. {why}"), "retry"),
+            Some(NoBrain::Failed(why)) => say("My brain is not running", lower_first(why), "retry"),
+            None => match &self.conn {
+                Conn::Failed(why) => say("My brain is not running", lower_first(why), "retry"),
+                _ => None,
+            },
+        }
+    }
+
+    /// On in Settings, agreed to, but not listening now: the short reason.
+    fn wake_off_reason(&self) -> Option<String> {
+        let s = &self.settings;
+        if !s.wake_on || !self.wake_armed || !s.disclosure_accepted {
+            return None;
+        }
+        if self.view.wake.listening || self.wake_word.heard || self.listening || self.live_on {
+            return None;
+        }
+        let why = if self.desk_away {
+            return Some("Wake word paused: Windows is locked".into());
+        } else if self.conn != Conn::Connected || self.session.is_none() {
+            "no brain"
+        } else if !self.brain_owned || !self.brain_wake {
+            "this brain cannot"
+        } else if !self.view.wake.model.installed {
+            "no detector"
+        } else if self.wake_key().is_some_and(|k| self.wake_word.refused.as_ref() == Some(&k)) {
+            self.wake_word.fail.unwrap_or("detector failed")
+        } else if self.wake_word.asked.is_some() {
+            return None; // asked the brain; it says on in a moment
+        } else {
+            "microphone closed"
+        };
+        Some(format!("Wake word off: {why}"))
     }
 
     fn after(&mut self, d: Duration, t: Timer) {
@@ -1093,6 +1237,7 @@ impl Controller {
                 }
                 self.brain_owned = false;
                 self.brain_failures += 1;
+                self.no_brain = Some(NoBrain::Stopped(why.clone()));
                 self.brain_failed(why.clone());
                 if self.brain_failures <= BRAIN_RETRIES {
                     let wait = Duration::from_secs(2 * u64::from(self.brain_failures));
@@ -1130,12 +1275,17 @@ impl Controller {
             self.remove_model_now(spec);
         }
         match view.state {
-            BrainState::Ready => {}
+            BrainState::Ready => self.no_brain = None,
             _ => {
                 let why = view
                     .detail
                     .clone()
                     .unwrap_or_else(|| "The brain is not available.".into());
+                self.no_brain = Some(if view.state == BrainState::Foreign {
+                    NoBrain::Port(d.held_by.clone())
+                } else {
+                    NoBrain::Failed(why.clone())
+                });
                 self.brain_failed(why);
                 self.view.brain = view;
                 return;
@@ -1821,6 +1971,12 @@ impl Controller {
             t.chars().count(),
             if replay { ", replay" } else { "" }
         ));
+        if let Some(c) = self.cant_think() {
+            log("ask: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
+            return;
+        }
         if replay {
             self.replays.push(t.to_string());
         }
@@ -1903,6 +2059,7 @@ impl Controller {
                 MicMsg::Failed(why) => {
                     log(&format!("wake: microphone failed: {why}"));
                     self.wake_word.refused = self.wake_key();
+                    self.wake_word.fail = Some("microphone closed");
                     self.wake_off(true);
                     self.view.wake.error = Some(format!("The microphone stopped: {why}"));
                     self.notice("The microphone stopped, so Heffy no longer listens for its name.");
@@ -1930,6 +2087,7 @@ impl Controller {
                     self.show_error("Microphone stopped: Live is off");
                 } else if self.wake_word.heard {
                     self.wake_word.refused = self.wake_key();
+                    self.wake_word.fail = Some("microphone closed");
                     self.wake_off(true);
                     self.show_error("Microphone stopped: no sound");
                 } else {
@@ -1949,6 +2107,14 @@ impl Controller {
         }
         if !self.settings.disclosure_accepted {
             self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        // No brain and none on its way: nothing is recorded and nothing says
+        // Heffy listens or thinks; the pill and the panel say why at once.
+        if let Some(c) = self.cant_think() {
+            log("talk: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
             return;
         }
         if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
@@ -1997,6 +2163,12 @@ impl Controller {
         if !self.settings.disclosure_accepted {
             self.wants_live = true;
             self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        if let Some(c) = self.cant_think() {
+            log("live: refused, no brain");
+            self.show_error(&c.short);
+            self.notice(c.line);
             return;
         }
         if self.settings.voice_local || self.voice_local_brain {
@@ -2130,6 +2302,7 @@ impl Controller {
                 // S20: no answer in time closes everything.
                 log("wake: the brain did not answer wake.start in time");
                 self.wake_word.refused = Some(key);
+                self.wake_word.fail = Some("detector did not start");
                 self.wake_off(true);
                 let why = "The brain did not start listening for the name in time.";
                 self.view.wake.error = Some(why.into());
@@ -2168,6 +2341,7 @@ impl Controller {
                 self.wake_word.was_speaking = false;
                 self.send(Inbound::WakeStop);
                 self.wake_word.refused = self.wake_word.sent.take();
+                self.wake_word.fail = Some("microphone closed");
                 self.view.wake.error = Some(format!("The microphone is not available: {e}"));
                 self.notice(e);
                 false
@@ -2360,6 +2534,7 @@ impl Controller {
                 self.view.wake.model.installed = false;
             }
             self.wake_word.refused = self.wake_word.sent.clone().or_else(|| self.wake_key());
+            self.wake_word.fail = Some("detector failed");
             self.wake_off(true);
             self.notice(format!("Heffy cannot listen for its name: {why}"));
             self.view.wake.error = Some(why);
@@ -2368,6 +2543,7 @@ impl Controller {
             // own wake.stop only once the microphone is closed): close it.
             log("wake: the brain stopped listening for the name");
             self.wake_word.refused = self.wake_word.sent.clone();
+            self.wake_word.fail = Some("detector stopped");
             self.wake_off(true);
             self.view.wake.error = Some("The brain stopped listening for the name.".into());
         }
@@ -2456,6 +2632,9 @@ impl Controller {
                 if self.live_on {
                     self.end_live(false);
                 }
+                // A request being said or thought about ended with the
+                // socket: the screen says so now, not "thinking" (N1, S8).
+                self.end_waiting(LOST_BRAIN);
                 // The brain's side of an asked confirmation, and its task,
                 // ended with the socket.
                 self.drop_confirm();
@@ -2468,6 +2647,7 @@ impl Controller {
                 self.trace("closed".into());
                 if self.session.is_some() {
                     self.close_session();
+                    self.end_waiting(LOST_BRAIN);
                 }
             }
             SessionEvent::Label(l) => {

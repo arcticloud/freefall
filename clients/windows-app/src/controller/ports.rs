@@ -55,6 +55,8 @@ pub struct BrainDone {
     pub url: Option<String>,
     /// Why it runs on another port than the one in Settings, if it does.
     pub moved: Option<String>,
+    /// The program that holds the port, when no brain could start for it.
+    pub held_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
