@@ -40,7 +40,23 @@ def test_session_created_offers_local_routines(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text, lang", [("what can I say", "en"), (RU_HELP, "ru"), ("\u6211\u80fd\u8bf4\u4ec0\u4e48", "zh")])
+def _help_asks():
+    """Every language's "what can I say" from the phrase fixture."""
+    import json
+    from pathlib import Path
+
+    cases = json.loads((Path(__file__).parent / "fixtures" / "instant_lang_cases.json").read_text(encoding="utf-8"))
+    return [(t, code) for code, v in cases.items() if isinstance(v, dict) for t, kind in v.get("yes", []) if kind == "help"]
+
+
+HELP_ASKS = _help_asks()
+
+
+def test_every_language_has_a_help_ask():
+    assert {code for _, code in HELP_ASKS} == {"en", "ru", "es", "pt", "de", "fr", "zh", "ja", "ko", "ar", "hi"}
+
+
+@pytest.mark.parametrize("text, lang", HELP_ASKS)
 def test_what_can_i_say_is_answered_in_that_language_with_no_command(monkeypatch, text, lang):
     NoNetwork(monkeypatch)
 
