@@ -93,6 +93,7 @@ h3{font-size:19px;line-height:1.25;letter-spacing:-.02em}
 .g.no{stroke:var(--faint)}
 .key{display:flex;flex-wrap:wrap;gap:6px 20px;margin:16px 0 0;font-size:13.5px;color:var(--grey)}
 .key span{display:inline-flex;align-items:center;gap:7px}
+.nw{white-space:nowrap}
 .note{margin:10px 0 0;font-size:13.5px;line-height:1.5;color:var(--grey);max-width:72em}
 
 /* honest lists */

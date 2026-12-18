@@ -134,7 +134,7 @@
       </table>
     </div>
     <p class="key" aria-hidden="true"><span><svg class="g ok"><use href="#ok"/></svg>Yes</span><span><svg class="g part"><use href="#part"/></svg>Partly, or with extra setup</span><span><svg class="g no"><use href="#no"/></svg>No</span></p>
-    <p class="note">You can turn the questions off in Heffy and in Opensky. A few Heffy steps ask even then: closing an app, window or tab (its close and quit shortcuts too), a command run in a terminal, the Run box or Task Manager, and opening a program or script file.</p>
+    <p class="note">You can turn the questions off in Heffy and in Opensky. A few Heffy steps ask even then: the shortcuts that close an app, window or tab <span class="nw">(Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Q)</span>, a command run in a terminal, the Run box or Task Manager, and opening a program or script file.</p>
 
     <details class="src" id="sources"><summary>Where these facts come from <span>Checked on 18 December 2026</span></summary>
       <div class="cols">
@@ -184,7 +184,7 @@
         <h3>Heffy is ahead here</h3>
         <ul>
           <li><b>You start it by saying its name.</b> A small model on your PC listens for “Heffy”. Opensky and Skydive wait for a shortcut, and DeskDive listens in a session you start from a terminal.</li>
-          <li><b>It blacks out password fields.</b> Before a screenshot goes to the model, Heffy paints over every password field that Windows UI Automation reports. A field an app doesn’t report to UI Automation can still end up in the picture.</li>
+          <li><b>It blacks out password fields.</b> Before a screenshot goes to the model, Heffy paints over the password fields that Windows UI Automation reports. A field that has just appeared can show for a moment until the next check, and a field an app doesn’t report can still end up in the picture.</li>
           <li><b>Your keys stay in Windows Credential Manager.</b> Opensky encrypts the keys it saves too, with Electron’s safeStorage, while DeskDive reads them from a plain text file you write.</li>
         </ul>
       </article>
