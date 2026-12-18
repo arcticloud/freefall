@@ -3083,12 +3083,16 @@
   // and grey, with the person's answer as a bubble that goes back to it.
 
   function OnboardingPage() {
-    const STEPS = ['agent', 'share', 'permissions', 'voice', 'companion', 'practice'];
-    const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
-    const TABS = ['Brain', 'Permissions', 'Voice', 'Companion'];
-    // Every turn of the talk and the step it belongs to, in order.
-    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', pc: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
-    const FIRST = { agent: 'welcome', share: 'share', permissions: 'perm', voice: 'wake', companion: 'companion', practice: 'practice' };
+    // Four visible steps: the brain, what leaves the PC and the permissions,
+    // the mode and the voice (with the voice test and Advanced), and the
+    // companion, practice and summary with one Finish.
+    const STEPS = ['agent', 'share', 'voice', 'ready'];
+    const TAB_OF = { agent: 0, share: 1, voice: 2, ready: 3 };
+    const TABS = ['Brain', 'Share and access', 'Voice and mode', 'Ready'];
+    // Every turn (and the sections folded into share, voice and ready) and
+    // the step it belongs to, in order.
+    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', pc: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'share', act: 'voice', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', voice: 'voice', companion: 'ready', practice: 'ready', ready: 'ready' };
+    const FIRST = { agent: 'welcome', share: 'share', voice: 'voice', ready: 'ready' };
     let turn = 'welcome';
     let trail = [];
     // `solo`: the brain step alone, opened from the panel or Settings after
@@ -3592,19 +3596,8 @@
           if (s.memory_enabled) t += r.length ? ' A short summary of your recent tasks goes along with each request.' : ' Your recent tasks are remembered on this PC.';
           return t;
         };
-        return {
-          body: h('div', null, h('div', { class: 'ob-label' }, 'Who gets it'), gets,
-            h('div', { class: 'ob-label', style: { 'margin-top': '22px', 'margin-bottom': '8px' } }, 'What I share'),
-            h('div', { class: 'inline' }, segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private mode: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m }))),
-            appRow, hint),
-          say: () => 'Nothing leaves your PC until you agree.',
-          lede: text,
-          ledeSel: true,
-          mood: () => 'idle',
-          foot: () => ({ primary: { t: 'I understand', off: S().capture_mode === 'private' && !S().private_app, run: () => { send({ type: 'accept_disclosure' }); go('perm', 'I understand'); } } }),
-        };
-      })(),
-      perm: (() => {
+        // The permissions sit on the same step: Windows has no switch for
+        // the screen and the mouse, only for the microphone.
         const box = h('div', { class: 'facts' });
         on((v) => {
           const a = (v.ui && v.ui.mic_access) || 'unknown';
@@ -3617,28 +3610,34 @@
           box.replaceChildren(
             fact('mic', 'Microphone', micOk ? 'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.' : 'Turn on “Let desktop apps access your microphone” in Windows Settings.', micOk,
               micOk ? null : button('Open Settings', 'small', () => openUrl('ms-settings:privacy-microphone'))),
-            fact('monitor', 'See the screen', 'Sees your screen so it knows where to click. Windows needs no switch for this; you agreed to what is sent on the last page.', true),
+            fact('monitor', 'See the screen', 'Sees your screen so it knows where to click. Windows needs no switch for this; you agreed to what is sent on this step.', true),
             fact('hand', 'Press buttons and type', 'Works in your apps and stops the moment you touch the mouse. Apps running as administrator stay out of reach unless Heffy runs as administrator too.', true));
         });
         return {
-          body: box,
-          say: () => 'I need to hear, see and act.',
-          lede: () => 'Windows lets desktop apps see the screen and act. Only the microphone has a switch.',
+          body: h('div', null,
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label' }, 'Who gets it'), gets,
+              h('div', { class: 'ob-label', style: { 'margin-top': '22px', 'margin-bottom': '8px' } }, 'What I share'),
+              h('div', { class: 'inline' }, segments('Share', [{ v: 'full', t: 'Whole screen' }, { v: 'private', t: 'Private mode: one app' }], () => S().capture_mode, (m) => save({ capture_mode: m }))),
+              appRow, hint),
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'What I need'),
+              h('div', { class: 'ob-hint', style: { 'margin-bottom': '10px' } }, 'I need to hear, see and act. Windows lets desktop apps see the screen and act. Only the microphone has a switch.'),
+              box)),
+          say: () => 'Nothing leaves your PC until you agree.',
+          lede: text,
+          ledeSel: true,
           mood: () => 'idle',
-          foot: () => ({ primary: { t: 'Continue', run: () => go('act', 'Continue') } }),
+          foot: () => ({ primary: { t: 'I understand', off: S().capture_mode === 'private' && !S().private_app, run: () => { send({ type: 'accept_disclosure' }); go('voice', 'I understand'); } } }),
         };
       })(),
-      // One decision: act, or only show. Nothing is picked for the person
-      // until they answer (`start_mode_chosen`); "Do it for me" is the
-      // recommended one. The controller saves the answer as the mode the
-      // panel starts in (`choose_start_mode`). "Do it for me" is Background:
-      // with no app picked it opens apps, folders and links for real (the
-      // launch step) and "Work in <app>" then picks the app, so this turn
-      // asks for no app. Asking before risky steps is not touched here.
-      act: (() => {
-        const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };
-        const doIt = tile('hand', 'Do it for me', '', () => choose('background', 'Do it for me'), h('span', { class: 'note' }, 'Recommended'));
-        const showMe = tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.', () => choose('dry-run', 'Only show me'));
+      voice: (() => {
+        // How Heffy works (the old `act` turn), the practice of the name (the
+        // existing wake_test, no new protocol) and the wake word and speech
+        // settings in Advanced (the old wake/stt/sttdo/listen turns).
+        const choose = (mode) => { send({ type: 'choose_start_mode', mode }); };
+        const doIt = tile('hand', 'Do it for me', '', () => choose('background'), h('span', { class: 'note' }, 'Recommended'));
+        const showMe = tile('eye', 'Only show me', 'I show what I would do, and nothing is clicked until you press Do it for real.', () => choose('dry-run'));
         doIt.setAttribute('role', 'radio');
         showMe.setAttribute('role', 'radio');
         const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. It can open apps, but pick a real model before you ask me to do anything else.');
@@ -3652,80 +3651,74 @@
           showMe.setAttribute('aria-checked', String(chosen === 'dry-run'));
           show(demo, providerOf(s.provider || '').vendor === 'fake');
         });
-        return {
-          body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Mode' }, doIt, showMe), demo),
-          say: () => 'Should I do things for you, or only show what I would do?',
-          lede: () => 'You can switch any time in the panel.',
-          mood: () => 'idle',
-          foot: () => ({ primary: null }),
-        };
-      })(),
-      wake: (() => {
-        const yes = tile('mic', '', '', () => { save({ wake_on: true }); go('stt', 'Yes, listen for “' + (S().wake_word || 'Heffy') + '”'); }, h('span', { class: 'note' }, 'Recommended'));
-        const no = tile('keyboard', '', 'I listen only while you hold the keys.', () => { save({ wake_on: false }); go('stt', 'No, I’ll hold the keys'); });
+
+        // Try your voice: the brain's own wake test, with the microphone's
+        // level and what it heard. It opens the microphone, so only a real
+        // mouse click starts it (answerButtons); Cancel is any click.
+        const testable = () => !!(V && V.wake_test && V.wake_test.available && !V.wake_test.on && !V.wake_test.starting);
+        let wtGen = 0, wtWas = null;
+        const testBtn = answerButtons(() => wtGen, () => testable())('Try your voice', 'small primary', () => (testable() ? { type: 'wake_test_start' } : null));
+        const testCancel = button('Cancel', 'small', () => send({ type: 'wake_test_stop' }));
+        const wtIdle = h('div', { class: 'wt-idle' }, 'Say the name and I will tell you what I hear. Nothing is kept.');
+        const wtIcon = h('span', { class: 'wt-ic' });
+        const wtMsg = h('span', { class: 'sel' });
+        const wtHint = h('div', { class: 'wt-hint sel' });
+        const wtOut = h('div', { class: 'wt-out' }, h('div', { class: 'wt-msg' }, wtIcon, wtMsg), wtHint);
+        const wtSay = h('span', { class: 'wt-say' });
+        const wtSecs = h('span', { class: 'wt-secs' });
+        const wtFill = h('i');
+        const wtMeter = h('div', { class: 'wt-meter', role: 'meter', 'aria-label': 'Microphone level', 'aria-valuemin': '-60', 'aria-valuemax': '0' }, wtFill);
+        const wtMeterNote = h('span', { class: 'wt-meter-note' });
+        const wtLive = h('div', { class: 'wt-live', 'aria-live': 'polite' },
+          h('div', { class: 'wt-head' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), wtSay, wtSecs),
+          wtMeter, h('div', { class: 'wt-meter-row' }, h('span', null, 'Microphone level'), wtMeterNote));
+        let wtShown = -60;
         on((v) => {
-          const name = S().wake_word || 'Heffy';
-          const talk = (v.ui && v.ui.talk) || fmtShortcut(S().talk_shortcut);
-          setText(yes.querySelector('.t'), 'Yes, listen for “' + name + '”');
-          setText(yes.querySelector('.d'), 'Say “' + name + ', …” from any app. The keys work too.');
-          setText(no.querySelector('.t'), 'No, I’ll hold ' + talk);
+          const t = v.wake_test || {};
+          const now = testable();
+          if (now !== wtWas) { wtWas = now; wtGen++; }
+          const live = !!(t.on || t.starting);
+          show(wtLive, live);
+          show(testCancel, live);
+          show(testBtn, !live);
+          testBtn.disabled = !t.available;
+          const r = !live && !t.error ? t.result : null;
+          show(wtIdle, !live && !t.error && !r);
+          if (!live && !t.error && !r) setText(wtIdle, t.available ? 'Say the name and I will tell you what I hear. Nothing is kept.' : 'Connect a brain and I can check your voice right here.');
+          show(wtOut, !live && !!(t.error || r));
+          if (live) {
+            const own = S().wake_word || 'Heffy';
+            const said = t.word && t.word.toLowerCase() !== own.toLowerCase() ? t.word : own;
+            setText(wtSay, t.on ? 'Say \u201C' + said + '\u201D' : 'Starting the test\u2026');
+            setText(wtSecs, t.on && t.seconds_left != null ? t.seconds_left + ' s' : '');
+            wtLive.classList.toggle('on', !!t.on);
+            const db = t.on && t.level_db != null ? Math.max(-60, Math.min(0, t.level_db)) : -60;
+            wtShown = db >= wtShown ? db : wtShown + (db - wtShown) * 0.5;
+            wtFill.style.width = ((wtShown + 60) / 60 * 100).toFixed(1) + '%';
+            wtMeter.setAttribute('aria-valuenow', String(Math.round(db)));
+            wtMeter.classList.toggle('open', !!t.gate_open);
+            setText(wtMeterNote, t.on ? (t.gate_open ? 'Hears speech' : Math.round(db) + ' dB') : '');
+          } else {
+            wtShown = -60;
+          }
+          if (!live && (t.error || r)) {
+            const heard = !!(r && r.heard);
+            wtOut.className = 'wt-out ' + (t.error ? 'refused' : heard ? 'heard' : 'missed');
+            wtIcon.replaceChildren(icon(t.error ? 'info' : heard ? 'check' : 'x'));
+            setText(wtMsg, t.error || r.message || '');
+            setText(wtHint, (!t.error && r.hint_text) || '');
+            show(wtHint, !t.error && !!r.hint_text);
+          }
+          setText(testBtn, r ? 'Try again' : 'Try your voice');
         });
-        return {
-          body: h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Wake word' }, yes, no),
-          say: () => 'You can call me by name.',
-          lede: () => 'A small model on this PC listens for “' + (S().wake_word || 'Heffy') + '”, and nothing leaves your computer until you say it. While it listens, the Heffy icon in the tray has a red dot.',
-          mood: () => 'listening',
-          foot: () => ({ primary: null, skipVoice: true }),
-        };
-      })(),
-      stt: (() => {
-        const lang = languageSelect();
-        const KINDS = [
-          { id: 'local', ic: 'monitor', t: 'On this PC', d: 'Free and private. Downloads a speech model once.' },
-          { id: 'cloud', ic: 'key', t: 'With an API key', d: 'Groq, Deepgram, OpenAI and others. Your voice goes to the one you pick.' },
-          { id: 'custom', ic: 'globe', t: 'Your own server', d: 'Any OpenAI-compatible speech server.' },
-        ];
-        const tiles = KINDS.map((k) => tile(k.ic, k.t, k.d, () => { st.stt = k.id; go('sttdo', k.t); }));
-        on(() => {
-          const s = S();
-          const cur = s.voice_local ? 'local' : sttVendor(s.stt) === CUSTOM_STT ? 'custom' : 'cloud';
-          // Keep it on this PC: the voice never goes out, so no cloud choice.
-          tiles.slice(1).forEach((t) => show(t, !onPc(s)));
-        });
-        return {
-          body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Speech to text' }, tiles),
-            h('div', { class: 'inline', style: { 'margin-top': '16px' } }, h('span', { class: 'ob-label' }, 'I speak'), lang)),
-          say: () => 'Where should I turn your voice into text?',
-          lede: () => (onPc() ? 'Everything stays on this PC, so I use the speech model you already downloaded.' : 'I need your words as text before the brain can act on them.'),
-          mood: () => 'listening',
-          foot: () => {
-            const problem = sttProblem(S());
-            return { primary: { t: 'Continue', off: !!problem, run: afterStt }, note: problem ? 'Set up speech to text first' : '', skipVoice: true };
-          },
-        };
-      })(),
-      sttdo: (() => {
-        const pickers = {};
-        const slot = h('div');
-        on(() => {
-          const p = pickers[st.stt] || (pickers[st.stt] = SttPicker(true, st.stt));
-          if (slot.firstChild !== p) slot.replaceChildren(p);
-        });
-        return {
-          body: slot,
-          say: () => ({ local: 'Pick a speech model for this PC.', cloud: 'Pick a service and save its key.', custom: 'Where is your speech server?' })[st.stt],
-          lede: () => ({ local: 'Your voice never leaves the computer. A model downloads once, then works offline.', cloud: 'Your key stays in Windows Credential Manager and goes only to the brain on this PC.', custom: 'Your voice goes only there.' })[st.stt],
-          mood: () => 'listening',
-          pose: () => (modelsBusy(V) ? 'fly-arc' : null),
-          foot: () => {
-            const problem = sttProblem(S());
-            return { primary: { t: 'Continue', off: !!problem, run: afterStt }, note: problem ? 'Set up speech to text first' : '', skipVoice: true };
-          },
-        };
-      })(),
-      listen: (() => {
+        const wtCard = h('div', { class: 'ob-voice-test' },
+          h('div', { class: 'ob-label' }, 'Try your voice'),
+          wtIdle, wtLive, wtOut,
+          h('div', { class: 'row' }, testBtn, testCancel));
+
+        // The wake word's state and its Start listening button.
         const status = h('div', { class: 'wake-status', role: 'status' });
-        const audio = h('div', { style: { 'margin-top': '14px' } });
+        const audio = h('div', { style: { 'margin-top': '10px' } });
         on((v) => {
           const s = wakeStepState(v);
           const m = wakeModel(v);
@@ -3758,22 +3751,62 @@
           }
         });
         const kind = () => wakeStepState(V).kind;
+
+        // Advanced: the wake word on or off, the name Heffy answers to and
+        // all the speech-to-text choices. It opens itself while speech is
+        // not set up yet, so nobody is stuck on a locked Continue.
+        const yes = tile('mic', '', '', () => save({ wake_on: true }), h('span', { class: 'note' }, 'Recommended'));
+        const no = tile('keyboard', '', 'I listen only while you hold the keys.', () => save({ wake_on: false }));
+        yes.setAttribute('role', 'radio');
+        no.setAttribute('role', 'radio');
+        on((v) => {
+          const name = S().wake_word || 'Heffy';
+          const talk = (v.ui && v.ui.talk) || fmtShortcut(S().talk_shortcut);
+          setText(yes.querySelector('.t'), 'Yes, listen for “' + name + '”');
+          setText(yes.querySelector('.d'), 'Say “' + name + ', …” from any app. The keys work too.');
+          setText(no.querySelector('.t'), 'No, I’ll hold ' + talk);
+          yes.setAttribute('aria-checked', String(!!S().wake_on));
+          no.setAttribute('aria-checked', String(!S().wake_on));
+        });
+        const wakeChoices = h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Wake word' }, yes, no);
+        const lang = languageSelect();
+        const stt = SttPicker(true);
+        let advOpen = !!sttProblem(S());
+        const advChev = icon('chevdown', 'chev');
+        const advHead = h('button', { class: 'r more-toggle', type: 'button', 'aria-expanded': 'false', onclick: () => { advOpen = !advOpen; advDraw(); } },
+          icon('sliders', 'ri'), h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Advanced'), h('div', { class: 'd' }, 'Wake word and speech to text')), advChev);
+        const advRest = h('div', null, h('div', { class: 'ob-adv-body' },
+          h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'Wake word'), wakeChoices,
+          h('div', { class: 'inline', style: { 'margin-top': '16px' } }, h('span', { class: 'ob-label' }, 'I speak'), lang),
+          h('div', { class: 'ob-label', style: { 'margin-top': '16px', 'margin-bottom': '6px' } }, 'Speech to text'), stt));
+        function advDraw() { advHead.setAttribute('aria-expanded', String(advOpen)); show(advRest, advOpen); }
+        advDraw();
+        const advanced = h('div', { class: 'rows ob-adv' }, advHead, advRest);
+
         return {
-          body: h('div', null, status, audio),
-          say: () => ({ before: 'Ready to listen for “' + (S().wake_word || 'Heffy') + '”?', busy: 'Getting my ears ready.', ok: 'I’m listening.', wait: 'Ready.', bad: 'I can’t listen yet.', off: 'The wake word is off.' })[kind()],
-          lede: () => ({ before: 'Press Start listening. The microphone stays on this PC and listens for the name only.', busy: 'This takes a moment. Continue unlocks when it is done.', ok: 'Say “' + (S().wake_word || 'Heffy') + ', …” from any app.', wait: 'The wake word waits for a brain.', bad: 'Here is what went wrong.', off: '' })[kind()],
+          body: h('div', null,
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Mode' }, doIt, showMe), demo),
+            h('div', { class: 'ob-section' }, wtCard),
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'Listening for your voice'),
+              status, audio),
+            h('div', { class: 'ob-section' }, advanced)),
+          say: () => 'Should I do things for you, or only show what I would do?',
+          lede: () => 'You can switch any time in the panel. Check that I hear you, and set up my ears below.',
           mood: () => ({ ok: 'done', bad: 'error', busy: 'thinking' })[kind()] || 'listening',
           pose: () => (modelsBusy(V) ? 'fly-arc' : null),
           foot: () => {
-            const k = kind();
             const problem = sttProblem(S());
+            const k = kind();
+            if (!S().start_mode_chosen) return { primary: { t: 'Continue', off: true }, note: problem ? 'Set up speech to text first' : 'Pick how I should work first', skipVoice: true };
             if (k === 'before') return { primary: { t: 'Start listening', off: !!problem, run: () => send({ type: 'wake_setup' }) }, note: problem ? 'Set up speech to text first' : '', skipVoice: true };
-            return { primary: { t: 'Continue', off: !!problem || k === 'busy' || k === 'bad', run: () => go('companion', ({ ok: 'Listening', wait: 'Ready' })[k] || 'Continue') },
+            return { primary: { t: 'Continue', off: !!problem || k === 'busy' || k === 'bad', run: () => go('ready', ({ ok: 'Listening', wait: 'Ready' })[k] || 'Continue') },
               note: problem ? 'Set up speech to text first' : k === 'busy' ? 'Setting up the wake word' : '', skipVoice: true };
           },
         };
       })(),
-      companion: (() => {
+      ready: (() => {
         const grid = h('div', { class: 'crew', role: 'radiogroup', 'aria-label': 'Companion' });
         const mates = COMPANIONS.map((c) => {
           const f = companionFigure({ id: c.id, state: 'idle', width: 96, crop: [0, 0, c.box[0], c.box[1]] });
@@ -3793,27 +3826,7 @@
           for (const { c, b } of mates) b.setAttribute('aria-checked', String(c.id === cur));
           none.setAttribute('aria-checked', String(off));
         });
-        const name = () => (S().show_buddy === false ? 'No companion' : (companionOf(S().companion) || {}).name || 'Continue');
-        return {
-          body: grid,
-          say: () => 'Last one. Who flies next to your pointer?',
-          lede: () => 'It shows what I am doing. You can change it later in Settings.',
-          mood: () => 'idle',
-          foot: () => ({ primary: { t: 'Continue', run: () => go('practice', name()) } }),
-        };
-      })(),
-      practice: (() => {
         const runBtn = button([icon('play'), 'Show me'], 'small', () => { practice.run(); runBtn.lastChild.textContent = 'Run again'; });
-        return {
-          body: h('div', null, h('div', { class: 'practice-box' }, practice.hero),
-            h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption)),
-          say: () => 'Want to see me work first?',
-          lede: () => 'Optional. A practice app, right here; nothing on your PC is touched.',
-          mood: () => 'idle',
-          foot: () => ({ primary: { t: 'Continue', run: () => go('ready', 'Continue') } }),
-        };
-      })(),
-      ready: (() => {
         const ask = h('span');
         on(() => setText(ask, S().confirm_risky ? 'I ask first before sends, deletes, purchases, payments and passwords.' : 'Asking first is off. Turn it on in Settings > General.'));
         const openKeys = h('span', { class: 'lead' });
@@ -3825,18 +3838,28 @@
         });
         const sw = (t, d, key) => h('div', { class: 'safety-row' }, h('div', { class: 'grow' }, h('div', null, t), d ? h('div', { class: 'd' }, d) : null), switchEl(t, () => S()[key], (x) => save({ [key]: x })));
         return {
-          body: h('div', { class: 'safety' },
-            h('div', { class: 'safety-row' }, h('span', { class: 'lead' }, keycaps(['Esc', 'Esc'])), h('span', { class: 'grow' }, 'Press Esc twice to stop everything, any time.')),
-            h('div', { class: 'safety-row' }, h('span', { class: 'lead' }, icon('shield')), h('span', { class: 'grow' }, ask)),
-            h('div', { class: 'safety-row' }, openKeys, h('span', { class: 'grow' }, 'opens Heffy from any app, even when the tray icon is hidden.')),
-            sw('Open Heffy when I sign in', null, 'launch_at_login'),
-            sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
-            sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')),
+          body: h('div', null,
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'Who flies next to your pointer? You can change it later in Settings.'),
+              grid),
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'A practice run, if you want to see me work first'),
+              h('div', { class: 'practice-box' }, practice.hero),
+              h('div', { class: 'inline', style: { 'margin-top': '12px' } }, runBtn, practice.caption)),
+            h('div', { class: 'ob-section' },
+              h('div', { class: 'ob-label', style: { 'margin-bottom': '8px' } }, 'When you are all set'),
+              h('div', { class: 'safety' },
+                h('div', { class: 'safety-row' }, h('span', { class: 'lead' }, keycaps(['Esc', 'Esc'])), h('span', { class: 'grow' }, 'Press Esc twice to stop everything, any time.')),
+                h('div', { class: 'safety-row' }, h('span', { class: 'lead' }, icon('shield')), h('span', { class: 'grow' }, ask)),
+                h('div', { class: 'safety-row' }, openKeys, h('span', { class: 'grow' }, 'opens Heffy from any app, even when the tray icon is hidden.')),
+                sw('Open Heffy when I sign in', null, 'launch_at_login'),
+                sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
+                sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')))),
           say: () => 'All set. Try me now.',
           lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
           mood: () => 'done',
           pose: () => 'celebrate',
-          foot: () => ({ primary: { t: 'Finish', run: finish }, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' }),
+          foot: () => ({ primary: { t: 'Finish', run: finish, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' } }),
         };
       })(),
     };
@@ -3872,11 +3895,6 @@
       const name = m && m.name ? m.name.replace(/^[^:]+:\s*/, '') : providerOf(S().provider).model;
       go('share', said || name || modelLabel(S()));
     }
-    function afterStt() {
-      const k = wakeStepState(V).kind;
-      if (S().wake_on && k !== 'ok' && k !== 'wait') go('listen', 'Speech to text is set');
-      else go('companion', 'Speech to text is set');
-    }
     function finish() {
       save({ onboarded: true });
       send({ type: 'finish_onboarding' });
@@ -3893,13 +3911,13 @@
         return;
       }
       if (stepOf(turn) === 'voice') {
-        if (S().wake_on) save({ wake_on: false });
         const k = wakeStepState(V).kind;
+        if (S().wake_on) save({ wake_on: false });
         if (k === 'busy' || k === 'bad') {
           if (wakeModel(V).progress != null) send({ type: 'cancel_speech_model' });
           if (sttProblem(S())) return;
         }
-        go('companion', 'Skip voice for now');
+        go('ready', 'Skip voice for now');
       }
     }
 
@@ -3960,7 +3978,7 @@
       if (solo && step === 'agent' && !connected()) sk = 'Close';
       if (f.skipVoice) {
         const k = wakeStepState(V).kind;
-        sk = (turn === 'listen' && (k === 'busy' || k === 'bad')) ? 'Continue without the wake word' : 'Skip voice for now';
+        sk = (step === 'voice' && (k === 'busy' || k === 'bad')) ? 'Continue without the wake word' : 'Skip voice for now';
       }
       show(skip, !!sk);
       if (sk) setText(skip, sk);
