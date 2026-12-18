@@ -254,3 +254,62 @@ def test_mcp_require_app_flag_reaches_the_bridge(monkeypatch):
     assert seen == {"http": None, "require_app": True}
     cli.main(["mcp"])
     assert seen == {"http": None, "require_app": False}
+
+
+def test_doctor_says_not_ready_while_the_app_holds_the_screen(monkeypatch):
+    """heffy_observe fails while the app holds frames, so doctor does too
+    (Sol review 4)."""
+    from freefall import doctor_report
+
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            monkeypatch.setattr(server, "socket_path", mcp.socket_path)
+            ready = (await raw(endpoint, {"op": "health"}))["value"]["screen"]
+            assert ready == {"frames": True, "held": None}
+            await send(ws, "client.state", held=[], frontmost_app=None, pointer={"x": 1, "y": 1}, frames_held="private window")
+            await asyncio.sleep(0.05)
+            assert (await raw(endpoint, {"op": "health"}))["value"]["screen"]["held"] == "private window"
+            report = await asyncio.to_thread(
+                doctor_report.report, s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False
+            )
+            assert report["ok"] is False and report["checks"]["screen"]["status"] == "held"
+            observe = await raw(endpoint, {"op": "observe"})
+            assert "held" in str(observe.get("error"))
+
+    asyncio.run(run())
+
+
+def test_check_model_asks_the_provider_for_its_free_list_and_keeps_the_answer(monkeypatch):
+    """Op "check_model" lists the provider's models with the app's key (no
+    ping, no tokens) and keeps the answer for health; a model the provider
+    does not list is not ready (Sol review 5). No real provider is called."""
+    from freefall import connect, doctor_report
+
+    secret = "sk-or-v1-" + "8" * 40
+    monkeypatch.setenv("OPENROUTER_API_KEY", secret)
+    calls = []
+
+    def fake_check(vendor, cfg, *, model="", key=None, do_ping=True, **_):
+        calls.append((vendor, model, key == secret, do_ping))
+        return {"ok": True, "problem": None, "message": "", "models": [{"id": "google/other-model"}]}
+
+    monkeypatch.setattr(connect, "check", fake_check)
+
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            monkeypatch.setattr(server, "socket_path", mcp.socket_path)
+            s.cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="fake", stt="off")
+            report = await asyncio.to_thread(
+                doctor_report.report, s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False
+            )
+            assert calls == [("openrouter", "google/gemini-3.1-flash-lite", True, False)]
+            assert report["checks"]["model"]["status"] == "model_missing" and report["ok"] is False
+            kept = (await raw(endpoint, {"op": "health"}))["value"]["model_check"]
+            assert kept["listed"] is False and kept["spec"] == s.cfg.provider
+            assert secret not in json.dumps(kept)
+            # A second run within the fresh window reuses the kept answer.
+            await asyncio.to_thread(doctor_report.report, s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False)
+            assert len(calls) == 1
+            unchanged(s, asyncio.get_running_loop().create_future())
+
+    asyncio.run(run())

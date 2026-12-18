@@ -12,7 +12,8 @@ stable: fields may be added, none are renamed or removed without a new
       "checks": {
         "brain":       {...},      # the brain answers on 127.0.0.1:<port>
         "app":         {...},      # the Heffy app is connected to that brain
-        "model":       {...},      # the app's model can plan (its key reached the brain)
+        "screen":      {...},      # a screen frame is there and the app does not hold it
+        "model":       {...},      # the provider takes the key and offers the selected model
         "speech":      {...},      # speech-to-text can run (optional)
         "permissions": {...},      # microphone and input limits (optional)
         "safety":      {...}       # confirmations and Drive, as the app set them (information)
@@ -25,9 +26,12 @@ short fixed word (listed per check below), `detail` and `fix` are plain
 sentences, `fix` is null when there is nothing to do.
 
 What the app uses (its model, its keys, its speech model) is known only to
-the brain the app started, so the model, speech and safety checks ask that
-brain over its owner-only control channel (op "health", read only). Keys
-are never read or printed here: the brain says "present" or "missing".
+the brain the app started, so the screen, model, speech and safety checks ask
+that brain over its owner-only control channel (op "health", read only).
+Keys are never read or printed here: the brain says "present" or "missing".
+The model check is the brain's last check of the selected model with its
+provider (op "check_model": the provider's free model list, no tokens),
+made again when it is older than health.MODEL_CHECK_FRESH_S.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
@@ -82,15 +87,24 @@ async def _request(path: Path, payload: dict, timeout: float = 5.0) -> dict | No
         writer.close()
 
 
-def ask_brain(port: int) -> dict | None:
-    """The brain's answer to op "health", or None when no brain listens."""
+def _ask(port: int, op: str, timeout: float) -> dict | None:
     from .server import socket_path
 
     try:
         path = socket_path(port)
     except OSError as exc:  # ~/.freefall is not private (POSIX)
         return {"error": str(exc)}
-    return asyncio.run(_request(path, {"op": "health"}))
+    return asyncio.run(_request(path, {"op": op}, timeout))
+
+
+def ask_brain(port: int) -> dict | None:
+    """The brain's answer to op "health", or None when no brain listens."""
+    return _ask(port, "health", 5.0)
+
+
+def ask_model_check(port: int) -> dict | None:
+    """The brain checks its model with the provider now (op "check_model")."""
+    return _ask(port, "check_model", 60.0)
 
 
 def _port_open(port: int) -> bool:
@@ -153,12 +167,51 @@ def brain_and_app(answer: dict | None, port: int, port_open: bool) -> tuple[dict
     return running, app, value
 
 
-def model_check(health: dict | None, cfg, local_up=None, plan=None) -> dict:
-    """status: ready | key_missing | server_down | not_signed_in | unknown"""
+def screen_check(health: dict | None) -> dict:
+    """status: ready | held | no_frames | unknown. heffy_observe fails in
+    every case but ready, so the check is required."""
+    if health is None or not isinstance(health.get("screen"), dict):
+        return check(False, "unknown", "The screen is unknown until the app is connected.", START_APP)
+    screen = health["screen"]
+    if screen.get("held"):
+        return check(
+            False,
+            "held",
+            f"The app is not showing Heffy the screen right now ({screen['held']}), so Heffy can neither see nor act.",
+            "Close the Heffy panel or the window you hid from Heffy, or wait until the app shows the screen again.",
+        )
+    if not screen.get("frames"):
+        return check(
+            False,
+            "no_frames",
+            "The app is connected, but it has not sent a picture of the screen yet, so Heffy cannot see it.",
+            "Wait a few seconds after Heffy starts. If it stays like this, quit Heffy from its tray icon and start it again.",
+        )
+    return check(True, "ready", "The app is sending the screen, so Heffy can see it.")
+
+
+_UNREACHABLE = {"network", "timeout", "url", "not-running"}
+
+
+def _fresh(result, spec: str) -> bool:
+    from .health import MODEL_CHECK_FRESH_S
+
+    return (
+        isinstance(result, dict)
+        and result.get("spec") == spec
+        and isinstance(result.get("at"), (int, float))
+        and 0 <= time.time() - result["at"] <= MODEL_CHECK_FRESH_S
+    )
+
+
+def model_check(health: dict | None, cfg, port: int = 8765, check_now=None, plan=None) -> dict:
+    """status: ready | not_set | key_missing | key_rejected | no_credit |
+    model_missing | server_down | unreachable | check_failed | not_signed_in |
+    unchecked | unknown"""
     if health is None:
         return check(False, "unknown", "The model is unknown until the app is connected.", START_APP)
     spec = str(health.get("provider") or "")
-    vendor, _ = split_spec(spec)
+    vendor, model = split_spec(spec)
     if vendor in ("", "none", "off"):
         return check(
             False,
@@ -173,18 +226,6 @@ def model_check(health: dict | None, cfg, local_up=None, plan=None) -> dict:
             f"Heffy uses {spec}, but its key is not saved, so every request fails.",
             "Open Heffy, go to Settings > API keys and paste the key, or pick another model in Settings > Models.",
         )
-    from .cli import LOCAL_SERVERS
-
-    if vendor in LOCAL_SERVERS:
-        up = local_up(cfg) if local_up else _local_up_now(cfg)
-        if vendor not in up:
-            name, start = LOCAL_SERVERS[vendor]
-            return check(
-                False,
-                "server_down",
-                f"Heffy uses {spec}, which runs on {name}, and {name} is not serving any model.",
-                f"Start {name} ({start}) and load a model.",
-            )
     if vendor in ("chatgpt", "codex"):
         signed_in = plan(cfg) if plan else _chatgpt_signed_in(cfg)
         if not signed_in:
@@ -194,13 +235,46 @@ def model_check(health: dict | None, cfg, local_up=None, plan=None) -> dict:
                 f"Heffy uses your ChatGPT plan ({spec}), but the Codex CLI is not signed in with ChatGPT.",
                 "Run codex login in a terminal, then try again.",
             )
-    return check(True, "ready", f"Heffy plans with {spec}.")
+        return check(True, "ready", f"Heffy plans with {spec}.")
+    if vendor == "fake":
+        return check(True, "ready", f"Heffy plans with {spec}.")
+    from .connect import VENDORS
 
+    if vendor not in VENDORS:
+        return check(True, "unchecked", f"Heffy plans with {spec}. This provider has no model list to check it against.")
+    result = health.get("model_check")
+    if not _fresh(result, spec):
+        answer = (check_now or ask_model_check)(port)
+        result = answer.get("value") if isinstance(answer, dict) else None
+    if not isinstance(result, dict) or not result.get("checked"):
+        return check(
+            False,
+            "check_failed",
+            f"Heffy uses {spec}, but the brain could not check it with the provider.",
+            "Open Heffy, go to Settings > Models and press Check connection.",
+        )
+    if result.get("ok") and result.get("listed") is not False:
+        return check(True, "ready", f"Heffy plans with {spec}. The provider took the key and offers this model.")
+    problem = result.get("problem")
+    message = str(result.get("message") or "").strip()
+    from .cli import LOCAL_SERVERS
 
-def _local_up_now(cfg) -> set[str]:
-    from .cli import _local_servers, _local_up
-
-    return _local_up(asyncio.run(_local_servers(cfg)))
+    if problem == "key":
+        status, fix = "key_rejected", "Open Heffy, go to Settings > API keys and paste a working key."
+    elif problem == "credit":
+        status, fix = "no_credit", "Add credit or a payment method with the provider, then run this check again."
+    elif problem == "model" or result.get("listed") is False:
+        status, fix = "model_missing", "Open Heffy, go to Settings > Models and pick a model from the provider's list."
+        message = message or f"The provider does not offer {model} to this key."
+    elif problem in _UNREACHABLE and vendor in LOCAL_SERVERS:
+        name, start = LOCAL_SERVERS[vendor]
+        status, fix = "server_down", f"Start {name} ({start}) and load {model}."
+    elif problem in _UNREACHABLE:
+        status, fix = "unreachable", "Check the internet connection, then run this check again."
+    else:
+        status, fix = "check_failed", "Open Heffy, go to Settings > Models and press Check connection."
+    detail = f"Heffy uses {spec}, and the last check with the provider failed." + (f" {message}" if message else "")
+    return check(False, status, detail, fix)
 
 
 def _chatgpt_signed_in(cfg) -> bool:
@@ -327,14 +401,15 @@ def safety_check(health: dict | None) -> dict:
     )
 
 
-def report(cfg, port: int = 8765, *, ask=None, port_open=None, local_up=None, plan=None, microphone=None, elevated=None) -> dict:
+def report(cfg, port: int = 8765, *, ask=None, port_open=None, check=None, plan=None, microphone=None, elevated=None) -> dict:
     answer = (ask or ask_brain)(port)
     is_open = (port_open or _port_open)(port) if answer is None else True
     brain, app, health = brain_and_app(answer, port, is_open)
     checks = {
         "brain": brain,
         "app": app,
-        "model": model_check(health, cfg, local_up, plan),
+        "screen": screen_check(health),
+        "model": model_check(health, cfg, port, check, plan),
         "speech": speech_check(health),
         "permissions": permissions_check(microphone, elevated),
         "safety": safety_check(health),

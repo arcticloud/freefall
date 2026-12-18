@@ -60,6 +60,7 @@ The schema (version 1) is stable. Fields may be added later; none will be rename
   "checks": {
     "brain":       {"ok": true, "required": true,  "status": "running", "detail": "...", "fix": null},
     "app":         {"ok": true, "required": true,  "status": "connected", "detail": "...", "fix": null},
+    "screen":      {"ok": true, "required": true,  "status": "ready", "detail": "...", "fix": null},
     "model":       {"ok": true, "required": true,  "status": "ready", "detail": "...", "fix": null},
     "speech":      {"ok": true, "required": false, "status": "ready", "detail": "...", "fix": null},
     "permissions": {"ok": true, "required": false, "status": "ok", "detail": "...", "fix": null},
@@ -76,13 +77,18 @@ person, and `fix` is null when there is nothing to do. These are the values `sta
 |---|---|
 | `brain` | `running`, `not_running`, `not_heffy` (another program holds the port), `stale`, `not_installed` |
 | `app` | `connected`, `not_connected`, `several`, `unknown` |
-| `model` | `ready`, `not_set`, `key_missing`, `server_down`, `not_signed_in`, `unknown` |
+| `screen` | `ready`, `held` (the app is not showing the screen right now), `no_frames`, `unknown` |
+| `model` | `ready`, `not_set`, `key_missing`, `key_rejected`, `no_credit`, `model_missing`, `server_down`, `unreachable`, `check_failed`, `not_signed_in`, `unchecked`, `unknown` |
 | `speech` | `ready`, `off`, `not_ready`, `unknown` |
 | `permissions` | `ok`, `microphone_blocked`, `needs_permissions`, `unknown` |
 | `safety` | `confirmations_on`, `confirmations_off`, `unknown` |
 
-The model, speech and safety checks come from the brain that the running app started, so they say `unknown`
-until the app is open. The report never contains a key. It only says whether the key reached the brain.
+The screen, model, speech and safety checks come from the brain that the running app started, so they say
+`unknown` until the app is open. `screen` is not ready while the app holds the screen back from Heffy (`detail`
+gives the app's reason) or has not sent a picture yet, and in that case `heffy_observe` fails too. For `model`, the
+brain asks the provider for its model list with the saved key. That request is free and spends no tokens, and
+the answer is reused for five minutes. `ready` means the provider took the key and lists the chosen model. The
+report never contains a key. It only says whether the key reached the brain and what the provider answered.
 
 ## 4. Add Heffy to your MCP config
 

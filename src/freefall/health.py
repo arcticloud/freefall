@@ -1,15 +1,26 @@
 """What a running brain says about itself, for `doctor --json` (op "health").
 
 Read only: the model it plans with and whether that model's key reached it
-(present or missing, never the key), the speech model and whether it can run,
-the input mode and the safety switches. Nothing here changes a setting, and
-nothing names a key's value or where it came from.
+(present or missing, never the key), the last check of that model with its
+provider, whether a screen frame is there for heffy_observe, the speech
+model and whether it can run, the input mode and the safety switches.
+Nothing here changes a setting, and nothing names a key's value or where it
+came from.
+
+Op "check_model" asks the provider for its model list with the key the app
+gave the brain (free: no tokens are spent) and keeps the answer, so the next
+doctor run within MODEL_CHECK_FRESH_S reuses it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 from . import __version__
 from .config import split_spec
+
+MODEL_CHECK_FRESH_S = 300.0
 
 
 def key_state(cfg, spec: str) -> str:
@@ -41,12 +52,69 @@ def speech_state(cfg) -> dict:
     return {"stt": spec, "where": "hosted", "ready": key != "missing", "problem": problem}
 
 
+def screen_state(session) -> dict:
+    """{"frames", "held"}: heffy_observe needs a frame and no hold (the app
+    holds frames while it may not show the screen, and until a new frame
+    arrives after that). `held` is the app's own short reason."""
+    hold = session.frame_hold()
+    return {"frames": session.ring.newest() is not None, "held": hold[0] if hold else None}
+
+
+def listed(model: str, models: list[dict]) -> bool:
+    """The selected model is in the provider's list (Ollama adds ":latest"
+    to a name without a tag)."""
+    ids = {str(m.get("id")) for m in models}
+    return model in ids or (":" not in model and f"{model}:latest" in ids)
+
+
+def _check_now(cfg, spec: str) -> dict:
+    from . import connect
+    from .cli import _key_vendor
+
+    vendor, model = split_spec(spec)
+    key_vendor = _key_vendor(spec)
+    key = cfg.api_key(key_vendor) if key_vendor else None
+    if vendor == "openai-compatible":
+        key = cfg.api_key("openai-compatible")
+    return connect.check(vendor, cfg, model=model, key=key, do_ping=False)
+
+
+async def check_model(session, run=None) -> dict:
+    """Ask the provider whether it takes the key and offers the selected
+    model; keep the result on the session. Providers without a model list
+    (the test provider, the ChatGPT plan) are reported as not checked."""
+    from . import connect
+
+    cfg = session.cfg
+    spec = str(cfg.provider or "")
+    vendor, model = split_spec(spec)
+    result = {"spec": spec, "checked": False, "ok": None, "problem": None, "message": "", "listed": None, "at": time.time()}
+    if vendor in connect.VENDORS and model:
+        answer = await asyncio.to_thread(run or _check_now, cfg, spec)
+        found = listed(model, answer.get("models") or []) if answer.get("ok") else None
+        problem = answer.get("problem")
+        if answer.get("ok") and not found:
+            problem = "model"
+        result.update(
+            checked=True,
+            ok=bool(answer.get("ok")) and bool(found),
+            problem=problem,
+            message=str(answer.get("message") or ""),
+            listed=found,
+            at=time.time(),
+        )
+    session.model_check = result
+    return result
+
+
 def brain_health(session) -> dict:
     cfg = session.cfg
     return {
         "version": __version__,
         "provider": cfg.provider,
         "provider_key": key_state(cfg, cfg.provider),
+        "model_check": getattr(session, "model_check", None),
+        "screen": screen_state(session),
         "speech": speech_state(cfg),
         "mode": session.mode,
         "modes": sorted(session.modes),

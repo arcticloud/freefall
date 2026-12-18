@@ -10,7 +10,7 @@ import pytest
 from freefall import __version__, cli, doctor_report
 from freefall.config import Config
 
-CHECKS = ["brain", "app", "model", "speech", "permissions", "safety"]
+CHECKS = ["brain", "app", "screen", "model", "speech", "permissions", "safety"]
 FIELDS = {"ok", "required", "status", "detail", "fix"}
 
 
@@ -24,17 +24,25 @@ def health(**over):
         "modes": ["background", "dry-run", "guide"],
         "confirmations": True,
         "drive_consent": False,
+        "screen": {"frames": True, "held": None},
+        "model_check": None,
     }
     value.update(over)
     return {"value": value}
+
+
+def checked(ok=True, problem=None, listed=True, spec="openrouter:google/gemini-3.1-flash-lite", age=0.0):
+    import time
+
+    return {"spec": spec, "checked": True, "ok": ok, "problem": problem, "listed": listed, "at": time.time() - age}
 
 
 def build(answer, **kw):
     kw.setdefault("port_open", lambda _p: False)
     kw.setdefault("microphone", lambda: "allowed")
     kw.setdefault("elevated", lambda: False)
-    kw.setdefault("local_up", lambda _cfg: set())
     kw.setdefault("plan", lambda _cfg: False)
+    kw.setdefault("check", lambda _port: {"value": checked()})
     return doctor_report.report(Config(), 8765, ask=lambda _port: answer, **kw)
 
 
@@ -47,7 +55,7 @@ def test_the_schema_is_stable():
         assert set(c) == FIELDS, name
         assert isinstance(c["ok"], bool) and isinstance(c["required"], bool)
         assert c["status"].replace("_", "").isalpha() and c["detail"].endswith(".")
-    assert [n for n, c in r["checks"].items() if c["required"]] == ["brain", "app", "model"]
+    assert [n for n, c in r["checks"].items() if c["required"]] == ["brain", "app", "screen", "model"]
     json.dumps(r)  # plain JSON
 
 
@@ -57,6 +65,7 @@ def test_a_ready_app_is_ok_with_nothing_to_fix():
     assert {n: c["status"] for n, c in r["checks"].items()} == {
         "brain": "running",
         "app": "connected",
+        "screen": "ready",
         "model": "ready",
         "speech": "ready",
         "permissions": "ok",
@@ -105,10 +114,12 @@ def test_a_missing_key_points_to_the_api_keys_page():
 
 
 def test_a_local_model_needs_its_server():
-    r = build(health(provider="ollama:qwen3-vl", provider_key="not_needed"))
+    down = {"value": checked(ok=False, problem="not-running", listed=None, spec="ollama:qwen3-vl")}
+    r = build(health(provider="ollama:qwen3-vl", provider_key="not_needed"), check=lambda _p: down)
     assert r["checks"]["model"]["status"] == "server_down"
-    up = build(health(provider="ollama:qwen3-vl", provider_key="not_needed"), local_up=lambda _c: {"ollama"})
-    assert up["checks"]["model"]["status"] == "ready"
+    up = {"value": checked(spec="ollama:qwen3-vl")}
+    ok = build(health(provider="ollama:qwen3-vl", provider_key="not_needed"), check=lambda _p: up)
+    assert ok["checks"]["model"]["status"] == "ready"
 
 
 def test_the_chatgpt_plan_needs_a_signed_in_codex():
@@ -148,6 +159,62 @@ def test_cli_prints_json_and_exits_1_when_not_ready(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["checks"]["brain"]["detail"] == "No brain is running on 127.0.0.1:8799."
     monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health())
+    monkeypatch.setattr(doctor_report, "ask_model_check", lambda _port: {"value": checked()})
     assert cli.main(["doctor", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert cli.main(["doctor", "--json", "--port", "70000"]) == 2
+
+
+@pytest.mark.parametrize(
+    "held, frames, status",
+    [("the panel is open over the shared app", True, "held"), (None, False, "no_frames")],
+)
+def test_a_held_or_missing_screen_is_not_ready(held, frames, status):
+    """heffy_observe would fail now, so the doctor must not say ready (Sol review 4)."""
+    r = build(health(screen={"frames": frames, "held": held}))
+    screen = r["checks"]["screen"]
+    assert screen["status"] == status and not screen["ok"] and screen["required"]
+    assert r["ok"] is False and screen["fix"] in r["fixes"]
+    if held:
+        assert held in screen["detail"]
+
+
+@pytest.mark.parametrize(
+    "result, status",
+    [
+        (checked(ok=False, problem="key"), "key_rejected"),
+        (checked(ok=False, problem="credit"), "no_credit"),
+        (checked(ok=False, problem="model", listed=False), "model_missing"),
+        (checked(ok=True, listed=False), "model_missing"),
+        (checked(ok=False, problem="network"), "unreachable"),
+        (checked(ok=False, problem="other"), "check_failed"),
+    ],
+)
+def test_a_present_key_is_not_enough(result, status):
+    """The model is ready only when the provider took the key and lists the
+    selected model in the last connection check (Sol review 5)."""
+    r = build(health(), check=lambda _p: {"value": result})
+    model = r["checks"]["model"]
+    assert model["status"] == status and not model["ok"] and model["fix"]
+    assert r["ok"] is False
+
+
+def test_a_recent_check_is_reused_and_an_old_one_is_redone():
+    asked = []
+
+    def check(_port):
+        asked.append(1)
+        return {"value": checked()}
+
+    r = build(health(model_check=checked(age=30)), check=check)
+    assert r["checks"]["model"]["status"] == "ready" and asked == []
+    build(health(model_check=checked(age=3600)), check=check)
+    assert asked == [1]
+    # A check of another model does not count for this one.
+    build(health(model_check=checked(spec="openai:gpt-6-luna")), check=check)
+    assert asked == [1, 1]
+
+
+def test_an_unanswered_check_is_not_ready():
+    r = build(health(), check=lambda _p: {"error": "no answer"})
+    assert r["checks"]["model"]["status"] == "check_failed" and r["ok"] is False

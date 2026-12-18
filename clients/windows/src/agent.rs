@@ -248,6 +248,7 @@ pub fn not_installed_report(why: &str) -> Value {
         "checks": {
             "brain": { "ok": false, "required": true, "status": "not_installed", "detail": why, "fix": "Install Heffy, then run this check again." },
             "app": unknown("Unknown until Heffy is installed.", true),
+            "screen": unknown("Unknown until Heffy is installed.", true),
             "model": unknown("Unknown until Heffy is installed.", true),
             "speech": unknown("Unknown until Heffy is installed.", false),
             "permissions": unknown("Unknown until Heffy is installed.", false),
@@ -257,9 +258,10 @@ pub fn not_installed_report(why: &str) -> Value {
     })
 }
 
-const NAMES: [(&str, &str); 6] = [
+const NAMES: [(&str, &str); 7] = [
     ("brain", "Brain"),
     ("app", "App"),
+    ("screen", "Screen"),
     ("model", "Model"),
     ("speech", "Voice"),
     ("permissions", "Permissions"),
@@ -509,7 +511,7 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<std::collections::BTreeSet<_>>(),
-            ["app", "brain", "model", "permissions", "safety", "speech"]
+            ["app", "brain", "model", "permissions", "safety", "screen", "speech"]
                 .into_iter()
                 .collect()
         );
@@ -536,6 +538,7 @@ mod tests {
         let text = render(&not_installed_report("No brain here."));
         assert!(text.contains("FIX   Brain        No brain here."), "{text}");
         assert!(text.contains("note  Voice"), "{text}");
+        assert!(text.contains("FIX   Screen       Unknown"), "{text}");
         assert!(
             text.contains("Heffy is not ready yet. To fix:\n  1. Install Heffy"),
             "{text}"
