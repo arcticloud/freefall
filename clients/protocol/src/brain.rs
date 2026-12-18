@@ -84,6 +84,10 @@ pub struct InputTextAppend {
     /// The explicit Run button: the text names a routine, never a new prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_only: Option<bool>,
+    /// Only with `replay`: Do it for real on the Dry-run result of a request
+    /// heard after the name; the brain starts it as a wake request again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
     /// Where a typed "click" lands (global points). The brain reads it; the
     /// apps send it only with push to talk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +447,8 @@ pub enum ClientEvent {
     WakeStart(WakeStart),
     WakeStop,
     WakeSound(WakeSound),
+    WakeTestStart(WakeTestStart),
+    WakeTestStop,
 }
 
 /// One received text frame: the envelope's fields and the decoded event.
@@ -484,6 +490,8 @@ impl ClientEvent {
             ev::WAKE_START => ClientEvent::WakeStart(d(kind, data)?),
             ev::WAKE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::WakeStop)?,
             ev::WAKE_SOUND => ClientEvent::WakeSound(d(kind, data)?),
+            ev::WAKE_TEST_START => ClientEvent::WakeTestStart(d(kind, data)?),
+            ev::WAKE_TEST_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::WakeTestStop)?,
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
         })
@@ -514,6 +522,8 @@ impl ClientEvent {
             ClientEvent::WakeStart(_) => ev::WAKE_START,
             ClientEvent::WakeStop => ev::WAKE_STOP,
             ClientEvent::WakeSound(_) => ev::WAKE_SOUND,
+            ClientEvent::WakeTestStart(_) => ev::WAKE_TEST_START,
+            ClientEvent::WakeTestStop => ev::WAKE_TEST_STOP,
         }
     }
 }
@@ -541,7 +551,8 @@ impl Incoming {
 // decode them; they are re-exported here for the brain.
 pub use crate::{
     ClockReport, InkDraw, InkShape, LiveActivity, LiveState, LiveTranscript, SafetyEvent, SafetyOutcome, SafetyTarget,
-    Sound, Speaker, WakeDetected, WakeEnded, WakeSensitivity, WakeSound, WakeStart, WakeState,
+    Sound, Speaker, WakeDetected, WakeEnded, WakeSensitivity, WakeSound, WakeStart, WakeState, WakeTestLevel,
+    WakeTestResult, WakeTestStart, WakeTestState,
 };
 
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.

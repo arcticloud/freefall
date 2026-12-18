@@ -44,6 +44,13 @@ def migrate_legacy(home: Path | None = None) -> list[str]:
     return _migrate(Path.home() if home is None else home, LEGACY_NAME, NAME)
 
 
+def moved_note(moved: list[str]) -> str:
+    """The brain's log line after `migrate_legacy` moved something. It does not
+    spell out the old folder's name, which carries the name of the project
+    Heffy started from: the person sees only where things are now."""
+    return f"moved {', '.join(moved)} from the folder an older version used to ~/{NAME}"
+
+
 def _migrate(base: Path, old_name: str, new_name: str) -> list[str]:
     """Move each entry of `base/old_name` that `base/new_name` does not have
     yet into it, then remove the old folder when nothing is left in it. A

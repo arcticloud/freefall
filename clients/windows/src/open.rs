@@ -152,7 +152,34 @@ pub fn app_path_value(path: &str) -> bool {
         && b[0].is_ascii_alphabetic()
         && b[1] == b':'
         && (b[2] == b'\\' || b[2] == b'/')
+        && !path[3..].chars().any(|c| c.is_control() || matches!(c, ':' | '"' | '<' | '>' | '*' | '?' | '|'))
+        && path[3..].split(['\\', '/']).all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
         && path.to_ascii_lowercase().ends_with(".exe")
+}
+
+/// The launch step must start a program, not execute a shortcut's command
+/// line or ask the shell to resolve an opaque desktop app ID. The caller
+/// checks the returned path's real file and the application's own paths.
+pub fn launch_executable(entry: &AppEntry, shortcut: &dyn Fn(&str) -> Option<(String, String)>) -> Option<String> {
+    let path = match &entry.launch {
+        Launch::Shell(file) if file.to_ascii_lowercase().ends_with(".lnk") => {
+            let (target, args) = shortcut(file)?;
+            if !args.trim().is_empty() {
+                return None;
+            }
+            target
+        }
+        Launch::Shell(file) => file.clone(),
+        Launch::AppsFolder(_) => entry.exe.clone()?,
+    };
+    (app_path_value(&path) && !launch_script_host(&path)).then_some(path)
+}
+
+/// The system command hosts are available by their explicit built-in names
+/// only. A registry alias or shortcut must not select one for another app.
+pub fn launch_script_host(path: &str) -> bool {
+    matches!(exe_stem(path).as_str(),
+        "cmd" | "powershell" | "pwsh" | "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32")
 }
 
 /// `dir\file` when `dir` is a real drive path, else None.
@@ -515,11 +542,32 @@ mod tests {
             r"Tools\app.exe",
             r"C:app.exe",
             r"C:\Program Files\App\app.cmd",
+            r"C:\Program Files\App\file:payload.exe",
+            r"C:\Windows\..\App\app.exe",
+            r"C:\Windows.\app.exe",
+            r"C:\Windows \app.exe",
             r"\\?\UNC\host\share\app.exe",
             "",
         ] {
             assert!(!app_path_value(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn launch_resolution_does_not_execute_a_shortcut_command_line() {
+        let entry = AppEntry::new("Editor", Launch::Shell(r"C:\Menu\Editor.lnk".into()), None);
+        assert_eq!(launch_executable(&entry, &|_| Some((r"C:\Tools\editor.exe".into(), "".into()))), Some(r"C:\Tools\editor.exe".into()));
+        for target in [r"C:\Windows\System32\cmd.exe", r"C:\Tools\editor.exe"] {
+            assert_eq!(launch_executable(&entry, &|_| Some((target.into(), "/c payload".into()))), None);
+        }
+        for target in [r"\\host\share\app.exe", r"C:\Tools\script.cmd", r"C:\Tools\note.txt", r"C:\Tools\x:payload.exe"] {
+            assert_eq!(launch_executable(&entry, &|_| Some((target.into(), String::new()))), None);
+        }
+        assert_eq!(launch_executable(&entry, &|_| None), None);
+        let opaque = AppEntry::new("Editor", Launch::AppsFolder("Unresolved.ID".into()), None);
+        assert_eq!(launch_executable(&opaque, &|_| None), None);
+        let planted = AppEntry::new("Browser", Launch::Shell(r"C:\Windows\System32\cmd.exe".into()), Some(r"C:\Windows\System32\cmd.exe"));
+        assert_eq!(launch_executable(&planted, &|_| None), None);
     }
 
     #[test]

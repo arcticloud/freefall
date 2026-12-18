@@ -51,6 +51,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --handsoff")?;
         return handsoff(Path::new(dir));
     }
+    if args.iter().any(|a| a == "--states") {
+        let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --states")?;
+        return states(Path::new(dir));
+    }
     if args.iter().any(|a| a == "--pills") {
         let dir = args.iter().find(|a| !a.starts_with("--")).ok_or("usage: heffy --companion-sheet DIR --pills")?;
         return pills(Path::new(dir));
@@ -336,6 +340,42 @@ fn asking(look: Appearance, q: &str, s: f64) -> Model {
 /// A 1366 x 768 pt desktop: the plane asking with its tip at the pointer
 /// over a Send button (or listening), the pill at its random place.
 #[allow(clippy::too_many_arguments)]
+/// What the plane says when Heffy cannot do what was asked, and after a
+/// Dry-run: the words the controller sends (`controller::state`).
+const SAID: [(&str, BuddyState, &str); 6] = [
+    ("cant-think-port", BuddyState::Error, "Another program has my port"),
+    ("lost-brain", BuddyState::Error, "Lost my brain: ask again"),
+    ("no-speech-model", BuddyState::Error, "No speech model yet"),
+    ("dry-run-done", BuddyState::Done, "Dry run: nothing was clicked"),
+    // The launch step (TASK-OPEN-APP): the name is cut at 40 characters.
+    ("opened-app", BuddyState::Done, "Opened Microsoft Edge"),
+    ("opened-long", BuddyState::Done, "Opened Microsoft Visual Studio Code Ins\u{2026}"),
+];
+
+/// `--states`: whole desktops with each line of [`SAID`], light and dark,
+/// at 1x, 1.5x and 2x.
+fn states(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut g = Gfx::new().map_err(|e| e.to_string())?;
+    let mut index = String::new();
+    for (bg, back) in DESKS {
+        for s in [1.0, 1.5, 2.0] {
+            for (kind, _, _) in SAID {
+                let name = format!("desk_{kind}_{bg}_{s}x.png");
+                desk(&mut g, kind, Appearance::default(), s, bg == "dark", back, &dir.join(&name))?;
+                index.push_str(&format!("desk {kind} {bg} {s} {name}\n"));
+                // The longest line at the largest type, for the width.
+                let big = Appearance { size: TextSize::XLarge, font: FontChoice::Lexend };
+                let name = format!("desk_{kind}_xlarge-lexend_{bg}_{s}x.png");
+                desk(&mut g, kind, big, s, bg == "dark", back, &dir.join(&name))?;
+            }
+        }
+    }
+    std::fs::write(dir.join("index.txt"), index).map_err(|e| e.to_string())?;
+    println!("wrote {}", dir.display());
+    Ok(())
+}
+
 fn desk(g: &mut Gfx, kind: &str, look: Appearance, s: f64, dark: bool, back: Rgba, out: &Path) -> Result<(), String> {
     let (w, h) = ((1366.0 * s).round() as u32, (768.0 * s).round() as u32);
     let mon = Rect::new(0.0, 0.0, w as f64, h as f64);
@@ -356,7 +396,9 @@ fn desk(g: &mut Gfx, kind: &str, look: Appearance, s: f64, dark: bool, back: Rgb
     run(&mut m, Some(OverlayCmd::Show { visible: true }), 0.5, &mut now);
     let set = OverlayCmd::Appearance { text_size: look.size.key().into(), font: look.font.key().into() };
     run(&mut m, Some(set), 0.1, &mut now);
-    if kind == "listening" {
+    if let Some((_, state, text)) = SAID.iter().find(|(k, _, _)| *k == kind) {
+        run(&mut m, Some(OverlayCmd::State { state: *state, text: Some((*text).into()) }), 0.9, &mut now);
+    } else if kind == "listening" {
         run(&mut m, Some(OverlayCmd::State { state: BuddyState::Listening, text: None }), 0.3, &mut now);
         run(&mut m, Some(OverlayCmd::MicLevel { level: 0.7 }), 0.4, &mut now);
         run(&mut m, Some(OverlayCmd::Transcript { text: "forward the March invoice to Anna".into() }), 0.4, &mut now);

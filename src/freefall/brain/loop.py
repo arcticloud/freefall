@@ -23,6 +23,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from ..brand import words
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -313,6 +314,20 @@ def same_app(opened: str, front: str) -> bool:
     a = opened.strip().lower().removesuffix(".app").strip()
     b = front.strip().lower().removesuffix(".app").strip()
     return bool(a and b) and (a in b or b in a or b == "finder")
+
+
+def no_frames_error() -> str:
+    """The error when no screen frame came in time, with the reasons the
+    platform's app may have for holding them."""
+    if sys.platform == "darwin":
+        return (
+            "no frames captured (Screen Recording permission? The Mac app also holds frames while "
+            "Accessibility is off or a focused password field cannot be hidden)"
+        )
+    return (
+        f"no frames captured ({words().app} holds them while a focused password field cannot be hidden; "
+        "otherwise screen capture failed)"
+    )
 
 
 @dataclass
@@ -2323,7 +2338,7 @@ class Brain:
         if first is None:
             return RunResult(
                 "error",
-                error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
+                error=no_frames_error(),
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
