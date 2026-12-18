@@ -219,6 +219,13 @@ pub trait Input {
     fn require_hands_off(&mut self, on: bool) {
         let _ = on;
     }
+    /// Where the person's pointer really is now, in global points (None:
+    /// unknown). The session reads it right before a button press or release
+    /// that has no point of its own, and presses only where the last step
+    /// that moved the pointer put it.
+    fn pointer_position(&self) -> Option<[f64; 2]> {
+        None
+    }
     /// Whether [`Input::open`] works: the session then advertises the
     /// `open` capability and the brain plans `open "Name"` lines.
     fn can_open(&self) -> bool {

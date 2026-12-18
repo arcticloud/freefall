@@ -337,6 +337,13 @@ impl Input for WinInput {
         self.require = on;
     }
 
+    fn pointer_position(&self) -> Option<[f64; 2]> {
+        let mut p = POINT::default();
+        // SAFETY: a valid out pointer.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some([p.x as f64, p.y as f64])
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],

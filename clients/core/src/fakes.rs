@@ -220,6 +220,9 @@ impl Input for FakeInput {
         *self.hands_off_asks.borrow_mut() += 1;
         self.can_hands_off(events, mode)
     }
+    fn pointer_position(&self) -> Option<[f64; 2]> {
+        *self.cursor.borrow()
+    }
     fn require_hands_off(&mut self, on: bool) {
         if on {
             self.hands_off_required.borrow_mut().push(true);

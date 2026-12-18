@@ -273,6 +273,9 @@ struct InputRefusal {
 /// An error after which the rest of the batch must not run: the step may
 /// have acted or the screen is not as planned (`backend::AX_UNCERTAIN`,
 /// `backend::NOT_HANDS_OFF`, `backend::POINTER_NOT_THERE`).
+/// How far the real pointer may be from the judged point (global points).
+const POINTER_SLACK: f64 = 2.0;
+
 /// How often the window in front is looked at while nothing else asks.
 const FRONT_WATCH: Duration = Duration::from_millis(100);
 
@@ -401,10 +404,13 @@ pub struct Client<T: Transport> {
     /// Whether the command at the front of the queue acts without the
     /// person's pointer (asked once per command).
     hands_off_next: Option<(String, bool)>,
-    /// The last step that moved the pointer went through UI Automation, so
-    /// the person's pointer is not where the brain planned it: a button press
-    /// with no point of its own is refused until a real move puts it there.
-    pointer_virtual: bool,
+    /// Where the last step that moved the pointer put it (a real move, or a
+    /// click done through UI Automation that left the real pointer alone): the
+    /// point the safety gate judged. A button press or release with no point
+    /// of its own happens only with the real pointer still there.
+    /// None: no step has moved it yet (the brain refuses a press with no
+    /// start point itself). Some(None): the last move failed part way.
+    judged_point: Option<Option<[f64; 2]>>,
     /// When the backend was last asked which window is in front.
     front_seen: Option<Instant>,
 }
@@ -485,7 +491,7 @@ impl<T: Transport> Client<T> {
             numbers: None,
             ring: false,
             hands_off_next: None,
-            pointer_virtual: false,
+            judged_point: None,
             front_seen: None,
         }
     }
@@ -1536,22 +1542,32 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        if self.pointer_virtual && presses_where_the_pointer_is(&events) {
-            // A step before this one went through UI Automation: the
-            // person's pointer is wherever they left it, not where the brain
-            // judged the control. Never press there.
-            return Err(format!(
-                "{}: the last click did not move your pointer, so there is no pointer position to press at; move to the point first",
-                crate::backend::POINTER_NOT_THERE
-            ));
+        if self.judged_point.is_some() && presses_where_the_pointer_is(&events) {
+            // Read the real pointer right now: whatever came before (a move, a
+            // click or typing through UI Automation, the person's own hand),
+            // it must be at the point the gate judged.
+            let there = match (self.judged_point.flatten(), self.b.input.pointer_position()) {
+                (Some(j), Some(p)) => (j[0] - p[0]).abs() <= POINTER_SLACK && (j[1] - p[1]).abs() <= POINTER_SLACK,
+                _ => false,
+            };
+            if !there {
+                return Err(format!(
+                    "{}: your pointer is not where this press was checked, so nothing was pressed; move to the point first",
+                    crate::backend::POINTER_NOT_THERE
+                ));
+            }
         }
         let promised = matches!(&self.hands_off_next, Some((id, true)) if *id == c.cmd_id);
         self.b.input.require_hands_off(promised);
         let posted = self.b.input.post(&events, self.cfg.mode, target);
         self.b.input.require_hands_off(false);
-        if posted.is_ok() && events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseMove { .. })) {
-            // Real input moved the pointer; a pattern did not.
-            self.pointer_virtual = posted.as_ref().is_ok_and(|via| via.starts_with("ax-"));
+        if let Some([x, y]) = events.iter().rev().find_map(|e| match e {
+            plan::PlannedEvent::MouseMove { x, y } => Some([*x, *y]),
+            _ => None,
+        }) {
+            // The point this step was judged at, whether real input or a
+            // pattern did it; unknown when it failed part way.
+            self.judged_point = Some(posted.is_ok().then_some([x, y]));
         }
         match posted {
             Ok(via) => Ok(json!({ "via": via })),

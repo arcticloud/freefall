@@ -278,6 +278,31 @@ fn a_hold_after_a_real_move_still_works_and_a_real_click_moves_the_pointer() {
     assert!(h.cursor.borrow().is_some(), "a real move moved the fake pointer");
 }
 
+#[test]
+fn a_press_with_no_point_checks_where_the_real_pointer_is_after_any_step() {
+    // SOL2-1: move, then something that does not touch the pointer (typing
+    // through UI Automation, the person's own hand): the person's pointer is
+    // now over Delete. `hold mouse` and `release mouse` fire there, not at the
+    // point the gate judged.
+    for line in ["hold mouse", "release mouse"] {
+        let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+        let (_, r) = run(&mut brain, &mut c, json!([cmd("c1", "move 50 60")]));
+        assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+        let judged = h.cursor.borrow().unwrap();
+        *h.cursor.borrow_mut() = Some([judged[0] + 300.0, judged[1] + 40.0]); // the person moved it
+        let before = h.posted.borrow().len();
+        let (_, r) = run(&mut brain, &mut c, json!([cmd("c2", line), cmd("c3", "click 10 10")]));
+        let e = r[0]["error"].as_str().unwrap_or_default();
+        assert!(e.starts_with("pointer_not_there"), "{line}: {r:?}");
+        assert_eq!(h.posted.borrow().len(), before, "{line}: nothing was pressed");
+        assert_eq!(r[1]["ok"], false, "the rest of the batch does not run");
+        // Put it back where the gate judged: the same line goes through.
+        *h.cursor.borrow_mut() = Some(judged);
+        let (_, r) = run(&mut brain, &mut c, json!([cmd("c4", "hold mouse")]));
+        assert!(r[0]["ok"].as_bool().unwrap(), "{r:?}");
+    }
+}
+
 fn controls() -> Vec<Control> {
     let c = |role: &str, name: &str, r: [f64; 4]| Control {
         role: role.into(),
