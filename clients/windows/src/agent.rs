@@ -48,7 +48,10 @@ pub enum Agent {
     PrintConfig(Client),
     /// Run the bundled brain's command with these arguments (`mcp ...`).
     Mcp(Vec<String>),
-    Doctor { json: bool, port: Option<u16> },
+    Doctor {
+        json: bool,
+        port: Option<u16>,
+    },
 }
 
 pub const USAGE: &str = "\
@@ -71,7 +74,9 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
         if rest.iter().any(|a| a == "--client") {
             return Err("--client goes with --print-config".into());
         }
-        return Ok(Agent::Mcp(std::iter::once("mcp".to_string()).chain(rest.iter().cloned()).collect()));
+        return Ok(Agent::Mcp(
+            std::iter::once("mcp".to_string()).chain(rest.iter().cloned()).collect(),
+        ));
     }
     let mut client = Client::Claude;
     let mut it = rest.iter();
@@ -79,7 +84,9 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
         match a.as_str() {
             "--print-config" => {}
             "--client" => {
-                let name = it.next().ok_or("--client needs a name: claude, codex, cursor or opencode")?;
+                let name = it
+                    .next()
+                    .ok_or("--client needs a name: claude, codex, cursor or opencode")?;
                 client = Client::parse(name)
                     .ok_or_else(|| format!("unknown client {name}: use claude, codex, cursor or opencode"))?;
             }
@@ -97,7 +104,12 @@ fn parse_doctor(rest: &[String]) -> Result<Agent, String> {
             "--json" => json = true,
             "--port" => {
                 let n = it.next().ok_or("--port needs a number")?;
-                port = Some(n.parse::<u16>().ok().filter(|p| *p > 0).ok_or("--port is a number from 1 to 65535")?);
+                port = Some(
+                    n.parse::<u16>()
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or("--port is a number from 1 to 65535")?,
+                );
             }
             other => return Err(format!("unknown argument {other} for doctor")),
         }
@@ -135,23 +147,24 @@ fn toml_string(s: &str) -> String {
 /// Only the `heffy` entry: the agent adds it next to what is there.
 pub fn print_config(client: Client, exe: &Path) -> String {
     let command = display_path(exe);
-    let pretty = |v: Value| serde_json::to_string_pretty(&v).expect("plain JSON");
+    // The path as a JSON string (quotes and backslashes escaped). The rest is
+    // written out so the fields read in the order the tools' docs show them.
+    let path = serde_json::to_string(&command).expect("plain JSON");
     match client {
         // Claude Code (.mcp.json, or `claude mcp add-json`) and Cursor
         // (.cursor/mcp.json): the same mcpServers shape.
-        Client::Claude | Client::Cursor => pretty(json!({
-            "mcpServers": { "heffy": { "type": "stdio", "command": command, "args": ["mcp"] } }
-        })),
+        Client::Claude | Client::Cursor => format!(
+            "{{\n  \"mcpServers\": {{\n    \"heffy\": {{\n      \"type\": \"stdio\",\n      \"command\": {path},\n      \"args\": [\"mcp\"]\n    }}\n  }}\n}}\n"
+        ),
         // ~/.codex/config.toml. The brain's first start can take longer than
         // Codex's default 10 s while Windows scans the bundled Python.
         Client::Codex => format!(
             "[mcp_servers.heffy]\ncommand = {}\nargs = [\"mcp\"]\nstartup_timeout_sec = 30\n",
             toml_string(&command)
         ),
-        Client::OpenCode => pretty(json!({
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": { "servers": { "heffy": { "type": "local", "command": [command, "mcp"] } } }
-        })),
+        Client::OpenCode => format!(
+            "{{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": {{\n    \"servers\": {{\n      \"heffy\": {{\n        \"type\": \"local\",\n        \"command\": [{path}, \"mcp\"]\n      }}\n    }}\n  }}\n}}\n"
+        ),
     }
 }
 
@@ -164,7 +177,9 @@ pub const NOT_INSTALLED: &str = "This heffy-cli has no Heffy brain next to it, s
 /// started as `heffy-brain.cmd` starts the brain: isolated, no owner token.
 pub fn brain_command(python: &Path, args: &[String]) -> Command {
     let mut cmd = Command::new(python);
-    cmd.args(["-I", "-B", "-m", "freefall.cli"]).args(args).env_remove("FREEFALL_OWNER_TOKEN");
+    cmd.args(["-I", "-B", "-m", "freefall.cli"])
+        .args(args)
+        .env_remove("FREEFALL_OWNER_TOKEN");
     cmd
 }
 
@@ -180,10 +195,15 @@ fn python_for(exe: &Path) -> Result<PathBuf, String> {
 /// over them) and return its exit code.
 fn run_inherited(python: &Path, args: &[String]) -> Result<i32, String> {
     #[cfg(windows)]
-    let _held = (!brain::dev_run()).then(|| crate::trust::pin_program(python, true)).transpose()?;
+    let _held = (!brain::dev_run())
+        .then(|| crate::trust::pin_program(python, true))
+        .transpose()?;
     let mut cmd = brain_command(python, args);
-    cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    let (mut child, _job) = brain::spawn_contained(&mut cmd, 0).map_err(|e| format!("could not start the brain: {e}"))?;
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    let (mut child, _job) =
+        brain::spawn_contained(&mut cmd, 0).map_err(|e| format!("could not start the brain: {e}"))?;
     let status = child.wait().map_err(|e| format!("the brain did not finish: {e}"))?;
     Ok(status.code().unwrap_or(1))
 }
@@ -192,7 +212,9 @@ fn run_inherited(python: &Path, args: &[String]) -> Result<i32, String> {
 /// in the brain's own key order), parsed, and its exit code.
 fn doctor_json(python: &Path, port: Option<u16>) -> Result<(String, Value, i32), String> {
     #[cfg(windows)]
-    let _held = (!brain::dev_run()).then(|| crate::trust::pin_program(python, true)).transpose()?;
+    let _held = (!brain::dev_run())
+        .then(|| crate::trust::pin_program(python, true))
+        .transpose()?;
     let mut args = vec!["doctor".to_string(), "--json".to_string()];
     if let Some(p) = port {
         args.extend(["--port".to_string(), p.to_string()]);
@@ -200,7 +222,9 @@ fn doctor_json(python: &Path, port: Option<u16>) -> Result<(String, Value, i32),
     let mut cmd = brain_command(python, &args);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     let (child, _job) = brain::spawn_contained(&mut cmd, 0).map_err(|e| format!("could not start the brain: {e}"))?;
-    let out = child.wait_with_output().map_err(|e| format!("the brain's check did not finish: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("the brain's check did not finish: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let report = serde_json::from_str(&text).map_err(|_| {
         format!(
@@ -213,9 +237,7 @@ fn doctor_json(python: &Path, port: Option<u16>) -> Result<(String, Value, i32),
 
 /// The report when there is no brain to ask: schema 1, every check named.
 pub fn not_installed_report(why: &str) -> Value {
-    let unknown = |detail: &str, required: bool| {
-        json!({ "ok": false, "required": required, "status": "unknown", "detail": detail, "fix": null })
-    };
+    let unknown = |detail: &str, required: bool| json!({ "ok": false, "required": required, "status": "unknown", "detail": detail, "fix": null });
     json!({
         "schema": 1,
         "name": "heffy",
@@ -256,9 +278,15 @@ pub fn render(report: &Value) -> String {
             (_, Some(true)) => "FIX ",
             _ => "note",
         };
-        out.push_str(&format!("  {mark}  {name:<12} {}\n", c["detail"].as_str().unwrap_or("")));
+        out.push_str(&format!(
+            "  {mark}  {name:<12} {}\n",
+            c["detail"].as_str().unwrap_or("")
+        ));
     }
-    let fixes: Vec<&str> = report["fixes"].as_array().map(|f| f.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let fixes: Vec<&str> = report["fixes"]
+        .as_array()
+        .map(|f| f.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     if report["ok"].as_bool() == Some(true) && fixes.is_empty() {
         out.push_str("\nHeffy is ready.\n");
     } else {
@@ -328,7 +356,10 @@ mod tests {
             parse(&s(&["mcp", "--http", "127.0.0.1:8766"])),
             Some(Ok(Agent::Mcp(s(&["mcp", "--http", "127.0.0.1:8766"]))))
         );
-        assert_eq!(parse(&s(&["mcp", "--print-config"])), Some(Ok(Agent::PrintConfig(Client::Claude))));
+        assert_eq!(
+            parse(&s(&["mcp", "--print-config"])),
+            Some(Ok(Agent::PrintConfig(Client::Claude)))
+        );
         for (name, client) in [
             ("claude", Client::Claude),
             ("Codex", Client::Codex),
@@ -344,16 +375,34 @@ mod tests {
                 Some(Ok(Agent::PrintConfig(client)))
             );
         }
-        assert!(parse(&s(&["mcp", "--print-config", "--client", "vim"])).unwrap().unwrap_err().contains("unknown client vim"));
+        assert!(
+            parse(&s(&["mcp", "--print-config", "--client", "vim"]))
+                .unwrap()
+                .unwrap_err()
+                .contains("unknown client vim")
+        );
         assert!(parse(&s(&["mcp", "--print-config", "--client"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--print-config", "--http", "x"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--client", "codex"])).unwrap().is_err());
-        assert_eq!(parse(&s(&["doctor"])), Some(Ok(Agent::Doctor { json: false, port: None })));
+        assert_eq!(
+            parse(&s(&["doctor"])),
+            Some(Ok(Agent::Doctor {
+                json: false,
+                port: None
+            }))
+        );
         assert_eq!(
             parse(&s(&["doctor", "--port", "8799", "--json"])),
-            Some(Ok(Agent::Doctor { json: true, port: Some(8799) }))
+            Some(Ok(Agent::Doctor {
+                json: true,
+                port: Some(8799)
+            }))
         );
-        for bad in [&["doctor", "--port", "0"][..], &["doctor", "--port", "70000"], &["doctor", "--ping"]] {
+        for bad in [
+            &["doctor", "--port", "0"][..],
+            &["doctor", "--port", "70000"],
+            &["doctor", "--ping"],
+        ] {
             assert!(parse(&s(bad)).unwrap().is_err(), "{bad:?}");
         }
     }
@@ -367,7 +416,15 @@ mod tests {
                 v,
                 json!({"mcpServers": {"heffy": {"type": "stdio", "command": EXE, "args": ["mcp"]}}})
             );
-            assert!(text.contains(r#""C:\\Program Files\\Heffy\\bin\\heffy-cli.exe""#), "{text}");
+            assert!(
+                text.contains(r#""C:\\Program Files\\Heffy\\bin\\heffy-cli.exe""#),
+                "{text}"
+            );
+            let at = |k: &str| text.find(k).unwrap();
+            assert!(
+                at("\"type\"") < at("\"command\"") && at("\"command\"") < at("\"args\""),
+                "{text}"
+            );
         }
     }
 
@@ -385,19 +442,34 @@ mod tests {
     #[test]
     fn opencode_gets_a_local_server_with_the_command_as_a_list() {
         let v: Value = serde_json::from_str(&print_config(Client::OpenCode, Path::new(EXE))).unwrap();
-        assert_eq!(v["mcp"]["servers"]["heffy"], json!({"type": "local", "command": [EXE, "mcp"]}));
+        assert_eq!(
+            v["mcp"]["servers"]["heffy"],
+            json!({"type": "local", "command": [EXE, "mcp"]})
+        );
         assert_eq!(v["$schema"], "https://opencode.ai/config.json");
+        let quoted: Value =
+            serde_json::from_str(&print_config(Client::OpenCode, Path::new(r#"C:\a "b"\heffy-cli.exe"#))).unwrap();
+        assert_eq!(
+            quoted["mcp"]["servers"]["heffy"]["command"][0],
+            r#"C:\a "b"\heffy-cli.exe"#
+        );
     }
 
     #[test]
     fn the_printed_path_has_no_verbatim_prefix() {
-        assert_eq!(display_path(Path::new(r"\\?\C:\Program Files\Heffy\bin\heffy-cli.exe")), EXE);
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\Program Files\Heffy\bin\heffy-cli.exe")),
+            EXE
+        );
         assert_eq!(display_path(Path::new(EXE)), EXE);
     }
 
     #[test]
     fn the_brain_command_is_isolated_and_carries_no_owner_token() {
-        let cmd = brain_command(Path::new(r"C:\Program Files\Heffy\brain\python\python.exe"), &s(&["mcp"]));
+        let cmd = brain_command(
+            Path::new(r"C:\Program Files\Heffy\brain\python\python.exe"),
+            &s(&["mcp"]),
+        );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, s(&["-I", "-B", "-m", "freefall.cli", "mcp"]));
         assert!(
@@ -415,7 +487,11 @@ mod tests {
         assert_eq!(python_for(&exe).unwrap_err(), NOT_INSTALLED);
         assert_eq!(run(Agent::Mcp(s(&["mcp"])), &exe), 1);
         assert_eq!(run(Agent::Doctor { json: true, port: None }, &exe), 1);
-        assert_eq!(run(Agent::PrintConfig(Client::Codex), &exe), 0, "printing needs no brain");
+        assert_eq!(
+            run(Agent::PrintConfig(Client::Codex), &exe),
+            0,
+            "printing needs no brain"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -426,12 +502,20 @@ mod tests {
         assert_eq!(r["ok"], false);
         let checks = r["checks"].as_object().unwrap();
         assert_eq!(
-            checks.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
-            ["app", "brain", "model", "permissions", "safety", "speech"].into_iter().collect()
+            checks
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["app", "brain", "model", "permissions", "safety", "speech"]
+                .into_iter()
+                .collect()
         );
         for c in checks.values() {
             let keys: std::collections::BTreeSet<_> = c.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys, ["detail", "fix", "ok", "required", "status"].into_iter().collect());
+            assert_eq!(
+                keys,
+                ["detail", "fix", "ok", "required", "status"].into_iter().collect()
+            );
         }
         assert_eq!(r["checks"]["brain"]["status"], "not_installed");
     }
@@ -449,6 +533,9 @@ mod tests {
         let text = render(&not_installed_report("No brain here."));
         assert!(text.contains("FIX   Brain        No brain here."), "{text}");
         assert!(text.contains("note  Voice"), "{text}");
-        assert!(text.contains("Heffy is not ready yet. To fix:\n  1. Install Heffy"), "{text}");
+        assert!(
+            text.contains("Heffy is not ready yet. To fix:\n  1. Install Heffy"),
+            "{text}"
+        );
     }
 }
