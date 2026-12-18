@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import getpass
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -44,6 +47,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from freefall import update  # noqa: E402
 
 PASSPHRASE_ENV = "HEFFY_UPDATE_KEY_PASSPHRASE"
+# `rekey` asks for two: this one is the new passphrase; the first is the old key's.
+NEW_PASSPHRASE_ENV = "HEFFY_UPDATE_KEY_NEW_PASSPHRASE"
 # The installer names a release carries (scripts/ci/release_files.py), by platform.
 NAMES = {
     "windows-x64": "Heffy-windows-x64.msi",
@@ -51,6 +56,8 @@ NAMES = {
     "linux-x86_64": "Freefall-linux-x86_64.AppImage",
 }
 MIN_PASSPHRASE = 16
+# What the first version of this script asked for: an old key keeps opening with it.
+OLD_MIN_PASSPHRASE = 12
 
 # The key file: scrypt (memory-hard: 256 MiB and about a second per guess on
 # a desktop) turns the passphrase into an AES-256-GCM key for the 32-byte
@@ -71,18 +78,24 @@ def outside_repo(path: Path, what: str) -> Path:
     return p
 
 
-def passphrase(confirm: bool) -> bytes:
-    env = os.environ.get(PASSPHRASE_ENV)
-    if env is not None:
-        text = env
+def passphrase(
+    confirm: bool,
+    *,
+    env: str = PASSPHRASE_ENV,
+    minimum: int = MIN_PASSPHRASE,
+    prompt: str = "Passphrase for the update key: ",
+) -> bytes:
+    value = os.environ.get(env)
+    if value is not None:
+        text = value
     else:
         if not sys.stdin.isatty():
-            raise Refused(f"No passphrase: run this in a terminal, or set {PASSPHRASE_ENV}.")
-        text = getpass.getpass("Passphrase for the update key: ")
+            raise Refused(f"No passphrase: run this in a terminal, or set {env}.")
+        text = getpass.getpass(prompt)
         if confirm and getpass.getpass("The same passphrase again: ") != text:
             raise Refused("The two passphrases differ.")
-    if len(text) < MIN_PASSPHRASE:
-        raise Refused(f"The passphrase must be at least {MIN_PASSPHRASE} characters long.")
+    if len(text) < minimum:
+        raise Refused(f"The passphrase must be at least {minimum} characters long.")
     return text.encode("utf-8")
 
 
@@ -244,13 +257,13 @@ def private_folder(path: Path) -> None:
         )
 
 
-def write_private(path: Path, data: bytes) -> None:
-    """A new file that only this account can open (no inherited permissions)."""
+def create_private(path: Path):
+    """A new file, opened for writing, that only this account can open (no
+    inherited permissions). It must not exist, and a link in its place is not
+    followed."""
     if sys.platform != "win32":
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        return
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        return os.fdopen(fd, "wb")
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -275,8 +288,50 @@ def write_private(path: Path, data: bytes) -> None:
     finally:
         _free(sd)
     fd = msvcrt.open_osfhandle(h, os.O_WRONLY | getattr(os, "O_BINARY", 0))
-    with os.fdopen(fd, "wb") as f:
+    return os.fdopen(fd, "wb")
+
+
+def write_private(path: Path, data: bytes) -> None:
+    with create_private(path) as f:
         f.write(data)
+
+
+def open_held(path: Path):
+    """`path` opened for reading, and kept so nobody can write to, rename or
+    delete it (nor rename a folder above it) while the file object lives
+    (Windows; elsewhere the private copy [`verified_copy`] makes is the
+    protection). A link in its place is refused, never followed."""
+    if sys.platform != "win32":
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as e:
+            raise Refused(f"Could not read {path} ({e.strerror}); a link is not accepted in its place.") from None
+        return os.fdopen(fd, "rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ, FILE_SHARE_READ only, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    h = kernel32.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80 | 0x00200000, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        raise Refused(f"Could not read {path} (error {ctypes.get_last_error()}); is it open for writing elsewhere?")
+    fd = msvcrt.open_osfhandle(h, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    f = os.fdopen(fd, "rb")
+    if os.fstat(f.fileno()).st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        f.close()
+        raise Refused(f"{path.name} is a link, not the installer itself. Name the installer file.")
+    return f
 
 
 def keygen(private: Path, key_id: str) -> dict:
@@ -310,13 +365,16 @@ def rekey(private: Path) -> dict:
     if data.startswith(ARMOR[0].encode()):
         raise Refused(f"{path} is already in the current format.")
     private_folder(path.parent)
-    secret = passphrase(confirm=False)
+    # The old key opens with the rules it was made under; the new passphrase
+    # is a separate one, asked for twice, and held to today's.
+    old = passphrase(confirm=False, minimum=OLD_MIN_PASSPHRASE, prompt="Current passphrase of the old key file: ")
     try:
-        key = serialization.load_pem_private_key(data, password=secret)
+        key = serialization.load_pem_private_key(data, password=old)
     except (ValueError, TypeError):
         raise Refused("The passphrase is wrong, or the file is not an encrypted update key.") from None
     if not isinstance(key, Ed25519PrivateKey):
         raise Refused("The key is not an Ed25519 key.")
+    secret = passphrase(confirm=True, env=NEW_PASSPHRASE_ENV, prompt="New passphrase for the key file: ")
     raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     priv = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
     new = path.with_name(path.name + ".new")
@@ -458,22 +516,73 @@ def check_windows(path: Path, version: str, publisher: str | None, allow_unsigne
     return sig["subject"]
 
 
-def describe(platform: str, path: Path) -> dict:
-    p = path.expanduser().resolve()
-    if p.name != NAMES[platform]:
-        raise Refused(f"The {platform} installer must be named {NAMES[platform]}, as in the release, not {p.name}.")
+def _hash_of(f, limit: int) -> tuple[str, int]:
     h = hashlib.sha256()
     size = 0
+    for block in iter(lambda: f.read(1 << 20), b""):
+        h.update(block)
+        size += len(block)
+        if size > limit:
+            break
+    return h.hexdigest(), size
+
+
+def describe(platform: str, path: Path) -> dict:
+    """Name, SHA-256 and size of the installer at `path`, read through a
+    handle nobody can write to while it is open."""
+    p = Path(os.path.abspath(path.expanduser()))
+    if p.name != NAMES[platform]:
+        raise Refused(f"The {platform} installer must be named {NAMES[platform]}, as in the release, not {p.name}.")
     try:
-        with p.open("rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                h.update(block)
-                size += len(block)
+        with open_held(p) as f:
+            digest, size = _hash_of(f, update.MAX_ASSET_BYTES)
     except OSError as e:
         raise Refused(f"Could not read {p} ({e.strerror}).") from None
     if not 0 < size <= update.MAX_ASSET_BYTES:
         raise Refused(f"{p.name} is {size} bytes; an update must be between 1 byte and 2 GiB.")
-    return {"name": p.name, "sha256": h.hexdigest(), "size": size}
+    return {"name": p.name, "sha256": digest, "size": size}
+
+
+@contextlib.contextmanager
+def verified_copy(platform: str, path: Path):
+    """The installer, described and ready to be checked, as one unchangeable
+    file: it is read once through a handle nobody can write to, copied into a
+    new folder only this account can open, and held there until the caller is
+    done. Hashing, the version, the Authenticode signature and the publisher
+    are all asked of that copy, so what is signed is what was checked. Yields
+    (the copy's path, its description)."""
+    p = Path(os.path.abspath(path.expanduser()))
+    if p.name != NAMES[platform]:
+        raise Refused(f"The {platform} installer must be named {NAMES[platform]}, as in the release, not {p.name}.")
+    work = Path(tempfile.gettempdir()) / f"heffy-sign-{os.urandom(8).hex()}"
+    private_folder(work)
+    held = None
+    try:
+        with open_held(p) as src:
+            copy = work / p.name
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with create_private(copy) as dst:
+                    for block in iter(lambda: src.read(1 << 20), b""):
+                        size += len(block)
+                        if size > update.MAX_ASSET_BYTES:
+                            break
+                        digest.update(block)
+                        dst.write(block)
+            except OSError as e:
+                raise Refused(f"Could not copy {p} ({e.strerror}).") from None
+            if not 0 < size <= update.MAX_ASSET_BYTES:
+                raise Refused(f"{p.name} is {size} bytes; an update must be between 1 byte and 2 GiB.")
+            held = open_held(copy)
+            described = describe(platform, copy)
+            if described["sha256"] != digest.hexdigest() or described["size"] != size:
+                raise Refused(f"The private copy of {p.name} does not match what was read; nothing was signed.")
+            yield copy, described
+    finally:
+        if held is not None:
+            held.close()
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def build(
@@ -490,12 +599,12 @@ def build(
         raise Refused("Name at least one installer (--windows, --macos or --linux).")
     assets = {}
     for plat, path in files.items():
-        a = describe(plat, path)
-        if plat == "windows-x64":
-            a["publisher"] = check_windows(path, version, publisher, allow_unsigned)
-        if plat == "macos-arm64":
-            a["team_id"] = team_id
-        assets[plat] = a
+        with verified_copy(plat, path) as (copy, a):
+            if plat == "windows-x64":
+                a["publisher"] = check_windows(copy, version, publisher, allow_unsigned)
+            if plat == "macos-arm64":
+                a["team_id"] = team_id
+            assets[plat] = a
     manifest = {
         "schema": 1,
         "version": version,
@@ -539,14 +648,45 @@ def sign(args) -> list[Path]:
     if m.version != args.version or set(m.assets) != set(files):
         raise Refused("The manifest did not read back as written.")
 
-    out = Path(args.out).expanduser().resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    written = []
-    for name, data in ((update.MANIFEST_NAME, raw), (update.SIGNATURE_NAME, signature)):
-        p = out / name
-        p.write_bytes(data)
-        written.append(p)
-    return written
+    return publish(Path(args.out), {update.MANIFEST_NAME: raw, update.SIGNATURE_NAME: signature}, listed, args.version, set(files))
+
+
+def publish(out: Path, files: dict[str, bytes], listed: list[bytes], version: str, platforms: set[str]) -> list[Path]:
+    """Writes the files into `out`, a folder only this account can change,
+    as new files under other names, reads those back the way an installed
+    Heffy does, and only then moves them over the final names: a file or a
+    link already called that is replaced, never written through."""
+    out = Path(os.path.abspath(out.expanduser()))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(out)
+
+    def read_back(paths: dict[str, Path]) -> None:
+        try:
+            with open_held(paths[update.MANIFEST_NAME]) as f, open_held(paths[update.SIGNATURE_NAME]) as g:
+                raw, sig = f.read(), g.read()
+            update.verify_signature(raw, sig, listed)
+            m = update.parse_manifest(raw)
+        except (OSError, update.UpdateError) as e:
+            raise Refused(f"What was written does not read back: {e}") from None
+        if raw != files[update.MANIFEST_NAME] or sig != files[update.SIGNATURE_NAME]:
+            raise Refused("What was written is not what was signed.")
+        if m.version != version or set(m.assets) != platforms:
+            raise Refused("The manifest did not read back as written.")
+
+    stage = {name: out / f"{name}.{os.urandom(6).hex()}.new" for name in files}
+    try:
+        for name, data in files.items():
+            write_private(stage[name], data)
+        read_back(stage)
+        final = {name: out / name for name in files}
+        for name in files:
+            os.replace(stage[name], final[name])
+    finally:
+        for t in stage.values():
+            with contextlib.suppress(OSError):
+                t.unlink()
+    read_back(final)
+    return list(final.values())
 
 
 def main(argv: list[str] | None = None) -> int:

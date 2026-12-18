@@ -160,7 +160,7 @@ def test_a_changed_key_file_or_a_wrong_passphrase_is_refused(made):
             rsm.unseal(f"{lines[0]}\n{bad}\n{lines[-1]}\n".encode(), PASS.encode())
 
 
-def test_rekey_keeps_the_key_and_writes_the_current_format(tmp_path, secret, capsys):
+def test_rekey_keeps_the_key_and_writes_the_current_format(tmp_path, secret, monkeypatch, capsys):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -178,6 +178,7 @@ def test_rekey_keeps_the_key_and_writes_the_current_format(tmp_path, secret, cap
     )
     with pytest.raises(rsm.Refused, match="run rekey"):
         rsm.load_private(old)
+    monkeypatch.setenv(rsm.NEW_PASSPHRASE_ENV, PASS)
     assert rsm.main(["rekey", "--private", str(old)]) == 0
     assert base64.b64encode(raw).decode() in capsys.readouterr().out
     back = rsm.load_private(old)
@@ -374,3 +375,150 @@ def test_the_passphrase_is_never_an_argument():
     assert "--passphrase" not in src and "--password" not in src
     run = subprocess.run([sys.executable, str(SCRIPT), "sign", "--help"], capture_output=True, text=True, check=True)
     assert "passphrase" not in run.stdout.lower()
+
+
+# ---------------------------------------------------------------- R1: the second review
+@windows
+def test_r1_2_the_hash_is_of_the_bytes_the_checks_read(made, tmp_path, monkeypatch):
+    """A file swapped in right after it is hashed is not what gets signed: the
+    version check reads the very bytes that were hashed, and nobody can write
+    to, rename or replace them while the checks run."""
+    private, keys, msi, _ = made
+    other = tmp_path / "other" / "Heffy-windows-x64.msi"
+    other.parent.mkdir()
+    make_msi(other, "0.3.0")
+    other.write_bytes(other.read_bytes() + b"\0" * 512)  # a different file, still a package
+    real_describe, real_version = rsm.describe, rsm.msi_product_version
+    seen = {}
+
+    def describe_then_swap(platform, path):
+        got = real_describe(platform, path)
+        try:  # the attacker's move, as soon as the hash is known
+            os.replace(other, msi)
+        except OSError:
+            pass
+        return got
+
+    def version_of_what_is_read(path):
+        seen["sha"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        with pytest.raises(OSError):
+            Path(path).open("ab")
+        with pytest.raises(OSError):
+            os.replace(tmp_path / "build" / "Heffy-windows-x64.msi", path)
+        return real_version(path)
+
+    monkeypatch.setattr(rsm, "describe", describe_then_swap)
+    monkeypatch.setattr(rsm, "msi_product_version", version_of_what_is_read)
+    out = tmp_path / "signed"
+    assert sign(private, keys, msi, out, "--allow-unsigned") == 0
+    m = update.parse_manifest((out / "heffy-update.json").read_bytes())
+    assert m.assets["windows-x64"].sha256 == seen["sha"]
+
+
+@windows
+def test_r1_2_a_link_instead_of_the_installer_is_refused(made, tmp_path, capsys):
+    private, keys, msi, _ = made
+    real = tmp_path / "real" / "Heffy-windows-x64.msi"
+    real.parent.mkdir()
+    real.write_bytes(msi.read_bytes())
+    link = tmp_path / "link" / "Heffy-windows-x64.msi"
+    link.parent.mkdir()
+    try:
+        os.symlink(real, link)
+    except OSError:
+        pytest.skip("no right to make a symbolic link here")
+    assert sign(private, keys, link, tmp_path / "o", "--allow-unsigned") == 1
+    assert "link" in capsys.readouterr().err
+    assert not (tmp_path / "o").exists()
+
+
+@windows
+def test_r1_9_an_existing_link_in_the_output_folder_is_replaced_not_written_through(made, tmp_path):
+    private, keys, msi, _ = made
+    out = tmp_path / "signed"
+    rsm.private_folder(out)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious")
+    os.link(victim, out / "heffy-update.json")
+    (out / "heffy-update.json.sig").write_text("old signature")
+    assert sign(private, keys, msi, out, "--allow-unsigned") == 0
+    assert victim.read_text() == "precious"
+    raw = (out / "heffy-update.json").read_bytes()
+    update.verify_signature(raw, (out / "heffy-update.json.sig").read_bytes(), update.load_keys(keys))
+    assert sorted(p.name for p in out.iterdir()) == ["heffy-update.json", "heffy-update.json.sig"]
+
+
+@windows
+def test_r1_9_the_output_folder_is_private_and_a_bad_write_leaves_the_old_files(made, tmp_path, monkeypatch, capsys):
+    private, keys, msi, _ = made
+    out = tmp_path / "signed"
+    assert sign(private, keys, msi, out, "--allow-unsigned") == 0
+    assert acl(out)[0]  # a folder the script made: this account only, no inheritance
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    # What is on disk must read back; if it does not, nothing is replaced.
+    real = update.verify_signature
+    calls = {"n": 0}
+
+    def fail_on_the_files(raw, sig, keys_):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the first is the in-memory check, the second reads the written files
+            raise UpdateError("the written file does not verify")
+        return real(raw, sig, keys_)
+
+    monkeypatch.setattr(update, "verify_signature", fail_on_the_files)
+    assert sign(private, keys, msi, out, "--allow-unsigned", "--published", "2026-12-21T10:00:00Z") == 1
+    assert "does not verify" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_r1_9_a_folder_others_can_change_is_not_written_into(made, tmp_path, monkeypatch, capsys):
+    private, keys, msi, _ = made
+    out = tmp_path / "shared"
+    out.mkdir()
+    monkeypatch.setattr(rsm, "private_folder", lambda p: (_ for _ in ()).throw(rsm.Refused(f"Other accounts can change {p}.")))
+    assert sign(private, keys, msi, out, "--allow-unsigned") == 1
+    assert "Other accounts can change" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_r1_10_rekey_asks_for_the_old_passphrase_by_the_old_rules(tmp_path, monkeypatch, capsys):
+    """A key made with the old 12-character minimum can still be migrated, to
+    a new passphrase that is asked for, confirmed and held to today's rules."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    monkeypatch.setattr(rsm, "SCRYPT_N", 2**14)
+    old_pass, new_pass = "fourteen-chars", "a much longer new passphrase"
+    assert len(old_pass) == 14
+    key = Ed25519PrivateKey.generate()
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    folder = tmp_path / "old"
+    rsm.private_folder(folder)
+    path = folder / "update-key.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(old_pass.encode()),
+        )
+    )
+    monkeypatch.setenv(rsm.PASSPHRASE_ENV, old_pass)
+    # The new one is short: refused, and the old file is untouched.
+    monkeypatch.setenv(rsm.NEW_PASSPHRASE_ENV, "too short")
+    assert rsm.main(["rekey", "--private", str(path)]) == 1
+    assert "at least 16" in capsys.readouterr().err
+    assert path.read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY")
+    # The new one missing in a script: asked for, not guessed from the old one.
+    monkeypatch.delenv(rsm.NEW_PASSPHRASE_ENV)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    assert rsm.main(["rekey", "--private", str(path)]) == 1
+    assert rsm.NEW_PASSPHRASE_ENV in capsys.readouterr().err
+    monkeypatch.setenv(rsm.NEW_PASSPHRASE_ENV, new_pass)
+    assert rsm.main(["rekey", "--private", str(path)]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv(rsm.PASSPHRASE_ENV, new_pass)
+    back = rsm.load_private(path)
+    assert back.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) == raw
+    monkeypatch.setenv(rsm.PASSPHRASE_ENV, "the old one, but 16+ long")
+    with pytest.raises(rsm.Refused, match="wrong"):
+        rsm.load_private(path)
