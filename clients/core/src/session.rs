@@ -66,6 +66,10 @@ pub struct ConfirmAsk {
     /// Not a command: a request heard after the wake word (S17). Asked even
     /// after a stop; a yes means the person resumes first.
     pub wake: bool,
+    /// The brain allows a spoken yes or no for this question (B2). False
+    /// for the most dangerous ones (send, delete, pay, password) and from
+    /// older brains: click only.
+    pub voice: bool,
     /// The whole text when `summary` shows it clipped (`confirm.request`
     /// `detail`, N4), as the brain sent it; the UI shows it through
     /// `safety::detail_text`.
@@ -941,6 +945,15 @@ impl<T: Transport> Client<T> {
         self.send(ev::WAKE_SOUND, &WakeSound { sound })
     }
 
+    /// B2: whether this client is listening for a spoken yes/no for an open
+    /// question, and the latest real output-level verdict for this computer.
+    pub fn send_confirm_voice(&mut self, confirm_id: &str, ready: bool, sound: Sound) -> Result<(), String> {
+        self.send(
+            ev::CONFIRM_VOICE,
+            &ConfirmVoice { confirm_id: confirm_id.to_string(), ready, sound },
+        )
+    }
+
     /// Planner context from the local memory; "" clears it on the brain.
     /// Cut to [`MAX_MEMORY_CHARS`] (the brain refuses longer).
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
@@ -1340,6 +1353,7 @@ impl<T: Transport> Client<T> {
                     summary: r.summary.clone(),
                     seconds,
                     wake: r.wake == Some(true),
+                    voice: r.voice == Some(true),
                     detail: r.detail.clone(),
                 }));
             }
@@ -1361,6 +1375,28 @@ impl<T: Transport> Client<T> {
                         approved,
                     },
                 )?;
+            }
+            BrainEvent::ConfirmDone(d) => {
+                // B2: the brain answered its own question by voice. The local
+                // click path sent confirm.reply already, so this one only
+                // closes the ask (and lets a wake launch step follow it).
+                let known = self.confirms.iter().any(|(id, _)| id == &d.confirm_id);
+                self.confirms.retain(|(id, _)| id != &d.confirm_id);
+                if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &d.confirm_id) {
+                    let (_, text, origin) = self.launch_heard.take().unwrap();
+                    if d.approved {
+                        self.launch_request = Some((text, origin));
+                    }
+                }
+                if d.approved && self.stopped {
+                    self.resume();
+                }
+                if known || self.events.is_some() {
+                    self.emit(SessionEvent::ConfirmDone {
+                        confirm_id: d.confirm_id.clone(),
+                        approved: d.approved,
+                    });
+                }
             }
             BrainEvent::AxQuery(q) if q.at.is_some() => {
                 // S12: the control under the point of a pixel click, for the

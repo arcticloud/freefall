@@ -14,7 +14,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..decide.local import _INVISIBLE, LocalDecider
+from ..decide.local import _INVISIBLE, LocalDecider, risky
 from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
@@ -486,6 +486,10 @@ class WireGate(SafetyGate):
         else:
             full = str(cmd.args.get("text") or "") if cmd.verb in TEXT_VERBS else None
         detail = confirm_detail(full)
+        summary = confirm_summary(cmd, target, self.held, lead=lead)
+        # B2: a spoken yes/no is allowed for ordinary steps only; sending,
+        # deleting, paying and passwords still need a click on the panel.
+        voice = not risky(f"{summary} {getattr(cmd, 'raw', '')}")
         # Every focus report that arrives while the question is open (B2
         # review, N7), not only the last one.
         s.focus_log = []
@@ -496,8 +500,9 @@ class WireGate(SafetyGate):
                 60,
                 confirm_id=key,
                 cmd_id=s.cmd_id,
-                summary=confirm_summary(cmd, target, self.held, lead=lead),
+                summary=summary,
                 countdown_s=60,
+                voice=voice,
                 **({"detail": detail} if detail else {}),
             )
         finally:

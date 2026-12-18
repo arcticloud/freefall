@@ -12,6 +12,8 @@ public enum EventType {
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
     public static let confirmReply = "confirm.reply"
+    /// Spoken yes/no readiness and real output level for an open confirmation.
+    public static let confirmVoice = "confirm.voice"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
@@ -46,6 +48,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The brain resolved a confirmation by voice: close it, do not reply.
+    public static let confirmDone = "confirm.done"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -419,6 +423,26 @@ public struct ConfirmReply: Codable, Equatable, Sendable {
     }
 }
 
+public struct ConfirmVoice: Codable, Equatable, Sendable {
+    public var confirm_id: String
+    public var ready: Bool
+    public var sound: String
+    public init(confirmID: String, ready: Bool, sound: String) {
+        self.confirm_id = confirmID
+        self.ready = ready
+        self.sound = sound
+    }
+}
+
+public struct ConfirmDone: Codable, Equatable, Sendable {
+    public var confirm_id: String
+    public var approved: Bool
+    public init(confirmID: String, approved: Bool) {
+        self.confirm_id = confirmID
+        self.approved = approved
+    }
+}
+
 public struct ClientState: Codable, Equatable, Sendable {
     public struct Point: Codable, Equatable, Sendable {
         public var x: Double
@@ -607,17 +631,20 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var countdown_s: Double
     /// A request heard after the wake word, not a command: yes starts it.
     public var wake: Bool? = nil
+    /// The brain accepts a spoken yes/no for this question (not risky ones).
+    public var voice: Bool? = nil
     /// The whole text when `summary` shows it clipped (B2 review, N4).
     public var detail: String?
     public init(
         confirmID: String, cmdID: String?, summary: String, countdown: Double,
-        wake: Bool? = nil, detail: String? = nil
+        wake: Bool? = nil, voice: Bool? = nil, detail: String? = nil
     ) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
         self.wake = wake
+        self.voice = voice
         self.detail = detail
     }
 }

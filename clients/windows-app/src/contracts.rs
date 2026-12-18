@@ -834,6 +834,10 @@ pub struct ConfirmView {
     pub summary: String,
     /// Whole seconds until it denies by itself.
     pub seconds_left: f64,
+    /// B2: a spoken yes or no answers this question too (not risky ones,
+    /// and only while the client listens for it).
+    #[serde(default)]
+    pub voice: bool,
     /// The whole text the summary clipped (`confirm.request.detail`, N4),
     /// every hidden character escaped (`safety::detail_text`); the panel's
     /// card shows it in a scrolling box under the question. None when the

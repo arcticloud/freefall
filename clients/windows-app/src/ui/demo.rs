@@ -165,6 +165,7 @@ pub fn phase_view(base: &AppView, phase: usize, started: f64) -> AppView {
                 id: "c-demo".into(),
                 summary: "Send the email to Dana Whitfield with the weekly report attached".into(),
                 seconds_left: 30.0,
+                voice: false,
                 detail: None,
             });
         }
