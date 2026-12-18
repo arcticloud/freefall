@@ -17,11 +17,27 @@ use super::*;
 pub(super) const ON_THIS_PC: &str = "on-this-pc";
 
 /// A settings change that leaves the planner on this PC keeps everything
-/// else here too: the offline safety check and the Windows voice.
-pub(super) fn keep_local(s: &mut Settings) {
-    if offline::on_this_pc(&s.provider) {
-        s.decider = "local".into();
-        s.voice_engine = "system".into();
+/// else here too: the offline safety check, the Windows voice and, when a
+/// speech model is on this PC, speech recognition on it (a cloud one would
+/// leave the brain with no speech at all: it gets `--stt off`).
+/// `installed`: is this speech model downloaded; `fallback`: the one the
+/// plan picked for the person's language.
+pub(super) fn keep_local(s: &mut Settings, installed: impl Fn(&str) -> bool, fallback: &str) {
+    if !offline::on_this_pc(&s.provider) {
+        return;
+    }
+    s.decider = "local".into();
+    s.voice_engine = "system".into();
+    if !s.voice_local {
+        let here = s
+            .speech_model
+            .clone()
+            .filter(|m| installed(m))
+            .or_else(|| Some(fallback.to_string()).filter(|m| !m.is_empty() && installed(m)));
+        if let Some(m) = here {
+            s.voice_local = true;
+            s.speech_model = Some(m);
+        }
     }
 }
 
@@ -163,6 +179,24 @@ impl Controller {
             OfflineMsg::Ready { vision, speech, ms, device } => {
                 self.models.installing = None;
                 self.trace(format!("on_this_pc_ready:{device}"));
+                if self.busy() {
+                    // The switch restarts the brain: not in the middle of a
+                    // task. The button switches once it is over.
+                    log("on this pc: passed the test, not switched while the agent acts");
+                    let v = &mut self.view.on_this_pc;
+                    v.state = "downloaded".into();
+                    v.step.clear();
+                    v.need_mb = 0.0;
+                    v.done_mb = v.total_mb;
+                    v.test_ms = Some(ms);
+                    v.device = device;
+                    v.error = Some(
+                        "It passed the test, but Heffy was doing a task, so it did not switch. Press the button again when the task is over."
+                            .into(),
+                    );
+                    self.check_models();
+                    return;
+                }
                 let v = &mut self.view.on_this_pc;
                 v.state = "ready".into();
                 v.step.clear();
@@ -177,13 +211,9 @@ impl Controller {
                 s.provider_base_url = String::new();
                 s.voice_local = true;
                 s.speech_model = Some(speech);
-                keep_local(&mut s);
                 self.view.connect.verified = Some(s.provider.clone());
                 self.view.connect.needed = None;
                 log(&format!("on this pc: switched to {}", s.provider));
-                if self.live_on {
-                    self.end_live(true);
-                }
                 self.save_settings(s);
                 // The speech model it brought shows as downloaded.
                 self.check_models();

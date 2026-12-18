@@ -1681,7 +1681,8 @@ impl Controller {
     }
 
     fn save_settings(&mut self, mut new: Settings) {
-        on_this_pc::keep_local(&mut new);
+        let ready: Vec<String> = self.view.speech_models.iter().filter(|m| m.installed).map(|m| m.spec.clone()).collect();
+        on_this_pc::keep_local(&mut new, |m| ready.iter().any(|r| r == m), &self.view.on_this_pc.speech);
         // A page can only pick a built-in companion; anything else keeps the
         // current one.
         if !crate::companion::known(&new.companion) {

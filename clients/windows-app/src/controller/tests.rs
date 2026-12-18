@@ -1013,6 +1013,86 @@ fn keep_it_on_this_pc_downloads_tests_and_then_switches() {
     assert_eq!(h.rec.borrow().speech.len(), before, "not removed while in use");
 }
 
+fn ready_plan() -> super::offline::OfflineMsg {
+    super::offline::OfflineMsg::Plan {
+        vision: "qwen3-vl-2b".into(),
+        speech: "gigaam:v4".into(),
+        need: 0,
+        total: 2_206_922_152,
+        ready: true,
+        problem: None,
+        fast: Some(true),
+        card: String::new(),
+    }
+}
+
+/// The download and the test take minutes; a task started meanwhile is
+/// not cut off by a brain restart. The panel says why, and the button
+/// switches once the task is over.
+#[test]
+fn a_passed_test_does_not_switch_while_a_task_runs() {
+    use super::offline::{OfflineMsg, OfflineReq};
+    let mut s = accepted();
+    s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+    s.voice_language = "ru".into();
+    let mut h = Harness::connected(s);
+    h.act(UiAction::OpenSettings);
+    offline(&mut h, ready_plan());
+    h.act(UiAction::KeepOnThisPc);
+    offline(&mut h, OfflineMsg::Step("test".into()));
+    h.event(task(1, "active", "rename the file"));
+    let ensures = h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count();
+    offline(
+        &mut h,
+        OfflineMsg::Ready { vision: "local:qwen3-vl-2b".into(), speech: "gigaam:v4".into(), ms: 812.0, device: "gpu".into() },
+    );
+    assert_eq!(h.ctl.settings().provider, "openrouter:google/gemini-3.1-flash-lite", "not switched mid-task");
+    assert_eq!(
+        h.rec.borrow().brain.iter().filter(|r| matches!(r, BrainReq::Ensure { .. })).count(),
+        ensures,
+        "the brain is not restarted"
+    );
+    let v = h.ctl.view().on_this_pc.clone();
+    assert_eq!((v.state.as_str(), v.active), ("downloaded", false));
+    assert!(v.error.as_deref().is_some_and(|e| e.contains("task")), "{:?}", v.error);
+    h.event(task(1, "done", "rename the file"));
+    h.act(UiAction::KeepOnThisPc);
+    assert_eq!(
+        h.rec.borrow().speech.last(),
+        Some(&SpeechReq::Offline(OfflineReq::Install { speech: "gigaam:v4".into() }))
+    );
+}
+
+/// Settings > Voice cannot leave a brain on this PC without speech: when
+/// its speech model is here, a saved page keeps the voice on this PC.
+#[test]
+fn on_this_pc_keeps_the_voice_on_this_pc_when_its_model_is_here() {
+    let mut s = accepted();
+    s.provider = "local:qwen3-vl-2b".into();
+    s.voice_local = true;
+    s.speech_model = Some("gigaam:v4".into());
+    let mut h = Harness::connected(s);
+    h.internal
+        .send(Internal::Speech(SpeechMsg::Status { ready: vec!["gigaam:v4".into()], problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    let mut page = h.ctl.settings().clone();
+    page.voice_local = false;
+    page.stt = "openai:gpt-4o-mini-transcribe".into();
+    h.act(UiAction::SaveSettings { settings: page });
+    let s = h.ctl.settings().clone();
+    assert!(s.voice_local, "the cloud voice cannot be picked on this PC");
+    assert_eq!(s.speech_model.as_deref(), Some("gigaam:v4"));
+
+    // Without a speech model here, there is nothing to keep on.
+    h.internal.send(Internal::Speech(SpeechMsg::Status { ready: vec![], problem: None })).unwrap();
+    h.ctl.tick();
+    let mut page = h.ctl.settings().clone();
+    page.voice_local = false;
+    h.act(UiAction::SaveSettings { settings: page });
+    assert!(!h.ctl.settings().voice_local);
+}
+
 fn task(id: i64, state: &str, title: &str) -> SessionEvent {
     SessionEvent::Task(TaskUpdated {
         task_id: json!(id),
