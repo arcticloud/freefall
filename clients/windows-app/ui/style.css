@@ -434,6 +434,9 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-problem.slim .p-art, .p-problem.slim h2 { display: none; }
 .p-problem.slim p { margin: 0; color: var(--ink); font-size: 13px; line-height: 18px; }
 .p-problem .retry { margin-top: 12px; }
+/* What happened -> what to do -> what still works, in Heffy's voice. */
+.p-problem .p-saved { margin: 12px 0 0; font-size: 13px; line-height: 18px; color: var(--ink); }
+.p-problem .p-works { margin: 4px 0 0; font-size: 13px; line-height: 18px; color: var(--ink-2); }
 
 /* The question before a risky step: everything pinned but the quoted text. */
 .p-confirm { margin-top: 6px; display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; font-family: var(--pf); font-size: var(--p-body); line-height: var(--p-lh); }

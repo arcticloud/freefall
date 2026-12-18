@@ -1026,14 +1026,14 @@
     const head = h('div', { class: 'p-head' }, headArt, h('span', { class: 'name' }, 'Heffy'), statusText,
       h('button', { class: 'iconbtn', type: 'button', title: 'Settings', 'aria-label': 'Settings', onclick: () => send({ type: 'open_settings' }) }, icon('gear')));
 
-    // No brain, a brain that is starting or failed, or one Heffy did not start.
+    // No model, one that is starting or failed, or one Heffy did not start.
     const probTitle = h('h2');
     const probText = h('p', { class: 'sel' });
-    const retry = button('Retry', 'retry', () => send({ type: 'retry_brain' }));
+    const retry = button('Retry', 'retry primary', () => send({ type: 'retry_brain' }));
     const repair = answerButtons(() => V && V.brain.detail, () => V && V.brain.state === 'home_access_denied')(
       'Repair access', 'primary', () => ({ type: 'repair_home_access' }));
-    // No model can run: one way back to the brain step.
-    const connectBtn = button('Connect a brain', 'primary', () => send({ type: 'open_connect' }));
+    // No model can run: one way back to the model step.
+    const connectBtn = button('Connect a model', 'primary', () => send({ type: 'open_connect' }));
     // A model on this PC whose app is closed: start it and retry, or pick another.
     const retryBtn = button('Retry', 'primary', () => send({ type: 'retry_brain' }));
     const otherLink = link('Pick another model', () => send({ type: 'open_connect' }));
@@ -1041,8 +1041,10 @@
     const probMark = { el: mark(88) };
     const probPose = poseFigure(150, probMark);
     const probArt = h('div', { class: 'p-art' }, probPose.el);
+    const probSaved = h('p', { class: 'p-saved' }, 'Your request is saved.');
+    const probWorks = h('p', { class: 'p-works' }, 'Settings and History still work.');
     const problem = h('div', { class: 'p-problem', role: 'alert' }, probArt, probTitle, probText,
-      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink, repair), retry);
+      h('div', { class: 'p-connect' }, connectBtn, retryBtn, brainBtn, otherLink, repair), retry, probSaved, probWorks);
 
     const input = h('input', { type: 'text', placeholder: 'Ask Heffy to do something', 'aria-label': 'Ask Heffy', spellcheck: 'false', autocomplete: 'off' });
     input.addEventListener('keydown', (e) => {
@@ -1152,7 +1154,8 @@
       h('div', { class: 'c-sum' }, 'Keep the settings from your settings file?'), aReason,
       h('div', { class: 'a-why' }, 'Until you choose, Heffy uses the safer values on the right. Keep them only if you set these values yourself.'), aList, aActions);
 
-    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox);
+    const updateCard = UpdateCard();
+    const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, updateCard, modeBox);
 
     // Activity: the task, the answer, Recent.
     const answerText = h('div', { class: 'answer-text sel' });
@@ -1365,13 +1368,18 @@
       statusText.title = full;
       statusText.setAttribute('aria-label', full);
 
-      // S7b: a brain Heffy did not start cannot prove whose it is.
+      // S7b: a model Heffy did not start cannot prove whose it is.
       const unverified = ready && !!v.brain_unverified;
-      show(problem, !ready || unverified);
+      const starting = b.state === 'starting' && !needs;
+      const problemShown = !ready || unverified;
+      const ct = v.cant_think;
+      show(problem, problemShown);
+      // A pending update waits while an error is on screen: it is not urgent.
+      show(updateCard, !problemShown);
       [connectBtn, retryBtn, brainBtn, otherLink, retry, repair].forEach((x) => show(x, false));
-      problem.classList.toggle('slim', unverified || (b.state === 'starting' && !needs));
+      problem.classList.toggle('slim', unverified || starting);
       if (unverified) {
-        setText(probText, b.detail || 'Not verified: Heffy did not start this brain.');
+        setText(probText, b.detail || 'Not verified: Heffy did not start this program.');
       } else if (b.state === 'home_access_denied') {
         probPose.set(null);
         setText(probTitle, 'Heffy can’t open its data folder.');
@@ -1381,23 +1389,23 @@
         show(repair, true);
       } else if (!ready) {
         const needed = (v.connect || {}).needed;
-        const starting = b.state === 'starting' && !needed;
         // The app's own reason and its one fix, when it knows one.
-        const ct = v.cant_think;
-        // The controller's line starts "I can't think right now: ": the
+        // The controller's line starts "Heffy can't think right now: ": the
         // heading says that once, and the cause follows as its own sentence.
-        const CT = 'I can’t think right now: ';
+        const CT = 'Heffy can’t think right now: ';
         const ctOwn = !!ct && ct.line.startsWith(CT);
-        setText(probTitle, ctOwn ? 'I can’t think right now.' : needed || ct ? 'I can’t think without a brain.' : 'My brain is not running.');
-        setText(probText, starting ? b.detail || 'Starting the brain on this PC.' : ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || 'The brain is not running.');
+        setText(probTitle, 'Heffy can’t think right now.');
+        setText(probText, starting ? b.detail || 'Heffy is starting on this PC.' : ct ? (ctOwn ? ct.line.charAt(CT.length).toUpperCase() + ct.line.slice(CT.length + 1) : ct.line) : needed || b.detail || 'Heffy is not running.');
         const onPc = !!needed && LOCAL_GROUP.includes(providerOf(v.settings.provider).vendor);
         show(connectBtn, ct ? ct.fix === 'connect' && !onPc : !!needed && !onPc);
         probPose.set(needed && !onPc ? 'sleeping' : null);
         show(retryBtn, ct ? ct.fix === 'retry' || onPc : onPc);
         show(brainBtn, !!ct && ct.fix === 'brain');
-        show(otherLink, onPc);
+        show(otherLink, ct ? !(ct.fix === 'connect' && !onPc) : onPc);
         show(retry, !ct && !starting && !needed);
       }
+      show(probSaved, !!ct && !!ct.saved);
+      show(probWorks, !problem.classList.contains('slim'));
       const sa = v.settings_ask;
       show(askCard, !!sa);
       if (sa) {
@@ -2643,7 +2651,7 @@
   }
   function thinksWith(s, m, nm) {
     const p = providerOf(s.provider || '');
-    if (!s.provider) return 'No brain is connected yet.';
+    if (!s.provider) return 'No model is connected yet.';
     if (p.vendor === 'fake') return 'I think with the Demo model, a scripted example.';
     if (p.vendor === PC) return 'I think with ' + (PCV().vision_name || p.model) + ', which runs right here on this PC.';
     const name = modelName(s, m, nm);

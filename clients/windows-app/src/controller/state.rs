@@ -71,7 +71,7 @@ fn shown_name(name: &str) -> String {
 /// "Do it for real" with no app picked for Background.
 pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
 
-const LOST_BRAIN: &str = "Lost my brain: ask again";
+const LOST_BRAIN: &str = "Lost the connection: ask again";
 
 /// `client` in session.create.
 pub const CLIENT_NAME: &str = concat!(
@@ -89,7 +89,7 @@ const INSERT_DELAY: Duration = Duration::from_millis(350);
 /// stays busy this long: the next one may follow (S7g).
 /// What the panel says while connected to a brain the app did not start
 /// (`auto_start_brain = false` or `--no-brain`): no owner proof (S7b).
-pub const BRAIN_NOT_VERIFIED: &str = "Not verified: Heffy did not start this brain, so it cannot check whose it is. Your screen, voice and typed text go to whatever program answers on this port.";
+pub const BRAIN_NOT_VERIFIED: &str = "Not verified: Heffy did not start this program, so it cannot check whose it is. Your screen, voice and typed text go to whatever program answers on this port.";
 pub const ACT_QUIET: Duration = Duration::from_secs(10);
 /// A command or an insert that never says it is done stops counting after
 /// this long, so a lost reply cannot lock the settings for good.
@@ -323,6 +323,9 @@ pub struct Controller {
     talk_cut: bool,
     brain_failures: u32,
     pending: Vec<Inbound>,
+    /// A typed request refused because Heffy could not think, kept and sent
+    /// once the connection comes back (the card says it is saved).
+    saved_ask: Option<String>,
     route: SharedRoute,
     mic_gen: u64,
     listening: bool,
@@ -817,6 +820,7 @@ impl Controller {
             talk_cut: false,
             brain_failures: 0,
             pending: Vec::new(),
+            saved_ask: None,
             route: Arc::new(Mutex::new(Route::default())),
             mic_gen: 0,
             listening: false,
@@ -1216,7 +1220,12 @@ impl Controller {
     /// brain is connected or on its way.
     fn cant_think(&self) -> Option<CantThink> {
         let say = |short: &str, line: String, fix: &str| {
-            Some(CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {line}"), fix: fix.into() })
+            Some(CantThink {
+                short: short.into(),
+                line: format!("Heffy can\u{2019}t think right now: {line}"),
+                fix: fix.into(),
+                saved: self.saved_ask.is_some(),
+            })
         };
         if !self.settings.disclosure_accepted {
             return None;
@@ -1226,11 +1235,11 @@ impl Controller {
             !c.ok && c.problem.as_deref() == Some("key") && self.settings.provider.ends_with(&format!(":{}", c.model))
         });
         if let Some(c) = refused {
-            return say("My key was refused", format!("{} {}", lower_first(&c.message), "Paste a working key in Connect a brain."), "connect");
+            return say("Key not accepted", format!("{} {}", lower_first(&c.message), "Paste a working key to fix it."), "connect");
         }
         if let Some(n) = &self.view.connect.needed {
             if matches!(self.conn, Conn::Off | Conn::Failed(_)) {
-                return say("No brain connected", lower_first(n), "connect");
+                return say("No model connected", lower_first(n), "connect");
             }
         }
         if !matches!(self.conn, Conn::Failed(_)) {
@@ -1238,17 +1247,17 @@ impl Controller {
         }
         match &self.no_brain {
             Some(NoBrain::Port(who)) => say(
-                "Another program has my port",
+                "Port taken by another program",
                 format!(
-                    "another program is using my port. Quit {}, or open Settings \u{2192} Models.",
+                    "another program is using the port Heffy needs. Quit {}, or open Settings \u{2192} Models.",
                     who.as_deref().unwrap_or("it")
                 ),
                 "brain",
             ),
-            Some(NoBrain::Stopped(why)) => say("My brain stopped", format!("my brain stopped. {why}"), "retry"),
-            Some(NoBrain::Failed(why)) => say("My brain is not running", lower_first(why), "retry"),
+            Some(NoBrain::Stopped(why)) => say("Heffy stopped", lower_first(why), "retry"),
+            Some(NoBrain::Failed(why)) => say("Heffy is not running", lower_first(why), "retry"),
             None => match &self.conn {
-                Conn::Failed(why) => say("My brain is not running", lower_first(why), "retry"),
+                Conn::Failed(why) => say("Heffy is not running", lower_first(why), "retry"),
                 _ => None,
             },
         }
@@ -1413,7 +1422,7 @@ impl Controller {
         }
         let s = self.effective();
         if let Err(e) = freefall_client_core::transport::loopback_addr(s.brain_url.trim()) {
-            let why = format!("The brain URL in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session.");
+            let why = format!("The address in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session.");
             self.brain_failed(why);
             return;
         }
@@ -1422,17 +1431,17 @@ impl Controller {
             return;
         }
         if s.provider.trim().is_empty() {
-            self.view.connect.needed = Some("No brain is connected yet.".into());
-            self.brain_failed("No brain is connected yet.".into());
+            self.view.connect.needed = Some("No model is connected yet.".into());
+            self.brain_failed("No model is connected yet.".into());
             return;
         }
         self.conn = Conn::Starting;
         self.view.brain = BrainView {
             state: BrainState::Starting,
             detail: Some(if s.auto_start_brain {
-                "Starting the brain".into()
+                "Starting Heffy".into()
             } else {
-                "Looking for the brain".into()
+                "Looking for Heffy".into()
             }),
         };
         let keys = if s.auto_start_brain {
@@ -1515,12 +1524,12 @@ impl Controller {
                 if self.brain_failures <= BRAIN_RETRIES {
                     let wait = Duration::from_secs(2 * u64::from(self.brain_failures));
                     self.notice(format!(
-                        "The brain stopped; starting it again ({} of {BRAIN_RETRIES}).",
+                        "Heffy stopped; starting it again ({} of {BRAIN_RETRIES}).",
                         self.brain_failures
                     ));
                     self.after(wait, Timer::Reconnect);
                 } else {
-                    self.notice("The brain keeps stopping. Fix the problem above, then press Retry.");
+                    self.notice("Heffy keeps stopping. Fix the problem above, then press Retry.");
                 }
             }
             Internal::Mic { generation, msg } => self.on_mic(generation, msg),
@@ -1554,7 +1563,7 @@ impl Controller {
                 let why = view
                     .detail
                     .clone()
-                    .unwrap_or_else(|| "The brain is not available.".into());
+                    .unwrap_or_else(|| "Heffy is not available.".into());
                 self.no_brain = Some(if view.state == BrainState::Foreign {
                     NoBrain::Port(d.held_by.clone())
                 } else {
@@ -2398,12 +2407,16 @@ impl Controller {
             t.chars().count(),
             if replay { ", replay" } else { "" }
         ));
-        if let Some(c) = self.cant_think() {
+        let no_think = self.cant_think().is_some();
+        if no_think {
             log("ask: refused, no brain");
+            self.saved_ask = Some(t.to_string());
+            let c = self.cant_think().expect("just checked");
             self.show_error(&c.short);
             self.notice(c.line);
             return;
         }
+        self.saved_ask = None;
         if replay {
             self.replays.push(t.to_string());
         } else if let Some(cmd) = routines::parse(t) {
@@ -2470,12 +2483,16 @@ impl Controller {
         if text.trim().is_empty() || !self.settings.disclosure_accepted {
             return;
         }
-        if let Some(c) = self.cant_think() {
+        let no_think = self.cant_think().is_some();
+        if no_think {
             log("ask: refused, no brain");
+            self.saved_ask = Some(text.trim().to_string());
+            let c = self.cant_think().expect("just checked");
             self.show_error(&c.short);
             self.notice(c.line);
             return;
         }
+        self.saved_ask = None;
         self.replays.push(text.trim().to_string());
         self.send_or_queue(msg);
     }
@@ -3357,6 +3374,15 @@ impl Controller {
                 }
                 for m in queued {
                     self.send(m);
+                }
+                // A typed request kept while Heffy could not think goes now.
+                if let Some(text) = self.saved_ask.take() {
+                    log("ask: sending the saved request");
+                    self.asked.push_back(text.clone());
+                    while self.asked.len() > 8 {
+                        self.asked.pop_front();
+                    }
+                    self.send(Inbound::Ask { text, replay: false });
                 }
             }
             SessionEvent::Disconnected { reason, retry_in } => {

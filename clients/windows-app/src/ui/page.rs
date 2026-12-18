@@ -892,6 +892,33 @@ mod tests {
         assert!(JS.contains("'repair_home_access'"));
     }
 
+    /// UX-4: the error card speaks in Heffy's one voice: what happened ->
+    /// what to do -> what still works. One main button by `fix`, a secondary
+    /// "Pick another model" link, "Your request is saved" only when the
+    /// controller keeps it, no update card competing with the error.
+    #[test]
+    fn the_error_card_speaks_in_one_voice_and_hides_the_update() {
+        let panel = &JS[JS.find("function Panel()").unwrap()..JS.find("// ---------------------------------------------------------------- History").unwrap()];
+        assert!(panel.contains("const connectBtn = button('Connect a model', 'primary'"));
+        assert!(panel.contains("setText(probTitle, 'Heffy can\u{2019}t think right now.');"));
+        assert!(panel.contains("Your request is saved."));
+        assert!(panel.contains("Settings and History still work."));
+        assert!(panel.contains("show(probSaved, !!ct && !!ct.saved);"));
+        assert!(panel.contains("show(probWorks, !problem.classList.contains('slim'));"));
+        assert!(panel.contains("show(updateCard, !problemShown);"));
+        assert!(panel.contains("show(otherLink, ct ? !(ct.fix === 'connect' && !onPc) : onPc);"));
+        assert!(!panel.contains("I can\u{2019}t think"));
+        assert!(!panel.contains("My brain is not running"));
+        assert!(!panel.contains("Connect a brain'"));
+        let css = lf(include_str!("../../ui/style.css"));
+        assert!(css.contains(".p-problem .p-saved {") && css.contains(".p-problem .p-works {"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(contracts.contains("    pub saved: bool,"), "CantThink carries whether the request is kept");
+        let state = lf(include_str!("../controller/state.rs"));
+        assert!(state.contains("self.saved_ask = Some(t.to_string());"));
+        assert!(state.contains("if let Some(text) = self.saved_ask.take()"));
+    }
+
     /// G8: the notice's two buttons are answer buttons (a real click with its
     /// proof), and the shell checks that click like a question's Yes.
     #[test]
@@ -975,7 +1002,10 @@ mod tests {
         let top = &panel[panel.find("const top = ").unwrap()..];
         // UpdateCard shows only the notice before the first update check or an
         // update that is ready to install, and folds to one line after Later.
-        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, UpdateCard(), modeBox)");
+        // An error on screen puts it away until it is fixed.
+        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, updateCard, modeBox)");
+        assert!(panel.contains("const updateCard = UpdateCard();"));
+        assert!(panel.contains("show(updateCard, !problemShown);"));
     }
 
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
@@ -1228,8 +1258,8 @@ mod tests {
         let css = lf(include_str!("../../ui/style.css"));
         assert!(css.contains(".p-out-act { display: flex; align-items: flex-end; justify-content: flex-end;"));
         assert!(css.contains("white-space: normal; overflow-wrap: anywhere; word-break: normal; text-wrap: balance;"));
-        // The cant-think card says "I can't think right now" once, then the cause.
-        assert!(JS.contains("const CT = 'I can\u{2019}t think right now: ';") && state.contains("line: format!(\"I can\\u{2019}t think right now: {line}\")"));
+        // The cant-think card says "Heffy can't think right now" once, then the cause.
+        assert!(JS.contains("const CT = 'Heffy can\u{2019}t think right now: ';") && state.contains("line: format!(\"Heffy can\\u{2019}t think right now: {line}\")"));
         // The cant-think card's "brain" fix opens Settings on the brain.
         assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:brain' })") && JS.contains("h('div', { class: 'group', 'data-anchor': 'brain' }"));
     }

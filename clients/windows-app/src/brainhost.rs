@@ -206,7 +206,7 @@ fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> O
 }
 
 /// What the panel says when no brain can be used.
-const MISSING_BRAIN: &str = "Heffy's brain is missing from this install. Reinstall Heffy (or, in a source checkout, run pip install -e . in a virtual environment that is on PATH).";
+const MISSING_BRAIN: &str = "Heffy's program files are missing from this install. Reinstall Heffy (or, in a source checkout, run pip install -e . in a virtual environment that is on PATH).";
 
 /// The first `dir\name` in a PATH value whose folder and file pass
 /// `trusted` (S3: a folder another user can write may hold anything).
@@ -340,7 +340,7 @@ impl BrainHost {
             Err(e) => {
                 self.stop();
                 return failed(format!(
-                    "The brain URL in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session."
+                    "The address in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session."
                 ));
             }
         };
@@ -354,7 +354,7 @@ impl BrainHost {
                 // only for the brain Heffy starts: it checks the model's
                 // files, and a brain the user started may run a cloud model.
                 return failed(
-                    "The model on this PC runs only in the brain Heffy starts itself. Turn on Start the brain automatically in Settings > Models, or pick another model."
+                    "Heffy runs a model on this PC only in the copy Heffy starts itself. Turn on Start the brain automatically in Settings > Models, or pick another model."
                         .into(),
                 );
             }
@@ -365,7 +365,7 @@ impl BrainHost {
                 }
             } else {
                 failed(format!(
-                    "No brain is running at {place}. Start one, or turn on Start the brain automatically in Settings > Models."
+                    "Heffy is not running at {place}. Start Heffy, or turn on Start the brain automatically in Settings > Models."
                 ))
             };
         }
@@ -522,7 +522,7 @@ impl BrainHost {
     ) -> BrainView {
         let token = match new_token() {
             Ok(t) => t,
-            Err(e) => return failed(format!("Could not make the brain's owner token: {e}")),
+            Err(e) => return failed(format!("Could not make Heffy's owner token: {e}")),
         };
         let mut secrets: Vec<String> = keys.iter().map(|(_, v)| v.clone()).collect();
         secrets.push(token.clone());
@@ -571,7 +571,7 @@ impl BrainHost {
             Err(e) => {
                 lock(&log).line(&format!("--- could not start: {e}"));
                 return failed(format!(
-                    "Could not start the brain ({}): {e}",
+                    "Could not start Heffy ({}): {e}",
                     launcher.program.display()
                 ));
             }
@@ -650,12 +650,12 @@ impl BrainHost {
             if secs >= self.start_wait.as_secs().max(1) {
                 let line = match &unchecked {
                     Some(e) => format!(
-                        "Heffy could not check which program listens on port {} ({e}), so it stopped the brain rather than send it your screen. Details: {}",
+                        "Heffy could not check which program listens on port {} ({e}), so it stopped Heffy rather than send it your screen. Details: {}",
                         addr.port(),
                         self.log_path.display()
                     ),
                     None => format!(
-                        "The brain did not start within {} s, so Heffy stopped it. Details: {}",
+                        "Heffy did not start within {} s, so it was stopped. Details: {}",
                         self.start_wait.as_secs(),
                         self.log_path.display()
                     ),
@@ -674,7 +674,7 @@ impl BrainHost {
 
     fn explain_exit(&mut self, code: i32) -> BrainView {
         let Some(r) = &mut self.running else {
-            return failed("The brain stopped.".into());
+            return failed("Heffy stopped.".into());
         };
         // Let the readers drain what the brain printed before it exited.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -790,9 +790,9 @@ fn starting(secs: u64) -> BrainView {
     BrainView {
         state: BrainState::Starting,
         detail: Some(if secs == 0 {
-            "Starting the brain".into()
+            "Starting Heffy".into()
         } else {
-            format!("Starting the brain ({secs} s)")
+            format!("Starting Heffy ({secs} s)")
         }),
     }
 }
@@ -1218,7 +1218,7 @@ pub fn missing_key_line(provider: &str, keys: &[(String, String)]) -> Option<Str
     let vendor = key_vendor(provider)?;
     let env = key_env(&vendor)?;
     let have = keys.iter().any(|(k, v)| k == env && !v.is_empty());
-    (!have).then(|| format!("Heffy has no {} key yet. Connect a brain to start.", vendor_name(&vendor)))
+    (!have).then(|| format!("Heffy has no {} key yet. Connect a model to start.", vendor_name(&vendor)))
 }
 
 fn is_key_name(name: &str) -> bool {
@@ -1563,9 +1563,9 @@ pub fn explain(tail: &str, port: u16, bundled: bool, log: &Path) -> String {
     let has = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
     if has(&["No module named", "ModuleNotFoundError"]) {
         return if bundled {
-            "Heffy's built-in brain is damaged. Reinstall Heffy.".into()
+            "Heffy's built-in files are damaged. Reinstall Heffy.".into()
         } else {
-            "The brain's Python setup is incomplete. In the source folder, run: pip install -e .".into()
+            "Heffy's Python setup is incomplete. In the source folder, run: pip install -e .".into()
         };
     }
     if has(&[
@@ -1574,22 +1574,22 @@ pub fn explain(tail: &str, port: u16, bundled: bool, log: &Path) -> String {
         "already in use",
         "Address already in use",
     ]) {
-        return format!("Port {port} is taken by another program. Quit it, or change the brain URL in Settings.");
+        return format!("Port {port} is taken by another program. Quit it, or change the address in Settings.");
     }
     if has(&["requires a different Python", "SyntaxError"]) {
-        return "The brain needs Python 3.11 or newer.".into();
+        return "Heffy needs Python 3.11 or newer.".into();
     }
     if has(&["PermissionError", "Access is denied"]) {
         return format!(
-            "Windows blocked the brain from starting (access denied). Details: {}",
+            "Windows did not let Heffy start (access denied). Details: {}",
             log.display()
         );
     }
     if let Some(last) = t.lines().map(str::trim).rev().find(|l| !l.is_empty()) {
         let short: String = last.chars().take(160).collect();
-        return format!("The brain stopped: {short}");
+        return format!("Heffy stopped: {short}");
     }
-    format!("The brain did not start. Details: {}", log.display())
+    format!("Heffy did not start. Details: {}", log.display())
 }
 
 #[cfg(test)]
@@ -1811,7 +1811,7 @@ mod tests {
         let keys = vec![("OPENAI_API_KEY".to_string(), "x".repeat(20))];
         assert_eq!(
             missing_key_line("openrouter:google/gemini-3.1-flash-lite", &keys).as_deref(),
-            Some("Heffy has no OpenRouter key yet. Connect a brain to start.")
+            Some("Heffy has no OpenRouter key yet. Connect a model to start.")
         );
         assert_eq!(missing_key_line("openai:gpt-5", &keys), None);
         assert_eq!(missing_key_line("ollama:qwen3", &[]), None);
@@ -2144,7 +2144,7 @@ mod tests {
                 true,
                 log
             ),
-            "Heffy's built-in brain is damaged. Reinstall Heffy."
+            "Heffy's built-in files are damaged. Reinstall Heffy."
         );
         assert_eq!(
             explain(
@@ -2153,15 +2153,15 @@ mod tests {
                 false,
                 log
             ),
-            "Port 8791 is taken by another program. Quit it, or change the brain URL in Settings."
+            "Port 8791 is taken by another program. Quit it, or change the address in Settings."
         );
         assert_eq!(
             explain("a\nerror: boom\n\n", 1, false, log),
-            "The brain stopped: error: boom"
+            "Heffy stopped: error: boom"
         );
         assert_eq!(
             explain("", 1, false, log),
-            "The brain did not start. Details: brain.log"
+            "Heffy did not start. Details: brain.log"
         );
     }
 
@@ -2255,7 +2255,7 @@ mod tests {
         s.brain_url = format!("ws://127.0.0.1:{port}/v1/session");
         let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
         assert_eq!(v.state, BrainState::Failed);
-        assert!(v.detail.unwrap_or_default().starts_with("Could not start the brain"));
+        assert!(v.detail.unwrap_or_default().starts_with("Could not start Heffy"));
         let log = std::fs::read_to_string(dir.join("brain.log")).unwrap_or_default();
         let tried: Vec<&str> = log.lines().filter(|l| l.starts_with("--- heffy starts the brain")).collect();
         assert_eq!(tried.len(), 1, "{log}");
@@ -2276,10 +2276,10 @@ mod tests {
 
         s.auto_start_brain = true;
         let v = host.ensure(&s, &[]);
-        assert_eq!(v.detail.as_deref(), Some("Heffy has no OpenRouter key yet. Connect a brain to start."));
+        assert_eq!(v.detail.as_deref(), Some("Heffy has no OpenRouter key yet. Connect a model to start."));
         let v = host.ensure(&s, &[("OPENROUTER_API_KEY".into(), "k".repeat(20))]);
         assert_eq!(v.state, BrainState::Failed);
-        assert!(v.detail.unwrap().starts_with("Could not start the brain"));
+        assert!(v.detail.unwrap().starts_with("Could not start Heffy"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -2804,7 +2804,7 @@ sys.stdin.buffer.read()
         assert_eq!(v.state, BrainState::Failed);
         assert_eq!(
             v.detail.as_deref(),
-            Some("The brain's Python setup is incomplete. In the source folder, run: pip install -e .")
+            Some("Heffy's Python setup is incomplete. In the source folder, run: pip install -e .")
         );
         assert!(!host.is_ours());
         std::fs::remove_dir_all(&dir).unwrap();
