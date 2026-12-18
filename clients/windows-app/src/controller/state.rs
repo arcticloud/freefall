@@ -3679,7 +3679,11 @@ impl Controller {
                 // the dangerous send/delete/pay/password ones), voice is on
                 // and the wake stream is open; the question itself is spoken
                 // for every confirmation.
-                let voice = a.voice && self.wake_word.mic && self.settings.voice_on && !self.live_on;
+                let voice = a.voice
+                    && a.detail.as_deref().is_none_or(|d| d.is_empty())
+                    && self.wake_word.mic
+                    && self.settings.voice_on
+                    && !self.live_on;
                 if self.settings.voice_on && !self.live_on && !self.stopped && !self.wake_word.heard {
                     self.ports.speech.speak(&asked);
                     if self.wake_word.mic {

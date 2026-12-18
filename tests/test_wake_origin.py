@@ -107,6 +107,7 @@ def test_long_heard_question_keeps_the_end_and_the_full_text(monkeypatch):
     assert not started
     assert question["summary"].endswith("and the last line")
     assert question["detail"] == request
+    assert question["voice"] is False, "a question with whole text for reading needs a click"
 
 
 def test_wake_recording_is_separate_from_the_talk_key(monkeypatch):

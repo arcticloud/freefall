@@ -2947,6 +2947,35 @@ fn a_risky_question_is_spoken_but_stays_click_only() {
     assert!(!h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })));
 }
 
+/// B2: a question with its whole text (`detail`) must be read to the end on
+/// the panel, so it is click-only even when the brain says voice is allowed.
+#[test]
+fn a_question_with_whole_text_detail_stays_click_only() {
+    let mut s = wake_on();
+    s.voice_on = true;
+    let mut h = Harness::listening_for_name(s);
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "d1".into(),
+        cmd_id: None,
+        summary: "type: 900 characters".into(),
+        seconds: 30.0,
+        wake: false,
+        voice: true,
+        detail: Some("the whole text to read".into()),
+    }));
+    let c = h.ctl.view().confirm.clone().unwrap();
+    assert!(c.detail.is_some());
+    assert!(!c.voice, "the whole text needs a click after reading to the end");
+    h.sent();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    h.ctl.tick();
+    assert!(
+        !h.sent().iter().any(|m| matches!(m, Inbound::ConfirmVoice { .. })),
+        "a detail question never reports voice readiness"
+    );
+}
+
 // ------------------------------------------------------------------ S19: only the app's own stream
 
 /// S19: the app acts on the brain's wake events only while its own wake

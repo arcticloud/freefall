@@ -998,6 +998,7 @@ mod tests {
         assert!(JS.contains("h('button', { class: 'btn no', type: 'button', tabindex: '-1' }, 'Don’t send')"));
         assert!(JS.contains("h('button', { class: 'btn primary yes', type: 'button', tabindex: '-1' }, 'Allow')"));
         assert!(JS.contains("Click Allow. Voice can’t approve this."));
+        assert!(JS.contains("c.voice && !c.detail"), "a detail question shows click-only text");
         assert!(JS.contains("'No answer counts as No.'"));
         assert!(JS.contains("Math.min(15, Math.max(1, Math.round(S().countdown) + d))"));
         let rule = CSS.split(".c-note").nth(1).expect("the note style").split('}').next().unwrap();

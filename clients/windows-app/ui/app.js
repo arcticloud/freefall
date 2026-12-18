@@ -1488,7 +1488,7 @@
         setText(cSummary, c.summary);
         setText(cDetail, c.detail || '');
         show(cDetail, !!c.detail);
-        setText(cNote, c.voice
+        setText(cNote, c.voice && !c.detail
           ? 'Say yes or no, or click.\nNo answer counts as No.'
           : 'Click Allow. Voice can’t approve this.\nNo answer counts as No.');
         drawConfirm();

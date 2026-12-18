@@ -259,30 +259,127 @@ def test_the_most_dangerous_questions_are_click_only(monkeypatch, text):
     asyncio.run(run())
 
 
-def test_a_risky_command_question_allows_a_spoken_answer_but_send_delete_pay_password_do_not(monkeypatch):
+def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_low_risk_question(monkeypatch):
+    async def asked(raw, verdict):
+        s, ws = await new_session(monkeypatch)
+        s.cmd_id = "c1"
+        got = []
+
+        async def ask(key, kind, timeout, **data):
+            got.append(data)
+            return False
+
+        monkeypatch.setattr(s, "request", ask)
+        gate = WireGate(s, None)
+        await gate.ask(parse_line(raw), verdict)
+        (data,) = got
+        return data
+
     async def run():
-        for raw, risky in [
-            ("click 10 10", False),
-            ("type hello", False),
-            ("press return", False),
-            ("type \"send email\"", True),  # a send
-            ("press delete", True),
-            ("type pay", True),
-            ("type my password", True),
+        # The old bug: a high risk confirmation with a neutral physical line
+        # was allowed by voice because the reason was not in summary + raw.
+        d = await asked("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6", 0.9))
+        assert d["voice"] is False
+        # Unknown risk (no score) also needs a click.
+        d = await asked("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6"))
+        assert d["voice"] is False
+        # Structural rules (deletes:, sends:) are click-only.
+        for raw, reason in [
+            ("press cmd+delete", "deletes: cmd+delete"),
+            ("press return", "sends: return"),
+            ("type \"send email\"", "sends: return"),
+            ("press delete", "deletes: delete"),
         ]:
-            s, ws = await new_session(monkeypatch)
-            s.cmd_id = "c1"
-            got = []
+            d = await asked(raw, Verdict("confirm", reason))
+            assert d["voice"] is False, (raw, reason, d)
+        # An explicit safe, known low-risk category may use voice.
+        d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.2, voice_ok=True))
+        assert d["voice"] is True
+        # Same category with high risk still needs a click.
+        d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.9, voice_ok=True))
+        assert d["voice"] is False
+        # A question with whole text for reading (detail) is click-only even
+        # when its category is otherwise safe.
+        long_text = "word " * 160
+        d = await asked(
+            f'type "{long_text}"', Verdict("confirm", "ordinary step", risk=0.2, voice_ok=True)
+        )
+        assert "detail" in d and d["voice"] is False
 
-            async def ask(key, kind, timeout, **data):
-                got.append(data)
-                return False
+    asyncio.run(run())
 
-            monkeypatch.setattr(s, "request", ask)
-            gate = WireGate(s, None)
-            await gate.ask(parse_line(raw), Verdict("confirm", "risk 0.9"))
-            (data,) = got
-            assert data["voice"] is (not risky), (raw, data)
+
+def test_a_heard_question_with_detail_is_click_only(monkeypatch):
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await start_wake(s)
+        stub_stt(monkeypatch, "да")
+        started = []
+
+        async def start(text, **kw):
+            started.append((text, kw))
+
+        monkeypatch.setattr(s, "start", start)
+        long_text = "describe " + "the blue button " * 40 + "and the last line"
+        task = asyncio.create_task(s.wake_ask(long_text, "playing"))
+        await settle()
+        (q,) = asks(ws.events)
+        assert q["detail"] == long_text
+        assert q["voice"] is False, "a question with whole text needs a click"
+        await say(ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"})
+        await answer_audio(s)
+        await asyncio.sleep(0.05)
+        assert not done(ws.events) and not started
+        await s.receive(
+            json.dumps({"type": "confirm.reply", "data": {"confirm_id": q["confirm_id"], "approved": True}})
+        )
+        await asyncio.wait_for(task, 2)
+        assert started == [(long_text, {"origin": "wake"})]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("lost", ["playing", "unknown"])
+def test_sound_lost_while_transcribing_taints_that_answer_attempt(monkeypatch, lost):
+    async def run():
+        s, ws = await new_session(monkeypatch)
+        await start_wake(s)
+        gate_stt = asyncio.Event()
+        calls = []
+
+        async def transcribe(pcm, rate):
+            calls.append(len(pcm))
+            await gate_stt.wait()
+            return "да"
+
+        monkeypatch.setattr(session_mod, "make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+        started = []
+
+        async def start(text, **kw):
+            started.append((text, kw))
+
+        monkeypatch.setattr(s, "start", start)
+        task = asyncio.create_task(s.wake_ask("open the browser", "playing"))
+        await settle()
+        (q,) = asks(ws.events)
+        await say(ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"})
+        await answer_audio(s)
+        await settle()
+        assert s._voice_confirm is not None and s._voice_confirm.phase == "answering"
+        assert len(calls) == 1
+        # Silence is lost while the answer audio is being transcribed, then
+        # restored before STT finishes: the old audio must still be dropped.
+        await say(ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": lost})
+        await say(ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"})
+        gate_stt.set()
+        await asyncio.sleep(0.05)
+        assert not done(ws.events) and not started, "the tainted attempt must not approve"
+        # A fresh silent answer starts a new attempt and counts.
+        await answer_audio(s)
+        await asyncio.wait_for(task, 2)
+        assert started == [("open the browser", {"origin": "wake"})]
+        assert done(ws.events) == [{"confirm_id": q["confirm_id"], "approved": True}]
+        assert len(calls) == 2
 
     asyncio.run(run())
 
