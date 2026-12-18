@@ -491,12 +491,12 @@ mod tests {
         assert!(JS.contains("STT_SERVICES.find((x) => x.key === env)"), "speech keys link to where to get one");
     }
 
-    /// Merge 3, the onboarding of four branches: Connect a brain first
-    /// (connect), then the disclosure, permissions, voice with the wake word
-    /// (voice), Choose your companion (companion) and practice. Round 3 tells
-    /// them as a conversation: every step still has its turns, opened by its
-    /// first turn, each turn belongs to a known step, the dots count the tabs
-    /// the steps name, and the step line says "of" that count, not a fixed three.
+    /// UX-1: the onboarding is four visible steps — the brain, what leaves
+    /// the PC and the permissions, the mode and the voice (with the voice test
+    /// and Advanced), and the companion, practice and summary with one Finish.
+    /// Every turn (and every section folded into a step) belongs to a known
+    /// step, the dots count the four tabs, and the step line says "of" that
+    /// count, not a fixed three.
     #[test]
     fn the_onboarding_has_every_branchs_step_in_order_and_pills_for_each() {
         let ob = &JS[JS.find("function OnboardingPage()").unwrap()..];
@@ -507,9 +507,9 @@ mod tests {
             line.split(['[', '{']).nth(1).unwrap().split([',', ']', '}']).map(|t| t.trim().trim_matches('\'').to_string()).filter(|t| !t.is_empty()).collect()
         };
         let steps = list("STEPS");
-        assert_eq!(steps, ["agent", "share", "permissions", "voice", "companion", "practice"]);
+        assert_eq!(steps, ["agent", "share", "voice", "ready"]);
         let tabs = list("TABS");
-        assert_eq!(tabs, ["Brain", "Permissions", "Voice", "Companion"]);
+        assert_eq!(tabs, ["Brain", "Share and access", "Voice and mode", "Ready"]);
         let tab_of = list("TAB_OF");
         let mut indices: Vec<i32> = tab_of.iter().map(|kv| kv.split(':').nth(1).unwrap().trim().parse().unwrap()).collect();
         assert_eq!(tab_of.len(), steps.len(), "every step has a pill: {tab_of:?}");
@@ -536,10 +536,27 @@ mod tests {
             let turn = kv.split(':').nth(1).unwrap().trim().trim_matches('\'');
             assert!(ob.contains(&format!("      {turn}: ")), "the turn {turn} is drawn");
         }
+        // The sections of the steps are present: disclosure and permissions
+        // together, the voice test and Advanced, the companion, practice and
+        // the one Finish.
+        for want in [
+            "'What I share'",
+            "'What I need'",
+            "'Try your voice'",
+            "'Advanced'",
+            "'Try your voice', 'small primary'",
+            "'Who flies next to your pointer?",
+            "'A practice run, if you want to see me work first'",
+            "'When you are all set'",
+            "t: 'Finish'",
+        ] {
+            assert!(ob.contains(want), "the onboarding step lost: {want}");
+        }
+        assert_eq!(ob.matches("t: 'Finish'").count(), 1, "one Finish button for the ready step");
         assert!(ob.contains("' of ' + TABS.length"), "the step line counts the pills");
         assert!(!ob.contains("of 3"), "no fixed count of three");
-        // The wake word is on for a new install, so the permission step's
-        // microphone line says it also listens for the name.
+        // The wake word is on for a new install, so the permission line says
+        // it also listens for the name.
         assert!(JS.contains("'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.'"));
     }
 
@@ -564,9 +581,11 @@ mod tests {
             "'Setting up the wake word'",
             "'Continue without the wake word'",
             "run: () => send({ type: 'wake_setup' })",
-            "send({ type: 'accept_disclosure' }); go('perm', 'I understand')",
+            "send({ type: 'accept_disclosure' }); go('voice', 'I understand')",
             "off: S().capture_mode === 'private' && !S().private_app",
             "'Agree to what is sent first'",
+            "if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'background' })",
+            "send({ type: 'choose_start_mode', mode })",
             "save({ onboarded: true });",
             "send({ type: 'finish_onboarding' });",
         ] {
@@ -1231,29 +1250,45 @@ mod tests {
     /// click, like Yes on a question.
     #[test]
     fn the_person_picks_the_mode_and_a_dry_run_says_so() {
-        assert!(JS.contains("perm: 'permissions', act: 'permissions', wake: 'voice'"));
+        assert!(JS.contains("share: 'share', perm: 'share'"));
+        assert!(JS.contains("act: 'voice', wake: 'voice'"));
+        assert!(JS.contains("companion: 'ready', practice: 'ready', ready: 'ready'"));
         assert!(!JS.contains("actapp"));
-        let perm = js_part("      perm: (() => {", "      act: (() => {");
-        assert!(perm.contains("go('act', 'Continue')") && !perm.contains("go('wake'"));
-        let act = js_part("      act: (() => {", "      wake: (() => {");
-        assert!(act.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
-        assert!(act.contains("tile('hand', 'Do it for me'") && act.contains("h('span', { class: 'note' }, 'Recommended')"));
-        assert!(act.contains("tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.'"));
-        assert!(act.contains("without taking your mouse") && act.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
-        // The answer goes to the controller, which saves it; the page shows a
-        // pick only when the controller says one was made.
-        assert!(act.contains("const choose = (mode, said) => { send({ type: 'choose_start_mode', mode }); go('wake', said); };"));
-        assert!(act.contains("choose('background', 'Do it for me')") && act.contains("choose('dry-run', 'Only show me')"));
-        assert!(act.contains("const chosen = s.mode;"));
-        assert!(act.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
-        assert!(act.contains("foot: () => ({ primary: { t: 'Continue'") && !act.contains("save(") && !act.contains("set_mode"));
+        // The disclosure and its permissions are one step now, and its own
+        // button is still the only way past the consent lock.
+        let share = js_part("      share: (() => {", "      voice: (() => {");
+        assert!(share.contains("go('voice', 'I understand')") && !share.contains("go('perm'"));
+        assert!(share.contains("send({ type: 'accept_disclosure' })"));
+        assert!(share.contains("off: S().capture_mode === 'private' && !S().private_app"));
+        assert!(share.contains("'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.'"));
+        // The mode question is the top of the voice step; its answer goes to
+        // the controller, which saves it, and the page shows a pick only when
+        // the controller says one was made.
+        let voice = js_part("      voice: (() => {", "      ready: (() => {");
+        let mode = js_part("        const choose = (mode) =>", "        const testable = () =>");
+        assert!(voice.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
+        assert!(voice.contains("tile('hand', 'Do it for me'") && voice.contains("h('span', { class: 'note' }, 'Recommended')"));
+        assert!(voice.contains("tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.'"));
+        assert!(voice.contains("without taking your mouse") && voice.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
+        assert!(mode.contains("const choose = (mode) => { send({ type: 'choose_start_mode', mode }); };"));
+        assert!(mode.contains("choose('background')") && mode.contains("choose('dry-run')"));
+        assert!(voice.contains("const chosen = s.mode;"));
+        assert!(voice.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
+        assert!(!mode.contains("save(") && !mode.contains("set_mode"));
+        assert!(voice.contains("'Try your voice'"));
+        assert!(voice.contains("'Advanced'"));
         let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
         let state = lf(include_str!("../controller/state.rs"));
         assert!(state.contains("if !matches!(mode, \"background\" | \"dry-run\") {"));
-        // The practice screen no longer sets a mode on the side.
-        let practice = js_part("      practice: (() => {", "      ready: (() => {");
-        assert!(!practice.contains("set_mode") && !practice.contains("How should I help?"));
+        // The ready step holds the companion, the practice run, the switches
+        // and the summary, and it no longer sets a mode on the side.
+        let ready = js_part("      ready: (() => {", "\n    // ---- moving through the talk");
+        assert!(ready.contains("practice.hero") && ready.contains("practice.run()"));
+        assert!(ready.contains("'Show me'"));
+        assert!(!ready.contains("set_mode") && !ready.contains("How should I help?"));
+        assert!(ready.contains("sw('Open Heffy when I sign in'") && ready.contains("sw('Also speak replies'") && ready.contains("sw('Remember my recent tasks'"));
+        assert_eq!(ready.matches("t: 'Finish'").count(), 1, "one Finish on the ready step");
         // The rule the page mirrors is the shell's.
         assert!(state.contains("Some(Mode::Background) if private_app(s).is_none() => (") && state.contains("Some(Mode::Drive) if !s.drive_consent => ("));
         assert!(JS.contains("if (m === 'background' && !sharedApp(s)) return { mode: 'launch'") && JS.contains("if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run'"));
@@ -1300,7 +1335,15 @@ mod tests {
     fn test_the_name_starts_only_from_a_real_click_and_shows_the_brains_words() {
         let wt = js_part("    const testable = () =>", "    const wakeGroup = group('Wake word',");
         assert!(wt.contains("answerButtons(() => wtGen, () => testable())('Test the name', 'small', () => (testable() ? { type: 'wake_test_start' } : null));"));
-        assert_eq!(JS.matches("type: 'wake_test_start'").count(), 1, "sent from that button only");
+        assert_eq!(JS.matches("type: 'wake_test_start'").count(), 2, "Settings and onboarding, from their own buttons only");
+        // The onboarding's Try your voice is the same brain test, also only
+        // from a real mouse click, with the same Cancel and microphone meter.
+        let ob = js_part("function OnboardingPage()", "\n  }\n\n  // The voice step's wake word state");
+        assert!(ob.contains("answerButtons(() => wtGen, () => testable())('Try your voice', 'small primary', () => (testable() ? { type: 'wake_test_start' } : null));"));
+        assert!(ob.contains("button('Cancel', 'small', () => send({ type: 'wake_test_stop' }))"));
+        assert!(ob.contains("const db = t.on && t.level_db != null ? Math.max(-60, Math.min(0, t.level_db)) : -60;"));
+        assert!(ob.contains("wtMeter.classList.toggle('open', !!t.gate_open);"));
+        assert!(ob.contains("setText(wtMsg, t.error || r.message || '');") && ob.contains("setText(wtHint, (!t.error && r.hint_text) || '');"));
         assert!(wt.contains("button('Cancel', 'small', () => send({ type: 'wake_test_stop' }))"));
         let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("WakeTestStart {\n        #[serde(default = \"synthetic\")]\n        injected: bool,") && contracts.contains("    WakeTestStop,"));

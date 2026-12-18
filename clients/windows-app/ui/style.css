@@ -991,6 +991,18 @@ input[type="range"]:disabled { opacity: 0.4; }
 .wt-meter.open + .wt-meter-row .wt-meter-note { color: var(--ink); font-weight: 600; }
 .wt-msg { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ink); }
 .r.wt.tall .wt-msg { padding-top: 4px; }
+/* Onboarding: four visible steps. Each section is one block of the step;
+   the voice test reuses the weight and meter of Settings > Voice, and
+   Advanced holds the wake word and speech choices. */
+.ob-section + .ob-section { margin-top: 22px; }
+.ob-section .ob-label { margin-bottom: 0; }
+.ob-voice-test { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--r-card); background: var(--layer); border: 1px solid var(--stroke); }
+.ob-voice-test .wt-live { width: 100%; }
+.ob-voice-test .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ob-adv-body { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 4px; }
+.ob-adv-body .choices { gap: 6px; }
+.ob-adv-body .choice { min-height: 58px; }
+.ob-adv-body .stt-now { margin-bottom: 4px; }
 .wt-ic { flex: none; display: flex; }
 .wt-ic .icon { width: 16px; height: 16px; }
 .wt-out.heard .wt-ic { color: var(--ok); }
