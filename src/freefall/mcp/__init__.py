@@ -1,4 +1,4 @@
-"""Freefall MCP tools. The app is the only live input backend."""
+"""Heffy MCP tools. The app is the only live input backend."""
 
 import asyncio
 import hmac
@@ -125,7 +125,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     Settings.model_rebuild()
     server = LocalHTTP if http else FastMCP
     m = server(
-        "freefall",
+        "heffy",
         host=host,
         port=port,
         stateless_http=http,
@@ -133,7 +133,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     )
 
     @m.tool()
-    async def freefall_observe():
+    async def heffy_observe():
         """Return the latest JPEG, frame sequence, mode, label and task states."""
         data = await bridge.call("observe")
         jpeg = data.pop("jpeg")
@@ -143,34 +143,34 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         ]
 
     @m.tool()
-    async def freefall_run_task(
+    async def heffy_run_task(
         text: str,
         mode: Mode | None = None,
         provider: str | None = None,
         decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        without the app). Poll heffy_task_status with task_id. Drive needs explicit app consent."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
-    async def freefall_task_status(id: int) -> dict:
+    async def heffy_task_status(id: int) -> dict:
         """Look up one task by numeric ID, including notes and completion state. An ID from
         before the app reconnected is an unknown task, never another one."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()
-    async def freefall_tasks() -> list[dict]:
+    async def heffy_tasks() -> list[dict]:
         """List this session's active, queued, done and stopped tasks."""
         return await bridge.call("tasks")
 
     @m.tool()
-    async def freefall_act(lines: list[str]) -> list[str]:
+    async def heffy_act(lines: list[str]) -> list[str]:
         """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()
-    async def freefall_point(instruction: str) -> list[str]:
+    async def heffy_point(instruction: str) -> list[str]:
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
@@ -178,17 +178,17 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("act", lines=[f'point "{quoted}"'])
 
     @m.tool()
-    async def freefall_decide(questions: list[Decision]) -> list[dict]:
+    async def heffy_decide(questions: list[Decision]) -> list[dict]:
         """Ask predicate, choice (options) or score (levels) questions about the screen without acting."""
         return await bridge.call("decide", questions=[q.model_dump() for q in questions])
 
     @m.tool()
-    async def freefall_stop() -> dict:
+    async def heffy_stop() -> dict:
         """Cancel the current task and pending commands. A fresh frame is required to resume."""
         return await bridge.call("stop")
 
     @m.tool()
-    async def freefall_set_mode(mode: Mode) -> dict:
+    async def heffy_set_mode(mode: Mode) -> dict:
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)
 

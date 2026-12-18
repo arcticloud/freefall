@@ -603,7 +603,7 @@ def test_mcp_point_tool_quotes_the_instruction():
     server = build(bridge)
 
     async def go():
-        return await server.call_tool("freefall_point", {"instruction": 'Click "Apply" \\ now'})
+        return await server.call_tool("heffy_point", {"instruction": 'Click "Apply" \\ now'})
 
     asyncio.run(go())
     op, args = bridge.last

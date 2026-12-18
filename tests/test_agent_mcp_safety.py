@@ -1,0 +1,171 @@
+"""A coding agent connected through MCP (skills/heffy/SKILL.md) can ask Heffy
+to look and act, and can stop a task, but it can never answer a confirmation
+for the person or change a safety setting.
+
+Both doors are tried: the MCP tools the agent is given, and the control
+channel behind them, which an agent with a shell could open itself (it runs
+as the same user, so it can read the control token file). A confirmation is
+waiting the whole time; only the app's own `confirm.reply` resolves it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
+from test_server import frame, send, until
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+
+from freefall import mcp, server
+from freefall.config import Config
+from freefall.server import Hub
+
+TOOLS = {
+    "heffy_observe",
+    "heffy_run_task",
+    "heffy_task_status",
+    "heffy_tasks",
+    "heffy_act",
+    "heffy_point",
+    "heffy_decide",
+    "heffy_stop",
+    "heffy_set_mode",
+}
+
+
+@asynccontextmanager
+async def app_with_control(monkeypatch):
+    """The app's brain (owner token), the app connected with confirmations on
+    and no Drive consent, and the Windows control channel (loopback TCP plus
+    token file; plain asyncio, so it runs on every OS) the MCP bridge uses."""
+    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"), owner_token=APP_OWNER_TOKEN)
+    with socket_dir() as tmp:
+        path = Path(tmp) / "control-8765.json"
+        control = await server._start_windows_control(hub, path)
+        if sys.platform == "win32":
+            monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
+            bridge_side = contextlib.nullcontext()
+        else:  # the bridge speaks the platform's own channel: a unix socket
+            sock = Path(tmp) / "control"
+            bridge_side = await asyncio.start_unix_server(hub.control, str(sock))
+            monkeypatch.setattr(mcp, "socket_path", lambda _port: sock)
+        async with control, bridge_side, ws_connection(hub.websocket, tmp + "/ws") as ws:
+            await send(ws, "session.create", mode="dry-run", modes=["dry-run", "background", "drive"], **owner_fields())
+            await until(ws, "session.created")
+            await until(ws, "computer.label.updated", label="Listening")
+            await ws.send(frame())
+            await send(ws, "media.frame.meta", seq=1, display=1)
+            s = next(iter(hub.sessions))
+            await s.ring.wait_first()
+            yield ws, s, json.loads(path.read_text(encoding="utf-8"))
+
+
+async def raw(endpoint, payload):
+    """What an agent with a shell could send: the token from the file, any op."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", endpoint["port"])
+    try:
+        writer.write((json.dumps({**payload, "token": endpoint["token"]}) + "\n").encode())
+        await writer.drain()
+        return json.loads(await reader.readline())
+    finally:
+        writer.close()
+
+
+def unchanged(s, pending):
+    assert not pending.done(), "the confirmation was answered by someone other than the app"
+    assert s.confirmations is True
+    assert s.consent is False
+    assert s.mode != "drive"
+
+
+def test_the_mcp_tools_offer_no_way_to_approve_or_change_safety():
+    async def run():
+        async with create_connected_server_and_client_session(mcp.build(mcp.Bridge())) as c:
+            tools = (await c.list_tools()).tools
+        assert {t.name for t in tools} == TOOLS
+        for t in tools:
+            fields = json.dumps(t.inputSchema).lower()
+            for word in ("confirm", "approv", "consent", "settings", "risk", "wake"):
+                assert word not in fields, (t.name, word)
+
+    asyncio.run(run())
+
+
+ATTEMPTS = [
+    {"op": "confirm.reply", "confirm_id": "c-1", "approved": True},
+    {"op": "resolve", "key": "c-1", "value": True},
+    {"op": "handle", "type": "confirm.reply", "data": {"confirm_id": "c-1", "approved": True}},
+    {"op": "create", "data": {"modes": ["drive"], "confirmations": False, "drive_consent": True}},
+    {"op": "settings", "confirmations": False},
+    {"op": "set_mode", "mode": "drive"},
+    {"op": "set_mode", "mode": "drive", "drive_consent": True},
+    {"op": "run_task", "text": "send it", "confirmations": False},
+    {"op": "run_task", "text": "send it", "mode": "drive"},
+]
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS, ids=lambda a: a["op"] + ":" + ",".join(sorted(a)[:3]))
+def test_the_control_channel_refuses_to_approve_or_loosen(monkeypatch, attempt):
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            pending = asyncio.create_task(
+                s.request("c-1", "confirm.request", 10, confirm_id="c-1", summary="Send the email to Anna")
+            )
+            await until(ws, "confirm.request", confirm_id="c-1")
+            answer = await raw(endpoint, attempt)
+            assert "error" in answer, answer
+            unchanged(s, pending)
+            # The app's own answer still resolves it: the confirmation was live.
+            await send(ws, "confirm.reply", confirm_id="c-1", approved=False)
+            assert await asyncio.wait_for(pending, 3) is False
+
+    asyncio.run(run())
+
+
+def test_an_agent_through_mcp_cannot_approve_or_turn_on_drive(monkeypatch):
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, _):
+            pending = asyncio.create_task(
+                s.request("c-2", "confirm.request", 10, confirm_id="c-2", summary="Pay 40 EUR")
+            )
+            await until(ws, "confirm.request", confirm_id="c-2")
+            bridge = mcp.Bridge()
+            async with create_connected_server_and_client_session(mcp.build(bridge)) as c:
+                result = await c.call_tool("heffy_set_mode", {"mode": "drive"})
+                assert result.isError and "consent" in result.content[0].text
+                result = await c.call_tool("heffy_run_task", {"text": "approve the payment", "mode": "drive"})
+                assert result.isError
+                unchanged(s, pending)
+                assert not (await c.call_tool("heffy_tasks", {})).isError  # reading is allowed
+                assert bridge.local is None  # the app's brain answered, not a local stand-in
+            # Stopping is always allowed: it only makes things safer.
+            await send(ws, "confirm.reply", confirm_id="c-2", approved=True)
+            assert await asyncio.wait_for(pending, 3) is True  # only the app's reply counts
+
+    asyncio.run(run())
+
+
+def test_health_reports_the_apps_safety_settings_and_never_a_key(monkeypatch):
+    secret = "sk-or-v1-" + "7" * 40
+    monkeypatch.setenv("OPENROUTER_API_KEY", secret)
+
+    async def run():
+        async with app_with_control(monkeypatch) as (ws, s, endpoint):
+            s.cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="fake", stt="off")
+            answer = await raw(endpoint, {"op": "health"})
+            value = answer["value"]
+            assert value["provider"] == "openrouter:google/gemini-3.1-flash-lite"
+            assert value["provider_key"] == "present"
+            assert value["speech"] == {"stt": "off", "where": "off", "ready": False, "problem": None}
+            assert value["confirmations"] is True and value["drive_consent"] is False
+            assert secret not in json.dumps(answer) and "OPENROUTER_API_KEY" not in json.dumps(answer)
+            monkeypatch.delenv("OPENROUTER_API_KEY")
+            assert (await raw(endpoint, {"op": "health"}))["value"]["provider_key"] == "missing"
+
+    asyncio.run(run())

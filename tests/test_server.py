@@ -343,7 +343,7 @@ def test_http_auth(monkeypatch):
                 headers=[auth, ("Accept", "application/json, text/event-stream")],
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
-            assert response.status_code == 200 and "freefall_observe" in response.text
+            assert response.status_code == 200 and "heffy_observe" in response.text
 
     asyncio.run(run())
 
@@ -356,18 +356,18 @@ def test_sdk_tools():
         ):
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
-            assert (await c.call_tool("freefall_observe", {})).content[1].mimeType == "image/jpeg"
-            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
+            assert (await c.call_tool("heffy_observe", {})).content[1].mimeType == "image/jpeg"
+            assert (await c.call_tool("heffy_set_mode", {"mode": "drive"})).isError
             q = dict(name="ok", kind="predicate", instructions="Ready?")
-            assert "probability" in (await c.call_tool("freefall_decide", {"questions": [q]})).content[0].text
-            assert "denied" in (await c.call_tool("freefall_act", {"lines": ['type "sudo test"']})).content[0].text
-            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
-            result = await c.call_tool("freefall_run_task", {"text": "hello"})
+            assert "probability" in (await c.call_tool("heffy_decide", {"questions": [q]})).content[0].text
+            assert "denied" in (await c.call_tool("heffy_act", {"lines": ['type "sudo test"']})).content[0].text
+            assert (await c.call_tool("heffy_act", {"lines": ["click 500 500"]})).isError
+            result = await c.call_tool("heffy_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]
             await until(ws, "computer.commands")
-            assert not (await c.call_tool("freefall_stop", {})).isError
-            assert "stopped" in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text
-            assert "hello" in (await c.call_tool("freefall_tasks", {})).content[0].text
+            assert not (await c.call_tool("heffy_stop", {})).isError
+            assert "stopped" in (await c.call_tool("heffy_task_status", {"id": key})).content[0].text
+            assert "hello" in (await c.call_tool("heffy_tasks", {})).content[0].text
 
     asyncio.run(run())
 
@@ -406,7 +406,7 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         )
         session = Session(cfg)
         async with create_connected_server_and_client_session(build(session)) as client:
-            result = await client.call_tool("freefall_observe", {})
+            result = await client.call_tool("heffy_observe", {})
         assert not result.isError
         with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
             assert image.size == (64, 48)

@@ -1,5 +1,5 @@
 """A caller picks a provider or decider only within what the user configured
-(public #957): MCP freefall_run_task and the client's live.start."""
+(public #957): MCP heffy_run_task and the client's live.start."""
 
 import asyncio
 
