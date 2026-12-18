@@ -439,6 +439,10 @@ impl StateKey {
 /// long after every command, even when nothing changed.
 const FOCUS_SETTLE: Duration = Duration::from_millis(1500);
 
+/// B2: media `ts` for audio whose capture timestamp is missing or errored.
+/// Well beyond any session clock silence interval, so it cannot be covered.
+const UNRELIABLE_AUDIO_TS: f64 = 1.0e12;
+
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
@@ -832,7 +836,16 @@ impl<T: Transport> Client<T> {
             self.talk_audio = true;
         }
         self.audio_seq = self.audio_seq.wrapping_add(1);
-        let frame = media::encode(MediaKind::AudioIn, self.timestamp_at(audio.from), self.audio_seq, pcm);
+        // B2: an unreliable capture clock must not fall inside a measured
+        // silent interval and approve a spoken yes. A far-future media ts
+        // keeps it outside every client-clock silence cover, so the server
+        // leaves the answer click-only.
+        let ts = if audio.reliable {
+            self.timestamp_at(audio.from)
+        } else {
+            UNRELIABLE_AUDIO_TS
+        };
+        let frame = media::encode(MediaKind::AudioIn, ts, self.audio_seq, pcm);
         self.send_binary(frame)
     }
 
