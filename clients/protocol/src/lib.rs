@@ -345,6 +345,11 @@ pub struct ConfirmVoice {
     pub confirm_id: String,
     pub ready: bool,
     pub sound: Sound,
+    /// Client-clock interval the peak-meter verdict covers, same clock as media `ts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_to: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]

@@ -181,6 +181,8 @@ def test_wake_name_open_edge_with_sound_asks_then_a_spoken_yes_launches_it_for_r
                 confirm_id=q["confirm_id"],
                 ready=True,
                 sound="silent",
+                sound_from=0.0,
+                sound_to=1.0,
             )
             for chunk in [SPEECH] * 10 + [QUIET] * 45:
                 await ws.send(mic(chunk))

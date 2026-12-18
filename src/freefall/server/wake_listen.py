@@ -19,6 +19,7 @@ report at all (an older client): the brain asks first ("Heard: ...",
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import re
 import uuid
@@ -37,6 +38,10 @@ WAKE_ASK_S = 30.0  # "Heard: ..." waits this long for a yes, then it is dropped
 # B2: a spoken yes or no for a confirmation counts only this long after the
 # question was heard, and only while the computer itself is silent.
 WAKE_ANSWER_S = 6.0
+# B2 re-review: after the answer audio and its transcription, wait this long
+# for a fresh silent report whose measured interval covers the answer's audio
+# timestamps. An older client without coverage times out and needs a click.
+VOICE_COVER_WAIT_S = 1.0
 VOICE_YES = frozenset({"да", "давай", "yes"})
 VOICE_NO = frozenset({"нет", "отмена", "no"})
 _WORD = re.compile(r"[a-zа-яё]+", re.I)
@@ -127,9 +132,17 @@ class VoiceAsk:
     deadline_set: bool = False
     # B2: measurements belong to one answer audio attempt. Any report that
     # loses ready/silent while that attempt is being transcribed taints it
-    # for good; a later silent report cannot bless the old audio.
+    # for good; a later silent report cannot bless the old audio. The
+    # measured peak intervals must also cover this attempt's media timestamps:
+    # a silent report sent before the answer audio ended is not enough.
     attempt: int = 0
     tainted: bool = False
+    audio_from: float | None = None  # media clock of chunks fed to the VAD
+    audio_to: float | None = None
+    answer_from: float | None = None  # the finished attempt's audio interval
+    answer_to: float | None = None
+    silent_covers: list[tuple[float, float]] = field(default_factory=list)
+    cover: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class WakeListening:
@@ -155,6 +168,7 @@ class WakeListening:
         self._wake_empty = 0  # triggers in a row with nothing said after the name (S22)
         self._wake_quiet_until = 0.0  # detections before this are ignored (S22)
         self._wake_in: bytes | None = None  # the chunk media() took for the wake stream
+        self._wake_ts = 0.0  # that chunk's client-clock media timestamp
         self._wake_t0 = 0.0  # last refill of the detector's input budget
         self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
         self._wake_dropped = 0  # chunks over the bounds since
@@ -342,7 +356,7 @@ class WakeListening:
             self.audio.clear()
         self.wake = None
 
-    async def wake_audio(self, payload: bytes) -> None:
+    async def wake_audio(self, payload: bytes, ts: float = 0.0) -> None:
         """One microphone chunk while wake listening is on. Before the name the
         detector hears it on a worker thread, within the bounds (S23); any
         failure turns listening off with the reason instead of ending the
@@ -350,7 +364,7 @@ class WakeListening:
         if self.wake_test is not None and self.wake_request is None:
             await self.wake_test_audio(payload)
             return
-        if self.wake_request is None and self.voice_answer_audio(payload):
+        if self.wake_request is None and self.voice_answer_audio(payload, ts):
             return
         # The wire has one unnumbered sound report per utterance. Leave the
         # report and the frame timestamp with the pending transcription.
@@ -459,18 +473,42 @@ class WakeListening:
     def confirm_voice_reported(self, d: dict) -> None:
         """`confirm.voice` from the client: ready means it is listening for a
         spoken yes/no now; sound is the real peak-meter verdict (silent,
-        playing, unknown). A spoken answer counts only while ready and silent
-        within a few seconds after the question."""
-        if set(d) != {"confirm_id", "ready", "sound"}:
+        playing, unknown) over the optional client-clock interval
+        `sound_from..sound_to`. A spoken answer counts only while ready and
+        silent within a few seconds after the question, and only once a
+        silent interval covers the answer audio's own media timestamps."""
+        allowed = {"confirm_id", "ready", "sound", "sound_from", "sound_to"}
+        if not {"confirm_id", "ready", "sound"} <= set(d) <= allowed:
             raise ValueError("invalid confirm voice")
         if not isinstance(d["confirm_id"], str) or not isinstance(d["ready"], bool) or d["sound"] not in SOUNDS:
             raise ValueError("invalid confirm voice")
+        has_from, has_to = "sound_from" in d, "sound_to" in d
+        if has_from != has_to:
+            raise ValueError("invalid confirm voice coverage")
+        cover = None
+        if has_from:
+            a, b = d["sound_from"], d["sound_to"]
+            if (
+                type(a) not in (int, float)
+                or type(b) not in (int, float)
+                or not (math.isfinite(a) and math.isfinite(b))
+                or a < 0
+                or b < 0
+                or a > b
+            ):
+                raise ValueError("invalid confirm voice coverage")
+            cover = (float(a), float(b))
         q = self._voice_confirm
         if q is None or q.key != d["confirm_id"] or q.phase == "done":
             return
         ok = d["ready"] and d["sound"] == "silent"
         q.ready, q.sound = d["ready"], d["sound"]
+        q.cover.set()
         if ok:
+            if cover is not None:
+                q.silent_covers.append(cover)
+                if len(q.silent_covers) > 64:
+                    q.silent_covers = q.silent_covers[-64:]
             self._voice_answer_ready_window(q)
             if q.run is None and q.phase != "answering":
                 q.phase = "ready"
@@ -481,6 +519,7 @@ class WakeListening:
             if not q.tainted:
                 log_wake("answer: lost ready/silent while transcribing; this attempt is dropped")
             q.tainted = True
+            q.silent_covers.clear()
         else:
             # Not listening now (or this computer is playing sound): drop any
             # half-heard answer so a later silent ready starts clean.
@@ -490,8 +529,15 @@ class WakeListening:
                     self._voice_answer_ready_window(q)
             q.vad = VoiceAsk(q.key).vad
             q.tainted = False
+            q.audio_from = q.audio_to = None
+            q.silent_covers.clear()
 
-    def voice_answer_audio(self, payload: bytes) -> bool:
+    def _voice_answer_covered(self, q: VoiceAsk) -> bool:
+        if q.answer_from is None or q.answer_to is None:
+            return False
+        return any(a <= q.answer_from and b >= q.answer_to for a, b in q.silent_covers)
+
+    def voice_answer_audio(self, payload: bytes, ts: float = 0.0) -> bool:
         """Feed microphone audio to the open question's answer VAD while it is
         ready and silent. Returns True when this audio belonged to the answer
         (so the wake detector does not hear it)."""
@@ -502,17 +548,27 @@ class WakeListening:
             return True  # still transcribing this short answer: ignore the tail
         if not payload or len(payload) > MAX_WAKE_CHUNK:
             return True
+        # Remember the client-clock span of the actual answer audio. A later
+        # silent report must cover it, not merely be the latest state.
+        if q.audio_from is None or ts < q.audio_from:
+            q.audio_from = ts
+        if q.audio_to is None or ts > q.audio_to:
+            q.audio_to = ts
         try:
             events = q.vad.feed(payload, emit_speech=False)
         except Exception as exc:
             log_wake(f"answer: vad failed: {type(exc).__name__}")
             q.vad = VoiceAsk(q.key).vad
+            q.audio_from = q.audio_to = None
+            q.silent_covers.clear()
             return True
         for ev in events:
             if ev.kind == "end":
                 q.attempt += 1
                 q.tainted = False
                 q.phase = "answering"
+                q.answer_from, q.answer_to = q.audio_from, q.audio_to
+                q.audio_from = q.audio_to = None
                 q.run = asyncio.create_task(self._voice_answer_finish(q, q.attempt, ev.pcm))
                 break
         return True
@@ -529,29 +585,66 @@ class WakeListening:
             log_wake(f"answer: speech failed: {type(exc).__name__}")
         if self._voice_confirm is not q or q.phase == "done" or q.attempt != attempt:
             return
-        q.run = None
-        tainted = q.tainted
-        if tainted or q.sound != "silent" or not q.ready:
+        if q.tainted or q.sound != "silent" or not q.ready:
             # Silence (or readiness) was lost during this answer's audio or
             # transcription: not counted, even if silent again now. A retry
             # within the window starts from fresh silence and fresh audio.
+            lost = q.tainted
+            q.run = None
             q.vad = VoiceAsk(q.key).vad
             q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
             if q.ready and q.sound == "silent":
                 q.phase = "ready"
             else:
                 q.phase = "waiting"
-            log_wake("answer: not counted, " + ("sound was lost while transcribing" if tainted else "sound played or listening stopped"))
+            log_wake("answer: not counted, " + ("sound was lost while transcribing" if lost else "sound played or listening stopped"))
             return
         answer = voice_answer(text)
         if answer is None:
             # Not a yes/no: stay ready for another short try in the window.
+            q.run = None
             q.phase = "ready"
             q.vad = VoiceAsk(q.key).vad
             q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
             if text:
                 log_wake("answer: heard, but not a yes or no")
             return
+        # B2 re-review: a stale silent from before this audio ended is not
+        # enough. Wait for a silent report whose measured interval covers the
+        # answer's media timestamps; without coverage (an older client) this
+        # times out and leaves the question click-only.
+        q.cover.clear()
+        if not self._voice_answer_covered(q) and not q.tainted and q.ready and q.sound == "silent":
+            try:
+                async with asyncio.timeout(VOICE_COVER_WAIT_S):
+                    while not self._voice_answer_covered(q) and not q.tainted and q.ready and q.sound == "silent":
+                        await q.cover.wait()
+                        q.cover.clear()
+            except TimeoutError:
+                pass
+        if self._voice_confirm is not q or q.phase == "done" or q.attempt != attempt:
+            return
+        if q.tainted or q.sound != "silent" or not q.ready or not self._voice_answer_covered(q):
+            q.run = None
+            lost = q.tainted or q.sound != "silent" or not q.ready
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
+            if q.ready and q.sound == "silent":
+                q.phase = "ready"
+            else:
+                q.phase = "waiting"
+            log_wake(
+                "answer: not counted, "
+                + ("sound was lost while transcribing" if lost else "silence was not confirmed for this answer")
+            )
+            return
+        q.run = None
         q.phase = "done"
         if q.watch is not None and q.watch is not asyncio.current_task() and not q.watch.done():
             q.watch.cancel()

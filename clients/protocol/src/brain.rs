@@ -160,6 +160,10 @@ pub struct ConfirmVoice {
     pub confirm_id: String,
     pub ready: bool,
     pub sound: Sound,
+    #[serde(default)]
+    pub sound_from: Option<f64>,
+    #[serde(default)]
+    pub sound_to: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]

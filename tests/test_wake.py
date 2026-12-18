@@ -200,8 +200,8 @@ async def new_session(monkeypatch, detector=ScriptedDetector, capabilities=("wak
 SEQ = itertools.count(1)
 
 
-def mic(pcm):
-    return HEADER.pack(2, 0.5, next(SEQ)) + pcm
+def mic(pcm, ts=0.5):
+    return HEADER.pack(2, ts, next(SEQ)) + pcm
 
 
 async def settle():

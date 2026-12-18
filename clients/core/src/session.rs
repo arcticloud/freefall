@@ -635,6 +635,12 @@ impl<T: Transport> Client<T> {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// A wall-clock instant on this session's `now` clock. Media headers,
+    /// envelopes and command result `at` values use the same clock.
+    pub fn timestamp_at(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.started).as_secs_f64()
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped
     }
@@ -952,11 +958,25 @@ impl<T: Transport> Client<T> {
     }
 
     /// B2: whether this client is listening for a spoken yes/no for an open
-    /// question, and the latest real output-level verdict for this computer.
-    pub fn send_confirm_voice(&mut self, confirm_id: &str, ready: bool, sound: Sound) -> Result<(), String> {
+    /// question, the real output-level verdict, and the client-clock interval
+    /// over which that verdict was measured.
+    pub fn send_confirm_voice(
+        &mut self,
+        confirm_id: &str,
+        ready: bool,
+        sound: Sound,
+        sound_from: Option<f64>,
+        sound_to: Option<f64>,
+    ) -> Result<(), String> {
         self.send(
             ev::CONFIRM_VOICE,
-            &ConfirmVoice { confirm_id: confirm_id.to_string(), ready, sound },
+            &ConfirmVoice {
+                confirm_id: confirm_id.to_string(),
+                ready,
+                sound,
+                sound_from,
+                sound_to,
+            },
         )
     }
 

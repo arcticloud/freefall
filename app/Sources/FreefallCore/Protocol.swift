@@ -428,10 +428,14 @@ public struct ConfirmVoice: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var ready: Bool
     public var sound: String
-    public init(confirmID: String, ready: Bool, sound: String) {
+    public var sound_from: Double?
+    public var sound_to: Double?
+    public init(confirmID: String, ready: Bool, sound: String, soundFrom: Double? = nil, soundTo: Double? = nil) {
         self.confirm_id = confirmID
         self.ready = ready
         self.sound = sound
+        self.sound_from = soundFrom
+        self.sound_to = soundTo
     }
 }
 
