@@ -1085,9 +1085,32 @@
       send({ type: 'live', on: !V.live_on });
     } }, h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
     window.addEventListener('ff-shown', () => show(liveNeed, false));
-    const modeSeg = segments('Mode', MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
+    // UX-3a: the panel keeps the two everyday choices in front (Show me,
+    // Do it) and folds Drive and Guide into More modes. The values sent to
+    // the controller stay dry-run and background.
+    const PANEL_MAIN_MODES = [
+      { v: 'dry-run', t: 'Show me', note: 'Shows what it would do. Nothing is clicked until you press Do it for real.' },
+      { v: 'background', t: 'Do it', note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.' },
+    ];
+    const PANEL_MORE_MODES = [
+      { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
+      { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
+    ];
+    let moreOpen = false;
+    const modeSeg = segments('Mode', PANEL_MAIN_MODES, () => V.mode, (m) => { moreOpen = false; send({ type: 'set_mode', mode: m }); });
+    const moreSeg = segments('More modes', PANEL_MORE_MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
+    const moreModes = h('div', { class: 'p-more-modes hidden', id: 'p-more-modes' }, moreSeg);
+    const moreBtn = h('button', { class: 'link quiet p-more-toggle', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'p-more-modes',
+      onclick: () => { moreOpen = !moreOpen; drawMoreModes(); } }, 'More modes', icon('chevdown', 'chev'));
+    function drawMoreModes() {
+      if (!V) return;
+      const extra = V.mode === 'drive' || V.mode === 'guide';
+      const open = moreOpen || extra;
+      show(moreModes, open);
+      moreBtn.setAttribute('aria-expanded', String(open));
+    }
     const modeNote = h('div', { class: 'p-mode-note' });
-    const modeBox = h('div', { class: 'p-mode' }, modeSeg, h('div', { class: 'p-mode-line' }, modeNote, live), liveNeed);
+    const modeBox = h('div', { class: 'p-mode' }, modeSeg, moreBtn, moreModes, h('div', { class: 'p-mode-line' }, modeNote, live), liveNeed);
 
     // A confirmation the brain waits for, as on the overlay's pill.
     const RING = 2 * Math.PI * 12;
@@ -1504,6 +1527,7 @@
       show(notices, !asking);
 
       setText(modeNote, modeLine(Object.assign({}, v.settings, { mode: v.mode })));
+      drawMoreModes();
 
       show(activity, !asking);
       show(foot, !asking);

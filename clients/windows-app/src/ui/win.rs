@@ -290,6 +290,19 @@ fn tray_pick_is_real(
     key || by_click
 }
 
+/// A new question (its id is new) or a new brain error appeared in `new`:
+/// the shell shows the panel once for it when it is closed (UX-3a). The
+/// same question ticking down its timer or the same error staying put is
+/// not new, so a panel the person hid is not reopened on every tick.
+fn needs_panel_for(old: &AppView, new: &AppView) -> bool {
+    let old_confirm = old.confirm.as_ref().map(|c| &c.id);
+    let new_confirm = new.confirm.as_ref().map(|c| &c.id);
+    if new_confirm.is_some() && new_confirm != old_confirm {
+        return true;
+    }
+    new.cant_think.is_some() && new.cant_think != old.cant_think
+}
+
 struct WakeHandle {
     hwnd: isize,
     pending: Arc<AtomicBool>,
@@ -753,6 +766,10 @@ impl Shell {
         if *view == self.view {
             return;
         }
+        // UX-3a: a new question or a new brain error opens the closed panel
+        // once, so the question is on screen and its ConfirmShown reaches the
+        // controller. While the panel is already open, do not raise it again.
+        let open_panel = needs_panel_for(&self.view, view) && !self.panel_visible;
         // A new question: no click made before it answers it (S14e).
         let new_question = view.confirm.as_ref().map(|c| &c.id);
         if new_question != self.view.confirm.as_ref().map(|c| &c.id) || view.settings_ask != self.view.settings_ask {
@@ -767,6 +784,9 @@ impl Shell {
         }
         self.update_tip();
         self.push_view();
+        if open_panel {
+            self.show_panel();
+        }
         self.note_confirm_shown();
         self.note_update_notice();
     }
@@ -1982,5 +2002,55 @@ mod tray_tests {
         assert_eq!(at("ready", None), ("Restart to update to 0.3.0...".into(), true));
         assert_eq!(at("installing", None), ("Installing the update...".into(), false));
         assert_eq!(at("verifying", None), ("Checking for updates...".into(), false));
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use crate::contracts::{AppView, CantThink, ConfirmView};
+
+    fn confirm(id: &str) -> ConfirmView {
+        ConfirmView { id: id.into(), summary: "Send the email?".into(), seconds_left: 12.0, detail: None }
+    }
+
+    fn cant_think(short: &str) -> CantThink {
+        CantThink { short: short.into(), line: format!("I can\u{2019}t think right now: {short}."), fix: "retry".into() }
+    }
+
+    /// UX-3a: only a new question id or a new brain error asks for the panel;
+    /// the same question ticking down and the same error staying put do not.
+    #[test]
+    fn a_new_question_or_brain_error_needs_the_panel() {
+        let old = AppView::default();
+        let mut new = AppView::default();
+        assert!(!super::needs_panel_for(&old, &new), "nothing new");
+
+        new.confirm = Some(confirm("c1"));
+        assert!(super::needs_panel_for(&old, &new), "a question appeared");
+        let first = new.clone();
+        let mut later = new.clone();
+        later.confirm.as_mut().unwrap().seconds_left = 7.0;
+        assert!(!super::needs_panel_for(&first, &later), "the same question ticking down");
+        let mut second = later.clone();
+        second.confirm = Some(confirm("c2"));
+        assert!(super::needs_panel_for(&later, &second), "a new question id");
+        let mut gone = second.clone();
+        gone.confirm = None;
+        assert!(!super::needs_panel_for(&second, &gone), "a question ended");
+
+        let old = AppView::default();
+        let mut new = AppView::default();
+        new.cant_think = Some(cant_think("No brain connected"));
+        assert!(super::needs_panel_for(&old, &new), "a brain error appeared");
+        let first = new.clone();
+        let mut same = new.clone();
+        same.version = "0.2.4".into();
+        assert!(!super::needs_panel_for(&first, &same), "the same error staying put");
+        let mut changed = same.clone();
+        changed.cant_think = Some(cant_think("Another program has my port"));
+        assert!(super::needs_panel_for(&same, &changed), "a different brain error");
+        let mut cleared = changed.clone();
+        cleared.cant_think = None;
+        assert!(!super::needs_panel_for(&changed, &cleared), "the error cleared");
     }
 }
