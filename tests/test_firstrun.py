@@ -133,24 +133,41 @@ def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     assert cfg.stt == Config().stt
 
 
-def test_serve_says_where_the_key_came_from(monkeypatch):
+@pytest.mark.parametrize(
+    "platform, where",
+    [
+        ("win32", "from Heffy (Windows Credential Manager)"),
+        ("darwin", "from Freefall.app (the Keychain)"),
+    ],
+)
+def test_serve_says_where_the_key_came_from(monkeypatch, platform, where):
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
-    assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"]
+    assert notes == [f"model openrouter:x/y uses OPENROUTER_API_KEY, {where}"]
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("FREEFALL_APP_KEYS")
     assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[0].endswith("from this environment")
 
 
-def test_serve_without_key_says_who_should_supply_it(monkeypatch):
+@pytest.mark.parametrize(
+    "platform, app, paste, setting",
+    [
+        ("win32", "Heffy", "Settings > Models", '$env:OPENROUTER_API_KEY = "..." in PowerShell'),
+        ("darwin", "Freefall.app", "Freefall > Settings > Models", "export OPENROUTER_API_KEY="),
+    ],
+)
+def test_serve_without_key_says_who_should_supply_it(monkeypatch, platform, app, paste, setting):
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
-    assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
+    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
+    assert f"not saved in {app}: tasks will fail until you paste it in {paste} " in note
     monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
     note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
-    assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
+    assert setting in note and f"Keys saved in {app} reach only the brain the app starts" in note
 
 
 class _Run:

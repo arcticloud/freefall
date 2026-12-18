@@ -31,32 +31,35 @@ from typing import Callable, Iterable
 import httpx
 
 from .. import net
+from ..brand import sentence, words
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
-if sys.platform == "win32":
-    UNSUPPORTED = (
-        "On-device speech needs Python 3.12 or 3.13; Heffy runs on "
-        f"{sys.version_info[0]}.{sys.version_info[1]} here. The Heffy installer for Windows includes it; "
-        'for a source install use Python 3.13 and run in the source folder: pip install -e ".[local-stt]"'
+def runtime_messages(platform: str | None = None) -> tuple[str, str]:
+    """(UNSUPPORTED, NO_RUNTIME) in the words of `platform` (default: this one)."""
+    w = words(platform)
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    if (platform or sys.platform) == "win32":
+        return (
+            f"On-device speech needs Python 3.12 or 3.13; Heffy runs on {version} here. "
+            f"{sentence(w.installer)} includes it; "
+            'for a source install use Python 3.13 and run in the source folder: pip install -e ".[local-stt]"',
+            f"On-device speech is not part of this brain (the local-stt extra). {sentence(w.installer)} "
+            "includes it; for a source install with Python 3.12 or 3.13, run in the source folder: "
+            'pip install -e ".[local-stt]"',
+        )
+    return (
+        f"On-device speech needs Python 3.12 or 3.13; Heffy runs on {version} here. "
+        "Install Python 3.13, delete the .venv folder in the source folder, then run: make app",
+        f"On-device speech is not part of this brain (the local-stt extra). {w.installer} includes it; "
+        "for a source install with Python 3.12 or 3.13, run in the source folder: make app",
     )
-    NO_RUNTIME = (
-        "On-device speech is not part of this brain (the local-stt extra). The Heffy installer for "
-        "Windows includes it; for a source install with Python 3.12 or 3.13, run in the source folder: "
-        'pip install -e ".[local-stt]"'
-    )
-else:
-    UNSUPPORTED = (
-        "On-device speech needs Python 3.12 or 3.13; Heffy runs on "
-        f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the source folder, then run: make app"
-    )
-    NO_RUNTIME = (
-        "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-        "for a source install with Python 3.12 or 3.13, run in the source folder: make app"
-    )
+
+
+UNSUPPORTED, NO_RUNTIME = runtime_messages()
 # Windows: ONNX Runtime links the Microsoft C++ runtime (msvcp140.dll,
 # msvcp140_1.dll), which the embeddable Python does not ship.
 VC_RUNTIME = (
