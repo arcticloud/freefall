@@ -16,11 +16,14 @@ const JS: &str = include_str!("../../ui/app.js");
 
 /// The fonts of Settings > Appearance (SIL OFL 1.1, the licence next to each
 /// family in `fonts/`), cut to the weights and letters the pages use
-/// (`fonts/web-subset.py`). Only the panel and Settings carry them.
+/// (`fonts/web-subset.py`). Only the panel and Settings carry them. The cut
+/// of Source Sans 3 is renamed "Heffy Sans Narrow", because its OFL reserves
+/// the name 'Source' for unmodified copies; Appearance still says which face
+/// it is.
 const FONTS: [(&str, &[u8]); 3] = [
     ("Atkinson Hyperlegible Next", include_bytes!("../../fonts/atkinson-hyperlegible/web/atkinson-hyperlegible.woff2")),
     ("Lexend", include_bytes!("../../fonts/lexend/web/lexend.woff2")),
-    ("Source Sans 3", include_bytes!("../../fonts/source-sans-3/web/source-sans-3.woff2")),
+    ("Heffy Sans Narrow", include_bytes!("../../fonts/source-sans-3/web/source-sans-3.woff2")),
 ];
 
 fn with_fonts(kind: PageKind) -> bool {
@@ -611,6 +614,94 @@ mod tests {
             }
         }
         assert!(JS.contains("save({ text_size: ") && JS.contains("save({ font: "), "Appearance saves both");
+    }
+
+    /// The pages' WOFF2 cuts are Modified Versions under the SIL OFL, so none
+    /// may be known by a Reserved Font Name: Source Sans 3 reserves 'Source'
+    /// (its cut is "Heffy Sans Narrow"), Lexend reserves "RevReading Lexend",
+    /// Atkinson Hyperlegible Next reserves none. Every naming record but the
+    /// copyright, trademark and licence ones is checked; the copyright and
+    /// licence stay; the page's @font-face uses the cut's own family name; the
+    /// full TTF the overlay embeds keeps its original name; and the person
+    /// still reads "Source Sans 3" in Appearance, saved as `source-sans`.
+    #[cfg(windows)]
+    #[test]
+    fn no_page_font_cut_carries_a_reserved_font_name() {
+        use windows::Win32::Graphics::DirectWrite::*;
+        // (name id, text) of the Windows Unicode records of an sfnt.
+        fn names(sfnt: &[u8]) -> Vec<(u16, String)> {
+            let be16 = |o: usize| u16::from_be_bytes([sfnt[o], sfnt[o + 1]]);
+            let be32 = |o: usize| u32::from_be_bytes([sfnt[o], sfnt[o + 1], sfnt[o + 2], sfnt[o + 3]]) as usize;
+            let dir = (0..be16(4) as usize).map(|i| 12 + 16 * i).find(|&o| &sfnt[o..o + 4] == b"name").expect("a name table");
+            let at = be32(dir + 8);
+            let strings = at + be16(at + 4) as usize;
+            let mut out = Vec::new();
+            for i in 0..be16(at + 2) as usize {
+                let r = at + 6 + 12 * i;
+                let (platform, id, len, off) = (be16(r), be16(r + 6), be16(r + 8) as usize, be16(r + 10) as usize);
+                if platform == 3 {
+                    let s = &sfnt[strings + off..strings + off + len];
+                    let units: Vec<u16> = s.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    out.push((id, String::from_utf16_lossy(&units)));
+                }
+            }
+            out
+        }
+        // DirectWrite decodes the WOFF2 the way the WebView does.
+        fn unpack(woff2: &[u8]) -> Vec<u8> {
+            unsafe {
+                let f: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED).expect("a DirectWrite factory");
+                let stream = f
+                    .UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, woff2.as_ptr() as *const _, woff2.len() as u32)
+                    .expect("DirectWrite unpacks the WOFF2");
+                let size = stream.GetFileSize().expect("its size");
+                let (mut start, mut ctx) = (std::ptr::null_mut(), std::ptr::null_mut());
+                stream.ReadFileFragment(&mut start, 0, size, &mut ctx).expect("its bytes");
+                let bytes = std::slice::from_raw_parts(start as *const u8, size as usize).to_vec();
+                stream.ReleaseFileFragment(ctx);
+                bytes
+            }
+        }
+        const KEEP: [u16; 4] = [0, 7, 13, 14]; // copyright, trademark, licence, licence URL
+        const RESERVED: [&str; 2] = ["Source", "RevReading"];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+        let mut shipped = 0;
+        for family in std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().is_dir()) {
+            for file in std::fs::read_dir(family.path().join("web")).unwrap().flatten() {
+                if file.path().extension().and_then(|e| e.to_str()) != Some("woff2") {
+                    continue;
+                }
+                shipped += 1;
+                let bytes = std::fs::read(file.path()).unwrap();
+                assert!(FONTS.iter().any(|(_, b)| *b == bytes.as_slice()), "{:?} is one of the page fonts", file.path());
+                let n = names(&unpack(&bytes));
+                for (id, s) in n.iter().filter(|(id, _)| !KEEP.contains(id)) {
+                    for r in RESERVED {
+                        assert!(!s.contains(r), "{:?}: name {id} {s:?} carries the reserved {r:?}", file.path());
+                    }
+                }
+                assert!(n.iter().any(|(id, s)| *id == 13 && s.contains("SIL Open Font License")), "{:?} keeps its licence", file.path());
+            }
+        }
+        assert_eq!(shipped, FONTS.len());
+        for (family, bytes) in FONTS {
+            let n = names(&unpack(bytes));
+            assert!(n.iter().any(|(id, s)| *id == 1 && s == family), "{family} is the cut's own family name");
+        }
+        // The renamed cut keeps Adobe's copyright, Reserved Font Name and trademark records.
+        let cut = names(&unpack(FONTS[2].1));
+        assert!(cut.contains(&(1, "Heffy Sans Narrow".to_string())) && cut.contains(&(16, "Heffy Sans Narrow".to_string())));
+        assert!(cut.contains(&(6, "HeffySansNarrow-Regular".to_string())));
+        assert!(cut.iter().any(|(id, s)| *id == 0 && s.contains("Adobe") && s.contains("Reserved Font Name")));
+        assert!(cut.iter().any(|(id, s)| *id == 7 && s.starts_with("Source is a trademark of Adobe")));
+        // The full TTF the overlay embeds is the original file under its own name.
+        let ttf = crate::overlay::fonts::FILES.iter().find(|f| f.folder == "source-sans-3").unwrap();
+        assert!(names(ttf.bytes).contains(&(16, "Source Sans 3".to_string())));
+        assert_eq!(crate::overlay::theme::FontChoice::SourceSans.family(), Some("Source Sans 3"));
+        // The person reads the face's real name; the saved value is the contract.
+        assert!(JS.contains("{ v: 'source-sans', t: 'Source Sans 3', d: 'Narrow, fits more words' }"));
+        assert!(CSS.contains(".pf-source-sans { --pf: \"Heffy Sans Narrow\", var(--font); }"));
+        assert!(!CSS.contains("\"Source Sans"), "no stack names the reserved family");
     }
 
     /// The seam between the pages and the overlay: the Appearance page offers

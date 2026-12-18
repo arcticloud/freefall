@@ -79,6 +79,8 @@ weights 400 to 700 and only the characters the pages use, saved as WOFF2.
   Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name
   'Source'. Source is a trademark of Adobe in the United States and/or other
   countries.
+  The WOFF2 cut of Source Sans 3 in heffy.exe is a subset, so as the OFL
+  requires for a modified version it is renamed "Heffy Sans Narrow".
 
 The files in fonts\ are the ones Google Fonts publishes
 (https://github.com/google/fonts), unchanged.

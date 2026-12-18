@@ -25,7 +25,10 @@ How they are used:
 - **The installer** (`clients/windows/packaging/build-msi.ps1`) ships `fonts\<folder>\*.ttf` and `OFL.txt`, and
   `THIRD-PARTY-NOTICES.txt` names the three faces.
 - **The pages** use their own subsets in `<folder>/web/`, inlined into the page, with a copy of the family's `OFL.txt`
-  next to them. `THIRD-PARTY-NOTICES.txt` says heffy.exe carries these smaller cuts too.
+  next to them. `THIRD-PARTY-NOTICES.txt` says heffy.exe carries these smaller cuts too. A cut is a modified version
+  under the OFL, and Source Sans 3 reserves the name 'Source', so its cut is renamed "Heffy Sans Narrow" inside the font
+  and the pages use that name; Appearance still shows "Source Sans 3". A test in `src/ui/page.rs` checks that no cut
+  carries a reserved name.
 
 To update a face, replace the file, put its new SHA-256 into `src/overlay/fonts.rs`, this table and
 `tests/test_overlay_fonts.py`, and run `cargo test -p freefall-app` and `pytest tests/test_overlay_fonts.py`: the fit tests

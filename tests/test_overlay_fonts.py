@@ -80,3 +80,5 @@ def test_every_font_file_has_its_licence_next_to_it():
         assert text(licence) == text(FONTS / family / "OFL.txt"), f"{licence} is the family's own licence"
     notices = text(PKG / "THIRD-PARTY-NOTICES.txt").split("\n5. Fonts\n", 1)[1]
     assert "smaller cuts" in notices and "WOFF2" in notices
+    # The OFL reserves the name 'Source': the cut is renamed, and the notices say so.
+    assert "WOFF2 cut of Source Sans 3" in notices and 'renamed "Heffy Sans Narrow"' in notices

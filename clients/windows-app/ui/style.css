@@ -126,7 +126,7 @@
 .pf-system { --pf: var(--font); }
 .pf-atkinson { --pf: "Atkinson Hyperlegible Next", var(--font); }
 .pf-lexend { --pf: "Lexend", var(--font); }
-.pf-source-sans { --pf: "Source Sans 3", var(--font); }
+.pf-source-sans { --pf: "Heffy Sans Narrow", var(--font); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
