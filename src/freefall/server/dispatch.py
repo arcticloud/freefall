@@ -577,7 +577,7 @@ class WireGate(SafetyGate):
         keyword heuristic (`local`), a text-only decider, or a decider that
         failed and left the line to the heuristic."""
         d = self.decider
-        if d is None or isinstance(d, LocalDecider) or getattr(d, "text_only", False):
+        if not self.screenshots or d is None or isinstance(d, LocalDecider) or getattr(d, "text_only", False):
             return False
         return not (v.backend or "").startswith("local")
 

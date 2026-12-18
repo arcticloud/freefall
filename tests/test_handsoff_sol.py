@@ -280,3 +280,44 @@ def test_a_look_again_goes_on_with_a_frame_captured_after_the_answer(monkeypatch
             assert any("ax_uncertain" in f and "do not repeat" in f for f in brain.feedback), brain.feedback
 
     run(go())
+
+
+# ---------------------------------------------------------------- SOL-10
+class Watching:
+    """A risk checker that scores everything low and records what it was
+    sent: the text, and how many screenshots."""
+
+    name = "watching"
+
+    def __init__(self):
+        from freefall.decide.fake import FakeDecider
+
+        self.inner = FakeDecider({"risk": 0})
+        self.calls = self.inner.calls
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        return await self.inner.decide(questions, text=text, images=images, state=state)
+
+
+def test_a_click_found_locally_sends_the_risk_checker_no_screenshot_and_a_model_line_still_does(monkeypatch):
+    """SOL-10: "no screenshot goes to a model" has to hold for the risk
+    checker too, which may be a remote vision model. A line a model wrote
+    keeps what it had: the checker sees the screen."""
+    model = Model(monkeypatch)
+    watching = Watching()
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_a, **_k: watching)
+
+    async def go():
+        async with client(capabilities=FIND) as (ws, s):
+            at = {"role": "button", "title": "Search"}
+            sent, asked, _, _ = await say(ws, "click Search", controls=lambda q: {"found": found("Search")}, at=at)
+            assert sent == ["click 55 16"] and model.calls == 0
+            assert watching.calls and all(c["images"] == 0 for c in watching.calls), watching.calls
+            before = len(watching.calls)
+            # The same click written as a line (a task's, an MCP client's): as before.
+            from test_pointer_target import act
+
+            await act(ws, s, "click 4 6", DOCS)
+            assert any(c["images"] == 1 for c in watching.calls[before:]), watching.calls[before:]
+
+    run(go())

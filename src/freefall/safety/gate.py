@@ -2503,6 +2503,9 @@ class SafetyGate:
         request: str = "",
     ):
         self.fast_path = fast_path
+        # False: the decider never gets a screenshot (a click found by name
+        # on this computer; the person was promised no screen goes to a model).
+        self.screenshots = True
         # S17 (wake word batch): where the task came from ("user": typed or
         # push to talk; "wake": heard after the wake word, any voice the
         # microphone picked up; "model": a model, Live or an MCP client) and
@@ -3084,7 +3087,7 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
+        images = [frame] if frame is not None and self.screenshots else []
         t0 = time.perf_counter()
         answers = None
         backend = ""

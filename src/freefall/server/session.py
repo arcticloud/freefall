@@ -1428,6 +1428,10 @@ class Session(WakeListening):
                 # A click on a name or a number does not: the client picks its
                 # point from the control it found, not from the pointer.
                 b.user_pointed = pointer is not None and intent.kind not in ("numbers", "pick", "named")
+                # A control found on this computer: no screenshot goes to a
+                # model, the risk checker included. It reads the line's text
+                # and the control the client names under the point.
+                b.gate.screenshots = intent.kind not in ("numbers", "pick", "named")
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
