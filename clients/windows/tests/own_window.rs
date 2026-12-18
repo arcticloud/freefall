@@ -72,6 +72,9 @@ fn drive_refuses_points_and_keys_on_our_own_window() {
         PlannedEvent::MouseDown { button: Button::Left },
         PlannedEvent::MouseUp { button: Button::Left },
     ];
+    // Hands off (UI Automation) never offers to press Heffy's own window:
+    // its confirmation pill and panel answer only a physical click.
+    assert!(!input.hands_off(&click, Mode::Drive, None), "no UI Automation press on our own window");
     let r = input.post(&click, Mode::Drive, None);
     println!("click on our own window in full-screen Drive: {r:?}");
     assert_eq!(r, Err(OWN_WINDOW.to_string()));
