@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
-use crate::handsoff::Next;
+use crate::handsoff::{Hands as _, Next};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
 
@@ -274,6 +274,7 @@ impl WinInput {
             Self::checks(held, events, target)
         };
         guard()?;
+        self.hands.set_deadline(budget.deadline());
         // Every check of real input passed: where UI Automation does exactly
         // what this click or this typing would, it does it and the person's
         // pointer and keyboard stay theirs (`crate::handsoff`). The checks run

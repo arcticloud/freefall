@@ -252,6 +252,11 @@ impl<'a> Budget<'a> {
         }
     }
 
+    /// When the step's time is up.
+    pub fn deadline(&self) -> std::time::Instant {
+        self.started + std::time::Duration::from_millis(STEP_MS)
+    }
+
     /// Ok while the step may go on.
     pub fn check(&self) -> Result<(), String> {
         let input = (self.user_input)();
@@ -266,6 +271,13 @@ impl<'a> Budget<'a> {
         }
         Ok(())
     }
+}
+
+/// The cap for one UI Automation call that may change something: its own
+/// `act_ms`, and never more than what is left of the step, so the calls of one
+/// step cannot add up past `STEP_MS` (at least 1 ms: 0 means no cap).
+pub fn call_cap_ms(act_ms: u32, left: std::time::Duration) -> u32 {
+    (left.as_millis().min(u128::from(act_ms)) as u32).max(1)
 }
 
 /// What one try at a step without the pointer came to.
@@ -301,6 +313,9 @@ pub trait Hands {
     fn type_text(&mut self, text: &str, target: Option<TargetBinding>, guard: Guard) -> Attempt;
     /// Typing no longer goes on where this client left it.
     fn forget(&mut self);
+    /// When this step's time is up: every call of the step is capped by what
+    /// is left until then.
+    fn set_deadline(&mut self, _deadline: std::time::Instant) {}
 }
 
 /// A Drive batch, after every check of real input passed: a single left
@@ -412,8 +427,10 @@ pub trait TypeOps {
     /// Get the value pattern: false when it is not there.
     fn pattern(&mut self) -> bool;
     fn set_value(&mut self) -> Result<(), String>;
-    /// Put the caret at the end of the text and check it is there.
-    fn caret_to_end(&mut self) -> Result<bool, String>;
+    /// Put the caret at the end of the text and check it is there. `guard`
+    /// runs right before the call that moves the selection: if the person
+    /// selected text meanwhile, it must not be unselected.
+    fn caret_to_end(&mut self, guard: Guard) -> Result<bool, String>;
 }
 
 /// Typing by value: `guard` before the value is set and again before the
@@ -434,7 +451,7 @@ pub fn type_sequence(ops: &mut impl TypeOps, guard: Guard) -> Attempt {
     if let Err(why) = guard() {
         return Attempt::Uncertain(format!("{why} after the value was set"));
     }
-    match ops.caret_to_end() {
+    match ops.caret_to_end(guard) {
         Ok(true) => Attempt::Done("ax-value"),
         Ok(false) => Attempt::Uncertain("the text was set but the caret could not be put at its end".into()),
         Err(e) => Attempt::Uncertain(format!("the text was set but the caret could not be put at its end ({e})")),
@@ -864,7 +881,7 @@ mod tests {
             self.calls.push("set");
             Ok(())
         }
-        fn caret_to_end(&mut self) -> Result<bool, String> {
+        fn caret_to_end(&mut self, _guard: Guard) -> Result<bool, String> {
             self.calls.push("caret");
             Ok(self.caret)
         }
@@ -943,5 +960,53 @@ mod tests {
         assert!(!ops.calls.contains(&"caret"));
         count.set(u64::MAX);
         assert!(Budget::new(&user_input, &clock).check().is_err(), "lost hooks");
+    }
+
+    // ----- SOL2-6: the person selects text while the caret is being prepared
+
+    #[test]
+    fn text_the_person_selects_after_the_value_is_set_is_not_unselected() {
+        let count = Cell::new(0u64);
+        let now = Cell::new(std::time::Instant::now());
+        let (user_input, clock) = (|| count.get(), || now.get());
+        let budget = Budget::new(&user_input, &clock);
+        let guard = || budget.check();
+        // The reads before `Select` take a while; the person drags a
+        // selection across the field meanwhile.
+        struct Prep<'a>(&'a Cell<u64>, Vec<&'static str>);
+        impl TypeOps for Prep<'_> {
+            fn pattern(&mut self) -> bool {
+                true
+            }
+            fn set_value(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn caret_to_end(&mut self, guard: Guard) -> Result<bool, String> {
+                self.0.set(self.0.get() + 1);
+                guard()?;
+                self.1.push("select");
+                Ok(true)
+            }
+        }
+        let mut ops = Prep(&count, Vec::new());
+        let a = type_sequence(&mut ops, &guard);
+        assert!(matches!(&a, Attempt::Uncertain(e) if e.contains("user input")), "{a:?}");
+        assert!(ops.1.is_empty(), "the person's selection was replaced: {:?}", ops.1);
+    }
+
+    #[test]
+    fn each_call_of_a_step_is_capped_by_what_is_left_of_it() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(call_cap_ms(1000, ms(2500)), 1000);
+        assert_eq!(call_cap_ms(1000, ms(300)), 300);
+        assert_eq!(call_cap_ms(1000, ms(0)), 1, "no time left is still a cap, not 0 = no cap");
+        let count = Cell::new(0u64);
+        let now = Cell::new(std::time::Instant::now());
+        let (user_input, clock) = (|| count.get(), || now.get());
+        let budget = Budget::new(&user_input, &clock);
+        let left = budget.deadline().saturating_duration_since(now.get());
+        assert_eq!(left, ms(STEP_MS));
+        now.set(now.get() + ms(2000));
+        assert_eq!(call_cap_ms(1000, budget.deadline().saturating_duration_since(now.get())), 500);
     }
 }

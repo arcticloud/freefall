@@ -90,6 +90,9 @@ pub struct HandsOff {
     /// The field this client set by value last, and what it set: typing
     /// goes on at its end only while it still holds exactly that.
     last_set: Option<(IUIAutomationElement, String, u64)>,
+    /// When the step now running must be over (`handsoff::STEP_MS`): every
+    /// call that may change something is capped by what is left until then.
+    deadline: Option<Instant>,
 }
 
 fn client() -> Option<Client> {
@@ -264,16 +267,28 @@ impl HandsOff {
         }
     }
 
-    /// Run `call` with the longer `ACT_MS` cap, then back to `READ_MS`.
-    fn acting<T>(&self, call: impl FnOnce() -> T) -> T {
-        let uia = self.client.as_ref().map(|c| &c.uia);
-        // SAFETY: plain setters on this thread's client.
-        if let Some(u) = uia {
-            let _ = unsafe { u.SetTransactionTimeout(ACT_MS) };
+    /// What is left of the step, for the cap of the next call.
+    fn left(&self) -> Duration {
+        self.deadline
+            .map_or(Duration::from_millis(ACT_MS as u64), |d| d.saturating_duration_since(Instant::now()))
+    }
+
+    /// Cap the next UI Automation call at `ACT_MS`, and at what is left of
+    /// the step if that is less.
+    fn cap(&self) {
+        if let Some(c) = self.client.as_ref() {
+            // SAFETY: a plain setter on this thread's client.
+            let _ = unsafe { c.uia.SetTransactionTimeout(handsoff::call_cap_ms(ACT_MS, self.left())) };
         }
+    }
+
+    /// Run `call` with the longer cap (`cap`), then back to `READ_MS`.
+    fn acting<T>(&self, call: impl FnOnce() -> T) -> T {
+        self.cap();
         let out = call();
-        if let Some(u) = uia {
-            let _ = unsafe { u.SetTransactionTimeout(READ_MS) };
+        if let Some(c) = self.client.as_ref() {
+            // SAFETY: a plain setter on this thread's client.
+            let _ = unsafe { c.uia.SetTransactionTimeout(READ_MS) };
         }
         out
     }
@@ -380,36 +395,48 @@ impl HandsOff {
     }
 
     /// Put the caret at the end of `e`'s text, where typing leaves it, and
-    /// check it is there.
+    /// check it is there. `guard` runs right before the selection is
+    /// changed, and each call is capped by what is left of the step.
     ///
     /// # Safety
     /// UIA calls on this thread on a live element.
-    unsafe fn caret_to_end(e: &IUIAutomationElement) -> windows::core::Result<bool> {
-        // The several calls together share one cap, not one each.
-        let deadline = Instant::now() + Duration::from_millis(ACT_MS as u64);
-        let late = || in_time(deadline).is_none();
+    unsafe fn caret_to_end(&self, e: &IUIAutomationElement, guard: Guard) -> windows::core::Result<bool> {
+        let late = || self.left().is_zero();
         let timed_out = || windows::core::Error::from(windows::Win32::Foundation::RPC_E_TIMEOUT);
+        let refused = |why: String| windows::core::Error::new(windows::Win32::Foundation::E_ABORT, why);
         unsafe {
+            self.cap();
             let text = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+            self.cap();
             let end = text.DocumentRange()?;
+            self.cap();
             end.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &end, TextPatternRangeEndpoint_End)?;
+            // The person may have selected text while these calls ran: that
+            // selection stays theirs.
+            guard().map_err(refused)?;
             if late() {
                 return Err(timed_out());
             }
+            self.cap();
             end.Select()?;
             if late() {
                 return Err(timed_out());
             }
+            self.cap();
             let all = text.DocumentRange()?;
+            self.cap();
             let sel = text.GetSelection()?;
+            self.cap();
             if sel.Length()? != 1 {
                 return Ok(false);
             }
+            self.cap();
             let caret = sel.GetElement(0)?;
-            Ok(
-                caret.CompareEndpoints(TextPatternRangeEndpoint_Start, &all, TextPatternRangeEndpoint_End)? == 0
-                    && caret.CompareEndpoints(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End)? == 0,
-            )
+            self.cap();
+            let at_start = caret.CompareEndpoints(TextPatternRangeEndpoint_Start, &all, TextPatternRangeEndpoint_End)?;
+            self.cap();
+            let at_end = caret.CompareEndpoints(TextPatternRangeEndpoint_End, &all, TextPatternRangeEndpoint_End)?;
+            Ok(at_start == 0 && at_end == 0)
         }
     }
 
@@ -420,6 +447,10 @@ impl HandsOff {
             return Attempt::Skip;
         };
         self.last_set = None;
+        // What the person has pressed by now, before any call that changes
+        // something: input after this stops the step, and a later line sees
+        // that this value is no longer the last thing in the field.
+        let input_at_start = monitor::user_input_count();
         let mut ops = TypeCalls {
             me: self,
             e: e.clone(),
@@ -428,7 +459,7 @@ impl HandsOff {
         };
         let done = handsoff::type_sequence(&mut ops, guard);
         if done == Attempt::Done("ax-value") {
-            self.last_set = Some((e, value, monitor::user_input_count()));
+            self.last_set = Some((e, value, input_at_start));
         }
         done
     }
@@ -516,11 +547,11 @@ impl TypeOps for TypeCalls<'_> {
             .map_err(|e| e.to_string())
     }
 
-    fn caret_to_end(&mut self) -> Result<bool, String> {
+    fn caret_to_end(&mut self, guard: Guard) -> Result<bool, String> {
         // SAFETY: TextPattern on the live field.
         self.me
-            .acting(|| unsafe { HandsOff::caret_to_end(&self.e) })
-            .map_err(|e| e.to_string())
+            .acting(|| unsafe { self.me.caret_to_end(&self.e, guard) })
+            .map_err(|e| e.message())
     }
 }
 
@@ -533,5 +564,8 @@ impl Hands for HandsOff {
     }
     fn forget(&mut self) {
         HandsOff::forget(self)
+    }
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
     }
 }
