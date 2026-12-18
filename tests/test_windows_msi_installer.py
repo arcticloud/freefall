@@ -316,7 +316,7 @@ def test_a_running_app_is_ended_and_the_sign_in_value_removed():
     assert 'pub const VALUE_NAME: &str = "Heffy";' in autostart
     assert 'pub const RUN_KEY: &str = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run";' in autostart
     (cmd,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") == "SetRemoveRunValueData"]
-    assert cmd.get("Id") == "CustomActionData"
+    assert cmd.get("Id") == "RemoveRunValue"
     assert "delete &quot;HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run&quot; /v Heffy /f" in WXS_TEXT
     assert cmd.get("Sequence") == "execute"
     (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "RemoveRunValue"]
@@ -391,7 +391,30 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     # The options are written per user, then the Run value is set or removed;
     # all the actions are deferred and impersonated. An upgrade skips neither
     # the saved options nor the Run value, while a full uninstall removes both.
-    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "CustomActionData"}
+    deferred_sets = [
+        p for p in pkg.findall(f"{W}SetProperty")
+        if p.get("Before") in {
+            "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut",
+            "SaveOpenAfterInstall", "WriteRunValue", "DeleteRunValue",
+            "RemoveRunValue", "RemoveOptions",
+        }
+    ]
+    sets = {p.get("Action"): p for p in deferred_sets}
+    assert len(sets) == 8
+    # Windows Installer passes a deferred action the property named after the
+    # action itself; a shared CustomActionData property reaches none of them.
+    for set_action, ca_id in (
+        ("SetSaveStartWithWindowsData", "SaveStartWithWindows"),
+        ("SetSaveDesktopShortcutData", "SaveDesktopShortcut"),
+        ("SetSaveStartMenuShortcutData", "SaveStartMenuShortcut"),
+        ("SetSaveOpenAfterInstallData", "SaveOpenAfterInstall"),
+        ("SetWriteRunData", "WriteRunValue"),
+        ("SetDeleteRunData", "DeleteRunValue"),
+        ("SetRemoveRunValueData", "RemoveRunValue"),
+        ("SetRemoveOptionsData", "RemoveOptions"),
+    ):
+        assert sets[set_action].get("Id") == ca_id
+        assert sets[set_action].get("Before") == ca_id
     saves = (
         ("SetSaveStartWithWindowsData", "SaveStartWithWindows", "StartWithWindows", "STARTWITHWINDOWS"),
         ("SetSaveDesktopShortcutData", "SaveDesktopShortcut", "DesktopShortcut", "DESKTOPSHORTCUT"),
@@ -410,7 +433,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     for action in ("SetWriteRunData", "SetDeleteRunData"):
         assert sets[action].get("Sequence") == "execute"
         assert 'NOT REMOVE~="ALL"' in sets[action].get("Condition")
-    assert "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" in sets["SetWriteRunData"].get("Value")
+    write_run = sets["SetWriteRunData"].get("Value")
+    assert "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" in write_run
+    # reg.exe gets /d as one argument holding the quoted exe path; the inner
+    # quotes are backslash-escaped for CommandLineToArgvW.
+    assert '/d "\\"[InstallDir]bin\\heffy.exe\\"" /f' in write_run
     assert 'STARTWITHWINDOWS = "1"' in sets["SetWriteRunData"].get("Condition")
     assert 'STARTWITHWINDOWS <> "1"' in sets["SetDeleteRunData"].get("Condition")
     for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
