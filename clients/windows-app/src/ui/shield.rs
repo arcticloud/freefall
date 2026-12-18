@@ -71,12 +71,29 @@ pub struct Shield {
     /// Screen visibility seen at the last grab, to catch a window that went
     /// from visible to hidden between two grabs.
     seen_visible: HashMap<isize, bool>,
+    /// Bumped by every window-side change (`track`, `report`/`apply`,
+    /// `forget`, `note_changed`), so a grab can detect a change that landed
+    /// while it was taking the frame and hold that frame (S8/S11c).
+    generation: u64,
 }
 
 impl Shield {
+    /// A window-side change happened: a frame taken across it is not proven
+    /// to describe the current state.
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The current window-change generation, for a grab to compare after it
+    /// has the frame (like the tray menu's generation).
+    fn version(&self) -> u64 {
+        self.generation
+    }
+
     /// What setting a window's affinity did: `hide` asked to keep it out
     /// of capture, `ok` says Windows did.
     pub fn report(&mut self, hwnd: isize, hide: bool, ok: bool) {
+        self.bump();
         if hide && !ok {
             self.open.insert(hwnd);
         } else {
@@ -88,6 +105,7 @@ impl Shield {
     /// from capture right now (only during a grab, and only when the model
     /// may not see Heffy).
     pub fn track(&mut self, hwnd: isize, visible_to_model: bool) -> bool {
+        self.bump();
         self.windows.insert(hwnd, visible_to_model);
         // A new window (or a reused handle) has no known screen visibility
         // yet; its first change is stamped by note_changed or begin_grab.
@@ -96,11 +114,16 @@ impl Shield {
     }
 
     /// Forgets a window Heffy destroyed, so a reused handle is never taken
-    /// for one of ours.
+    /// for one of ours. A refusal recorded for the closing window stays
+    /// until the end of a grab running now: the HWND can still be visible
+    /// until `DestroyWindow` returns, and the grab must keep holding it.
     pub fn forget(&mut self, hwnd: isize) {
+        self.bump();
         self.windows.remove(&hwnd);
         self.hidden.remove(&hwnd);
-        self.open.remove(&hwnd);
+        if self.grabbing == 0 {
+            self.open.remove(&hwnd);
+        }
         self.seen_visible.remove(&hwnd);
     }
 
@@ -108,6 +131,7 @@ impl Shield {
     /// hidden or destroyed). The next grab must use a frame the compositor
     /// rendered after this moment, or hold it (S8/S11c).
     pub fn note_changed_at(&mut self, at: Instant) {
+        self.bump();
         self.changed_at = Some(self.changed_at.map_or(at, |t| t.max(at)));
     }
 
@@ -149,6 +173,7 @@ impl Shield {
 
     /// Starts a grab: the windows the model may not see must be hidden.
     fn start_grab(&mut self) -> Vec<isize> {
+        self.bump();
         self.grabbing += 1;
         if self.grabbing == 1 {
             self.windows
@@ -164,6 +189,7 @@ impl Shield {
     /// Ends a grab: every tracked window is visible to capture again for
     /// ordinary screenshots.
     fn end_grab(&mut self) -> Vec<isize> {
+        self.bump();
         self.grabbing = self.grabbing.saturating_sub(1);
         if self.grabbing == 0 {
             self.open.clear();
@@ -277,9 +303,11 @@ pub fn note_changed() {
 
 /// Starts hiding Heffy's own windows from screen capture for one grab. The
 /// moment says when the screen for capture changed (None: nothing visible
-/// changed), so the capture backend takes a frame composed after it.
+/// changed), so the capture backend takes a frame composed after it. The
+/// generation is this grab's shield state: any later window-side change
+/// while the frame is being taken makes that frame uncertain (HELD).
 /// Dropping the guard makes the windows visible to capture again.
-pub fn begin_grab() -> (Grab, Option<Instant>) {
+pub fn begin_grab() -> (Grab, Option<Instant>, u64) {
     let mut s = lock();
     let hide = s.start_grab();
     let changed_at = s.begin(
@@ -292,7 +320,8 @@ pub fn begin_grab() -> (Grab, Option<Instant>) {
         },
         Instant::now,
     );
-    (Grab(()), changed_at)
+    let version = s.version();
+    (Grab(()), changed_at, version)
 }
 
 impl Drop for Grab {
@@ -358,7 +387,7 @@ impl Capture for Guarded {
         // for this grab only. If a window on screen changed, let the backend
         // take a frame composed after it.
         self.inner.before_affinity_change();
-        let (_grab, changed_at) = begin_grab();
+        let (_grab, changed_at, version) = begin_grab();
         if let Some(since) = changed_at {
             self.inner.after_affinity_change(since);
         }
@@ -375,9 +404,19 @@ impl Capture for Guarded {
         if !self.inner.frame_fresh() {
             return Err(HELD.into());
         }
-        if lock().menus.snapshot()? != before {
+        // Any window-side change while the frame was being taken (a window
+        // appeared, closed, changed visibility or its affinity failed, or
+        // the tray menu opened) makes these pixels uncertain for this grab:
+        // hold it now, never wait for the next frame to notice.
+        let s = lock();
+        let after_menu = s.menus.snapshot()?;
+        if after_menu != before {
             return Err("Heffy's tray menu was visible during screen capture.".into());
         }
+        if s.version() != version {
+            return Err(HELD.into());
+        }
+        drop(s);
         Ok(frame)
     }
     fn take_note(&mut self) -> Option<String> {
@@ -397,6 +436,14 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
+
+    /// `Guarded` uses the process-wide shield; tests that drive it must not
+    /// interleave their window changes.
+    static GUARD_LOCK: Mutex<()> = Mutex::new(());
+
+    fn guard_lock() -> std::sync::MutexGuard<'static, ()> {
+        GUARD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn a_refused_window_holds_frames_while_it_shows() {
@@ -434,6 +481,7 @@ mod tests {
 
     #[test]
     fn a_frame_must_still_be_safe_when_the_grab_finishes() {
+        let _guard = guard_lock();
         let (b, _) = freefall_client_core::fakes::backends(None);
         let mut checks = [None, Some(HELD), None, None].into_iter();
         let mut g = Guarded::new(b.capture, Box::new(move || checks.next().unwrap()));
@@ -445,6 +493,7 @@ mod tests {
 
     #[test]
     fn the_guard_refuses_the_grab_with_the_reason() {
+        let _guard = guard_lock();
         let (b, _h) = freefall_client_core::fakes::backends(None);
         let on = Rc::new(Cell::new(false));
         let o = on.clone();
@@ -570,6 +619,7 @@ mod tests {
     /// after the change is withheld as HELD, never sent to the model.
     #[test]
     fn the_guard_holds_a_frame_the_backend_cannot_prove_fresh() {
+        let _guard = guard_lock();
         struct Stale(Box<dyn Capture>, Rc<Cell<bool>>);
         impl Capture for Stale {
             fn displays(&self) -> Vec<DisplayInfo> {
@@ -605,6 +655,7 @@ mod tests {
     /// windows the password scan blacked out) reaches the session's log.
     #[test]
     fn the_guard_passes_the_backend_note_on() {
+        let _guard = guard_lock();
         struct Noting(Box<dyn Capture>, Option<String>);
         impl Capture for Noting {
             fn displays(&self) -> Vec<DisplayInfo> {
@@ -628,5 +679,159 @@ mod tests {
         let mut g = Guarded::new(Box::new(noted), Box::new(|| None));
         assert_eq!(g.take_note().as_deref(), Some("password scan: blacked out: Chrome_WidgetWin_1"));
         assert_eq!(g.take_note(), None);
+    }
+
+    /// S8/S11c: a refusal recorded for a closing window must not vanish in
+    /// `forget` while a grab is still running: the HWND can still be visible
+    /// until `DestroyWindow` returns, so the current grab must keep holding.
+    #[test]
+    fn a_refusal_is_kept_after_forget_until_the_grab_ends() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        s.start_grab();
+        s.report(7, true, false);
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+        s.forget(7);
+        assert_eq!(
+            s.held(|_| Some(true)),
+            Some(HELD),
+            "forgetting a closing window keeps its refusal during the grab"
+        );
+        // Once the HWND is really gone the refusal may be dropped; the grab
+        // generation still holds the frame that spanned the change.
+        assert_eq!(s.held(|_| None), None);
+        s.end_grab();
+        assert!(s.open.is_empty(), "the end of the grab clears it");
+        // Outside a grab a destroyed window's refusal is forgotten at once.
+        let mut s = Shield::default();
+        s.report(8, true, false);
+        s.forget(8);
+        assert_eq!(s.held(|_| Some(true)), None);
+    }
+
+    /// Every window-side mutation (track, affinity report, forget, note)
+    /// bumps the shield generation used to reject a frame taken across it.
+    #[test]
+    fn every_window_change_bumps_the_shield_generation() {
+        let mut s = Shield::default();
+        let mut v = s.version();
+        s.track(7, false);
+        assert_ne!(s.version(), v);
+        v = s.version();
+        s.report(7, true, false);
+        assert_ne!(s.version(), v);
+        v = s.version();
+        s.note_changed_at(Instant::now());
+        assert_ne!(s.version(), v);
+        s.report(11, true, false);
+        // Reading the refusal (held) is not itself a window change.
+        v = s.version();
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+        assert_eq!(s.version(), v);
+        v = s.version();
+        s.forget(7);
+        assert_ne!(s.version(), v);
+    }
+
+    /// A wrapper that runs `action` after the inner backend took the frame,
+    /// the worst moment for a window change: both visibility checks around
+    /// the grab may miss it, so the guard must notice the shield generation.
+    struct Mutating(Box<dyn Capture>, Box<dyn FnMut()>);
+    impl Capture for Mutating {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.0.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.0.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.0.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            let frame = self.0.grab(display, plan);
+            (self.1)();
+            frame
+        }
+    }
+
+    fn plan_for(g: &Guarded) -> (u32, CapturePlan) {
+        let d = g.displays()[0].id;
+        let plan = CapturePlan { region: g.display_bounds(d).unwrap(), keep: None, windows: None };
+        (d, plan)
+    }
+
+    /// S8/S11c: a window shown, hidden or closed (note_changed) while the
+    /// frame is being taken holds that frame as HELD; the next clean grab
+    /// flows again.
+    #[test]
+    fn a_window_note_during_a_grab_holds_only_that_frame() {
+        let _guard = guard_lock();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        let action = move || {
+            if !d.replace(true) {
+                note_changed();
+            }
+        };
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let mut g = Guarded::new(
+            Box::new(Mutating(b.capture, Box::new(action))),
+            Box::new(|| None),
+        );
+        let (d, plan) = plan_for(&g);
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        assert!(g.grab(d, &plan).is_ok(), "the next grab has no mid-grab change");
+    }
+
+    /// S8/S11c: forgetting/closing a window inside a grab holds that frame
+    /// even when both visibility checks see nothing refusable.
+    #[test]
+    fn a_window_closed_during_a_grab_holds_that_frame() {
+        let _guard = guard_lock();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        let action = move || {
+            if !d.replace(true) {
+                forget(9_999);
+            }
+        };
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let mut g = Guarded::new(
+            Box::new(Mutating(b.capture, Box::new(action))),
+            Box::new(|| None),
+        );
+        let (d, plan) = plan_for(&g);
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        assert!(g.grab(d, &plan).is_ok());
+    }
+
+    /// S8/S11c: a window whose exclusion Windows refuses (WDA fails) that
+    /// appears and closes entirely inside one grab. Both visibility checks
+    /// miss it (`held` always answers None here); the shield generation and
+    /// the kept refusal must still hold that frame.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_window_that_appears_and_closes_inside_a_grab_holds_that_frame() {
+        let _guard = guard_lock();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        let action = move || {
+            if !d.replace(true) {
+                use windows::Win32::Foundation::HWND;
+                let hwnd = HWND(0x1234 as *mut _);
+                // During a grab `see=false` asks to exclude it; the bogus
+                // handle makes SetWindowDisplayAffinity fail (WDA refusal).
+                let _ = set_affinity(hwnd, false);
+                forget(hwnd.0 as isize);
+            }
+        };
+        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let mut g = Guarded::new(
+            Box::new(Mutating(b.capture, Box::new(action))),
+            Box::new(|| None),
+        );
+        let (d, plan) = plan_for(&g);
+        assert_eq!(g.grab(d, &plan).unwrap_err(), HELD);
+        assert!(g.grab(d, &plan).is_ok());
     }
 }
