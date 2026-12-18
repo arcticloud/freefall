@@ -292,9 +292,7 @@ impl Overlay {
                     if was_visible {
                         crate::ui::shield::note_changed();
                     }
-                    if !IsWindow(Some(hwnd)).as_bool() {
-                        crate::ui::shield::forget(hwnd.0 as isize);
-                    }
+                    crate::ui::shield::forget(hwnd.0 as isize);
                     return Err(format!("swap chain: {e}"));
                 }
             };
@@ -334,9 +332,7 @@ impl Overlay {
             if was_visible {
                 crate::ui::shield::note_changed();
             }
-            if !unsafe { IsWindow(Some(s.hwnd)).as_bool() } {
-                crate::ui::shield::forget(s.hwnd.0 as isize);
-            }
+            crate::ui::shield::forget(s.hwnd.0 as isize);
         }
         for m in monitors() {
             match self.create_surface(&m) {
@@ -778,9 +774,7 @@ impl Overlay {
             if was_visible {
                 crate::ui::shield::note_changed();
             }
-            if !unsafe { IsWindow(Some(s.hwnd)).as_bool() } {
-                crate::ui::shield::forget(s.hwnd.0 as isize);
-            }
+            crate::ui::shield::forget(s.hwnd.0 as isize);
         }
     }
 }

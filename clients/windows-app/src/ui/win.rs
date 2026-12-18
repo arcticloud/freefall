@@ -1816,12 +1816,10 @@ impl Shell {
             // the close may still show it.
             super::shield::note_changed();
         }
-        // Forget only after the window is gone (or DestroyWindow failed and
-        // it still exists, in which case the shield keeps it): a grab that
-        // starts while the window is closing must still try to hide it.
-        if !unsafe { IsWindow(Some(host.hwnd)).as_bool() } {
-            super::shield::forget(key);
-        }
+        // Forget only after DestroyWindow: a grab that starts while the
+        // window is closing must still try to hide it. If DestroyWindow
+        // failed and the HWND still exists, the shield keeps it until gone.
+        super::shield::forget(key);
     }
 
     fn tray_menu(&mut self) {
@@ -1977,9 +1975,7 @@ impl Shell {
         if was_visible {
             super::shield::note_changed();
         }
-        if !unsafe { IsWindow(Some(panel)).as_bool() } {
-            super::shield::forget(panel.0 as isize);
-        }
+        super::shield::forget(panel.0 as isize);
     }
 
     /// The panel window (for UI automation in tests and the demo).
