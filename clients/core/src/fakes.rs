@@ -216,6 +216,8 @@ pub struct FakeInput {
     pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
     /// A backend that cannot read the pointer at all (see `Input::reads_pointer`).
     pub blind: Rc<RefCell<bool>>,
+    /// A step without the pointer ends `ax_uncertain` (the person pressed a key meanwhile).
+    pub uncertain: Rc<RefCell<bool>>,
     require: bool,
 }
 
@@ -271,6 +273,9 @@ impl Input for FakeInput {
         if self.require && !hands_off {
             // Promised without the pointer: never the real pointer now.
             return Err("not_hands_off: the control changed before it could be pressed (fake)".into());
+        }
+        if hands_off && *self.uncertain.borrow() {
+            return Err("ax_uncertain: interrupted: user input while Heffy was pressing (fake)".into());
         }
         if hands_off {
             // Through UI Automation: no event reaches the pointer or the
@@ -366,6 +371,7 @@ pub struct FakeHandles {
     /// Where the person's pointer is (see `FakeInput::cursor`).
     pub cursor: Rc<RefCell<Option<[f64; 2]>>>,
     pub blind: Rc<RefCell<bool>>,
+    pub uncertain: Rc<RefCell<bool>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -414,6 +420,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         hands_off_required: input.hands_off_required.clone(),
         cursor: input.cursor.clone(),
         blind: input.blind.clone(),
+        uncertain: input.uncertain.clone(),
     };
     (
         Backends {

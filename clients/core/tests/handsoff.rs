@@ -161,6 +161,20 @@ fn a_key_press_still_takes_over_a_hands_off_click() {
 }
 
 #[test]
+fn a_key_pressed_during_a_step_that_ends_uncertain_is_still_a_takeover() {
+    // G1: the key pressed while a slow step ran turns the step into
+    // `ax_uncertain`; the batch ends there, and the key must still stop the task.
+    let (mut c, mut brain, h, _, _) = session(Mode::Drive, false, None);
+    *h.hands_off.borrow_mut() = true;
+    *h.uncertain.borrow_mut() = true;
+    c.set_user_monitor(monitor(vec![vec![], key()]));
+    let (nack, results) = run(&mut brain, &mut c, json!([cmd("c1", "click 100 100")]));
+    assert!(nack.is_some(), "the key was ignored: {results:?}");
+    assert!(results[0]["error"].as_str().unwrap_or_default().starts_with("ax_uncertain"), "{results:?}");
+    assert_eq!(results.len(), 1, "one result per command: {results:?}");
+}
+
+#[test]
 fn moving_the_mouse_still_takes_over_real_input() {
     // A click the backend can not do without the pointer moves the real one.
     let (mut c, mut brain, _h, _, _) = session(Mode::Drive, false, None);

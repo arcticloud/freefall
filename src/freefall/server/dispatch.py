@@ -1179,6 +1179,11 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif kind == "ax_uncertain" and "interrupted:" in (error or ""):
+                # The person took over during the step: the run ends here, but a
+                # retry of the same line still asks first (it may have acted).
+                s.may_have_acted = (cmd.verb, cmd.raw, pointer_point(cmd))
+                self.killswitch.trigger("user input")
             elif kind in LOOK_AGAIN:
                 # A step without the pointer the client stopped instead of
                 # repeating it for real: in every mode, a screenshot taken

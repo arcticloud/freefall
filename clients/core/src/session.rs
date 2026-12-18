@@ -366,6 +366,8 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// A step that ended uncertain is being read against the person's input (G1).
+    stepping: bool,
     /// This client asked the brain to listen for the name on this
     /// connection (wake.start, no wake.stop since). Wake events count only
     /// then (S19).
@@ -498,6 +500,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            stepping: false,
             wake_name: None,
             wake_listen: false,
             wake_heard: false,
@@ -1624,6 +1627,13 @@ impl<T: Transport> Client<T> {
             self.finished.push(result);
             self.queue.pop_front();
             if unsure {
+                // The person's key, click or scroll while this step ran is
+                // still a takeover: read it now, with the step counted as
+                // running, before the batch ends and nothing is busy.
+                self.stepping = true;
+                let polled = self.poll_user();
+                self.stepping = false;
+                polled?;
                 // A step that may or may not have acted, or one that could no
                 // longer act as promised: the screen is not what the rest of
                 // the batch was planned on. The brain looks again.
@@ -2009,7 +2019,8 @@ impl<T: Transport> Client<T> {
         // control) lets the person keep moving the mouse; a key, a button
         // press or a scroll still takes over.
         let moves_pass = interrupts && e.kind == safety::UserEventKind::MouseMove && self.cached_hands_off();
-        let busy = interrupts && !moves_pass && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy =
+            interrupts && !moves_pass && (self.stepping || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         match d {
             Decision::Ignore => {}

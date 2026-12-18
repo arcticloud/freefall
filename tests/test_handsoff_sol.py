@@ -216,7 +216,7 @@ def test_the_same_whole_name_still_matches(monkeypatch):
 
 
 # ---------------------------------------------------------------- SOL-9
-async def uncertain_click(ws, s, *, frames_before, frames_after, retry=False):
+async def uncertain_click(ws, s, *, frames_before, frames_after, retry=False, error="ax_uncertain: Invoke timed out"):
     """`click` answered `ax_uncertain` at client time 5.0. `frames_before`
     arrive before the answer, `frames_after` after it; each is (seq, captured
     on the client's clock) or (seq, captured, False) for a frame whose
@@ -259,7 +259,7 @@ async def uncertain_click(ws, s, *, frames_before, frames_after, retry=False):
                     cmd = d["cmds"][0]
                     r = dict(cmd_id=cmd["cmd_id"], at=5.0, ok=not fails)
                     if fails:
-                        r["error"] = "ax_uncertain: Invoke timed out"
+                        r["error"] = error
                     await send(ws, "computer.command.results", results=[r])
                     for seq, captured, *meta in frames_after if fails else ():
                         await push(seq, captured, *meta)
@@ -471,5 +471,25 @@ def test_a_pixel_click_on_a_control_whose_name_was_cut_asks_even_when_the_checke
             cut = {"role": "button", "title": "Save", "named_by": "cut"}
             sent, asked, _ = await act(ws, s, "click 4 6", cut)
             assert len(asked) == 1, (sent, asked)
+
+    run(go())
+
+
+# ---------------------------------------------------------------- G1
+def test_a_step_stopped_by_the_persons_input_ends_the_run_instead_of_looking_again(monkeypatch):
+    """G1: `ax_uncertain: interrupted: user input ...` means the person took
+    over during the step. The planner is not asked to look again and go on."""
+    monkeypatch.setattr("freefall.server.dispatch.FRESH_FRAME_WAIT_S", 2)
+
+    async def go():
+        async with drive() as (ws, s):
+            brain = await uncertain_click(
+                ws,
+                s,
+                frames_before=[(18, 1.0)],
+                frames_after=[(19, 9.0)],
+                error="ax_uncertain: interrupted: user input while Heffy was pressing; it may have acted",
+            )
+            assert brain.killswitch.stopped, "the run went on after the person took over"
 
     run(go())
