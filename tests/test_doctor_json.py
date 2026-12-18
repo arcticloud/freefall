@@ -360,3 +360,14 @@ def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
 
     models = connect.list_models("vllm", Config(), transport=httpx.MockTransport(up))
     assert [m.id for m in models] == ["/models/qwen3-vl-image-v2"]
+
+
+
+@pytest.mark.parametrize("error", ["no answer", "malformed answer", "~/.freefall is not private"])
+def test_a_brain_that_cannot_answer_is_not_called_running_and_connected(error):
+    """Only an older brain without op "health" says "unknown operation"; any
+    other error is not "running" and "connected" (G4)."""
+    r = build({"error": error})
+    assert r["checks"]["brain"]["ok"] is False and r["checks"]["brain"]["status"] == "unresponsive"
+    assert error in r["checks"]["brain"]["detail"]
+    assert r["checks"]["app"]["status"] == "not_connected" and r["ok"] is False

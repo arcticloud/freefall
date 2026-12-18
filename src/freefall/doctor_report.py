@@ -115,10 +115,13 @@ def _port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+_KNOWN_ERRORS = ("unauthorized", "unknown operation", "connect only one app for MCP control")
+
+
 def brain_and_app(answer: dict | None, port: int, port_open: bool) -> tuple[dict, dict, dict | None]:
     """(brain check, app check, the brain's health or None).
 
-    brain status: running | not_running | not_heffy | stale
+    brain status: running | not_running | not_heffy | stale | unresponsive
     app status:   connected | not_connected | several"""
     where = f"127.0.0.1:{port}"
     not_connected = check(False, "not_connected", "The Heffy app is not connected to a brain.", START_APP)
@@ -141,6 +144,18 @@ def brain_and_app(answer: dict | None, port: int, port_open: bool) -> tuple[dict
             "Quit Heffy from its tray icon and start it again from the Start menu.",
         )
         return brain, not_connected, None
+    error = answer.get("error")
+    if error is not None and error not in _KNOWN_ERRORS:
+        # Not an answer: the socket timed out, closed or sent nonsense, or the
+        # folder is not private. Only an older brain's "unknown operation" is
+        # a running brain without op "health".
+        brain = check(
+            False,
+            "unresponsive",
+            f"The brain on {where} did not give a usable answer ({error}).",
+            "Quit Heffy from its tray icon and start it again from the Start menu.",
+        )
+        return brain, not_connected, None
     running = check(True, "running", f"The brain is running on {where}.")
     if answer.get("offline"):
         app = check(
@@ -150,7 +165,6 @@ def brain_and_app(answer: dict | None, port: int, port_open: bool) -> tuple[dict
             START_APP,
         )
         return running, app, None
-    error = answer.get("error")
     if error == "connect only one app for MCP control":
         app = check(
             False,
@@ -206,6 +220,7 @@ def _fresh(result, spec: str) -> bool:
     return (
         isinstance(result, dict)
         and result.get("spec") == spec
+
         and isinstance(result.get("at"), (int, float))
         and 0 <= time.time() - result["at"] <= MODEL_CHECK_FRESH_S
     )
