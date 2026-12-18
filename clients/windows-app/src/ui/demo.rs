@@ -71,6 +71,7 @@ pub fn base_view() -> AppView {
             started_at: now() - 3.0,
         }),
         confirm: None,
+        background_hint: None,
         answer: None,
         answer_local: false,
         transcript: None,
