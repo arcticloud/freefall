@@ -626,6 +626,16 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    if getattr(args, "json", False):
+        from .doctor_report import report
+
+        port = args.port or int(os.getenv("FREEFALL_PORT", "8765"))
+        if not 0 < port < 65536:
+            print("error: --port is a number from 1 to 65535", file=sys.stderr)
+            return 2
+        result = report(cfg, port)
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
@@ -1333,6 +1343,12 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    d.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object about the running app's brain (schema: skills/heffy/SKILL.md); exit 1 if not ready",
+    )
+    d.add_argument("--port", type=int, default=None, help="the brain's port for --json (default 8765)")
     d.set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")

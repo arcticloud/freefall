@@ -1788,6 +1788,11 @@ class Session(WakeListening):
                 )
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
+            case "health":
+                # `doctor --json`: read only, no key values (health.py).
+                from ..health import brain_health
+
+                return brain_health(self)
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:
