@@ -173,7 +173,7 @@ pub fn print_config(client: Client, exe: &Path) -> String {
 /// Why the agent commands cannot run from this copy of the program.
 pub const NOT_INSTALLED: &str = "This heffy-cli has no Heffy brain next to it, so mcp and doctor cannot run. \
      Install Heffy (scripts/install.ps1 or the MSI from the releases page) and use the heffy-cli in \
-     C:\\Program Files\\Heffy\\bin. In a source checkout run freefall mcp or freefall doctor --json instead.";
+     C:\\Program Files\\Heffy\\bin. In a source checkout, install the Python package with pip install -e . and run its command with mcp or doctor --json instead.";
 
 /// The bundled brain's command for `args` (`mcp ...`, `doctor --json`),
 /// started as `heffy-brain.cmd` starts the brain: isolated, no owner token.
