@@ -228,7 +228,7 @@ def test_a_detection_counts_as_heard(monkeypatch):
 # Everything the line may hold: numbers, the gate, and per model a step of
 # closeness. No audio, no words, no partial transcript.
 DIAG = re.compile(
-    r"^level peak -?\d+ dBFS, floor -?\d+, gate at -?\d+, open \d+\.\d of \d+\.\d s; "
+    r"^(?:first audio after the start: )?level peak -?\d+ dBFS, floor -?\d+, gate at -?\d+, open \d+\.\d of \d+\.\d s; "
     r"best match: (?:(?:en|ru) (?:under 0\.5x|0\.5x to 1x|heard) of [0-9.]+(?:, )?)+$"
 )
 
@@ -248,7 +248,7 @@ def test_the_diagnostic_line_is_logged_at_most_every_few_seconds_and_only_while_
     now = [1000.0]
     monkeypatch.setattr(wake_listen, "_monotonic", lambda: now[0])
     det, _ = detector(monkeypatch)
-    host = SimpleNamespace(_wake_diag_t=0.0)
+    host = SimpleNamespace(_wake_diag_t=0.0, _wake_first=False)
     diag = lambda hit=None: wake_listen.WakeListening.wake_diag(host, det, hit)  # noqa: E731
     feed(det, tone(-75, 4.0))
     diag()
@@ -444,5 +444,64 @@ def test_session_created_says_the_brain_can_test_the_name(monkeypatch):
             await s.create({"client": "test", "modes": ["dry-run"], "mode": "dry-run", "capabilities": caps})
             (created,) = [e["data"] for e in ws.events if e["type"] == "session.created"]
             assert created.get("wake_test") is want, created
+
+    asyncio.run(run())
+
+
+def test_the_log_shows_whether_audio_arrives_after_each_start(monkeypatch):
+    # The app mutes the wake stream while Heffy speaks and says nothing about
+    # it; these lines tell "no audio came" from "the gate never opened".
+    lines = []
+    monkeypatch.setattr(wake_listen, "log_wake", lines.append)
+    now = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: now[0])
+
+    class Quiet(NameDetector):
+        db = -70.0  # the gate stays shut
+
+    async def run():
+        s, ws = await new_session(monkeypatch, Quiet)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await settle()
+        for _ in range(int(wake_listen.DIAG_S / 0.04) + 2):
+            now[0] += 0.04
+            await s.receive(mic(SPEECH))
+        first = [line for line in lines if line.startswith("first audio after the start: ")]
+        assert len(first) == 1 and DIAG.match(first[0]) and "open 0.0 of" in first[0]
+        # A shut gate after that: nothing more, however long.
+        for _ in range(200):
+            now[0] += 0.04
+            await s.receive(mic(SPEECH))
+        assert len(lines) == 1
+        now[0] += 7.0  # muted for Heffy's voice, or stuck
+        await s.receive(mic(SPEECH))
+        assert lines[-1] == "no microphone audio for 7 s, now it comes again"
+        # A new start says it again.
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await settle()
+        for _ in range(int(wake_listen.DIAG_S / 0.04) + 2):
+            now[0] += 0.04
+            await s.receive(mic(SPEECH))
+        assert len([line for line in lines if line.startswith("first audio")]) == 2
+        for line in lines:
+            assert DIAG.match(line) or line.startswith("no microphone audio for "), line
+
+    asyncio.run(run())
+
+
+def test_a_name_heard_while_cooling_down_is_logged_as_ignored(monkeypatch):
+    lines = []
+    monkeypatch.setattr(wake_listen, "log_wake", lines.append)
+
+    async def run():
+        s, ws = await new_session(monkeypatch, NameDetector)
+        await s.receive(json.dumps({"type": "wake.start", "data": {"words": ["Heffy"]}}))
+        await settle()
+        s._wake_quiet_until = wake_listen._monotonic() + 60
+        await s.receive(mic(NameDetector.NAME))
+        await settle()
+        assert "heard the name (ru model)" in lines
+        assert "the name was heard while cooling down after one with no request: ignored" in lines
+        assert s.wake_request is None and not [k for k, _ in ws.kinds() if k == "wake.detected"]
 
     asyncio.run(run())
