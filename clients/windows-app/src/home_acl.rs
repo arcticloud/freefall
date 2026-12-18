@@ -334,7 +334,8 @@ mod win {
             assert!(!legacy_acl(&sd, false));
             sd.owner = Some("S-1-5-21-123".into());
             assert!(!legacy_acl(&sd, true));
-            assert!(!private_profile(&sd, "S-1-5-21-123"));
+            assert!(private_profile(&sd, "S-1-5-21-123"), "OWNER RIGHTS now names that owner");
+            assert!(!private_profile(&sd, "S-1-5-21-999"), "another user owns the profile");
         }
 
         #[test]
