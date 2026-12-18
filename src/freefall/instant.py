@@ -280,11 +280,21 @@ def match(
             continue
         if data.kind != "open":
             return data
+        if _scheme_residue(text):
+            continue  # "открой ms-settings:" is refused as "open ms-settings:" is
         named = instant_lang.open_name(hit.lang, hit.arg or "")
         if named is not None and named.known:
             return data
         first = first or data
     return found or first
+
+
+def _scheme_residue(text: str) -> bool:
+    """The request ends in a colon, as a link scheme does (`ms-settings:`,
+    `shell:`). English keeps that colon in the name, so `launchable` refuses
+    it; the other languages trim sentence marks off the name, so the colon
+    must be seen here, before the trim (merge 7 seam 1)."""
+    return text.rstrip(" .!\u3002\uff01\u2026").endswith((":", "\uff1a"))
 
 
 def _label_reads_like_task(hit) -> bool:
