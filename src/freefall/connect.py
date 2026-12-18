@@ -62,6 +62,7 @@ NAMES = {
     "openai-compatible": "The custom provider",
     "ollama": "Ollama",
     "lmstudio": "LM Studio",
+    "vllm": "vLLM",
 }
 # Where a person gets or tops up a key (shown in the messages as words only).
 HOSTS = {
@@ -75,6 +76,9 @@ HOSTS = {
 KEY_VENDORS = ("openrouter", "openai", "anthropic", "gemini", "deepseek", "groq", "openai-compatible")
 LOCAL_VENDORS = ("ollama", "lmstudio")
 VENDORS = KEY_VENDORS + LOCAL_VENDORS
+# Providers whose model list can be read although the connect screens do not
+# offer them: doctor checks the selected model of a vLLM server as well.
+LISTABLE = VENDORS + ("vllm",)
 
 # Model ids that are not chat models (speech, images, embeddings, search):
 # left out of OpenAI's, Gemini's and Groq's lists, which do not say.
@@ -389,7 +393,7 @@ def _error_text(resp: httpx.Response) -> str:
 
 
 def _network(vendor: str, exc: Exception) -> ConnectError:
-    if vendor in LOCAL_VENDORS:
+    if vendor in LOCAL_VENDORS or vendor == "vllm":
         return problem("not-running", vendor)
     if isinstance(exc, httpx.TimeoutException):
         return problem("timeout", vendor)
@@ -405,7 +409,7 @@ def list_models(
     transport: httpx.BaseTransport | None = None,
 ) -> list[Model]:
     """The provider's own list, asked with the key (which it checks)."""
-    if vendor not in VENDORS:
+    if vendor not in LISTABLE:
         raise ConnectError("other", f"Heffy cannot list the models of {vendor}.")
     if vendor in KEY_VENDORS and vendor != "openai-compatible" and not key:
         raise problem("key", vendor)

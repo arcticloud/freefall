@@ -245,10 +245,15 @@ def model_check(health: dict | None, cfg, port: int = 8765, check_now=None, plan
         return check(True, "ready", f"Heffy plans with {spec}.")
     if vendor == "fake":
         return check(True, "ready", f"Heffy plans with {spec}.")
-    from .connect import VENDORS
+    from .connect import LISTABLE
 
-    if vendor not in VENDORS:
-        return check(True, "unchecked", f"Heffy plans with {spec}. This provider has no model list to check it against.")
+    if vendor not in LISTABLE:
+        return check(
+            False,
+            "unchecked",
+            f"Heffy plans with {spec}, but doctor has no model list of this provider to check it against, so it cannot say the model is ready.",
+            "Open Heffy, go to Settings > Models and pick a model of a provider it can check.",
+        )
     result = health.get("model_check")
     if not _fresh(result, spec):
         answer = (check_now or ask_model_check)(port)

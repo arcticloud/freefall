@@ -103,7 +103,7 @@ async def check_model(session, run=None) -> dict:
     spec = str(cfg.provider or "")
     vendor, model = split_spec(spec)
     result = {"spec": spec, "checked": False, "ok": None, "problem": None, "message": "", "listed": None, "at": time.time()}
-    if vendor in connect.VENDORS and model:
+    if vendor in connect.LISTABLE and model:
         answer = await asyncio.to_thread(run or _check_now, cfg, spec)
         found = listed(model, answer.get("models") or [], vendor) if answer.get("ok") else None
         problem = answer.get("problem")

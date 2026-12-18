@@ -296,3 +296,52 @@ def test_a_latest_tag_is_matched_only_for_ollama():
     assert health.listed("my-model", rows, "lmstudio") is False
     assert health.listed("my-model:latest", rows, "openai-compatible") is True
     assert health.listed("my-model", [{"id": "my-model"}], "openai-compatible") is True
+
+
+def vllm_check(monkeypatch, handler):
+    import asyncio
+    import functools
+
+    import httpx
+
+    from freefall import health as brain
+
+    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
+    session = Stub(Config(provider="vllm:qwen3-vl"))
+    run = functools.partial(brain._check_now, transport=httpx.MockTransport(handler))
+    result = asyncio.run(brain.check_model(session, run=run))
+    spec = {"provider": "vllm:qwen3-vl", "provider_key": "not_needed", "model_check": result}
+    report = build(health(**spec), check=lambda _p: pytest.fail("the kept check is fresh"))
+    return result, report["checks"]["model"]
+
+
+def test_a_vllm_model_is_checked_against_its_server(monkeypatch):
+    """vLLM is a supported provider, so a stopped server is not ready (Sol review 2, 3)."""
+    import httpx
+
+    asked = []
+
+    def up(request):
+        asked.append((str(request.url), "authorization" in request.headers))
+        return httpx.Response(200, json={"data": [{"id": "qwen3-vl"}]})
+
+    result, model = vllm_check(monkeypatch, up)
+    assert asked == [("http://localhost:8000/v1/models", False)]
+    assert result["checked"] and model["status"] == "ready" and model["ok"]
+
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    result, model = vllm_check(monkeypatch, down)
+    assert model["status"] == "server_down" and not model["ok"] and "vllm serve" in model["fix"], model
+
+    result, model = vllm_check(monkeypatch, lambda r: httpx.Response(200, json={"data": [{"id": "other"}]}))
+    assert model["status"] == "model_missing" and not model["ok"]
+
+
+def test_a_provider_that_cannot_be_checked_is_not_ready():
+    """A provider with no model list to ask is not reported as ready (Sol review 2, 3)."""
+    r = build(health(provider="heuristic:x", provider_key="not_needed"), check=lambda _p: pytest.fail("no list to ask"))
+    model = r["checks"]["model"]
+    assert model["status"] == "unchecked" and model["ok"] is False and model["fix"]
+    assert r["ok"] is False
