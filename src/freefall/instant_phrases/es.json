@@ -126,7 +126,8 @@
     "run_named": ["(ejecuta|ejecutar|lanza|inicia) [la] rutina {x}"],
     "run": ["ejecuta {x}"],
     "save_hint": [
-      "guarda (los|las) últim(os|as) [(1|2|3|4|5|6|7|8|dos|tres|cuatro|cinco|seis|siete|ocho)] [(comandos|pasos)] como {x}",
+      "guarda (los|las) últim(os|as) (1|2|3|4|5|6|7|8|dos|tres|cuatro|cinco|seis|siete|ocho) [(comandos|pasos)] como {x}",
+      "guarda (los|las) últim(os|as) (comandos|pasos) como {x}",
       "(borra|elimina) la rutina {x}"
     ],
     "label": ["(etiqueta|rótulo|muestra el texto|muestra la etiqueta) {x}"],

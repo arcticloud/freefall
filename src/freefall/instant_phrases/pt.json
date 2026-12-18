@@ -125,7 +125,8 @@
     "run_named": ["(executa|execute|roda|rode|inicia|inicie) [a] rotina {x}"],
     "run": ["(executa|execute) {x}"],
     "save_hint": [
-      "(salva|salve|guarda|guarde) (os|as) últim(os|as) [(1|2|3|4|5|6|7|8|dois|duas|três|quatro|cinco|seis|sete|oito)] [(comandos|passos)] como {x}",
+      "(salva|salve|guarda|guarde) (os|as) últim(os|as) (1|2|3|4|5|6|7|8|dois|duas|três|quatro|cinco|seis|sete|oito) [(comandos|passos)] como {x}",
+      "(salva|salve|guarda|guarde) (os|as) últim(os|as) (comandos|passos) como {x}",
       "(apaga|apague|exclui|exclua) a rotina {x}"
     ],
     "label": ["(etiqueta|rótulo|mostra o texto|mostre o texto) {x}"],

@@ -45,3 +45,31 @@ def test_G6_a_denied_instant_scroll_does_not_adopt_a_model_scroll(monkeypatch):
             assert s.last_instant_scroll is None
 
     asyncio.run(run())
+
+
+# Finding 9 (earlier, not fixed): the brain's save_hint needs a count or the
+# word for "commands", like the panel's own parse.
+import pytest
+
+from freefall import instant
+
+SAVE_HINT = [
+    ("save last as draft", "en", False),
+    ("save the last as PDF", "en", False),
+    ("save last 2 as two", "en", True),
+    ("save last commands as two", "en", True),
+    ("\u0441\u043e\u0445\u0440\u0430\u043d\u0438 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u0435 \u043a\u0430\u043a \u0447\u0435\u0440\u043d\u043e\u0432\u0438\u043a", "ru", False),
+    ("\u0441\u043e\u0445\u0440\u0430\u043d\u0438 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u043a\u0430\u043a PDF", "ru", False),
+    ("\u0441\u043e\u0445\u0440\u0430\u043d\u0438 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0435 2 \u043a\u0430\u043a \u043f\u043e\u0438\u0441\u043a", "ru", True),
+    ("speichere die letzten als Entwurf", "de", False),
+    ("guarda los \u00faltimos como borrador", "es", False),
+    ("enregistre les derni\u00e8res comme brouillon", "fr", False),
+    ("salva os \u00faltimos como rascunho", "pt", False),
+    ("speichere die letzten 2 als x", "de", True),
+]
+
+
+@pytest.mark.parametrize("said, lang, hint", SAVE_HINT)
+def test_finding9_save_hint_needs_a_count_or_commands(said, lang, hint):
+    got = instant.match(said, platform="windows")
+    assert (got is not None and got.kind == "save_hint") == hint
