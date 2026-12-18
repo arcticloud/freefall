@@ -90,7 +90,10 @@ Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion), i
 
 foreach ($f in @("heffy-brain.cmd", "bin\heffy-brain.cmd", "bin\heffy.exe", "bin\heffy-cli.exe",
     "brain\python\python.exe", "brain\python\msvcp140.dll", "brain\python\msvcp140_1.dll", "brain\python\LICENSE.txt",
-    "LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
+    "LICENSE.txt", "THIRD-PARTY-NOTICES.txt",
+    "fonts\atkinson-hyperlegible\OFL.txt", "fonts\lexend\OFL.txt", "fonts\source-sans-3\OFL.txt",
+    "fonts\atkinson-hyperlegible\AtkinsonHyperlegibleNext-wght.ttf", "fonts\lexend\Lexend-wght.ttf",
+    "fonts\source-sans-3\SourceSans3-wght.ttf")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 if (Test-Path -LiteralPath (Join-Path $InstallDir "freefall.cmd")) { throw "the old prompt-loop launcher freefall.cmd is still installed" }

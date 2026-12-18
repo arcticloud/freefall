@@ -55,12 +55,37 @@ pub struct Palette {
     /// material; Windows has no backdrop blur for a layered overlay, so the
     /// tint is nearly opaque to keep text readable on any background.
     pub material: Rgba,
+    /// Graphite chrome (round 3): the primary button is ink, not a colour.
+    /// `canopy` stays the companion's cobalt (its drawings, its ripple).
+    pub fill: Rgba,
+    pub fill_hover: Rgba,
+    pub on_fill: Rgba,
+    /// A primary button that cannot be pressed yet (Yes before it settles).
+    pub fill_off: Rgba,
+    pub on_fill_off: Rgba,
+    /// The secondary button (No): a light face, a hairline, a darker bottom edge.
+    pub button: Rgba,
+    pub button_hover: Rgba,
+    pub button_edge: Rgba,
+    pub button_edge_low: Rgba,
+    /// The countdown ring's arc and its track.
+    pub ring: Rgba,
+    pub ring_track: Rgba,
+    /// The thin line between the question and the buttons.
+    pub divider: Rgba,
+    /// The question pill's face (the prototype's 97 % light, 94 % dark flyout).
+    pub pill: Rgba,
+    /// The red of "listening" (the tray dot, the listening pill).
+    pub rec: Rgba,
 }
 
 impl Palette {
-    /// Heffy's palette (no orange): cobalt for activity, pollen for "waiting
-    /// for you", berry for errors, mint for done. The dark variants are
-    /// lighter so they read on dark material.
+    /// Heffy's palette, graphite (round 3): ink and neutral surfaces for the
+    /// chrome (the question pill, its buttons and ring, the status pill, the
+    /// bubbles), as the prototype's graphite variant and the Windows light or
+    /// dark apps setting. The colours left are the companion's: cobalt
+    /// (`canopy`) for its drawings and ripple, and the mood colours (pollen
+    /// "waiting for you", berry errors, mint done) plus the red of listening.
     pub fn new(dark: bool) -> Self {
         if dark {
             Palette {
@@ -73,14 +98,28 @@ impl Palette {
                 hold_deep: Rgba::hex(0xE8B21F),
                 cutaway: Rgba::hex(0xFF4A6B),
                 landed: Rgba::hex(0x22C993),
-                ink: Rgba::hex(0xF3F4F7),
-                ink2: Rgba::hex(0xA4A9B5),
-                ink3: Rgba::hex(0x6D7380),
-                hairline: Rgba::hexa(0xFFFFFF, 0.09),
-                hairline_strong: Rgba::hexa(0xFFFFFF, 0.16),
-                surface: Rgba::hex(0x1D1F26),
-                surface_sunken: Rgba::hex(0x15171C),
-                material: Rgba::hexa(0x1E2028, 0.94),
+                ink: Rgba::hex(0xFFFFFF),
+                ink2: Rgba::hexa(0xFFFFFF, 0.72),
+                ink3: Rgba::hexa(0xFFFFFF, 0.45),
+                hairline: Rgba::hexa(0xFFFFFF, 0.08),
+                hairline_strong: Rgba::hexa(0xFFFFFF, 0.14),
+                surface: Rgba::hex(0x28282C),
+                surface_sunken: Rgba::hex(0x202024),
+                material: Rgba::hexa(0x28282C, 0.97),
+                fill: Rgba::hex(0xF3F3F5),
+                fill_hover: Rgba::hex(0xFFFFFF),
+                on_fill: Rgba::hex(0x1B1B1F),
+                fill_off: Rgba::hexa(0xFFFFFF, 0.16),
+                on_fill_off: Rgba::hexa(0xFFFFFF, 0.6),
+                button: Rgba::hexa(0xFFFFFF, 0.07),
+                button_hover: Rgba::hexa(0xFFFFFF, 0.12),
+                button_edge: Rgba::hexa(0xFFFFFF, 0.09),
+                button_edge_low: Rgba::hexa(0xFFFFFF, 0.12),
+                ring: Rgba::hex(0xE8E8EC),
+                ring_track: Rgba::hexa(0xFFFFFF, 0.16),
+                divider: Rgba::hexa(0xFFFFFF, 0.12),
+                pill: Rgba::hexa(0x28282C, 0.97),
+                rec: Rgba::hex(0xD92C2C),
             }
         } else {
             Palette {
@@ -93,14 +132,28 @@ impl Palette {
                 hold_deep: Rgba::hex(0xC9920F),
                 cutaway: Rgba::hex(0xE5395B),
                 landed: Rgba::hex(0x14A979),
-                ink: Rgba::hex(0x15171C),
-                ink2: Rgba::hex(0x5A606C),
-                ink3: Rgba::hex(0x8C919C),
-                hairline: Rgba::hexa(0x15171C, 0.10),
-                hairline_strong: Rgba::hexa(0x15171C, 0.16),
+                ink: Rgba::hex(0x1B1B1F),
+                ink2: Rgba::hex(0x5D5E66),
+                ink3: Rgba::hex(0x75767E),
+                hairline: Rgba::hexa(0x000000, 0.08),
+                hairline_strong: Rgba::hexa(0x000000, 0.14),
                 surface: Rgba::hex(0xFFFFFF),
-                surface_sunken: Rgba::hex(0xF2F3F5),
-                material: Rgba::hexa(0xFFFFFF, 0.94),
+                surface_sunken: Rgba::hex(0xF1F2F4),
+                material: Rgba::hexa(0xFCFCFD, 0.97),
+                fill: Rgba::hex(0x1B1B1F),
+                fill_hover: Rgba::hex(0x2E2E34),
+                on_fill: Rgba::hex(0xFFFFFF),
+                fill_off: Rgba::hexa(0x000000, 0.2),
+                on_fill_off: Rgba::hex(0xFFFFFF),
+                button: Rgba::hex(0xFFFFFF),
+                button_hover: Rgba::hex(0xF6F6F7),
+                button_edge: Rgba::hexa(0x000000, 0.14),
+                button_edge_low: Rgba::hexa(0x000000, 0.2),
+                ring: Rgba::hex(0x1B1B1F),
+                ring_track: Rgba::hexa(0x000000, 0.1),
+                divider: Rgba::hexa(0x000000, 0.065),
+                pill: Rgba::hexa(0xFCFCFD, 0.97),
+                rec: Rgba::hex(0xD92C2C),
             }
         }
     }
@@ -111,7 +164,8 @@ impl Palette {
             BuddyState::Waiting | BuddyState::Paused => self.hold,
             BuddyState::Error => self.cutaway,
             BuddyState::Done => self.landed,
-            _ => self.canopy,
+            BuddyState::Listening => self.rec,
+            _ => self.ink2,
         }
     }
 }
@@ -138,21 +192,128 @@ pub mod buddy {
 pub mod size {
     pub const BUBBLE_RADIUS: f64 = 14.0;
     pub const CARD_RADIUS: f64 = 10.0;
-    pub const PILL_H: f64 = 26.0;
-    pub const CONFIRM_H: f64 = 34.0;
+    /// The status pill ("Listening", "Thinking"): the prototype's 32 pt capsule.
+    pub const PILL_H: f64 = 32.0;
     pub const BUBBLE_MAX_W: f64 = 240.0;
     pub const BUBBLE_TAIL: f64 = 8.0;
     pub const BUBBLE_LINES: usize = 4;
-    /// Longest confirmation summary before it is cut with an ellipsis.
-    pub const CONFIRM_SUMMARY_MAX_W: f64 = 340.0;
+}
+
+/// Settings > Appearance > Text size (`text_size` in settings.json). It sets
+/// the type of the question pill on the desktop (and the panel, in the
+/// pages). An unknown value is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+    XLarge,
+}
+
+impl TextSize {
+    pub const ALL: [TextSize; 4] = [TextSize::Small, TextSize::Default, TextSize::Large, TextSize::XLarge];
+    pub fn key(self) -> &'static str {
+        match self {
+            TextSize::Small => "small",
+            TextSize::Default => "default",
+            TextSize::Large => "large",
+            TextSize::XLarge => "xlarge",
+        }
+    }
+    pub fn parse(s: &str) -> Option<TextSize> {
+        Self::ALL.into_iter().find(|t| t.key() == s)
+    }
+    /// The pill's text and button labels, points (the prototype's `--p-btn`).
+    pub fn pill_text(self) -> f32 {
+        match self {
+            TextSize::Small => 14.0,
+            TextSize::Default => 15.0,
+            TextSize::Large => 16.0,
+            TextSize::XLarge => 18.0,
+        }
+    }
+    /// The pill's buttons, points high (the prototype's `--p-bh` less 4).
+    pub fn pill_button(self) -> f64 {
+        match self {
+            TextSize::Small => 32.0,
+            TextSize::Default => 36.0,
+            TextSize::Large => 40.0,
+            TextSize::XLarge => 44.0,
+        }
+    }
+}
+
+/// Settings > Appearance > Font (`font` in settings.json): the system face
+/// or one of the three open-licence faces that ship in `fonts/`. An unknown
+/// value is the system face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FontChoice {
+    /// Segoe UI Variable (Segoe UI on Windows 10).
+    #[default]
+    System,
+    Atkinson,
+    Lexend,
+    SourceSans,
+}
+
+impl FontChoice {
+    pub const ALL: [FontChoice; 4] = [FontChoice::System, FontChoice::Atkinson, FontChoice::Lexend, FontChoice::SourceSans];
+    pub fn key(self) -> &'static str {
+        match self {
+            FontChoice::System => "system",
+            FontChoice::Atkinson => "atkinson",
+            FontChoice::Lexend => "lexend",
+            FontChoice::SourceSans => "source-sans",
+        }
+    }
+    pub fn parse(s: &str) -> Option<FontChoice> {
+        Self::ALL.into_iter().find(|f| f.key() == s)
+    }
+    /// The DirectWrite family name in the app's own font collection; None
+    /// for the system face.
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            FontChoice::System => None,
+            FontChoice::Atkinson => Some("Atkinson Hyperlegible Next"),
+            FontChoice::Lexend => Some("Lexend"),
+            FontChoice::SourceSans => Some("Source Sans 3"),
+        }
+    }
+}
+
+/// What the person chose in Settings > Appearance, as the overlay uses it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Appearance {
+    pub size: TextSize,
+    pub font: FontChoice,
+}
+
+impl Appearance {
+    /// From the settings' strings; anything unknown is the default.
+    pub fn of(text_size: &str, font: &str) -> Appearance {
+        Appearance {
+            size: TextSize::parse(text_size).unwrap_or_default(),
+            font: FontChoice::parse(font).unwrap_or_default(),
+        }
+    }
+    /// Every combination: four sizes by four fonts.
+    pub fn all() -> impl Iterator<Item = Appearance> {
+        TextSize::ALL.into_iter().flat_map(|size| FontChoice::ALL.into_iter().map(move |font| Appearance { size, font }))
+    }
 }
 
 /// Fonts (DirectWrite): family, size in DIPs, weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Font {
-    /// 12 semibold: pill word, confirm summary, buttons.
+    /// The question pill's question and button labels: semibold, at the
+    /// size and in the face the person chose (Settings > Appearance).
+    Pill(Appearance),
+    /// 13 semibold: the status pill's word ("Listening").
+    Status,
+    /// 12 semibold: drawn label pills.
     Label,
-    /// 13.5 medium: say / transcript bubble.
+    /// 13 regular: say / transcript bubble (the prototype's bubble).
     Bubble,
     /// 11 semibold monospaced digits: the countdown number.
     Mono,
@@ -181,8 +342,11 @@ pub enum Font {
 impl Font {
     pub fn size(self) -> f32 {
         match self {
+            Font::Pill(a) => a.size.pill_text(),
+            Font::Status => 13.0,
             Font::Label => 12.0,
-            Font::Bubble | Font::Heading2 => 13.5,
+            Font::Bubble => 13.0,
+            Font::Heading2 => 13.5,
             Font::Mono | Font::Code => 11.0,
             Font::DrawLabel | Font::Card => 12.5,
             Font::DrawText | Font::Heading => 15.0,
@@ -194,8 +358,8 @@ impl Font {
     /// DirectWrite weight (400 regular, 500 medium, 600 semibold, 700 bold, 800 heavy).
     pub fn weight(self) -> i32 {
         match self {
-            Font::Card | Font::Body | Font::Code => 400,
-            Font::Bubble | Font::Caption => 500,
+            Font::Card | Font::Body | Font::Code | Font::Bubble => 400,
+            Font::Caption => 500,
             Font::Badge => 700,
             Font::Mark => 800,
             _ => 600,
@@ -205,5 +369,12 @@ impl Font {
     /// figures are already tabular.
     pub fn mono(self) -> bool {
         self == Font::Code
+    }
+    /// The face, when it is one of the app's own fonts.
+    pub fn choice(self) -> FontChoice {
+        match self {
+            Font::Pill(a) => a.font,
+            _ => FontChoice::System,
+        }
     }
 }

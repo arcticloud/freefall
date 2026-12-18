@@ -197,6 +197,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Settings > Appearance: an older file without the two fields loads
+    /// the defaults; a value this build does not know (a newer build's, a
+    /// hand edit, a wrong type) loads as the default without setting the
+    /// file aside, and the other settings in it are kept.
+    #[test]
+    fn text_size_and_font_load_or_fall_back_to_the_default() {
+        let dir = temp_dir("settings-look");
+        std::fs::write(dir.join(FILE), "{\"mode\": \"guide\", \"companion\": \"paper-arrow\"}").unwrap();
+        let s = load_from(&dir);
+        assert_eq!((s.text_size.as_str(), s.font.as_str()), ("default", "system"));
+        assert_eq!(s.companion, "paper-arrow");
+        for (size, font) in [("xlarge", "lexend"), ("small", "atkinson"), ("large", "source-sans"), ("default", "system")] {
+            std::fs::write(dir.join(FILE), format!("{{\"mode\": \"guide\", \"text_size\": \"{size}\", \"font\": \"{font}\"}}")).unwrap();
+            let s = load_from(&dir);
+            assert_eq!((s.text_size.as_str(), s.font.as_str()), (size, font));
+            save_to(&dir, &s).unwrap();
+            assert_eq!(load_from(&dir), s, "round trip");
+        }
+        for bad in ["\"huge\"", "\"Lexend\"", "3", "null", "[1]", "{\"a\": 1}", "\"../x.ttf\""] {
+            std::fs::write(dir.join(FILE), format!("{{\"mode\": \"guide\", \"text_size\": {bad}, \"font\": {bad}}}")).unwrap();
+            let s = load_from(&dir);
+            assert_eq!((s.text_size.as_str(), s.font.as_str()), ("default", "system"), "{bad}");
+            assert_eq!(s.mode, "guide", "{bad}: the rest of the file is kept");
+            assert!(!dir.join("settings.json.bad").exists(), "{bad}: not set aside");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_corrupt_file_is_kept_as_bad_and_defaults_load() {
         let dir = temp_dir("settings-bad");

@@ -56,3 +56,27 @@ NOTICE, or in its METADATA file.
 brain\python\msvcp140.dll and brain\python\msvcp140_1.dll are Microsoft's
 Visual C++ runtime, redistributed under the Microsoft Visual Studio license
 terms for redistributable code.
+
+
+5. Fonts
+
+The question pill and the panel can use three typefaces besides the Windows
+system font (Settings > Appearance > Font). They are free fonts under the
+SIL Open Font License, Version 1.1. Each one is in the folder fonts\<name>
+with its licence in OFL.txt next to it, and heffy.exe carries the same files.
+
+- Atkinson Hyperlegible Next, in fonts\atkinson-hyperlegible.
+  Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors
+  (https://github.com/googlefonts/atkinson-hyperlegible-next).
+
+- Lexend, in fonts\lexend.
+  Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend),
+  with Reserved Font Name "RevReading Lexend".
+
+- Source Sans 3, in fonts\source-sans-3.
+  Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name
+  'Source'. Source is a trademark of Adobe in the United States and/or other
+  countries.
+
+The files are the ones Google Fonts publishes (https://github.com/google/fonts),
+unchanged.

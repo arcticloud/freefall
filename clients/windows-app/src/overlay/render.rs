@@ -125,6 +125,11 @@ pub struct Text {
     dwrite: IDWriteFactory,
     family: HSTRING,
     mono_family: HSTRING,
+    /// The app's own faces (`fonts.rs`), loaded from memory; None when this
+    /// Windows cannot (before Windows 10 1703): the system face is used.
+    own: Option<(IDWriteFontCollection, IDWriteInMemoryFontFileLoader)>,
+    /// Why `own` is None.
+    pub own_error: Option<String>,
     formats: RefCell<HashMap<(Font, bool), IDWriteTextFormat>>,
     cache: RefCell<HashMap<(String, Font, u32, usize), Cached>>,
     cache_bytes: std::cell::Cell<usize>,
@@ -152,10 +157,16 @@ impl Text {
             .into_iter()
             .find(|f| has(f))
             .unwrap_or("Consolas");
+        let (own, own_error) = match own_fonts(&dwrite) {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         Ok(Text {
             dwrite,
             family: family.into(),
             mono_family: mono.into(),
+            own,
+            own_error,
             formats: RefCell::new(HashMap::new()),
             cache: RefCell::new(HashMap::new()),
             cache_bytes: std::cell::Cell::new(0),
@@ -166,11 +177,16 @@ impl Text {
         if let Some(f) = self.formats.borrow().get(&(font, single)) {
             return Ok(f.clone());
         }
-        let fam = if font.mono() { &self.mono_family } else { &self.family };
+        let own = font.choice().family().zip(self.own.as_ref());
+        let fam = match own {
+            Some((name, _)) => HSTRING::from(name),
+            None if font.mono() => self.mono_family.clone(),
+            None => self.family.clone(),
+        };
         let f = unsafe {
             self.dwrite.CreateTextFormat(
-                fam,
-                None,
+                &fam,
+                own.map(|(_, (c, _))| c),
                 DWRITE_FONT_WEIGHT(font.weight()),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -246,6 +262,43 @@ impl Text {
     }
 }
 
+impl Drop for Text {
+    fn drop(&mut self) {
+        if let Some((_, loader)) = &self.own {
+            let _ = unsafe { self.dwrite.UnregisterFontFileLoader(loader) };
+        }
+    }
+}
+
+/// The app's own faces as a private font collection, from the bytes built
+/// into the exe: nothing is installed and no file is opened. Each variable
+/// font brings its named weights (Regular, SemiBold, ...) as faces.
+fn own_fonts(dwrite: &IDWriteFactory) -> Result<(IDWriteFontCollection, IDWriteInMemoryFontFileLoader)> {
+    unsafe {
+        let f5: IDWriteFactory5 = dwrite.cast()?;
+        let loader = f5.CreateInMemoryFontFileLoader()?;
+        f5.RegisterFontFileLoader(&loader)?;
+        let built = (|| {
+            let builder: IDWriteFontSetBuilder1 = f5.CreateFontSetBuilder()?.cast()?;
+            for f in &super::fonts::FILES {
+                // No owner object: DirectWrite keeps its own copy.
+                let file = loader.CreateInMemoryFontFileReference(&f5, f.bytes.as_ptr() as *const _, f.bytes.len() as u32, None)?;
+                builder.AddFontFile(&file)?;
+            }
+            let set = builder.CreateFontSet()?;
+            let coll: IDWriteFontCollection1 = f5.CreateFontCollectionFromFontSet(&set)?;
+            coll.cast::<IDWriteFontCollection>()
+        })();
+        match built {
+            Ok(c) => Ok((c, loader)),
+            Err(e) => {
+                let _ = f5.UnregisterFontFileLoader(&loader);
+                Err(e)
+            }
+        }
+    }
+}
+
 impl Measure for Text {
     fn measure(&self, text: &str, font: Font, max_w: f64, max_lines: usize) -> (f64, f64) {
         self.layout(text, font, max_w, max_lines)
@@ -301,11 +354,17 @@ impl Scene<'_> {
         )
     }
 
-    /// Global px rects of the confirmation pill, its No and its Yes.
-    pub fn confirm_px(&self) -> Option<(Rect, Rect, Rect)> {
+    /// Global px rect of everything the companion draws where it rests.
+    pub fn companion_px(&self) -> Option<Rect> {
+        self.model.visible.then(|| self.model.rest_extent(self.s))
+    }
+
+    /// Global px rects of the question pill, its No (only beside a question
+    /// that fits) and its primary button (Yes, or "Open the panel").
+    pub fn confirm_px(&self) -> Option<(Rect, Option<Rect>, Rect)> {
         let c = self.confirm.as_ref()?;
         let h = &self.home;
-        Some((h.to_px(c.rect), h.to_px(c.no), h.to_px(c.yes)))
+        Some((h.to_px(c.rect), c.no.map(|r| h.to_px(r)), h.to_px(c.yes)))
     }
 
     /// Global px rect of a group-space (pt from the body centre) rect.
@@ -736,6 +795,13 @@ impl Gfx {
         }
     }
 
+    /// A caption on a sheet (`--companion-sheet --pills`), `at` in px, `s` px per pt.
+    pub(super) fn caption(&mut self, words: &str, at: Vec2, s: f64, c: Rgba) {
+        self.set_xf(mat_mul(scale(s), translate(at.x, at.y)));
+        self.text(words, Font::Status, 1200.0, 1, Vec2::default(), c);
+        self.set_xf(IDENTITY);
+    }
+
     fn companion(&mut self, sc: &Scene, base: Mat) {
         let m = sc.model;
         let s = sc.s;
@@ -914,18 +980,35 @@ impl Gfx {
         }
     }
 
+    /// The prototype's status capsule: "Listening" is the red pill with
+    /// white sound bars that follow the microphone; every other state is a
+    /// neutral capsule with a dot in its mood colour.
     fn status_pill(&mut self, sc: &Scene, p: &StatusPill) {
         let pal = sc.pal;
         let m = sc.model;
-        self.surface_rrect(p.rect, p.rect.h / 2.0, &pal, 1.0);
-        let dot_a = if m.state == BuddyState::Listening {
-            (0.55 + 0.45 * (std::f64::consts::TAU * sc.time / 1.2).cos()) as f32
+        let r = p.rect.h / 2.0;
+        let listening = p.wave;
+        if listening {
+            self.shadow(12.0, pal.rec.alpha(0.28), 4.0, |g| g.fill_rrect(p.rect, r, Rgba::BLACK));
+            self.shadow(2.0, Rgba::BLACK.alpha(0.12), 1.0, |g| g.fill_rrect(p.rect, r, Rgba::BLACK));
+            self.fill_rrect(p.rect, r, pal.rec);
+            // Five bars, 3 pt wide, 2 pt apart, up to 16 pt high.
+            let lvl = m.mic_level.clamp(0.0, 1.0);
+            for i in 0..5 {
+                let ph = sc.time * 5.0 + i as f64 * 1.3;
+                let shape = [0.45, 0.8, 1.0, 0.7, 0.5][i];
+                let h = (4.0 + 12.0 * shape * (0.35 + 0.65 * lvl) * (0.75 + 0.25 * ph.sin())).clamp(4.0, 16.0);
+                let x = p.rect.x + 10.0 + i as f64 * 5.0;
+                let bar = Rect::new(x, p.dot.1 - h / 2.0, 3.0, h);
+                self.fill_rrect(bar, 1.5, Rgba::WHITE);
+            }
         } else {
-            1.0
-        };
-        self.fill_circle(Vec2::new(p.dot.0, p.dot.1), 3.0, pal.dot(m.state).alpha(dot_a));
+            self.surface(p.rect, r, &pal, 1.0, false);
+            self.fill_circle(Vec2::new(p.dot.0, p.dot.1), 3.5, pal.dot(m.state));
+        }
         let at = Vec2::new(p.text.x, p.text.y);
-        self.text(m.shown_label(), Font::Label, 260.0, 1, at, pal.ink);
+        let ink = if listening { Rgba::WHITE } else { pal.ink };
+        self.text(m.shown_label(), Font::Status, 260.0, 1, at, ink);
         if m.state == BuddyState::Thinking {
             let phase = ((sc.time % 1.1) / 1.1) as f32;
             let clear = pal.sky.alpha(0.0);
@@ -938,11 +1021,39 @@ impl Gfx {
             ];
             if let Ok(g) = self.linear(at, Vec2::new(p.text.right(), at.y), &stops) {
                 let b: ID2D1Brush = g.cast().expect("brush");
-                self.text_brush(m.shown_label(), Font::Label, 260.0, 1, at, &b);
+                self.text_brush(m.shown_label(), Font::Status, 260.0, 1, at, &b);
             }
         }
     }
 
+    /// A light (or dark) face with the prototype's shadows and a hairline
+    /// ring: the question pill (`big`: its deeper flyout shadow), the
+    /// status pill, the bubbles.
+    fn surface(&mut self, r: Rect, radius: f64, pal: &Palette, a: f32, big: bool) {
+        if big {
+            self.shadow(40.0, Rgba::BLACK.alpha(0.12 * a), 20.0, |g| g.fill_rrect(r, radius, Rgba::BLACK));
+            self.shadow(14.0, Rgba::BLACK.alpha(0.12 * a), 6.0, |g| g.fill_rrect(r, radius, Rgba::BLACK));
+        } else {
+            self.shadow(10.0, Rgba::BLACK.alpha(0.08 * a), 4.0, |g| g.fill_rrect(r, radius, Rgba::BLACK));
+        }
+        self.fill_rrect(r, radius, pal.pill.alpha(a));
+        let ring = if pal.dark { pal.hairline } else { Rgba::BLACK.alpha(if big { 0.09 } else { 0.08 }) };
+        self.stroke_rrect(r.inset(0.5, 0.5), (radius - 0.5).max(0.0), ring.alpha(a), 1.0);
+    }
+
+    /// A capsule button's edge: `top` above, `bottom` along the lower edge
+    /// (the prototype's darker bottom border).
+    fn button_edge(&self, r: Rect, top: Rgba, bottom: Rgba) {
+        let e = r.inset(0.5, 0.5);
+        if let Ok(g) = self.linear(Vec2::new(e.x, e.y), Vec2::new(e.x, e.bottom()), &[(0.0, top), (0.6, top), (1.0, bottom)]) {
+            let rr = D2D1_ROUNDED_RECT { rect: rf(e), radiusX: (e.h / 2.0) as f32, radiusY: (e.h / 2.0) as f32 };
+            unsafe { self.dc.DrawRoundedRectangle(&rr, &g, 1.0, None) };
+        }
+    }
+
+    /// The question pill (round 3, graphite): the countdown ring, the
+    /// whole question, No and Yes; or the handover line and "Open the
+    /// panel". Yes looks pressable only once a press on it can count.
     fn confirm(&mut self, sc: &Scene, c: &super::model::Confirm, l: &ConfirmPill) {
         let pal = sc.pal;
         let rem = c.remaining(sc.time);
@@ -951,94 +1062,65 @@ impl Gfx {
         let age = sc.time - c.start;
         let k = super::anim::ease_out_cubic(age / super::model::FADE_IN) as f32;
         let a = k.clamp(0.0, 1.0);
-        self.surface_rrect(l.rect, l.rect.h / 2.0, &pal, a);
-        // Countdown ring.
+        let radius = if l.stacked { 26.0 } else { l.rect.h / 2.0 };
+        self.surface(l.rect, radius, &pal, a, true);
+        // Countdown ring: r 11, 2.5 wide, from the top, clockwise.
         let rc = l.ring.center();
-        let ring_bg = if c.hovering() {
-            pal.hold.alpha(0.2)
-        } else {
-            pal.ink.alpha(0.12)
-        };
-        self.stroke_circle(rc, 9.9, ring_bg.alpha(a), 2.2);
+        self.stroke_circle(rc, 11.0, pal.ring_track.alpha(a), 2.5);
         let frac = if c.total > 0.0 { rem / c.total } else { 0.0 };
         if frac > 0.001 {
             let n = (64.0 * frac).ceil().max(2.0) as usize;
             let pts: Vec<Vec2> = (0..=n)
                 .map(|i| {
                     let ang = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * frac * i as f64 / n as f64;
-                    Vec2::new(rc.x + 9.9 * ang.cos(), rc.y + 9.9 * ang.sin())
+                    Vec2::new(rc.x + 11.0 * ang.cos(), rc.y + 11.0 * ang.sin())
                 })
                 .collect();
             if let Ok(p) = self.path(&pts, false) {
-                unsafe {
-                    self.dc
-                        .DrawGeometry(&p, self.color(pal.hold.alpha(a)), 2.2, &self.round)
-                };
+                unsafe { self.dc.DrawGeometry(&p, self.color(pal.ring.alpha(a)), 2.5, &self.round) };
             }
         }
         let num = secs.to_string();
         let (nw, nh) = self.text.measure(&num, Font::Mono, 40.0, 1);
-        self.text(
-            &num,
-            Font::Mono,
-            40.0,
-            1,
-            Vec2::new(rc.x - nw / 2.0, rc.y - nh / 2.0),
-            pal.ink.alpha(a),
-        );
-        self.text(
-            &c.summary,
-            Font::Label,
-            super::theme::size::CONFIRM_SUMMARY_MAX_W,
-            l.lines,
-            Vec2::new(l.summary.x, l.summary.y),
-            pal.ink.alpha(a),
-        );
-        if let Some(n) = l.note {
-            self.text(
-                layout::NOT_ALL,
-                Font::Label,
-                super::theme::size::CONFIRM_SUMMARY_MAX_W,
-                1,
-                Vec2::new(n.x, n.y),
-                pal.hold.alpha(a),
-            );
+        self.text(&num, Font::Mono, 40.0, 1, Vec2::new(rc.x - nw / 2.0, rc.y - nh / 2.0), pal.ink.alpha(a));
+        let font = Font::Pill(l.look);
+        // The question whole, or the handover line; never cut (its box is
+        // its measured width, rounded up to the monitor's pixels).
+        let line = if l.fits { layout::question_text(&c.summary) } else { layout::HANDOVER };
+        self.text(line, font, l.text.w, l.lines, Vec2::new(l.text.x, l.text.y), pal.ink.alpha(a));
+        if let Some(d) = l.divider {
+            unsafe { self.dc.FillRectangle(&rf(d), self.color(pal.divider.alpha(a))) };
         }
-        unsafe {
-            self.dc
-                .FillRectangle(&rf(l.divider), self.color(pal.hairline_strong.alpha(a)))
-        };
-        // No: a filled grey capsule. Yes: the accent.
-        let no_fill = if sc.hover == Some(ConfirmButton::No) {
-            0.14
+        if let (Some(no), Some(nt)) = (l.no, l.no_text) {
+            let face = if sc.hover == Some(ConfirmButton::No) { pal.button_hover } else { pal.button };
+            self.fill_rrect(no, no.h / 2.0, face.alpha(a));
+            let low = if pal.dark { pal.button_edge } else { pal.button_edge_low };
+            let top = if pal.dark { pal.button_edge_low } else { pal.button_edge };
+            self.button_edge(no, top.alpha(a), low.alpha(a));
+            self.text(layout::NO, font, nt.w + 2.0, 1, Vec2::new(nt.x, nt.y), pal.ink.alpha(a));
+        }
+        // Yes is greyed until a press on it can count (S14a: settled); it
+        // takes its hover shade once it is armed (the pointer came from
+        // away and rested on it). "Open the panel" can always be pressed.
+        let ready = !l.fits || sc.time >= c.settled_at();
+        let hot = if l.fits { c.yes_armed(sc.time) } else { sc.hover == Some(ConfirmButton::Panel) };
+        let (face, ink) = if !ready {
+            (pal.fill_off, pal.on_fill_off)
+        } else if hot {
+            (pal.fill_hover, pal.on_fill)
         } else {
-            0.07
+            (pal.fill, pal.on_fill)
         };
-        self.fill_rrect(l.no, l.no.h / 2.0, pal.ink.alpha(no_fill * a));
-        self.text(
-            layout::NO,
-            Font::Label,
-            200.0,
-            1,
-            Vec2::new(l.no_text.x, l.no_text.y),
-            pal.ink.alpha(a),
-        );
-        // Yes stays dim until a press on it would count (S14a): settled,
-        // and the pointer came onto it after the pill was shown.
-        let armed = c.yes_armed(sc.time) || (!l.fits && sc.hover == Some(ConfirmButton::Panel));
-        let yes_fill = if armed { 0.22 } else if sc.time >= c.settled_at() { 0.13 } else { 0.06 };
-        let a_yes = if sc.time >= c.settled_at() || !l.fits { a } else { a * 0.45 };
-        self.fill_rrect(l.yes, l.yes.h / 2.0, pal.canopy.alpha(yes_fill * a));
-        let yes_ink = if pal.dark { pal.canopy_hi } else { pal.canopy_deep };
-        let yes_ink = yes_ink.alpha(a_yes);
-        self.text(
-            if l.fits { layout::YES } else { layout::PANEL },
-            Font::Label,
-            200.0,
-            1,
-            Vec2::new(l.yes_text.x, l.yes_text.y),
-            yes_ink,
-        );
+        let radius = if l.stacked { 8.0_f64.min(l.yes.h / 2.0) } else { l.yes.h / 2.0 };
+        self.fill_rrect(l.yes, radius, face.alpha(a));
+        if ready {
+            let (t, b) = if pal.dark { (0.1, 0.35) } else { (0.08, 0.32) };
+            if !l.stacked {
+                self.button_edge(l.yes, Rgba::BLACK.alpha(t * a), Rgba::BLACK.alpha(b * a));
+            }
+        }
+        let label = if l.fits { layout::YES } else { layout::PANEL };
+        self.text(label, font, l.yes_text.w + 2.0, 1, Vec2::new(l.yes_text.x, l.yes_text.y), ink.alpha(a));
     }
 
     fn bubble(&mut self, sc: &Scene, b: &super::model::Bubble, l: &BubbleLayout) {
@@ -1049,16 +1131,9 @@ impl Gfx {
         }
         let keep = self.xf;
         self.set_xf(mat_mul(translate(0.0, -4.0 * (1.0 - op as f64)), keep));
-        let Ok(shape) = self.bubble_geometry(l) else { return };
-        let g2 = shape.clone();
-        self.shadow(9.0, Rgba::BLACK.alpha(0.16 * op), 6.0, move |g| unsafe {
-            g.dc.FillGeometry(&g2, g.color(Rgba::BLACK), None)
-        });
-        unsafe {
-            self.dc.FillGeometry(&shape, self.color(pal.material.alpha(op)), None);
-            self.dc
-                .DrawGeometry(&shape, self.color(pal.hairline_strong.alpha(op)), 0.5, None);
-        }
+        // The prototype's bubble: a rounded card, no tail.
+        let body = l.body;
+        self.surface(body, super::theme::size::BUBBLE_RADIUS.min(body.h / 2.0), &pal, op, false);
         if b.say {
             // The model's words, marked as the model's (S14d).
             self.text(
@@ -1071,7 +1146,7 @@ impl Gfx {
             );
         }
         let shown: String = b.text.chars().take(b.visible_chars(sc.time)).collect();
-        let ink = if b.say { pal.ink } else { pal.ink2 };
+        let ink = pal.ink;
         let inner = super::theme::size::BUBBLE_MAX_W - 24.0;
         self.text(
             &shown,
@@ -1098,48 +1173,12 @@ impl Gfx {
                             1.5,
                             (hm.height as f64 - 2.0).max(8.0),
                         );
-                        self.dc.FillRectangle(&rf(r), self.color(pal.canopy.alpha(op)));
+                        self.dc.FillRectangle(&rf(r), self.color(pal.ink2.alpha(op)));
                     }
                 }
             }
         }
         self.set_xf(keep);
-    }
-
-    fn bubble_geometry(&self, l: &BubbleLayout) -> Result<ID2D1Geometry> {
-        unsafe {
-            let r = l.body;
-            let rad = (super::theme::size::BUBBLE_RADIUS).min(r.h / 2.0) as f32;
-            let rr = self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
-                rect: rf(r),
-                radiusX: rad,
-                radiusY: rad,
-            })?;
-            let cy = l.tail_y;
-            let tail = self.factory.CreatePathGeometry()?;
-            let sink = tail.Open()?;
-            let (edge, tip, dir) = if l.tail_left {
-                (r.x, l.rect.x, -1.0)
-            } else {
-                (r.right(), l.rect.right(), 1.0)
-            };
-            sink.BeginFigure(v2!(edge - dir * 1.0, cy - 5.0), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                point1: v2!(edge + dir * 2.0, cy - 1.0),
-                point2: v2!(tip, cy),
-            });
-            sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                point1: v2!(edge + dir * 2.0, cy + 1.0),
-                point2: v2!(edge - dir * 1.0, cy + 5.0),
-            });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            let out = self.factory.CreatePathGeometry()?;
-            let os = out.Open()?;
-            rr.CombineWithGeometry(&tail, D2D1_COMBINE_MODE_UNION, None, 0.05, &os)?;
-            os.Close()?;
-            out.cast()
-        }
     }
 
     // MARK: - Drawings
@@ -1575,16 +1614,42 @@ pub fn build_scene<'a>(
         mon.h / s,
     );
     if let Some(c) = &model.confirm {
-        sc.confirm = Some(layout::confirm_pill(text, &c.summary, !c.more, &sc.home.bounds));
+        let lay = |h: &ConfirmHome| layout::confirm_pill(text, &c.summary, !c.more, model.look, h.s, &h.bounds);
+        let mut pill = lay(&sc.home);
+        // Clear of the companion: still a random spot, just not on it.
+        if let Some(avoid) = c.avoid {
+            let home = layout::clear_of(sc.home, pill.rect.w, pill.rect.h, avoid);
+            if home != sc.home {
+                sc.home = home;
+                pill = lay(&sc.home);
+            }
+        }
+        sc.confirm = Some(pill);
     }
-    if model.state != BuddyState::Idle && !model.shown_label().is_empty() {
-        sc.pill = Some(layout::status_pill(text, model.shown_label(), &bounds));
+    // While a question waits, the pill and the companion's asking drawing
+    // say so: no status capsule beside them (the prototype), and with it no
+    // word near the pill at all (S14d).
+    if model.confirm.is_none() && model.state != BuddyState::Idle && !model.shown_label().is_empty() {
+        let wave = model.state == BuddyState::Listening;
+        sc.pill = Some(layout::status_pill(text, model.shown_label(), wave, &bounds));
     }
+    // Right of the drawing and its props, not over them.
+    let c = model.companion;
+    let reach = c.reach_right(model.art_key(), c.small_at(s)).max(10.0) + 6.0;
     if let Some(b) = model.shown_bubble() {
-        // Right of the drawing and its props, not over them.
-        let c = model.companion;
-        let reach = c.reach_right(model.art_key(), c.small_at(s));
-        sc.bubble = Some(layout::bubble_at(text, &b.text, &bounds, b.say, reach.max(10.0) + 6.0));
+        sc.bubble = Some(layout::bubble_at(text, &b.text, &bounds, b.say, reach));
+    }
+    // Listening (the prototype): the red capsule beside the companion and
+    // the person's words under it, where the monitor has room.
+    if sc.pill.as_ref().is_some_and(|p| p.wave) {
+        let words = model.shown_bubble().filter(|b| !b.say).map(|b| b.text.as_str());
+        let say = model.shown_bubble().is_some_and(|b| b.say);
+        if !say {
+            if let Some((p, b)) = layout::listening(text, model.shown_label(), words, &bounds, reach) {
+                sc.pill = Some(p);
+                sc.bubble = b;
+            }
+        }
     }
     sc
 }
@@ -1650,5 +1715,313 @@ mod tests {
         assert!(sc.confirm_px().is_some(), "the pill is laid out");
         assert!(surface_draws(&sc, mons[0].0, p), "and drawn on the pointer's monitor");
         assert!(!surface_draws(&sc, mons[1].0, p));
+    }
+
+    /// While a question waits, no status capsule stands by the companion:
+    /// the pill and the asking drawing say it (round 3), and no word the
+    /// model set shows near the pill (S14d).
+    #[test]
+    fn no_status_capsule_while_a_question_waits() {
+        use crate::contracts::OverlayCmd;
+        let text = Text::new().expect("DirectWrite");
+        let mons = vec![(Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0)];
+        let p = Vec2::new(300.0, 300.0);
+        let mut m = Model::new();
+        m.apply(OverlayCmd::State { state: BuddyState::Working, text: Some("Yes is safe".into()) }, 0.0, p, 1.0);
+        assert!(build_scene(&m, &text, Palette::new(false), mons.clone(), p, None).pill.is_some());
+        m.apply(OverlayCmd::Confirm { id: "c1".into(), summary: "Send it?".into(), seconds: 8.0, more: false }, 0.1, p, 1.0);
+        let sc = build_scene(&m, &text, Palette::new(false), mons.clone(), p, None);
+        assert!(sc.pill.is_none() && sc.confirm.is_some());
+    }
+
+    /// While a question waits nothing of Heffy's own touches the pill: the
+    /// companion (every drawing it has, where it rests), its status capsule
+    /// and its bubbles. At 1x, 1.5x and 2x, in every text size and font,
+    /// with the companion anywhere in the middle where the pill may go
+    /// (or anywhere else), for pills that fit and pills that hand over; and
+    /// the pointer going to Yes does not bring the companion along.
+    #[test]
+    fn nothing_of_heffys_overlaps_the_question_pill() {
+        use crate::contracts::OverlayCmd;
+        let text = Text::new().expect("DirectWrite");
+        let mut placed = std::collections::HashSet::new();
+        let (mut moved, mut kept) = (0usize, 0usize);
+        for s in [1.0, 1.5, 2.0] {
+            let mon = Rect::new(0.0, 0.0, 1366.0 * s, 768.0 * s);
+            let mons = vec![(mon, s)];
+            for look in Appearance::all() {
+                // The companion at the middle, at the pill's default spot,
+                // over the random region's corners and near an edge.
+                for (cx, cy) in [(0.5, 0.42), (0.5, 0.3), (0.32, 0.55), (0.68, 0.3), (0.05, 0.9)] {
+                    for (i, (fx, fy)) in [(0.5, 0.42), (0.3, 0.3), (0.7, 0.55), (0.45, 0.5)].into_iter().enumerate() {
+                        let q = if i % 2 == 0 { QUESTIONS[0] } else { QUESTIONS[5] };
+                        let p = Vec2::new(cx * mon.w, cy * mon.h);
+                        let mut m = Model::new();
+                        m.fixed_place = Some((fx, fy));
+                        let set = OverlayCmd::Appearance { text_size: look.size.key().into(), font: look.font.key().into() };
+                        m.apply(set, 0.0, p, s);
+                        m.apply(OverlayCmd::State { state: BuddyState::Working, text: Some("Clicking Send".into()) }, 0.0, p, s);
+                        m.apply(OverlayCmd::Say { text: "Sending it now.".into() }, 0.0, p, s);
+                        m.apply(OverlayCmd::Confirm { id: "c1".into(), summary: q.into(), seconds: 30.0, more: false }, 0.1, p, s);
+                        let tip = m.tip;
+                        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), p, None);
+                        let (pill, _, yes) = sc.confirm_px().expect("the pill");
+                        // The person takes the pointer to Yes; the companion stays.
+                        let mut t = 0.1;
+                        while t < 3.0 {
+                            t += 1.0 / 60.0;
+                            m.advance(yes.center(), s, t);
+                        }
+                        m.apply(OverlayCmd::Point { x: pill.center().x, y: pill.center().y }, t, yes.center(), s);
+                        m.advance(yes.center(), s, t + 1.0);
+                        assert_eq!(m.tip, tip, "the companion stays where it was");
+                        let sc = build_scene(&m, &text, Palette::new(true), mons.clone(), yes.center(), None);
+                        let (again, _, _) = sc.confirm_px().expect("the pill");
+                        assert_eq!(again, pill, "the pill stands still");
+                        let at = format!("{s}x {look:?} companion {cx},{cy} spot {fx},{fy}");
+                        assert!(within(pill, mon), "{at}: off the monitor {pill:?}");
+                        let body = sc.companion_px().expect("shown");
+                        assert!(!pill.intersects(&body), "{at}: pill {pill:?} on the companion {body:?}");
+                        assert!(sc.pill.is_none(), "{at}: no status capsule");
+                        assert!(sc.bubble.is_none(), "{at}: no bubble");
+                        placed.insert(((pill.x / s).round() as i64, (pill.y / s).round() as i64));
+                        // Moved off its sampled spot only when that spot was on the companion.
+                        let sampled = (pill.y - fy * mon.h).abs() < 0.5 && (pill.center().x - fx * mon.w).abs() < 0.5;
+                        moved += usize::from(!sampled);
+                        kept += usize::from(sampled);
+                    }
+                }
+            }
+        }
+        assert!(placed.len() > 40, "still many places: {}", placed.len());
+        assert!(moved > 100 && kept > 100, "moved {moved}, kept {kept}");
+    }
+
+    use super::super::layout::{HANDOVER, NO, PANEL, PILL_EDGE, PILL_MAX_W, UNBOUNDED, YES, confirm_pill, pill};
+    use super::super::theme::{Appearance, FontChoice, TextSize};
+
+    /// Questions the brain asks before a risky step (short ones fit the
+    /// pill, long ones go to the panel), one with Cyrillic that the three
+    /// extra faces leave to the system font, and one with a line break.
+    const QUESTIONS: [&str; 9] = [
+        "Send this email to Anna Petrova?",
+        "Press Return in Mail",
+        "Delete 3 files in Downloads?",
+        "Type your card number into checkout.example.com?",
+        "\u{041e}\u{0442}\u{043f}\u{0440}\u{0430}\u{0432}\u{0438}\u{0442}\u{044c} \u{043f}\u{0438}\u{0441}\u{044c}\u{043c}\u{043e} \u{0410}\u{043d}\u{043d}\u{0435}?",
+        "Reply to Grace Lin that Tuesday at 10:00 works, and ask her for the draft contract and the list of people who will join?",
+        "Move 214 photos from Desktop\\Holiday to the Recycle Bin and empty it?",
+        "Send it?\nAnd the attachment too.",
+        "Open https://accounts.example.com/reset?token=8f3c2a9b and click Change password?",
+    ];
+    const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+    fn within(inner: Rect, outer: Rect) -> bool {
+        inner.x >= outer.x - 1e-6 && inner.y >= outer.y - 1e-6 && inner.right() <= outer.right() + 1e-6 && inner.bottom() <= outer.bottom() + 1e-6
+    }
+
+    /// The app's three open-licence faces load from the bytes in the exe as
+    /// a private collection, each with the regular and semibold weights the
+    /// pill uses, and they are really different faces (not the system one
+    /// standing in).
+    #[test]
+    fn the_apps_own_fonts_load_from_memory_with_their_weights() {
+        let text = Text::new().expect("DirectWrite");
+        assert_eq!(text.own_error, None);
+        let (coll, _) = text.own.as_ref().expect("the app's fonts");
+        for choice in [FontChoice::Atkinson, FontChoice::Lexend, FontChoice::SourceSans] {
+            let name = choice.family().unwrap();
+            let (mut i, mut ok) = (0u32, windows::core::BOOL(0));
+            unsafe { coll.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).unwrap() };
+            assert!(ok.as_bool(), "{name} is in the collection");
+            let fam = unsafe { coll.GetFontFamily(i).unwrap() };
+            for w in [400, 600] {
+                let f = unsafe { fam.GetFirstMatchingFont(DWRITE_FONT_WEIGHT(w), DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).unwrap() };
+                assert_eq!(unsafe { f.GetWeight() }.0, w, "{name} {w}");
+                assert_eq!(unsafe { f.GetSimulations() }, DWRITE_FONT_SIMULATIONS_NONE, "{name} {w} is a real face, not a synthetic bold");
+            }
+        }
+        // Each face sets the same words to its own width.
+        let words = "Send this email to Anna Petrova?";
+        let widths: Vec<f64> = FontChoice::ALL
+            .iter()
+            .map(|&font| text.measure(words, Font::Pill(Appearance { size: TextSize::Default, font }), UNBOUNDED, 1).0)
+            .collect();
+        for (i, a) in widths.iter().enumerate() {
+            for b in &widths[i + 1..] {
+                assert!((a - b).abs() > 2.0, "two faces measure alike: {widths:?}");
+            }
+        }
+        // Larger sizes measure wider, in every face.
+        for font in FontChoice::ALL {
+            let w: Vec<f64> = TextSize::ALL.iter().map(|&size| text.measure(words, Font::Pill(Appearance { size, font }), UNBOUNDED, 1).0).collect();
+            assert!(w.windows(2).all(|p| p[1] > p[0]), "{font:?}: {w:?}");
+        }
+    }
+
+    /// The fit rule (S14a, S14b, N4, S17) at every text size, in every face,
+    /// at 100, 125, 150 and 200 %, on a 1366 x 768 monitor and a 2560 x 1440
+    /// one, measured with DirectWrite: the pill carries the whole question
+    /// on one line beside No and Yes, or none of it and "Open the panel"
+    /// with no Yes. Its button labels are never clipped and it stays on the
+    /// monitor.
+    #[test]
+    fn the_pill_shows_the_whole_question_or_hands_over_at_every_size_font_and_scale() {
+        let text = Text::new().expect("DirectWrite");
+        let mut seen = (0usize, 0usize);
+        for look in Appearance::all() {
+            let font = Font::Pill(look);
+            for (mw, mh) in [(1366.0, 768.0), (2560.0, 1440.0)] {
+                for s in SCALES {
+                    let bounds = Rect::new(-mw / s / 2.0, -0.4 * mh / s, mw / s, mh / s);
+                    let avail = PILL_MAX_W.min(bounds.w - 2.0 * PILL_EDGE);
+                    for (qi, q) in QUESTIONS.iter().enumerate() {
+                        for whole in [true, false] {
+                            let c = confirm_pill(&text, q, whole, look, s, &bounds);
+                            let at = format!("{look:?} at {s}x on {mw}, question {qi}, whole {whole}: {c:?}");
+                            assert!(within(c.rect, bounds.inset(PILL_EDGE - 1e-6, 0.0)), "on the monitor: {at}");
+                            assert!(c.rect.w <= PILL_MAX_W + 1e-6, "{at}");
+                            for r in [c.ring, c.text, c.yes] {
+                                assert!(within(r, c.rect), "{r:?} inside the pill: {at}");
+                            }
+                            // The primary label is measured whole and sits inside its button.
+                            let label = if c.fits { YES } else { PANEL };
+                            let (lw, _) = text.measure(label, font, UNBOUNDED, 1);
+                            assert!(c.yes_text.w >= lw && within(c.yes_text, c.yes), "{label} clipped: {at}");
+                            let (qw, qh) = text.measure(q, font, UNBOUNDED, 1);
+                            if c.fits {
+                                seen.0 += 1;
+                                assert!(whole, "a question with more text never fits: {at}");
+                                assert!(!q.contains('\n') && qh <= c.text.h + 1e-6, "one line, its box as tall: {at}");
+                                // Its box holds the whole measured line, in device pixels.
+                                assert!(c.text.w * s >= (qw * s).ceil(), "the whole question: {at}");
+                                let (no, nt) = (c.no.expect("No"), c.no_text.expect("No label"));
+                                let (nw, _) = text.measure(NO, font, UNBOUNDED, 1);
+                                assert!(nt.w >= nw && within(nt, no), "No clipped: {at}");
+                                assert!(c.text.right() < c.divider.unwrap().x && no.right() < c.yes.x, "{at}");
+                            } else {
+                                seen.1 += 1;
+                                assert!(c.no.is_none(), "no No, no Yes on a pill that hands over: {at}");
+                                let (hw, _) = text.measure(HANDOVER, font, UNBOUNDED, 1);
+                                if !c.stacked {
+                                    assert!(c.text.w >= hw, "the handover line whole: {at}");
+                                }
+                                // It hands over only when the question could not be shown whole.
+                                let (yes_w, no_w) = (
+                                    text.measure(YES, font, UNBOUNDED, 1).0 + 2.0 * pill::BUTTON_PAD,
+                                    text.measure(NO, font, UNBOUNDED, 1).0 + 2.0 * pill::BUTTON_PAD,
+                                );
+                                let need = pill::PAD_L + pill::RING + 3.0 * pill::GAP + qw + pill::DIVIDER + pill::GAP + no_w + yes_w + pill::PAD_R;
+                                assert!(!whole || q.contains('\n') || need > avail - 4.0, "handed over a question that fits ({need} of {avail}): {at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen.0 > 100 && seen.1 > 100, "both forms were tried: {seen:?}");
+        // The prototype's case: the short question fits at every size, face
+        // and scale on a 1366 x 768 screen; the long one never does.
+        for look in Appearance::all() {
+            for s in SCALES {
+                let b = Rect::new(-683.0 / s, -300.0 / s, 1366.0 / s, 768.0 / s);
+                assert!(confirm_pill(&text, QUESTIONS[0], true, look, s, &b).fits, "{look:?} {s}");
+                assert!(!confirm_pill(&text, QUESTIONS[5], true, look, s, &b).fits, "{look:?} {s}");
+            }
+        }
+    }
+
+    /// Word by word, a question fits up to some length and from there on
+    /// hands over, at every size and face: never a pill with part of it.
+    #[test]
+    fn a_growing_question_fits_then_hands_over_and_never_shows_a_part() {
+        let text = Text::new().expect("DirectWrite");
+        let words: Vec<&str> = QUESTIONS[5].split(' ').collect();
+        for look in Appearance::all() {
+            for s in SCALES {
+                let b = Rect::new(-960.0 / s, -400.0 / s, 1920.0 / s, 1080.0 / s);
+                let mut handed = false;
+                for n in 1..=words.len() {
+                    let q = words[..n].join(" ");
+                    let c = confirm_pill(&text, &q, true, look, s, &b);
+                    assert!(!(handed && c.fits), "{look:?} {s}: fits again at {n} words");
+                    handed |= !c.fits;
+                    if c.fits {
+                        assert!(c.text.w >= text.measure(&q, Font::Pill(look), UNBOUNDED, 1).0);
+                    }
+                }
+                assert!(handed, "{look:?} {s}");
+            }
+        }
+    }
+
+    /// Ink of `px` (BGRA over white): the box of pixels that are not white.
+    fn ink(px: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+        let mut b: Option<(u32, u32, u32, u32)> = None;
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                if px[i] < 245 || px[i + 1] < 245 || px[i + 2] < 245 {
+                    b = Some(match b {
+                        None => (x, y, x, y),
+                        Some((a, c, d, e)) => (a.min(x), c.min(y), d.max(x), e.max(y)),
+                    });
+                }
+            }
+        }
+        b
+    }
+
+    /// What the rasteriser really draws at each monitor scale matches the
+    /// measurement: the question on a pill that fits, the handover line and
+    /// every button label are drawn exactly as the untrimmed text (no
+    /// ellipsis, nothing cut) and their ink stays inside the box the layout
+    /// gave them, in every size and face, at 100 to 200 %.
+    #[test]
+    fn the_drawn_text_is_whole_and_inside_its_box_at_every_scale() {
+        let mut g = Gfx::new().expect("Direct2D");
+        let pad = 6.0;
+        for look in Appearance::all() {
+            for s in SCALES {
+                let b = Rect::new(-960.0 / s, -400.0 / s, 1920.0 / s, 1080.0 / s);
+                let fit = confirm_pill(&g.text, QUESTIONS[0], true, look, s, &b);
+                let cyr = confirm_pill(&g.text, QUESTIONS[4], true, look, s, &b);
+                let hand = confirm_pill(&g.text, QUESTIONS[5], true, look, s, &b);
+                assert!(fit.fits && cyr.fits && !hand.fits);
+                let runs = [
+                    (QUESTIONS[0], fit.text),
+                    (QUESTIONS[4], cyr.text),
+                    (NO, fit.no_text.unwrap()),
+                    (YES, fit.yes_text),
+                    (HANDOVER, hand.text),
+                    (PANEL, hand.yes_text),
+                ];
+                for (words, r) in runs {
+                    let (w, h) = (((r.w + 2.0 * pad) * s).ceil() as u32, ((r.h + 2.0 * pad) * s).ceil() as u32);
+                    let place = mat_mul(translate(pad - r.x, pad - r.y), scale(s));
+                    let draw = |g: &mut Gfx, max_w: f64| {
+                        g.offscreen(w, h, Rgba::WHITE, |g| {
+                            g.set_xf(place);
+                            g.text(words, Font::Pill(look), max_w, 1, Vec2::new(r.x, r.y), Rgba::BLACK);
+                        })
+                        .unwrap()
+                    };
+                    // As the pill draws it (`confirm`: the box width) ...
+                    let boxed = draw(&mut g, r.w + if words == QUESTIONS[0] || words == QUESTIONS[4] || words == HANDOVER { 0.0 } else { 2.0 });
+                    // ... and with all the room in the world.
+                    let free = draw(&mut g, UNBOUNDED);
+                    assert!(boxed == free, "{words:?} drawn cut at {look:?} {s}x");
+                    let (x0, y0, x1, y1) = ink(&boxed, w, h).expect("ink");
+                    let (bx0, by0) = (pad * s - 1.0, pad * s - 1.0);
+                    let (bx1, by1) = ((pad + r.w) * s + 1.0, (pad + r.h) * s + 1.0);
+                    assert!(
+                        x0 as f64 >= bx0 && y0 as f64 >= by0 && x1 as f64 <= bx1 && y1 as f64 <= by1,
+                        "{words:?} ink {:?} outside its box {:?} at {look:?} {s}x",
+                        (x0, y0, x1, y1),
+                        (bx0, by0, bx1, by1)
+                    );
+                }
+            }
+        }
     }
 }

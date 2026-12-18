@@ -745,6 +745,10 @@ impl Controller {
         self.overlay(OverlayCmd::Companion {
             id: self.settings.companion.clone(),
         });
+        self.overlay(OverlayCmd::Appearance {
+            text_size: self.settings.text_size.clone(),
+            font: self.settings.font.clone(),
+        });
         if self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);
         }
@@ -1663,6 +1667,14 @@ impl Controller {
         if !crate::companion::known(&new.companion) {
             new.companion = self.settings.companion.clone();
         }
+        // Text size and font: a value the app does not know keeps the
+        // current one (the pill must be laid out with a face it has).
+        if crate::overlay::theme::TextSize::parse(&new.text_size).is_none() {
+            new.text_size = self.settings.text_size.clone();
+        }
+        if crate::overlay::theme::FontChoice::parse(&new.font).is_none() {
+            new.font = self.settings.font.clone();
+        }
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
@@ -1696,6 +1708,9 @@ impl Controller {
         }
         if old.companion != s.companion {
             self.overlay(OverlayCmd::Companion { id: s.companion.clone() });
+        }
+        if old.text_size != s.text_size || old.font != s.font {
+            self.overlay(OverlayCmd::Appearance { text_size: s.text_size.clone(), font: s.font.clone() });
         }
         if old.see_freefall != s.see_freefall {
             self.overlay(OverlayCmd::VisibleToCapture {

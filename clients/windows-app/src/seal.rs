@@ -674,6 +674,21 @@ mod tests {
         assert_eq!(notice, None);
     }
 
+    /// A protected copy an older build wrote (it never had the type
+    /// settings) still loads with no question, and the text size and font
+    /// come from the file: they are ordinary settings.
+    #[test]
+    fn a_protected_copy_from_before_the_type_settings_still_loads() {
+        let s = Settings { text_size: "xlarge".into(), font: "lexend".into(), ..mine() };
+        let old = serde_json::to_value(Safety::of(&mine())).unwrap();
+        assert!(old.get("text_size").is_none() && old.get("font").is_none());
+        let Start::Use { settings, notice, .. } = start(&s, true, Stored::Found(old.to_string())) else {
+            panic!("the older protected copy must still load")
+        };
+        assert_eq!((settings.text_size.as_str(), settings.font.as_str()), ("xlarge", "lexend"));
+        assert_eq!(notice, None);
+    }
+
     #[test]
     fn every_setting_is_protected_or_explicitly_classified() {
         let settings = Settings::default();
@@ -685,7 +700,9 @@ mod tests {
         // custom_providers: the list a person switches between; where frames
         // go is provider_base_url, which is protected. `companion` only picks
         // which drawing shows; hiding it (`show_buddy`) is protected.
-        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "onboarded", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // `text_size` and `font` only change the type: the pill shows the
+        // whole question or hands over to the panel at every one of them.
+        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "text_size", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// A custom endpoint's address is in the copy: a file that moves it is

@@ -52,7 +52,7 @@ fn is_webview2_env(name: &str) -> bool {
 }
 
 /// `--script FILE` and `--out FILE`, and every path after
-/// `--companion-sheet`, made absolute against the folder the app was started
+/// `--companion-sheet` (not its `--` options), made absolute against the folder the app was started
 /// in, before [`harden`] moves the current folder to System32.
 fn absolute_file_args(args: Vec<String>, cwd: Option<&std::path::Path>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
@@ -60,7 +60,7 @@ fn absolute_file_args(args: Vec<String>, cwd: Option<&std::path::Path>) -> Vec<S
     let sheet = args.first().is_some_and(|a| a == "--companion-sheet");
     for (i, a) in args.into_iter().enumerate() {
         let path = std::path::Path::new(&a);
-        if (file_next || (sheet && i > 0))
+        if (file_next || (sheet && i > 0 && !a.starts_with("--")))
             && let Some(cwd) = cwd
             && path.is_relative()
         {
@@ -141,6 +141,10 @@ mod harden_tests {
         assert_eq!(
             super::absolute_file_args(s(&["--companion-sheet", "out", "v2.json", r"C:\m.json"]), Some(cwd)),
             s(&["--companion-sheet", r"D:\work\out", r"D:\work\v2.json", r"C:\m.json"])
+        );
+        assert_eq!(
+            super::absolute_file_args(s(&["--companion-sheet", "out", "--pills"]), Some(cwd)),
+            s(&["--companion-sheet", r"D:\work\out", "--pills"])
         );
     }
 
