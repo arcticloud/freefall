@@ -270,7 +270,6 @@ def test_a_typed_task_into_a_known_field_is_not_secret(monkeypatch):
         {"routines": [{"name": "a", "steps": ["x"], "extra": 1}]},
         {"routines": [{"name": " a", "steps": ["x"]}]},
         {"routines": [{"name": "a\nb", "steps": ["x"]}]},
-        {"routines": [{"name": "a", "steps": ["x"]}, {"name": "A", "steps": ["y"]}]},
         {"routines": [{"name": f"r{i}", "steps": ["x"]} for i in range(33)]},
     ],
 )

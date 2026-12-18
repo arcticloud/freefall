@@ -19,7 +19,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import instant_lang
-from ..commands import quote
 
 MAX_ROUTINES = 32
 MAX_STEPS = 8
@@ -33,12 +32,10 @@ class LocalRoutine:
     steps: tuple[str, ...]
     blank: int | None = None  # the step that types the words given with the request
 
-    def texts(self, value: str | None) -> list[str]:
-        """The step utterances, the blank filled with `value`."""
-        out = list(self.steps)
-        if self.blank is not None:
-            out[self.blank] = "type " + quote(value or "")
-        return out
+    def texts(self) -> list[str | None]:
+        """The step utterances, None for the blank: its words are typed as
+        given (session.run_instant), never parsed again as a command."""
+        return [None if i == self.blank else s for i, s in enumerate(self.steps)]
 
     def describe(self, lang: str) -> str:
         """One line for the list: the name and its steps."""
@@ -73,16 +70,17 @@ def catalog(data: dict) -> dict[str, LocalRoutine]:
         if blank is not None and (type(blank) is not int or not 0 <= blank < len(steps)):
             raise ValueError("invalid local routine blank")
         if key(name) in out:
-            raise ValueError("duplicate local routine name")
-        out[key(name)] = LocalRoutine(name, tuple(s.strip() for s in steps), blank)
+            continue  # "Strasse" after "STRASSE": the app keeps one name per key; the first is used
+        out[key(name)] = LocalRoutine(name, tuple(" ".join(s.split()) for s in steps), blank)
     return out
 
 
 def resolve(routines: dict[str, LocalRoutine], said: str, lang: str) -> tuple[LocalRoutine, str | None] | None:
     """The routine `said` names and the words for its blank, or None.
 
-    The longest saved name that starts `said` wins; what follows it is the
-    value, after a "with" word of the language or a colon."""
+    The longest saved name that starts `said` wins. Words after it are the
+    value only after a "with" word of the language or a colon: "run search
+    hotels in Paris and book it" is a request for the model, not a blank."""
     said = " ".join(said.split())
     table = instant_lang.load(lang)
     with_words = sorted(table.with_words + instant_lang.load("en").with_words, key=len, reverse=True)
@@ -94,16 +92,14 @@ def resolve(routines: dict[str, LocalRoutine], said: str, lang: str) -> tuple[Lo
         if found is None:
             continue
         rest = said[end:].strip()
+        if not rest:
+            return found, None
         if rest[:1] in (":", "\uff1a"):
-            rest = rest[1:].strip()
-        else:
-            folded, where = instant_lang.fold(rest, table)
-            for w in with_words:
-                if folded == w:
-                    rest = ""
-                    break
-                if folded.startswith(w) and (not table.spaces or folded[len(w) : len(w) + 1] == " "):
-                    rest = rest[where[len(w) - 1] + 1 :].strip()
-                    break
-        return found, (rest or None)
+            return found, (rest[1:].strip() or None)
+        folded, where = instant_lang.fold(rest, table)
+        for w in with_words:
+            if folded == w:
+                return found, None
+            if folded.startswith(w) and (not table.spaces or folded[len(w) : len(w) + 1] == " "):
+                return found, (rest[where[len(w) - 1] + 1 :].strip() or None)
     return None

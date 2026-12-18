@@ -571,8 +571,11 @@
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",
       "type": "object", "required": ["text"], "additionalProperties": false,
-      "properties": {"text": {"type": "string"}},
-      "examples": [{"text": "This is a dry run."}]
+      "properties": {
+        "text": {"type": "string"},
+        "local": {"const": true, "description": "Heffy's own words, written on this computer with no model (\"what can I say\", the routine list, the clipboard notice). Absent on everything a model says: clients show only these as Heffy's own answer."}
+      },
+      "examples": [{"text": "This is a dry run."}, {"text": "Your routines:", "local": true}]
     },
     "TaskUpdated": {
       "x-events": ["task.updated"], "x-direction": "brain-to-client", "x-swift": "TaskUpdated",

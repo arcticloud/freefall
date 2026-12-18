@@ -47,9 +47,6 @@
     "again": [
       "de novo",
       "outra vez",
-      "mais",
-      "continua",
-      "continue",
       "mais uma vez"
     ],
     "little_more": [
@@ -125,7 +122,7 @@
     ]
   },
   "args": {
-    "run_named": ["(executa|execute|roda|rode|inicia|inicie) [a] rotina {x}", "rotina {x}"],
+    "run_named": ["(executa|execute|roda|rode|inicia|inicie) [a] rotina {x}"],
     "run": ["(executa|execute) {x}"],
     "save_hint": [
       "(salva|salve|guarda|guarde) (os|as) últim(os|as) [(1|2|3|4|5|6|7|8|dois|duas|três|quatro|cinco|seis|sete|oito)] [(comandos|passos)] como {x}",
@@ -183,6 +180,8 @@
     "routines_title": "Suas rotinas:",
     "routines_none": "Você ainda não tem rotinas. Execute alguns comandos, como “role para baixo” ou “próxima aba”, e depois digite “save last 2 as NOME” no painel do Heffy.",
     "save_hint": "As rotinas são salvas e apagadas só no painel do Heffy: digite lá “save last 2 as NOME” ou “delete routine NOME”. Por voz você pode executá-las: “execute a rotina NOME”.",
-    "blank": "as suas palavras"
+    "blank": "as suas palavras",
+    "routine_unknown": "Não existe uma rotina chamada “{name}”. Diga “minhas rotinas” para ouvir a lista.",
+    "routine_needs_words": "“{name}” digita as palavras que você acrescentar: diga “execute {name} com…” e as palavras."
   }
 }

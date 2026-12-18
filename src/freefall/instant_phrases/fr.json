@@ -47,9 +47,7 @@
     "again": [
       "encore",
       "encore une fois",
-      "continue",
-      "de nouveau",
-      "recommence"
+      "de nouveau"
     ],
     "little_more": [
       "[encore] un (peu|petit peu) plus",
@@ -122,7 +120,7 @@
     ]
   },
   "args": {
-    "run_named": ["(lance|exécute|démarre) [la] routine {x}", "routine {x}"],
+    "run_named": ["(lance|exécute|démarre) [la] routine {x}"],
     "run": ["exécute {x}"],
     "save_hint": [
       "(enregistre|sauvegarde) les [(1|2|3|4|5|6|7|8|deux|trois|quatre|cinq|six|sept|huit)] dernières [(commandes|étapes)] (comme|sous) {x}",
@@ -137,7 +135,7 @@
     "lead": ["s'il te plaît", "s'il vous plaît", "hé heffy", "heffy", "peux-tu", "pourrais-tu"],
     "trail": ["s'il te plaît", "s'il vous plaît", "stp", "svp"]
   },
-  "tasky": ["et", "ou", "puis", "ensuite", "dans", "avec", "pour", "sur", "à", "au", "aux", "de", "du", "des", "en", "que", "si", "après", "quand", "où", "comment", "mais"],
+  "tasky": ["et", "ou", "puis", "ensuite", "dans", "avec", "pour", "sur", "à", "au", "aux", "de", "du", "des", "en", "que", "si", "après", "quand", "où", "comment", "mais", "comme", "ce", "cette", "ces"],
   "strip": {
     "lead": ["le dossier des", "le dossier", "dossier", "le", "la", "les", "l'", "mon", "ma", "mes", "l'application", "le programme"],
     "trail": []
@@ -178,6 +176,8 @@
     "routines_title": "Tes routines :",
     "routines_none": "Tu n'as pas encore de routine. Lance quelques commandes, par exemple « descends » ou « onglet suivant », puis tape « save last 2 as NOM » dans le panneau de Heffy.",
     "save_hint": "Les routines s'enregistrent et se suppriment seulement dans le panneau de Heffy : tapes-y « save last 2 as NOM » ou « delete routine NOM ». À la voix, tu peux les lancer : « lance la routine NOM ».",
-    "blank": "tes mots"
+    "blank": "tes mots",
+    "routine_unknown": "Aucune routine ne s’appelle « {name} ». Dis « mes routines » pour entendre la liste.",
+    "routine_needs_words": "« {name} » tape les mots que tu ajoutes : dis « exécute {name} avec… » et les mots."
   }
 }

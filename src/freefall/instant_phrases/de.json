@@ -42,9 +42,7 @@
       "nochmal",
       "noch mal",
       "noch einmal",
-      "nochmals",
-      "weiter",
-      "mehr"
+      "nochmals"
     ],
     "little_more": [
       "(ein bisschen|ein wenig|etwas|ein stück) (mehr|weiter)",
@@ -130,7 +128,7 @@
     ]
   },
   "args": {
-    "run_named": ["(führe|führ) [die] routine {x} aus", "(starte|start) [die] routine {x}", "routine {x}"],
+    "run_named": ["(führe|führ) [die] routine {x} aus", "(starte|start) [die] routine {x}"],
     "run": ["(führe|führ) {x} aus"],
     "save_hint": [
       "(speichere|speicher) die letzten [(1|2|3|4|5|6|7|8|zwei|drei|vier|fünf|sechs|sieben|acht)] [(befehle|schritte)] als {x}",
@@ -145,7 +143,7 @@
     "lead": ["bitte", "hey heffy", "heffy", "kannst du", "könntest du"],
     "trail": ["bitte"]
   },
-  "tasky": ["und", "oder", "dann", "danach", "in", "im", "mit", "für", "auf", "an", "am", "zu", "zum", "zur", "von", "vom", "aus", "nach", "dass", "wenn", "über", "wo", "wie", "aber"],
+  "tasky": ["und", "oder", "dann", "danach", "in", "im", "mit", "für", "auf", "an", "am", "zu", "zum", "zur", "von", "vom", "aus", "nach", "dass", "wenn", "über", "wo", "wie", "aber", "als", "diese", "dieses", "diesen", "diesem", "dieser"],
   "strip": {
     "lead": ["den ordner", "der ordner", "ordner", "den", "die", "das", "der", "dem", "mein", "meine", "meinen", "die app", "das programm"],
     "trail": ["ordner"]
@@ -169,7 +167,26 @@
     "task-manager": "Task Manager",
     "taskmanager": "Task Manager",
     "systemsteuerung": "Control Panel",
-    "terminal": "Terminal"
+    "terminal": "Terminal",
+    "chrome": "Chrome",
+    "google chrome": "Google Chrome",
+    "firefox": "Firefox",
+    "edge": "Microsoft Edge",
+    "microsoft edge": "Microsoft Edge",
+    "word": "Word",
+    "excel": "Excel",
+    "powerpoint": "PowerPoint",
+    "outlook": "Outlook",
+    "teams": "Microsoft Teams",
+    "spotify": "Spotify",
+    "telegram": "Telegram",
+    "whatsapp": "WhatsApp",
+    "discord": "Discord",
+    "zoom": "Zoom",
+    "slack": "Slack",
+    "paint": "Paint",
+    "steam": "Steam",
+    "vlc": "VLC"
   },
   "help": [
     "Das macht Heffy selbst, ohne Modell:",
@@ -188,6 +205,8 @@
     "routines_title": "Deine Routinen:",
     "routines_none": "Du hast noch keine Routinen. Führe ein paar Befehle aus, etwa „scroll nach unten“ oder „nächster tab“, und tippe dann im Heffy-Fenster „save last 2 as NAME“.",
     "save_hint": "Routinen werden nur im Heffy-Fenster gespeichert und gelöscht: Tippe dort „save last 2 as NAME“ oder „delete routine NAME“. Per Stimme kannst du sie starten: „starte die routine NAME“.",
-    "blank": "deine Wörter"
+    "blank": "deine Wörter",
+    "routine_unknown": "Es gibt keine Routine „{name}“. Sag „meine Routinen“, um die Liste zu hören.",
+    "routine_needs_words": "„{name}“ tippt die Wörter, die du dazusagst: sag „führe {name} mit … aus“."
   }
 }

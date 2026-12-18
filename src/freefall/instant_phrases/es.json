@@ -51,9 +51,6 @@
     "again": [
       "otra vez",
       "de nuevo",
-      "más",
-      "sigue",
-      "continúa",
       "sigue (bajando|subiendo|desplazándote)"
     ],
     "little_more": [
@@ -126,7 +123,7 @@
     ]
   },
   "args": {
-    "run_named": ["(ejecuta|ejecutar|lanza|inicia) [la] rutina {x}", "rutina {x}"],
+    "run_named": ["(ejecuta|ejecutar|lanza|inicia) [la] rutina {x}"],
     "run": ["ejecuta {x}"],
     "save_hint": [
       "guarda (los|las) últim(os|as) [(1|2|3|4|5|6|7|8|dos|tres|cuatro|cinco|seis|siete|ocho)] [(comandos|pasos)] como {x}",
@@ -182,6 +179,8 @@
     "routines_title": "Tus rutinas:",
     "routines_none": "Aún no tienes rutinas. Ejecuta un par de comandos, como “desplázate hacia abajo” o “siguiente pestaña”, y luego escribe “save last 2 as NOMBRE” en el panel de Heffy.",
     "save_hint": "Las rutinas se guardan y se borran solo en el panel de Heffy: escribe allí “save last 2 as NOMBRE” o “delete routine NOMBRE”. Con la voz puedes ejecutarlas: “ejecuta la rutina NOMBRE”.",
-    "blank": "tus palabras"
+    "blank": "tus palabras",
+    "routine_unknown": "No hay ninguna rutina llamada “{name}”. Di “mis rutinas” para oír la lista.",
+    "routine_needs_words": "“{name}” escribe las palabras que añadas: di “ejecuta {name} con…” y las palabras."
   }
 }

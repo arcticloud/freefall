@@ -391,6 +391,9 @@ class Session(WakeListening):
         self.secret_tasks = set()
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        # The same tuple when that scroll was Heffy's own instant command:
+        # "again" repeats only it, never a model's scroll.
+        self.last_instant_scroll = None
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -1152,8 +1155,13 @@ class Session(WakeListening):
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+                text, last_scroll=self.instant_scroll(), now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is not None and not user and (intent.kind in instant.SPOKEN or intent.kind == "run"):
+                # A person's routines and Heffy's own answers are for the
+                # person's own request only: an MCP client, a Live model or
+                # a History replay asking "run search with ..." gets the model.
+                intent = None
             saved = None
             if intent is not None and intent.kind == "run":
                 saved = local_routines.resolve(self.local_routines, intent.text, intent.lang)
@@ -1420,10 +1428,17 @@ class Session(WakeListening):
         one (it would need a model) or it is another routine or an answer."""
         front = self.state.get("frontmost_app")
         app = self.target_app or (front if isinstance(front, str) else None)
-        step = instant.match(said, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app)
+        step = instant.match(said, last_scroll=self.instant_scroll(), now=self.clock.now(), platform=self.platform, app=app)
         if step is None or step.kind in instant.SPOKEN or step.kind == "run":
             return None
         return step
+
+    def instant_scroll(self):
+        """The last scroll, when it was Heffy's own instant command: what
+        "again" and "a little more" repeat. A model's scroll after it
+        (dispatch sets last_scroll for every scroll) ends it."""
+        s = self.last_scroll
+        return s if s is not None and s is self.last_instant_scroll else None
 
     @staticmethod
     def typing_secret(b):
@@ -1470,25 +1485,22 @@ class Session(WakeListening):
                 if intent.kind in instant.SPOKEN:
                     # "what can I say", "routines": an answer Heffy writes itself.
                     await self.publish_tasks()
-                    await self.emit("say", text=self.instant_answer(intent))
+                    await self.emit("say", text=self.instant_answer(intent), local=True)
                     self.tasks.note("instant: answered with no model", t.id)
                     status = "done"
                     raise _Answered
                 if intent.kind == "run" and saved is None:
-                    raise instant.InstantError(
-                        f"No routine is called \u201c{intent.text[:48]}\u201d. Say \u201croutines\u201d to hear the list."
-                    )
+                    raise instant.InstantError(instant_lang.text(intent.lang, "routine_unknown", name=intent.text[:48]))
                 if saved is not None and saved[0].blank is not None and not saved[1]:
-                    name = saved[0].name
                     raise instant.InstantError(
-                        f"\u201c{name}\u201d types the words you add: say \u201crun {name} with\u2026\u201d and the words."
+                        instant_lang.text(intent.lang, "routine_needs_words", name=saved[0].name)
                     )
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Its clicks land where the person pointed (S12), when the
                 # person made this request with a pointer (N10).
                 b.user_pointed = pointer is not None
-                texts = [None] if saved is None else saved[0].texts(saved[1])
+                texts = [None] if saved is None else saved[0].texts()
                 seq = None
                 cut_short = False  # a stop between two steps of a routine
                 for n, said in enumerate(texts):
@@ -1497,7 +1509,16 @@ class Session(WakeListening):
                             cut_short = True
                             break
                         await self.ring.wait_for(lambda f, s=seq: f.seq > s, self.STEP_WAIT_S)
-                    step = intent if said is None else self.routine_step(said)
+                    if saved is None:
+                        step = intent
+                    elif said is None:
+                        # The blank: the words as said, typed as they are.
+                        value = saved[1] or ""
+                        if len(value) > MAX_TYPE_CHARS or not value.isprintable():
+                            raise instant.InstantError("The words for the blank are too long or hold characters Heffy does not type.")
+                        step = instant.Intent("type", text=value, lang=intent.lang)
+                    else:
+                        step = self.routine_step(said)
                     if step is None:
                         raise instant.InstantError(
                             f"Step {n + 1} of \u201c{saved[0].name}\u201d (\u201c{said[:60]}\u201d) is not a command "
@@ -1516,6 +1537,8 @@ class Session(WakeListening):
                     lines = instant.plan(step, frame.width, frame.height, self.pointer_px(frame, pointer))
                     await self.publish_tasks()
                     await b.raw(lines)
+                    if step.kind in ("scroll", "repeat"):
+                        self.last_instant_scroll = self.last_scroll
                     expected += len(lines)
                     seq = frame.seq
                     if len(b.timings) < expected or any(

@@ -787,7 +787,7 @@ class WireSink(Executor):
         if cmd.verb == "copy" and s.mode != "dry-run" and not self.clipboard_said:
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
-            await s.emit("say", text=CLIPBOARD_NOTICE)
+            await s.emit("say", text=CLIPBOARD_NOTICE, local=True)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         at = reply.get("at")

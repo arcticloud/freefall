@@ -53,6 +53,38 @@
     "routines_title": "Your routines:",
     "routines_none": "No routines yet. Run a few commands like “scroll down” or “next tab”, then type “save last 2 as NAME” in the Heffy panel.",
     "save_hint": "Routines are saved and deleted only in the Heffy panel: type “save last 2 as NAME” or “delete routine NAME” there. By voice you can run them: “run NAME”.",
-    "blank": "the words you add"
-  }
+    "blank": "the words you add",
+    "routine_unknown": "No routine is called “{name}”. Say “routines” to hear the list.",
+    "routine_needs_words": "“{name}” types the words you add: say “run {name} with…” and the words."
+  },
+  "tasky": [
+    "as",
+    "this",
+    "these",
+    "that",
+    "those",
+    "it",
+    "them",
+    "my",
+    "all",
+    "every",
+    "email",
+    "emails",
+    "mail",
+    "file",
+    "files",
+    "photo",
+    "photos",
+    "message",
+    "messages",
+    "folder",
+    "document",
+    "documents",
+    "with",
+    "for",
+    "to",
+    "in",
+    "on",
+    "by"
+  ]
 }

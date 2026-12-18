@@ -235,7 +235,12 @@ def match(
     # downloads", the Portuguese table reads the Downloads folder. A folder or
     # app a table knows wins, then the first reading.
     first = None
-    for hit in instant_lang.matches(text):
+    hits = list(instant_lang.matches(text))
+    if any(h.command == "label" and _label_reads_like_task(h) for h in hits):
+        # One language reads "label this email as important" as a task: so
+        # do they all ("label" is a word in English and German alike).
+        hits = [h for h in hits if h.command != "label"]
+    for hit in hits:
         data = _from_hit(hit, last_scroll=last_scroll, now=now, platform=platform, app=app)
         if data is None:
             continue
@@ -246,6 +251,14 @@ def match(
             return data
         first = first or data
     return found or first
+
+
+def _label_reads_like_task(hit) -> bool:
+    """An unquoted label that reads like a task in its language or in English."""
+    arg = (hit.arg or "").strip()
+    if _quoted(arg) is not None:
+        return False
+    return any(instant_lang.reads_like_task(code, arg, max_words=MAX_LABEL_WORDS) for code in {hit.lang, "en"})
 
 
 def _recent(last_scroll, now) -> tuple[int, int] | None:
@@ -312,7 +325,7 @@ def _from_hit(hit, *, last_scroll, now, platform, app) -> Intent | None:
         return Intent("run", text=arg, lang=lang, named=c == "run_named")
     if c == "label":
         body = _quoted(arg)
-        if body is None and instant_lang.reads_like_task(lang, arg, max_words=MAX_LABEL_WORDS):
+        if _label_reads_like_task(hit):
             return None  # "label the photos by date and move them" is a task
         body = (arg if body is None else body).strip()
         if not body or len(body) > MAX_LABEL_CHARS or not body.isprintable():
@@ -340,7 +353,11 @@ _LATIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .'&+-]*$")
 _NATIVE_NAME = re.compile(r"^[^\W_][\w .'-]*$")
 # Languages whose app names are words between spaces, with a list of the
 # words that make a request a task; the rest open only the names they list.
-_NATIVE_OPEN = frozenset({"ru", "es", "pt", "de", "fr"})
+_NATIVE_OPEN = frozenset({"ru", "es", "pt", "fr"})
+# German writes every noun with a capital ("Letzte Rechnung \u00f6ffnen" is
+# "open the last invoice"), so a capital letter says nothing about an app:
+# German opens only the apps and folders its table names.
+_KNOWN_OPEN_ONLY = frozenset({"de"})
 
 
 def _open_intent(lang: str, arg: str) -> Intent | None:
@@ -352,7 +369,7 @@ def _open_intent(lang: str, arg: str) -> Intent | None:
     if found.known:
         return Intent("open", text=found.known, lang=lang)
     name = found.name
-    if found.tasky or len(name) > MAX_OPEN_CHARS or len(name.split()) > 3:
+    if lang in _KNOWN_OPEN_ONLY or found.tasky or len(name) > MAX_OPEN_CHARS or len(name.split()) > 3:
         return None
     if _LATIN_NAME.match(name):
         # Latin letters: the English rules ("open Chrome" in any language).
