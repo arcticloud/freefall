@@ -1,5 +1,5 @@
 //! The overlay thread: one click-through, top-most, capture-excluded window
-//! per monitor (class `FreefallOverlay`), DirectComposition content, its own
+//! per monitor (class `HeffyOverlay`), DirectComposition content, its own
 //! message loop. Frames run at the compositor's clock while something moves
 //! and stop when nothing does: an idle companion costs ~0 % CPU.
 
@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
 /// The window class other packages skip in hit and z-order checks.
-pub const CLASS: PCWSTR = w!("FreefallOverlay");
+pub const CLASS: PCWSTR = w!("HeffyOverlay");
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
@@ -739,7 +739,7 @@ mod tests {
     fn a_posted_click_counts_as_injected() {
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap();
-            let class = w!("FreefallOverlayTest");
+            let class = w!("HeffyOverlayTest");
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),

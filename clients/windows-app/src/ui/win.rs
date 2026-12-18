@@ -590,18 +590,18 @@ impl Shell {
         }
         force_dark_menus();
         let black = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
-        register_class(w!("FreefallShellMsg"), None);
-        register_class(w!("FreefallPanel"), Some(black));
-        register_class(w!("FreefallWindow"), Some(black));
+        register_class(w!("HeffyShellMsg"), None);
+        register_class(w!("HeffyPanel"), Some(black));
+        register_class(w!("HeffyWindow"), Some(black));
         TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
 
         let make = |class: PCWSTR, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>| unsafe {
             CreateWindowExW(ex, class, w!("Heffy"), style, 0, 0, 0, 0, parent, None, instance(), None)
                 .map_err(|e| format!("could not create a window: {e}"))
         };
-        let msg_hwnd = make(w!("FreefallShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
+        let msg_hwnd = make(w!("HeffyShellMsg"), WINDOW_EX_STYLE::default(), WINDOW_STYLE::default(), Some(HWND_MESSAGE))?;
         set_role(msg_hwnd, ROLE_MSG);
-        let tray_hwnd = make(w!("FreefallShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
+        let tray_hwnd = make(w!("HeffyShellMsg"), WS_EX_TOOLWINDOW, WS_POPUP, None)?;
         set_role(tray_hwnd, ROLE_TRAY);
         // S21: lock, unlock, disconnect and connect of this session, so the
         // wake word stops listening at once (desk.rs also checks the input
@@ -614,7 +614,7 @@ impl Shell {
         } {
             eprintln!("heffy: no session notifications: {e}");
         }
-        let panel = make(w!("FreefallPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
+        let panel = make(w!("HeffyPanel"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN, None)?;
         set_role(panel, ROLE_PANEL);
         set_capture_affinity(panel, false);
 
@@ -890,8 +890,10 @@ impl Shell {
         };
         // S20: the tray follows the microphone, whatever the panel and the
         // companion show: the Drop gets a red dot while it is open for the name.
-        if self.view.wake.listening != self.tray_listening {
-            self.tray_listening = self.view.wake.listening;
+        // "Test the name" holds the microphone open too.
+        let mic_for_name = self.view.wake.listening || self.view.wake_test.on;
+        if mic_for_name != self.tray_listening {
+            self.tray_listening = mic_for_name;
             if self.tray_added {
                 let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) } as u32;
                 let fresh = if self.tray_listening {
@@ -1353,6 +1355,37 @@ impl Shell {
                         *injected = true;
                     }
                 }
+                if let UiAction::RunForReal { task_id, injected } = &mut a {
+                    // "Do it for real" switches to Background and runs the
+                    // request again: the same rule as a question's Yes. The
+                    // panel shows that result, and one real click on it.
+                    let shown = self.view.dry_run.as_ref().is_some_and(|d| d.task_id == *task_id);
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::WorkIn { task_id, injected } = &mut a {
+                    // "Work in <app>" picks the app the launch step opened
+                    // for Background: the same rule as a question's Yes.
+                    let shown = self.view.opened.as_ref().is_some_and(|d| d.task_id == *task_id && d.button.is_some());
+                    if kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
+                if let UiAction::WakeTestStart { injected } = &mut a {
+                    // "Test the name" opens the microphone: the same rule as
+                    // a question's Yes, in the visible panel or the Settings
+                    // window, while the page offers the test.
+                    let shown = self.view.wake_test.available && !self.view.wake_test.on && !self.view.wake_test.starting;
+                    let here = match kind {
+                        PageKind::Panel => self.panel_visible,
+                        PageKind::Settings => true,
+                        _ => false,
+                    };
+                    if !here || !shown || !panel_click(self.hosts[i].hwnd, json) {
+                        *injected = true;
+                    }
+                }
                 if let UiAction::SettingsAnswer { injected, .. } = &mut a {
                     // U3-2: the same rule for "keep the file's settings?":
                     // the panel shows it, and one real click answers.
@@ -1386,6 +1419,10 @@ impl Shell {
             UiAction::OpenSettings => {
                 self.hide_panel();
                 self.show_settings();
+            }
+            UiAction::OpenSettingsAt { tab } => {
+                self.hide_panel();
+                self.show_page(PageKind::Settings, Some(tab.as_str()));
             }
             UiAction::OpenHistory => {
                 self.hide_panel();
@@ -1562,7 +1599,7 @@ impl Shell {
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("FreefallWindow"),
+                w!("HeffyWindow"),
                 &title,
                 style | WS_CLIPCHILDREN,
                 x,
@@ -1624,6 +1661,10 @@ impl Shell {
         }
         if self.recording {
             self.set_recording(false);
+        }
+        if self.hosts[i].kind == PageKind::Settings && (self.view.wake_test.on || self.view.wake_test.starting) {
+            // The test lives in Settings: closing the window closes its microphone.
+            let _ = self.actions.send(UiAction::WakeTestStop);
         }
         self.drop_controller(i);
         let host = self.hosts.remove(i);

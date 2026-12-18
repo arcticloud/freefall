@@ -126,3 +126,62 @@ def test_hey_heffy_is_polite_padding_and_addresses_the_agent():
     assert instant._POLITE.sub("", "hey Heffy, open notes") == "open notes"
     assert re.search(utterance._LEAD, "heffy stop")
     assert local.IMPERATIVE.search("heffy what time is it")
+
+
+def test_the_brains_notes_name_heffy_and_credential_manager_on_windows(monkeypatch):
+    """The brain's start notes and doctor lines reach the person through
+    Heffy's log and Settings: on Windows they name Heffy, Windows Credential
+    Manager and this PC, never Freefall.app, the Keychain or a Mac."""
+    import sys
+
+    from freefall import cli
+    from freefall.brand import words
+    from freefall.config import Config
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for k in list(cli.KEY_ENV_FOR.values()):
+        monkeypatch.delenv(k, raising=False)
+    # One source for these words (brand.py); cli keeps no copy of its own.
+    assert not any(hasattr(cli, n) for n in ("app_name", "key_store", "this_machine"))
+    w = words()
+    assert (w.app, w.key_store, w.computer) == ("Heffy", "Windows Credential Manager", "this PC")
+    mac = words("darwin")
+    assert (mac.app, mac.key_store, mac.computer) == ("Freefall.app", "the Keychain", "this Mac")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-" + "0" * 64)
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
+    seen = cli.serve_notes(Config(provider="openrouter:x/y", decider="local"))
+    assert seen == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Heffy (Windows Credential Manager)"]
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    seen += cli.serve_notes(Config(provider="openrouter:x/y", decider="local"))
+    assert "not saved in Heffy" in seen[-1]
+    monkeypatch.delenv("FREEFALL_APP_KEYS")
+    seen += cli.serve_notes(Config(provider="openrouter:x/y", decider="local"))
+    assert "Keys saved in Heffy reach only the brain the app starts" in seen[-1]
+    seen += cli.serve_notes(Config(provider="fake:demo", decider="local", stt="whisper-local"))
+    assert any("audio stays on this PC" in n for n in seen)
+    root = ROOT / "nowhere" / "brain" / "python"
+    seen.append(cli.interpreter_line("python.exe", str(root), "C:/Python"))
+    assert "bundled in Heffy" not in seen[-1]  # no manifest here: the plain venv line
+
+    async def down(_url):
+        return "not running"
+
+    for c in (Config(stt="whisper-local"), Config(stt="openai:gpt-4o-mini-transcribe")):
+        seen += [x for x in cli.voice_check(c, probe=down) if x]
+    for line in seen:
+        for old in ("Freefall", "Keychain", "this Mac"):
+            assert old not in line, line
+
+
+def test_the_bundled_brain_line_names_heffy_on_windows(monkeypatch, tmp_path):
+    import sys
+
+    from freefall import cli
+
+    root = tmp_path / "brain" / "python"
+    root.mkdir(parents=True)
+    (tmp_path / "brain" / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert cli.interpreter_line("python.exe", str(root), str(root)).endswith(", bundled in Heffy)")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert cli.interpreter_line("python3", str(root), str(root)).endswith(", bundled in Freefall.app)")

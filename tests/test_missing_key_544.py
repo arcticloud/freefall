@@ -7,6 +7,7 @@ the terminal's model and for the model picked in Freefall.app.
 
 import asyncio
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -87,6 +88,7 @@ def test_doctor_marks_the_selected_model_without_key_as_fail(monkeypatch):
 def test_doctor_says_the_terminal_fix_does_not_apply_to_the_app(monkeypatch):
     """The reporter's case: the terminal default is OpenRouter, the app uses Local."""
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")  # the app picked in Settings is the macOS app
     cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("Local", None))
     assert len(fixes) == 1
@@ -99,6 +101,7 @@ def test_doctor_says_the_terminal_fix_does_not_apply_to_the_app(monkeypatch):
 def test_doctor_fails_when_the_app_model_has_no_saved_key(monkeypatch):
     """A key in this terminal must not hide that the app's own model has none: never "All good"."""
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")  # the app picked in Settings is the macOS app
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
     cfg = Config(provider="openrouter:x/y", decider="local")
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Anthropic", True)) == []

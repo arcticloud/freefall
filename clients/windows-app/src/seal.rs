@@ -705,7 +705,9 @@ mod tests {
         // `update_auto` only says when to look for a new version: what gets
         // installed must verify against the key built into this copy, and
         // installs only when the person quits or presses Restart, after UAC.
-        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "text_size", "update_auto", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
+        // `start_mode_chosen` only says setup's mode question was answered;
+        // the mode itself is protected.
+        assert_eq!(remaining, ["companion", "custom_providers", "follow_cursor", "font", "onboarded", "start_mode_chosen", "text_size", "update_auto", "update_daily_check", "voice_language", "voice_name", "voice_rate"]);
     }
 
     /// A custom endpoint's address is in the copy: a file that moves it is

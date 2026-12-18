@@ -4,7 +4,11 @@
 //! with ShellExecuteEx or the Store app activation manager, and brings the
 //! opened window forward in Drive. It posts no input events.
 //!
-//! - Dry-run resolves the name and launches nothing.
+//! - Dry-run resolves the name and launches nothing, except in the launch
+//!   step (`OpenRequest::launch`, no target): the person picked Background
+//!   but no app yet, and their own `open` launches an installed app by its
+//!   name, a home folder or an http or https link, as the Start menu would,
+//!   and nothing else (`launch_only`).
 //! - Background has a bound target (the session refuses it otherwise): the
 //!   target is already where keys go, so opening it does nothing, and a web
 //!   link is refused (`background_focus`): a browser brings itself forward.
@@ -22,7 +26,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::open::{Link, NOT_FOUND, OFF_TARGET, OpenKind, OpenOutcome, OpenRequest};
+use freefall_client_core::open::{
+    LAUNCH_REFUSED, Link, NOT_FOUND, OFF_TARGET, OpenKind, OpenOutcome, OpenRequest, launch_name,
+};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -111,13 +117,14 @@ pub fn open(cfg: &OpenConfig, req: &OpenRequest) -> Result<OpenOutcome, String> 
         mode: req.mode,
         target: req.target.map(|(b, n)| (b, n.to_string())),
     };
+    let launch = req.launch;
     let cfg = cfg.clone();
     std::thread::Builder::new()
         .name("freefall-open".into())
         .spawn(move || {
             // SAFETY: COM for this thread only, undone before it ends.
             let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
-            let out = run(&cfg, &job);
+            let out = if launch { launch_only(&cfg, &job) } else { run(&cfg, &job) };
             if com {
                 // SAFETY: pairs the successful CoInitializeEx above.
                 unsafe { CoUninitialize() };
@@ -139,6 +146,7 @@ fn done(kind: OpenKind, mode: Mode, opened_app: Option<String>) -> OpenOutcome {
         kind,
         via: if mode == Mode::DryRun { "dry-run" } else { "shell" },
         opened_app,
+        exe: None,
     }
 }
 
@@ -157,6 +165,37 @@ fn private_open_requires_the_bound_process_instance() {
         assert!(run(&cfg, &job(start_time, mode)).is_ok());
         assert_eq!(run(&cfg, &job(start_time + 1, mode)).unwrap_err(), OFF_TARGET);
     }
+}
+
+/// The launch step's own checks, none of which starts anything: a target,
+/// a mail draft, a path, a file name or an argument is refused before any
+/// lookup, and an unknown name is not found (no Start menu, no App Paths).
+#[test]
+fn the_launch_step_refuses_before_it_looks_anything_up() {
+    let cfg = OpenConfig::only(Vec::new());
+    let job = |text: &str, link: Option<Link>, target: Option<(TargetBinding, String)>| Job {
+        text: text.into(),
+        link,
+        mode: Mode::DryRun,
+        target,
+    };
+    let me = TargetBinding { pid: std::process::id(), start_time: probe::start_time(std::process::id()).unwrap() };
+    assert_eq!(launch_only(&cfg, &job("Notepad", None, Some((me, "x".into())))).unwrap_err(), OFF_TARGET);
+    let mail = Link { url: "mailto:a@example.org".into(), mailto: true };
+    assert_eq!(launch_only(&cfg, &job("mailto:a@example.org", Some(mail), None)).unwrap_err(), LAUNCH_REFUSED);
+    for bad in [
+        "notepad.exe",
+        "C:\\Windows\\System32\\notepad.exe",
+        "\\\\server\\share\\tool.exe",
+        "setup.lnk",
+        "run.bat",
+        "~",
+        "notepad C:\\secret.txt",
+        "cmd /c whoami",
+    ] {
+        assert_eq!(launch_only(&cfg, &job(bad, None, None)).unwrap_err(), LAUNCH_REFUSED, "{bad}");
+    }
+    assert_eq!(launch_only(&cfg, &job("Zz No Such App", None, None)).unwrap_err(), NOT_FOUND);
 }
 
 fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
@@ -264,6 +303,110 @@ fn open_link(link: &Link, job: &Job) -> Result<OpenOutcome, String> {
     Ok(done(kind, job.mode, None))
 }
 
+/// The launch step (TASK-OPEN-APP): with no target and no app picked,
+/// open for real only what the person asked by name, as the Start menu
+/// would: an http or https link, a home folder, or an installed app (the
+/// Start menu, Windows' own apps by name, App Paths). Never a path, a file,
+/// a program or shortcut file name, an argument or a mail draft; the session
+/// checked the same before this. Heffy itself and its data folders stay
+/// refused as in Drive.
+fn launch_only(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
+    let launched = |kind, opened_app, exe| OpenOutcome {
+        kind,
+        via: "shell",
+        opened_app,
+        exe,
+    };
+    if job.target.is_some() {
+        return Err(OFF_TARGET.into());
+    }
+    if let Some(link) = &job.link {
+        let url = link.url.to_ascii_lowercase();
+        if link.mailto || !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(LAUNCH_REFUSED.into());
+        }
+        shell_execute(&link.url, None, false)?;
+        return Ok(launched(OpenKind::Url, None, None));
+    }
+    if !launch_name(&job.text) {
+        return Err(LAUNCH_REFUSED.into());
+    }
+    if let Some(f) = rules::home_folder(&job.text) {
+        let path = home_folder(f).filter(|p| plain_dir(p)).ok_or(NOT_FOUND)?;
+        if crate::datadir::is_data_path(&path) {
+            return Err(crate::datadir::REFUSED.into());
+        }
+        shell_execute(&path, None, true)?;
+        return Ok(launched(OpenKind::Folder, None, None));
+    }
+    let entry = resolve_launch_app(cfg, &job.text)?;
+    let (h, pid) = match running_window(&entry) {
+        Some(w) if !entry.fresh => w,
+        _ => launch(&entry, cfg.window_wait)?,
+    };
+    if probe::is_own_pid(pid) || (h != 0 && probe::is_own_window(probe::hwnd(h))) {
+        return Err(rules::OWN_APP.into());
+    }
+    if h != 0 {
+        bring_forward(probe::hwnd(h));
+    }
+    let image = (pid != 0).then(|| probe::image_path(pid)).flatten();
+    let opened = image
+        .as_deref()
+        .map(|i| file_description(i).unwrap_or_else(|| rules::exe_stem(i)))
+        .or(Some(entry.name.clone()));
+    // Private mode picks an app by its program file (winlist::find_target).
+    let exe = image.as_deref().filter(|_| h != 0).map(rules::exe_stem);
+    Ok(launched(OpenKind::App, opened, exe))
+}
+
+/// Resolve the name before starting anything. A desktop AppsFolder entry
+/// without a known executable can still have a plain Start menu shortcut.
+/// Never hand an unresolved shortcut or a command line to ShellExecute.
+fn resolve_launch_app(cfg: &OpenConfig, text: &str) -> Result<AppEntry, String> {
+    let mut entry = resolve_app(cfg, text).ok_or(NOT_FOUND)?;
+    let builtin = rules::well_known(text, &super::system_dirs()).as_ref() == Some(&entry);
+    if rules::is_freefall(&entry, &is_own_file) {
+        return Err(rules::OWN_APP.into());
+    }
+    if let Launch::AppsFolder(id) = &entry.launch {
+        if entry.package.as_ref() == Some(id) && id.split_once('!').is_some_and(|(family, app)| {
+            !family.is_empty() && !app.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-!".contains(c))
+                && !app.contains('!')
+        }) {
+            return Ok(entry);
+        }
+        if cfg.apps_folder && entry.exe.as_deref().is_none_or(|p| !rules::app_path_value(p)) {
+            let mut without_apps_folder = cfg.clone();
+            without_apps_folder.apps_folder = false;
+            return resolve_launch_app(&without_apps_folder, text);
+        }
+    }
+    // Settings, selected by its built-in name, has a fixed OS activation URI.
+    if matches!(&entry.launch, Launch::Shell(uri) if uri == "ms-settings:") && builtin {
+        return Ok(entry);
+    }
+    let path = match &entry.launch {
+        Launch::Shell(path) if builtin => path.clone(),
+        _ => rules::launch_executable(&entry, &shortcut_details).ok_or(LAUNCH_REFUSED)?,
+    };
+    let real = std::fs::canonicalize(&path).map_err(|_| NOT_FOUND.to_string())?;
+    let real = real.to_str().ok_or(LAUNCH_REFUSED)?;
+    let real = real.strip_prefix(r"\\?\").unwrap_or(real);
+    if !rules::app_path_value(real) || !Path::new(real).is_file() || (!builtin && rules::launch_script_host(real)) {
+        return Err(LAUNCH_REFUSED.into());
+    }
+    if is_own_file(real) {
+        return Err(rules::OWN_APP.into());
+    }
+    if crate::datadir::is_data_path(real) {
+        return Err(crate::datadir::REFUSED.into());
+    }
+    entry.exe = Some(real.to_string());
+    entry.launch = Launch::Shell(real.to_string());
+    Ok(entry)
+}
+
 fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
     let home = known_path(&FOLDERID_Profile).or_else(|| std::env::var("USERPROFILE").ok())?;
     if let Some(path) = rules::path_spec(text, &home) {
@@ -276,8 +419,14 @@ fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
     {
         return Some(Resolved::Folder(path));
     }
+    resolve_app(cfg, text).map(Resolved::App)
+}
+
+/// An installed app by name: Windows' own apps, the Start menu's apps and
+/// shortcuts, App Paths. Never a path.
+fn resolve_app(cfg: &OpenConfig, text: &str) -> Option<AppEntry> {
     if let Some(e) = rules::well_known(text, &super::system_dirs()) {
-        return Some(Resolved::App(e));
+        return Some(e);
     }
     let mut entries = Vec::new();
     if cfg.apps_folder {
@@ -295,20 +444,20 @@ fn resolve(cfg: &OpenConfig, text: &str) -> Option<Resolved> {
         {
             e.exe = app_path(&key);
         }
-        return Some(Resolved::App(e));
+        return Some(e);
     }
     if cfg.app_paths
         && let Some(key) = rules::app_paths_key(text)
         && let Some(exe) = app_path(&key)
     {
         let name = rules::exe_stem(&exe);
-        return Some(Resolved::App(AppEntry {
+        return Some(AppEntry {
             name,
             launch: Launch::Shell(exe.clone()),
             exe: Some(exe),
             package: None,
             fresh: false,
-        }));
+        });
     }
     None
 }
@@ -420,6 +569,10 @@ fn shortcut_entries(dir: &Path, depth: usize, out: &mut Vec<AppEntry>) {
 
 /// The program a shortcut starts (None for an installer-advertised one).
 fn shortcut_target(lnk: &str) -> Option<String> {
+    shortcut_details(lnk).map(|(target, _)| target)
+}
+
+fn shortcut_details(lnk: &str) -> Option<(String, String)> {
     let wide = wide(lnk);
     // SAFETY: an in-process shell link object, loaded read-only.
     unsafe {
@@ -433,7 +586,10 @@ fn shortcut_target(lnk: &str) -> Option<String> {
             .ok()?;
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         let raw = String::from_utf16_lossy(&buf[..n]);
-        (!raw.is_empty()).then(|| expand_env(&raw))
+        let mut args = [0u16; 32768];
+        link.GetArguments(&mut args).ok()?;
+        let n = args.iter().position(|c| *c == 0).unwrap_or(args.len());
+        (!raw.is_empty()).then(|| (expand_env(&raw), String::from_utf16_lossy(&args[..n])))
     }
 }
 
