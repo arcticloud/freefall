@@ -3893,10 +3893,20 @@ fn work_in_names_the_executable_that_it_will_pick() {
     let button = h.ctl.view().opened.as_ref().unwrap().button.as_ref().unwrap().clone();
     assert!(button.contains("different.exe"), "{button}");
     // The panel is horizontally clipped. Long program names must wrap inside
-    // the button, including the executable that the click will select.
+    // the button, including the executable that the click will select, and
+    // the result's line keeps its "Request:" line (merge 6: the rules sit on
+    // the card the panel really draws, .p-out, not on a class it lacks).
     let css = include_str!("../../ui/style.css");
-    let outcome = css.split(".p-outcome .btn {").nth(1).unwrap().split('}').next().unwrap();
-    assert!(outcome.contains("white-space: normal") && outcome.contains("overflow-wrap: anywhere") && outcome.contains("height: auto"));
+    let rule = |sel: &str| css.split(&format!("{sel} {{")).nth(1).unwrap().split('}').next().unwrap().to_string();
+    let button = rule(".p-out-act .btn");
+    assert!(button.contains("white-space: normal") && button.contains("overflow-wrap: break-word") && button.contains("height: auto"));
+    assert!(button.contains("max-width: 100%"), "a word longer than the panel breaks instead of being cut off");
+    let line = rule(".p-out-line > .sel");
+    assert!(line.contains("white-space: pre-wrap") && line.contains("overflow-wrap: break-word"));
+    assert!(!css.contains(".p-outcome"), "no rule for a card the panel does not draw");
+    let js = include_str!("../../ui/app.js");
+    assert!(js.contains("h('div', { class: 'p-out-act' }, outNext, realBtn, workBtn)"));
+    assert!(js.contains("const outText = h('span', { class: 'sel' });") && js.contains("h('div', { class: 'p-out-line' }, outIcon, outText)"));
 }
 
 /// "Only show me", then "Do it for real" on an `open`: with no app picked

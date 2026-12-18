@@ -1144,7 +1144,7 @@ mod tests {
         // A long app name wraps between words, never inside one.
         let css = lf(include_str!("../../ui/style.css"));
         assert!(css.contains(".p-out-act { display: flex; align-items: flex-end; justify-content: flex-end;"));
-        assert!(css.contains("white-space: normal; overflow-wrap: normal; word-break: normal; text-wrap: balance;"));
+        assert!(css.contains("white-space: normal; overflow-wrap: break-word; word-break: normal; text-wrap: balance;"));
         // The cant-think card says "I can't think right now" once, then the cause.
         assert!(JS.contains("const CT = 'I can\u{2019}t think right now: ';") && state.contains("line: format!(\"I can\\u{2019}t think right now: {line}\")"));
         // The cant-think card's "brain" fix opens Settings on the brain.

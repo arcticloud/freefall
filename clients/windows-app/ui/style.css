@@ -394,12 +394,12 @@ input[type="range"]:disabled { opacity: 0.4; }
    bottom right like Stop; a long app name wraps between words. */
 .p-out { margin-top: 8px; padding: 10px 12px 12px; border-radius: 10px; border: 1px solid var(--stroke); background: var(--pill); }
 .p-out-line { display: flex; align-items: flex-start; gap: 8px; font-family: var(--pf); font-size: var(--p-body); line-height: var(--p-lh); color: var(--ink); }
-.p-out-line > .sel { flex: 1 1 auto; min-width: 0; }
+.p-out-line > .sel { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: break-word; }
 .p-out-ic { flex: none; display: flex; align-items: center; height: var(--p-lh); color: var(--ink-2); }
 .p-out-ic .icon { width: 14px; height: 14px; }
 .p-out.opened .p-out-ic { color: var(--ok); }
 .p-out-act { display: flex; align-items: flex-end; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
-.p-out-act .btn { height: auto; min-height: calc(var(--p-bh) - 8px); max-width: 100%; padding: 5px 14px; font-family: var(--pf); font-size: calc(var(--p-btn) - 1px); line-height: 1.25; white-space: normal; overflow-wrap: normal; word-break: normal; text-wrap: balance; text-align: center; }
+.p-out-act .btn { height: auto; min-height: calc(var(--p-bh) - 8px); max-width: 100%; padding: 5px 14px; font-family: var(--pf); font-size: calc(var(--p-btn) - 1px); line-height: 1.25; white-space: normal; overflow-wrap: break-word; word-break: normal; text-wrap: balance; text-align: center; }
 .p-out-next { flex: 1 1 auto; min-width: 0; font-size: var(--p-sm); line-height: 1.4; color: var(--ink-2); }
 .p-out-next .link { font-size: inherit; white-space: nowrap; }
 /* How the last task was done, quiet, under its row and lined up with its title. */
@@ -443,8 +443,6 @@ input[type="range"]:disabled { opacity: 0.4; }
 .c-actions.stack .yes { order: -1; }
 .c-actions .btn { width: 100%; min-width: 0; height: var(--p-bh); font-size: var(--p-btn); padding: 0 12px; font-family: var(--pf); }
 .c-actions .btn.waits { opacity: 0.45; }
-.p-outcome .btn { white-space: normal; overflow-wrap: anywhere; height: auto; min-height: var(--p-bh); padding-block: 8px; }
-.p-outcome .sel { white-space: pre-wrap; overflow-wrap: anywhere; }
 .c-note { text-align: center; font-size: var(--p-sm); line-height: 16px; color: var(--ink-2); margin: 10px 0 12px; flex: none; font-family: var(--font); }
 .p-confirm .a-list { display: grid; gap: 4px; margin-top: 10px; font-size: var(--p-sm); line-height: 18px; overflow-y: auto; }
 .p-confirm .a-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
