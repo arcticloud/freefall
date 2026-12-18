@@ -3899,7 +3899,10 @@ fn work_in_names_the_executable_that_it_will_pick() {
     let css = include_str!("../../ui/style.css");
     let rule = |sel: &str| css.split(&format!("{sel} {{")).nth(1).unwrap().split('}').next().unwrap().to_string();
     let button = rule(".p-out-act .btn");
-    assert!(button.contains("white-space: normal") && button.contains("overflow-wrap: break-word") && button.contains("height: auto"));
+    assert!(button.contains("white-space: normal") && button.contains("overflow-wrap: anywhere") && button.contains("height: auto"));
+    // `anywhere`, not `break-word`: only it lets a long single-token .exe shrink the button's min-content,
+    // so at Extra large text the name wraps inside the button instead of spilling past both edges.
+    assert!(button.contains("min-width: 0") && button.contains("max-width: 100%"));
     assert!(button.contains("max-width: 100%"), "a word longer than the panel breaks instead of being cut off");
     let line = rule(".p-out-line > .sel");
     assert!(line.contains("white-space: pre-wrap") && line.contains("overflow-wrap: break-word"));
