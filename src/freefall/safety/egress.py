@@ -14,7 +14,7 @@ the user's own configuration instead of taking the caller's word:
   allows any model of that vendor, and `*` allows any spec (the user opts
   out of the check);
 - local ones that send nothing off this computer: the offline deciders, the
-  scripted `fake` provider, and self-hosted servers (Ollama, LM Studio,
+  scripted `fake` provider, the model Heffy runs itself (`local:`), and self-hosted servers (Ollama, LM Studio,
   vLLM, OpenAI-compatible, Nemotron) whose configured address is loopback.
 
 Anything else is refused with a ValueError that says what is allowed. It is
@@ -29,8 +29,10 @@ from ..config import Config, _is_loopback, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
-# Providers that replay a script and send nothing anywhere.
-OFFLINE_PROVIDERS = frozenset({"fake"})
+# Providers that send nothing off this computer: the scripted fake, and the
+# model Heffy runs itself (local:<model>, local_vision.py), which is reached
+# only at 127.0.0.1 and only when its own child process answers.
+OFFLINE_PROVIDERS = frozenset({"fake", "local"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
 SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
@@ -80,6 +82,14 @@ def stt_is_local(spec: str, cfg: Config) -> bool:
     return vendor == "openai-compatible" and _loopback_server(cfg, vendor)
 
 
+def _heffys_own_stt(spec: str) -> bool:
+    """Speech-to-text that is Heffy's own code on this computer: a catalog
+    model it runs itself, the scripted fake, or off. Not a server."""
+    from ..audio import local_speech
+
+    return split_spec(spec)[0] in OFFLINE_STT or local_speech.is_local(spec)
+
+
 def keep_local(cfg: Config) -> list[str]:
     """A planner on this computer keeps every job on it (public #1220).
 
@@ -94,13 +104,20 @@ def keep_local(cfg: Config) -> list[str]:
     if not is_local("provider", cfg.provider, cfg):
         return []
     notes = []
-    if "decider" not in cfg.named and not is_local("decider", cfg.decider, cfg):
+    # "Keep it on this PC" (a planner Heffy runs itself) promises that nothing
+    # leaves the computer, so a hosted checker or speech service named
+    # somewhere does not count there.
+    strict = strict_offline(cfg)
+    # A loopback server is not Heffy's own code: it may forward what it gets.
+    decider_here = _heffys_own("decider", cfg.decider) if strict else is_local("decider", cfg.decider, cfg)
+    if (strict or "decider" not in cfg.named) and not decider_here:
         notes.append(
             f"your model {cfg.provider} runs on this computer, so the safety check uses the offline 'local' "
             f"checker instead of {cfg.decider} (set decider to choose a hosted one)"
         )
         cfg.decider = "local"
-    if "stt" not in cfg.named and not stt_is_local(cfg.stt, cfg):
+    stt_here = _heffys_own_stt(cfg.stt) if strict else stt_is_local(cfg.stt, cfg)
+    if (strict or "stt" not in cfg.named) and not stt_here:
         notes.append(
             f"your model {cfg.provider} runs on this computer, so push to talk does not send your voice to "
             f"{cfg.stt}: pick a speech model on this computer (Settings > Voice, or --stt parakeet:v3), "
@@ -129,11 +146,35 @@ def configured(kind: str, cfg: Config) -> list[str]:
     return [cfg.provider, *cfg.allowed_providers]
 
 
+def strict_offline(cfg: Config) -> bool:
+    """The planner is the model Heffy runs itself ("Keep it on this PC")."""
+    return split_spec(cfg.provider)[0] == "local"
+
+
+def _heffys_own(kind: str, spec: str) -> bool:
+    """A provider or decider that is Heffy's own code on this computer: the
+    runner it started, the scripted fake, an offline decider. A server of
+    any kind, even one on 127.0.0.1, is not: it may forward what it gets."""
+    vendor, rest = split_spec(spec)
+    if kind == "decider":
+        if vendor == "structured":
+            return bool(rest) and split_spec(rest)[0] in OFFLINE_PROVIDERS
+        return vendor in OFFLINE_DECIDERS
+    return vendor in OFFLINE_PROVIDERS
+
+
 def check(kind: str, spec: object, cfg: Config) -> str:
     """`spec` if the user configured it or it is local, else ValueError."""
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
+    if kind in ("provider", "decider", "live provider") and strict_offline(cfg) and not _heffys_own(kind, spec):
+        # Not even what the user's lists allow: the promise is that nothing
+        # leaves this PC, and a server can send a screenshot on.
+        raise ValueError(
+            f"{kind} {spec!r} is not allowed while Heffy runs its model on this PC: "
+            "a caller can choose only the model on this PC and the offline checks"
+        )
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
         return spec

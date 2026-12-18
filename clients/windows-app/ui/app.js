@@ -688,6 +688,8 @@
   function recipients(s, live) {
     const out = [];
     const add = (c) => { if (c && !out.includes(c)) out.push(c); };
+    // Keep it on this PC: no key, no cloud speech and no Live (brainhost).
+    if (providerOf(s.provider).vendor === 'local') return out;
     add(providerOf(s.provider).preset ? providerOf(s.provider).preset.co : (providerOf(s.provider).vendor === 'fake' ? null : providerOf(s.provider).vendor));
     // A DeepSeek brain with no key for the picked service turns speech into
     // text itself (speech_by_model): the voice goes to DeepSeek, named above.
@@ -1471,7 +1473,7 @@
       fig.set(s.companion);
       show(fig.el, s.show_buddy !== false);
       const p = providerOf(s.provider || '');
-      setText(whoLine, !s.provider ? 'No brain connected' : isConnected(v) ? 'Connected to ' + vendorName(p.vendor) : vendorName(p.vendor) + ', not connected');
+      setText(whoLine, !s.provider ? 'No brain connected' : p.vendor === PC ? (isConnected(v) ? 'Runs on this PC' : 'On this PC, not running') : isConnected(v) ? 'Connected to ' + vendorName(p.vendor) : vendorName(p.vendor) + ', not connected');
     });
     const side = h('nav', { class: 'side', 'aria-label': 'Settings' }, h('div', { class: 's-who' }, whoArt, h('div', { style: { 'min-width': '0' } }, h('b', null, 'Heffy'), whoLine)));
     const navs = {};
@@ -1570,7 +1572,7 @@
       // without the maker's prefix ("google/").
       const m = modelInUse(s);
       const nm = m && m.name ? m.name.replace(/^[^:]+:\s*/, '') : String(p.model || '').split('/').pop();
-      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : (modelName(s, m, nm) || 'Codex’s default model'));
+      setText(brainVal, !s.provider ? 'None' : p.vendor === 'fake' ? 'Demo model' : p.vendor === PC ? (PCV().vision_name || p.model) : (modelName(s, m, nm) || 'Codex’s default model'));
       brainVal.title = p.model || '';
       const st = v.brain.state;
       const ok = isConnected(v) && !v.brain_unverified;
@@ -1584,7 +1586,7 @@
     on((v) => {
       const p = providerOf(S().provider || '');
       const preset = p.preset;
-      setText(provDesc, LOCAL_GROUP.includes(p.vendor) ? 'On this PC, no key' : p.vendor === 'chatgpt' || p.vendor === 'codex' ? 'Your ChatGPT plan, through Codex'
+      setText(provDesc, LOCAL_GROUP.includes(p.vendor) || p.vendor === PC ? 'On this PC, no key' : p.vendor === 'chatgpt' || p.vendor === 'codex' ? 'Your ChatGPT plan, through Codex'
         : preset && preset.key ? (keySet(preset.key) ? 'Key saved in Credential Manager' : 'No key saved') : p.vendor === CUSTOM ? 'Your own server' : '');
     });
     const provRow = row('Provider', provDesc, [provVal, button('Switch', 'small', () => send({ type: 'open_connect' }))], { icon: 'globe' });
@@ -1641,6 +1643,8 @@
     const live = h('div', { class: 'group live-group' }, h('h3', null, 'Live mode'), h('div', { class: 'rows' },
       row(liveSays, 'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.', liveKey, { icon: 'mic', cls: 'live-state' }),
       row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel)));
+    // On this PC Live is off (the Offline group says why): no Live model to pick.
+    on(() => show(live, !onPc()));
     // For developers: where the brain runs. Folded inside "More".
     const dev = expander('For developers', 'Where the app finds its brain', 'command',
       row('Brain URL', 'The address the app talks to its brain at. Local by default.', textField('Brain URL', () => S().brain_url, (u) => save({ brain_url: u }), { class: 'field mono', style: { width: '300px' } })),
@@ -1649,7 +1653,41 @@
     const more = expander('Safety check and the brain', 'The model that judges risky steps, and where the brain runs', 'sliders',
       row('Safety decider', 'Decides whether a step is risky and must ask you first.', deciderSel),
       dev);
-    return h('div', null, main, live, h('div', { class: 'group' }, h('h3', null, 'More'), more));
+    return h('div', null, main, live, PcGroup(), h('div', { class: 'group' }, h('h3', null, 'More'), more));
+  }
+
+  // Settings > Models: "Keep it on this PC", with what it promises in plain words.
+  function PcGroup() {
+    const pcT = h('div', { class: 't' });
+    const pcD = h('div', { class: 'd' });
+    const ctl = h('div', { class: 'ctl' });
+    const remove = link('Remove the downloaded model', () => send({ type: 'remove_on_this_pc' }), 'quiet');
+    const foot = h('div', { class: 'r pc-foot' }, remove);
+    on(() => {
+      const o = PCV();
+      const act = pcAction(o);
+      // In use and whole: only when the plan says ready. When the files are
+      // gone or damaged the button is Repair; when this PC cannot run it, the reason.
+      const inUse = o.active && o.state === 'ready';
+      const stuck = o.active && o.state === 'unavailable';
+      const repair = o.active && !inUse && !stuck;
+      setText(pcT, repair ? 'The model on this PC needs repair' : stuck ? 'The model on this PC cannot run' : o.active ? 'Everything stays on this PC' : 'Keep it on this PC');
+      setText(pcD, stuck ? (o.error || 'Heffy cannot run the model on this PC.') : repair
+        ? 'Some of the model\u2019s files are missing or were changed, so Heffy cannot use it. Repair downloads what is missing, checks it and starts it again.'
+        : o.active
+        ? 'Heffy reads your screen, hears you and checks risky steps right here. Nothing leaves this computer, so Live mode and cloud speech are off.'
+        : 'Heffy downloads two models' + (o.total_mb ? ', ' + sizeText(o.total_mb) + ' in all' : '') + ': one reads the screen, the other hears you. After that nothing leaves this computer, and Heffy works with the internet off.');
+      const sig = JSON.stringify([inUse, act && act.t, act && !!act.off]);
+      if (ctl.dataset.sig !== sig) {
+        ctl.dataset.sig = sig;
+        ctl.replaceChildren(inUse ? h('span', { class: 'tag ok' }, icon('check'), 'In use')
+          : act ? button(act.t === 'Pause' ? act.t : [icon('download'), act.t], 'small' + (act.t === 'Pause' ? '' : ' primary'), act.run || null, { disabled: !!act.off }) : null);
+      }
+      show(foot, !o.active && (o.state === 'downloaded' || o.state === 'ready'));
+    });
+    const head = h('div', { class: 'r' }, icon('shield', 'ri'), h('div', { class: 'lbl' }, pcT, pcD), ctl);
+    return h('div', { class: 'group pc-group' }, h('h3', null, 'Offline'),
+      h('div', { class: 'rows' }, head, h('div', { class: 'r pc-r' }, pcBox()), foot));
   }
 
   // A card whose first row opens the rest.
@@ -2031,10 +2069,15 @@
     else if (only === 'cloud') wrap.append(sttNow(), cloud);
     else if (only === 'custom') wrap.append(sttNow(), custom);
     else {
-      wrap.append(sttNow(), suggest,
-        head('On this PC', 'Your voice never leaves the computer. Needs a download and a reasonably fast PC.'), local,
+      // Keep it on this PC: the voice never goes out, so no cloud choice here.
+      const offCloud = h('div', null,
         head('With an API key', 'For a slow or older PC: the service does the work. Your voice goes to the company you pick, only while you talk.'), cloud,
         head('Your own server', null), custom);
+      const pcNote = h('div', { class: 'stt-suggest' }, icon('shield'), h('span', { class: 'grow' },
+        'Keep it on this PC is on, so your voice stays here and speech services on the internet are off. To use one, pick another brain in Settings > Models.'));
+      on(() => { show(offCloud, !onPc()); show(pcNote, onPc()); });
+      wrap.append(sttNow(), suggest,
+        head('On this PC', 'Your voice never leaves the computer. Needs a download and a reasonably fast PC.'), local, pcNote, offCloud);
     }
     return wrap;
   }
@@ -2355,6 +2398,7 @@
     if (vendor === 'chatgpt' || vendor === 'codex') return 'ChatGPT plan';
     if (vendor === 'fake') return 'Demo';
     if (vendor === CUSTOM) return 'Your own server';
+    if (vendor === PC) return 'On this PC';
     const p = PROVIDERS.find((x) => x.v === vendor);
     return p ? p.t : vendor;
   }
@@ -2365,6 +2409,7 @@
     if (p.vendor === 'fake') return 'Demo model';
     if (p.vendor === 'chatgpt' || p.vendor === 'codex') return 'ChatGPT plan, ' + (p.model || 'Codex\u2019s default model');
     if (p.vendor === CUSTOM) return ((customOf(s.provider_base_url) || {}).name || 'Your own server') + ', ' + (p.model || 'no model');
+    if (p.vendor === PC) return 'On this PC, ' + (PCV().vision_name || p.model);
     return vendorName(p.vendor) + ', ' + (p.model || 'no model');
   }
   // A model runs now: it passed a check in this run, or the brain started
@@ -2391,6 +2436,7 @@
     const p = providerOf(s.provider || '');
     if (!s.provider) return 'No brain is connected yet.';
     if (p.vendor === 'fake') return 'I think with the Demo model, a scripted example.';
+    if (p.vendor === PC) return 'I think with ' + (PCV().vision_name || p.model) + ', which runs right here on this PC.';
     const name = modelName(s, m, nm);
     const maker = m && m.name && /^([^:]+):/.test(m.name) ? m.name.split(':')[0].trim() : '';
     let who;
@@ -2407,6 +2453,83 @@
     const list = LOCAL_GROUP.includes(p.vendor) ? ((c.local || {})[p.vendor] || {}).models
       : (c.models || {})[p.vendor === CUSTOM ? targetOf(CUSTOM, s.provider_base_url) : p.vendor];
     return (list || []).find((m) => m.id === p.model) || null;
+  }
+
+  // ---- "Keep it on this PC": the models Heffy runs itself
+  // (controller/on_this_pc.rs). One choice, used by setup and Settings.
+  const PC = 'local';
+  const PCV = () => (V && V.on_this_pc) || {};
+  const onPc = (s) => providerOf((s || S()).provider || '').vendor === PC;
+  const pcKeep = () => send({ type: 'keep_on_this_pc' });
+  const secs = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + ' s';
+  // The main button now: Download, Pause, Continue or Test.
+  function pcAction(o) {
+    const left = sizeText(o.need_mb);
+    // In use, but its files are gone or damaged: download and test them again.
+    if (o.active && o.state === 'missing') return { t: 'Repair', run: pcKeep };
+    switch (o.state) {
+      case 'downloading': return { t: 'Pause', run: () => send({ type: 'cancel_on_this_pc' }) };
+      case 'testing': return { t: 'Testing…', off: true };
+      case 'checking': case 'removing': return { t: 'Download', off: true };
+      case 'unavailable': return null;
+      case 'downloaded': return { t: o.speed === 'slow' ? 'Test it and switch anyway' : 'Test it and switch', run: pcKeep };
+      case 'ready': return o.active ? null : { t: 'Switch to it', run: pcKeep };
+      default: return { t: o.need_mb > 0 && o.need_mb < o.total_mb ? 'Continue, ' + left + ' left' : (o.speed === 'slow' ? 'Download anyway, ' : 'Download ') + left, run: pcKeep };
+    }
+  }
+  // Measured: about 50 s a click on the processor of the PC Heffy was tested on.
+  const pcSlowText = (o) => (o.card ? 'The graphics in this PC (' + o.card + ') are too weak for me, so each step takes up to a minute.'
+    : 'This PC has no graphics card I can use, so each step takes about a minute on the processor.') + ' A task of a few clicks takes several minutes.';
+  // The two models, the bar while downloading, and what happened.
+  function pcBox() {
+    const speechSub = h('span');
+    const speechNm = h('span');
+    const visionNm = h('span');
+    const models = h('div', { class: 'pc-models' },
+      h('div', { class: 'pc-model' }, icon('monitor'), h('div', null, h('div', { class: 'nm' }, visionNm), h('div', { class: 'sz' }, 'Reads the screen and finds where to click'))),
+      h('div', { class: 'pc-model' }, icon('mic'), h('div', null, h('div', { class: 'nm' }, speechNm), h('div', { class: 'sz' }, speechSub))));
+    const bar = h('i');
+    const barText = h('span', { class: 'pct' });
+    const progress = h('div', { class: 'pc-progress' }, h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar), barText);
+    const status = h('div', { class: 'cn-check', role: 'status', 'aria-live': 'polite' });
+    const slowLine = h('div', { class: 'cn-check pc-slow' }, icon('warn'), h('span'));
+    const el = h('div', { class: 'pc-box' }, models, slowLine, progress, status);
+    on(() => {
+      const o = PCV();
+      const sm = ((V && V.speech_models) || []).find((x) => x.spec === o.speech);
+      setText(visionNm, o.vision_name || 'Qwen3-VL 2B');
+      setText(speechNm, o.speech_name || (sm && sm.name) || 'Speech model');
+      setText(speechSub, sm && sm.languages ? 'Hears ' + sm.languages + ' and writes down what you say' : 'Writes down what you say');
+      // Without a graphics card the runner would use, say so before anything downloads.
+      const slow = o.speed === 'slow' && !o.active && (o.state === 'missing' || o.state === 'downloaded');
+      show(slowLine, slow);
+      if (slow) setText(slowLine.lastChild, pcSlowText(o));
+      const moving = o.state === 'downloading';
+      show(progress, moving);
+      if (moving) {
+        const pct = o.total_mb ? Math.min(100, Math.round((o.done_mb / o.total_mb) * 100)) : 0;
+        bar.style.width = pct + '%';
+        progress.firstChild.setAttribute('aria-valuenow', String(pct));
+        setText(barText, sizeText(o.done_mb) + ' of ' + sizeText(o.total_mb) + (o.step === 'speech' ? ', speech model' : ''));
+      }
+      let kind = '', kids = [];
+      if (o.state === 'checking') kids = [h('span', { class: 'spinner' }), 'Checking what is already on this PC.'];
+      else if (o.state === 'testing') kids = [h('span', { class: 'spinner' }), o.speed === 'slow' ? (o.card ? 'Testing. On this PC it takes a minute or two.' : 'Testing on the processor. This takes a minute or two.') : 'Testing. With a graphics card this takes a few seconds.'];
+      else if (o.state === 'removing') kids = [h('span', { class: 'spinner' }), 'Removing the model.'];
+      else if (o.error) { kind = 'bad'; kids = [icon('warn'), h('span', { class: 'sel' }, o.error)]; }
+      else if (o.state === 'ready' && o.test_ms != null) {
+        kind = 'ok';
+        kids = [icon('check'), h('span', null, 'It works: Heffy found the Save button on a test picture in ' + secs(o.test_ms) + (o.device === 'cpu' ? ' on the processor.' : ' on the graphics card.'))];
+      } else if (o.state === 'ready' || o.state === 'downloaded') { kind = 'ok'; kids = [icon('check'), h('span', null, 'Both models are downloaded.')]; }
+      const sig = JSON.stringify([kind, o.state, o.error, o.test_ms, o.device]);
+      if (status.dataset.sig !== sig) {
+        status.dataset.sig = sig;
+        status.className = 'cn-check' + (kind ? ' ' + kind : '');
+        status.replaceChildren(...kids);
+      }
+      show(status, kids.length > 0);
+    });
+    return el;
   }
   function money(x) {
     if (x == null) return '';
@@ -2548,7 +2671,8 @@
   const GROUPS = [
     { id: 'sub', t: 'My subscription', d: 'Use your ChatGPT plan. No extra bill.', ic: 'person' },
     { id: 'key', t: 'An API key', d: 'Pay the provider for what you use. Gemini, Groq and OpenRouter have free choices.', ic: 'key' },
-    { id: 'local', t: 'On this PC', d: 'Ollama or LM Studio. Free, and nothing leaves your PC.', ic: 'monitor' },
+    { id: 'pc', t: 'Keep it on this PC', d: 'Heffy downloads its own model for free, and nothing leaves your computer.', ic: 'shield' },
+    { id: 'local', t: 'Ollama or LM Studio', d: 'Use the model app you already run on this PC. Free, and nothing leaves your PC.', ic: 'monitor' },
   ];
 
   // A key field: paste and check, or saved with Replace.
@@ -2642,7 +2766,7 @@
     const TAB_OF = { agent: 0, share: 0, permissions: 1, voice: 2, companion: 3, practice: -1 };
     const TABS = ['Brain', 'Permissions', 'Voice', 'Companion'];
     // Every turn of the talk and the step it belongs to, in order.
-    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
+    const TURN_STEP = { welcome: 'agent', pay: 'agent', sub: 'agent', provider: 'agent', key: 'agent', custom: 'agent', local: 'agent', pc: 'agent', model: 'agent', more: 'agent', share: 'share', perm: 'permissions', act: 'permissions', wake: 'voice', stt: 'voice', sttdo: 'voice', listen: 'voice', companion: 'companion', practice: 'practice', ready: 'practice' };
     const FIRST = { agent: 'welcome', share: 'share', permissions: 'perm', voice: 'wake', companion: 'companion', practice: 'practice' };
     let turn = 'welcome';
     let trail = [];
@@ -3058,6 +3182,35 @@
           enter: () => { if (!busyWith('local')) send({ type: 'connect_local' }); },
         };
       })(),
+      // Keep it on this PC: "done" only after the test on a sample screenshot.
+      pc: (() => {
+        const done = () => PCV().active && connected();
+        return {
+          body: pcBox(),
+          say: () => {
+            const o = PCV();
+            if (done()) return 'Done. Everything stays on this PC.';
+            if (o.state === 'unavailable') return 'This PC cannot run my model.';
+            if (o.state === 'downloading') return 'I’m downloading now. You can keep using your PC.';
+            if (o.state === 'testing') return 'Now I’m checking that I can see your screen.';
+            if (o.speed === 'slow') return 'I can run here, but slowly.';
+            return 'I can run right here, on your PC.';
+          },
+          lede: () => {
+            const o = PCV();
+            if (done()) return 'From now on I read the screen and hear you right on this computer, even with the internet off. Live mode and cloud speech are turned off, because they would send your voice out.';
+            if (o.state === 'unavailable') return 'Pick another way to connect a brain.';
+            if (o.state === 'downloading') return 'If you press Pause or close Heffy, the download continues later from where it stopped.';
+            if (o.state === 'testing') return 'I look for the Save button on a sample picture. When I find it, you’re all set.';
+            if (o.speed === 'slow') return 'You can still go on: I download two models' + (o.need_mb ? ', ' + sizeText(o.need_mb) + ' in all' : '') + ', and after that nothing leaves your computer. If a minute per step is too slow, go back and pick another way.';
+            return 'I download two models' + (o.need_mb ? ', ' + sizeText(o.need_mb) + ' in all' : '') + ': one reads the screen, the other hears you. After that nothing leaves your computer, not even your voice.';
+          },
+          mood: () => (done() ? 'done' : PCV().state === 'testing' || PCV().state === 'downloading' ? 'thinking' : 'idle'),
+          foot: () => (done() ? { primary: { t: solo ? 'Done' : 'Continue', run: () => leaveAgent() } }
+            : { primary: pcAction(PCV()), skip: true }),
+          enter: () => send({ type: 'on_this_pc_plan' }),
+        };
+      })(),
 
       share: (() => {
         const gets = h('div', { class: 'who-gets' });
@@ -3188,12 +3341,14 @@
         on(() => {
           const s = S();
           const cur = s.voice_local ? 'local' : sttVendor(s.stt) === CUSTOM_STT ? 'custom' : 'cloud';
+          // Keep it on this PC: the voice never goes out, so no cloud choice.
+          tiles.slice(1).forEach((t) => show(t, !onPc(s)));
         });
         return {
           body: h('div', null, h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Speech to text' }, tiles),
             h('div', { class: 'inline', style: { 'margin-top': '16px' } }, h('span', { class: 'ob-label' }, 'I speak'), lang)),
           say: () => 'Where should I turn your voice into text?',
-          lede: () => 'I need your words as text before the brain can act on them.',
+          lede: () => (onPc() ? 'Everything stays on this PC, so I use the speech model you already downloaded.' : 'I need your words as text before the brain can act on them.'),
           mood: () => 'listening',
           foot: () => {
             const problem = sttProblem(S());
@@ -3344,6 +3499,7 @@
         if (!busyWith('accounts') && !Object.keys(CX().accounts || {}).length) send({ type: 'connect_accounts' });
         go('sub', g.t);
       } else if (g.id === 'key') go('provider', g.t);
+      else if (g.id === 'pc') go('pc', g.t);
       else { turnFrom = 'local'; go('local', g.t); }
     }
     function go(to, said) {

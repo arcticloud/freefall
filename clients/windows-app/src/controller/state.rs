@@ -235,8 +235,16 @@ struct Models {
     /// The model being downloaded.
     installing: Option<String>,
     removing: Option<String>,
+    /// "Keep it on this PC": a plan request is out.
+    on_this_pc_plan: bool,
     /// Removed once the brain no longer uses it (after its restart).
     remove_after_brain: Option<String>,
+    /// The model on this PC is being repaired: the brain that held its
+    /// files is stopped and starts again when the repair ends.
+    repairing: bool,
+    /// The speech model of a repair that waits for the brain to let go of
+    /// the files: the download starts when the brain says it has stopped.
+    repair_install: Option<String>,
     status_running: bool,
 }
 
@@ -361,6 +369,9 @@ pub struct Controller {
 
 #[path = "model_step.rs"]
 mod model_step;
+
+#[path = "on_this_pc.rs"]
+mod on_this_pc;
 
 /// Wake word listening, as the controller drives it.
 #[derive(Clone, Debug, Default)]
@@ -716,6 +727,12 @@ impl Controller {
             microphones: (ports.microphones)(),
             speech_models: initial_models(),
             wake: initial_wake(),
+            on_this_pc: crate::contracts::OnThisPcView {
+                state: "checking".into(),
+                vision_name: super::offline::VISION_NAME.into(),
+                active: super::offline::on_this_pc(&settings.provider),
+                ..Default::default()
+            },
             ..AppView::default()
         };
         view.brain = BrainView {
@@ -1046,6 +1063,7 @@ impl Controller {
 
     fn refresh_view(&mut self) {
         self.view.settings = self.settings.clone();
+        self.view.on_this_pc.active = super::offline::on_this_pc(&self.settings.provider);
         let keys = &self.view.keys;
         self.view.speech_by_model =
             crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set));
@@ -1417,6 +1435,11 @@ impl Controller {
                     Some(d) => self.brain_done(view, d),
                 }
             }
+            Internal::BrainStopped => {
+                if let Some(speech) = self.models.repair_install.take() {
+                    self.ports.speech_models.send(SpeechReq::Offline(super::offline::OfflineReq::Install { speech }));
+                }
+            }
             Internal::BrainExited(why) => {
                 if !self.brain_owned {
                     return;
@@ -1677,12 +1700,14 @@ impl Controller {
             UiAction::OpenSettings | UiAction::OpenSettingsAt { .. } => {
                 self.view.microphones = (self.ports.microphones)();
                 self.check_models();
+                self.on_this_pc_plan();
                 self.probe_model_step();
                 self.page(Effect::ShowSettings);
             }
             UiAction::OpenHistory => self.page(Effect::ShowHistory),
             UiAction::OpenOnboarding => {
                 self.check_models();
+                self.on_this_pc_plan();
                 self.probe_model_step();
                 self.page(Effect::ShowOnboarding);
             }
@@ -1693,6 +1718,10 @@ impl Controller {
             | UiAction::ConnectLogin
             | UiAction::UseSubscription { .. }
             | UiAction::RemoveCustom { .. }) => self.on_connect_action(a),
+            a @ (UiAction::OnThisPcPlan
+            | UiAction::KeepOnThisPc
+            | UiAction::CancelOnThisPc
+            | UiAction::RemoveOnThisPc) => self.on_this_pc_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit => {
                 log("quit");
@@ -1844,6 +1873,11 @@ impl Controller {
             s.voice_local = false;
             let restarts = was_local && self.brain_owned && self.conn != Conn::Off;
             self.save_settings(s);
+            if was_local && !self.settings.voice_local && super::offline::on_this_pc(&self.settings.provider) {
+                self.notice(
+                    "There is no speech model left on this PC, so Heffy cannot hear you until you download one in Settings > Models.",
+                );
+            }
             if restarts {
                 self.models.remove_after_brain = Some(spec);
                 return;
@@ -1934,6 +1968,7 @@ impl Controller {
                     c.message = short(&message);
                 }
             }
+            SpeechMsg::Offline(m) => self.on_offline(m),
             SpeechMsg::Failed { spec, why } => {
                 self.trace(format!("model_failed:{spec}"));
                 log(&format!("speech model {spec}: {}", short(&why)));
@@ -2125,6 +2160,16 @@ impl Controller {
     }
 
     fn save_settings(&mut self, mut new: Settings) {
+        // The model being removed is not one to keep the voice on.
+        let removing = self.models.removing.clone();
+        let ready: Vec<String> = self
+            .view
+            .speech_models
+            .iter()
+            .filter(|m| m.installed && removing.as_deref() != Some(m.spec.as_str()))
+            .map(|m| m.spec.clone())
+            .collect();
+        on_this_pc::keep_local(&mut new, &ready, &self.view.on_this_pc.speech);
         // A page can only pick a built-in companion; anything else keeps the
         // current one.
         if !crate::companion::known(&new.companion) {
@@ -2508,6 +2553,11 @@ impl Controller {
         if !self.settings.disclosure_accepted {
             self.wants_live = true;
             self.effects.push(Effect::ShowOnboarding);
+            return;
+        }
+        if super::offline::on_this_pc(&self.settings.provider) {
+            self.show_error("Heffy runs on this PC: Live is off");
+            self.notice("Live sends your voice to a model on the internet. Pick another brain in Settings > Models to use it.");
             return;
         }
         if let Some(c) = self.cant_think() {

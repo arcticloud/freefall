@@ -86,7 +86,10 @@ impl BrainWorker {
                                     send(Internal::BrainExited(why));
                                 }
                             }
-                            BrainReq::Stop => lock(&h).stop(),
+                            BrainReq::Stop => {
+                                lock(&h).stop();
+                                send(Internal::BrainStopped);
+                            }
                         }
                     }
                 }

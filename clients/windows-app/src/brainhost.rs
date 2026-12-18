@@ -337,6 +337,15 @@ impl BrainHost {
 
         if !s.auto_start_brain {
             self.stop();
+            if on_this_pc(&s.provider) {
+                // The promise of this choice (nothing leaves this PC) holds
+                // only for the brain Heffy starts: it checks the model's
+                // files, and a brain the user started may run a cloud model.
+                return failed(
+                    "The model on this PC runs only in the brain Heffy starts itself. Turn on Start the brain automatically in Settings > Models, or pick another model."
+                        .into(),
+                );
+            }
             return if listening(addr) {
                 BrainView {
                     state: BrainState::Ready,
@@ -839,6 +848,8 @@ pub fn foreign_line(port: u16) -> String {
 
 // ------------------------------------------------------------------ arguments
 
+use crate::controller::offline::on_this_pc;
+
 /// `serve` arguments for these settings. Every value is checked so a stored
 /// setting can never become another flag.
 pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String> {
@@ -848,7 +859,8 @@ pub fn serve_args(s: &Settings, addr: SocketAddr) -> Result<Vec<String>, String>
     args.push(addr.port().to_string());
     args.push("--provider".into());
     args.push(spec_arg("model", &s.provider)?);
-    let decider = if s.decider.trim().is_empty() {
+    // "Keep it on this PC": the offline checker, whatever the file says.
+    let decider = if s.decider.trim().is_empty() || on_this_pc(&s.provider) {
         "local"
     } else {
         s.decider.trim()
@@ -973,11 +985,22 @@ pub fn stt_base_url_arg(url: &str) -> Result<String, String> {
 }
 
 /// Speech-to-text: a model on this computer when `voice_local`, else the
-/// cloud spec.
+/// cloud spec. A planner Heffy runs itself never gets cloud speech: without
+/// a model on this computer push to talk is `off`.
 pub fn stt_spec(s: &Settings) -> Option<String> {
     if s.voice_local {
         let m = s.speech_model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        // Beside the model on this PC only a speech model Heffy runs itself
+        // hears the voice: a name of another kind (`custom-stt:...`,
+        // `whisper-local:...`) is a server, even one on 127.0.0.1, and it
+        // may send the voice on. [G1]
+        if on_this_pc(&s.provider) && m.is_some_and(|m| crate::controller::speech::info(m).is_none()) {
+            return Some("off".into());
+        }
         return Some(m.unwrap_or(DEFAULT_SPEECH_MODEL).to_string());
+    }
+    if on_this_pc(&s.provider) {
+        return Some("off".into());
     }
     Some(s.stt.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -1091,6 +1114,10 @@ fn vendor_name(vendor: &str) -> &str {
 /// Credential Manager.
 pub fn key_envs_for(s: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if on_this_pc(&s.provider) {
+        // "Keep it on this PC": nothing it runs needs a key, so none goes.
+        return out;
+    }
     let specs = [
         Some(s.provider.clone()),
         Some(s.decider.clone()),
@@ -1590,6 +1617,75 @@ mod tests {
         assert!(serve_args(&s, addr()).is_err());
         s.provider = "openai:gpt 5".into();
         assert!(serve_args(&s, addr()).is_err());
+    }
+
+    #[test]
+    fn on_this_pc_sends_no_key_and_no_voice_off_the_computer() {
+        let mut s = Settings::default();
+        s.provider = "local:qwen3-vl-2b".into();
+        s.decider = "openai:gpt-4.1-mini".into();
+        s.stt = "openai:gpt-4o-mini-transcribe".into();
+        s.live_provider = "gemini-live:gemini-4-live".into();
+        s.voice_local = false;
+        let a = serve_args(&s, addr()).unwrap();
+        let after = |flag: &str| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
+        assert_eq!(after("--provider").as_deref(), Some("local:qwen3-vl-2b"));
+        assert_eq!(after("--decider").as_deref(), Some("local"));
+        assert_eq!(after("--stt").as_deref(), Some("off"));
+        assert!(key_envs_for(&s).is_empty(), "{:?}", key_envs_for(&s));
+        s.voice_local = true;
+        s.speech_model = Some("gigaam:v4".into());
+        let a = serve_args(&s, addr()).unwrap();
+        assert!(a.ends_with(&["--stt".into(), "gigaam:v4".into()]));
+        assert!(key_envs_for(&s).is_empty());
+        // Any other planner keeps its keys as before.
+        s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+        assert!(key_envs_for(&s).contains(&"OPENROUTER_API_KEY"));
+    }
+
+    /// [G1] With the model on this PC the voice goes only to a speech model
+    /// Heffy runs itself, whatever the settings file says.
+    #[test]
+    fn on_this_pc_a_speech_server_on_loopback_never_hears_the_voice() {
+        let mut s = Settings::default();
+        s.provider = "local:qwen3-vl-2b".into();
+        s.voice_local = true;
+        for m in ["custom-stt:whisper-1", "whisper-local:base", "openai-compatible:x", "groq:whisper-large-v3"] {
+            s.speech_model = Some(m.into());
+            s.stt_base_url = "http://127.0.0.1:9999/v1".into();
+            assert_eq!(stt_spec(&s).as_deref(), Some("off"), "{m}");
+            let a = serve_args(&s, addr()).unwrap();
+            assert!(!a.iter().any(|x| x == "--stt-base-url" || x.contains(m)), "{m}: {a:?}");
+        }
+        s.speech_model = Some("gigaam:v4".into());
+        assert_eq!(stt_spec(&s).as_deref(), Some("gigaam:v4"));
+        // Another planner keeps its own choice.
+        s.provider = "openai:gpt-5".into();
+        s.speech_model = Some("custom-stt:whisper-1".into());
+        assert_eq!(stt_spec(&s).as_deref(), Some("custom-stt:whisper-1"));
+    }
+
+    /// [R1-3] The model on this PC is promised never to send the screen
+    /// anywhere, and only the brain Heffy starts checks its files: a brain
+    /// the user started (it may run a cloud model) never gets frames.
+    #[test]
+    fn a_brain_heffy_did_not_start_never_serves_the_model_on_this_pc() {
+        let dir = crate::settings::temp_dir("brainhost-own");
+        let mut host = BrainHost::new()
+            .with_log_path(dir.join("brain.log"))
+            .with_launcher(Launcher::cli(PathBuf::from("does-not-exist.exe")));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut s = settings();
+        s.brain_url = format!("ws://127.0.0.1:{port}/v1/session");
+        s.auto_start_brain = false;
+        s.provider = "openrouter:google/gemini-3.1-flash-lite".into();
+        assert_eq!(host.ensure(&s, &[]).state, BrainState::Ready, "the user's own brain, by choice, for another model");
+        s.provider = "local:qwen3-vl-2b".into();
+        let v = host.ensure(&s, &[]);
+        assert_eq!(v.state, BrainState::Failed);
+        assert!(v.detail.unwrap_or_default().contains("Start the brain automatically"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// TASK-VOICE 2: your own speech server goes to the brain as

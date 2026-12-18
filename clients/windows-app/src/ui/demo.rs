@@ -134,6 +134,7 @@ pub fn base_view() -> AppView {
             ("{0.0.1.00000000}.{b2}".into(), "Shure MV7".into()),
         ],
         connect: Default::default(),
+        on_this_pc: Default::default(),
         settings,
         notices: Vec::new(),
         version: "0.2.0".into(),

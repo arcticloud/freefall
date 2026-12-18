@@ -90,6 +90,7 @@ Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion), i
 
 foreach ($f in @("heffy-brain.cmd", "bin\heffy-brain.cmd", "bin\heffy.exe", "bin\heffy-cli.exe",
     "brain\python\python.exe", "brain\python\msvcp140.dll", "brain\python\msvcp140_1.dll", "brain\python\LICENSE.txt",
+    "brain\runner\llama-server.exe", "brain\runner\llama.dll", "brain\runner\ggml-base.dll",
     "LICENSE.txt", "THIRD-PARTY-NOTICES.txt",
     "fonts\atkinson-hyperlegible\OFL.txt", "fonts\lexend\OFL.txt", "fonts\source-sans-3\OFL.txt",
     "fonts\atkinson-hyperlegible\AtkinsonHyperlegibleNext-wght.ttf", "fonts\lexend\Lexend-wght.ttf",

@@ -889,6 +889,22 @@ input[type="range"]:disabled { opacity: 0.4; }
 .cnear.dark { background: #202227; }
 .cstates { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; }
 
+/* Keep it on this PC (Settings > Models and setup's brain step). */
+.pc-box { display: flex; flex-direction: column; gap: 14px; width: 100%; }
+.pc-models { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pc-model { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--stroke); border-radius: 6px; background: var(--layer); }
+.pc-model > .icon { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--ink-2); }
+.pc-model .nm { font-size: 14px; font-weight: 600; line-height: 20px; }
+.pc-model .sz { font-size: 12px; line-height: 16px; color: var(--ink-2); margin-top: 2px; text-wrap: pretty; }
+.pc-progress { display: flex; align-items: center; gap: 12px; }
+.pc-progress .progress { flex: 1 1 auto; height: 6px; border-radius: 3px; }
+.pc-progress .pct { font-size: 12px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pc-r { min-height: 0; padding-top: 14px; padding-bottom: 14px; }
+.pc-r .pc-model { background: transparent; }
+.pc-foot { min-height: 0; padding-top: 10px; padding-bottom: 10px; }
+.pc-slow { color: var(--ink); padding: 10px 12px; border-radius: 6px; background: var(--warn-soft); }
+.pc-slow .icon { color: var(--warn); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001s !important; animation-iteration-count: 1 !important; transition-duration: 0.001s !important; }
 }

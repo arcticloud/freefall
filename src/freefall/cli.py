@@ -1444,6 +1444,11 @@ def build_parser() -> argparse.ArgumentParser:
     wake_model = sub.add_parser("wake-model", help="wake word listening: download, check or remove its model")
     wake_model.add_argument("action", choices=["install", "status", "remove"])
     wake_model.set_defaults(func=cmd_wake_model)
+    off = sub.add_parser("offline", help="keep it on this PC: the vision model and speech model Heffy runs itself")
+    off.add_argument("action", choices=["plan", "install", "test", "remove"])
+    off.add_argument("--speech", default="", help="speech model spec (default: by language)")
+    off.add_argument("--language", default="", help="the person's language, e.g. ru (default: Windows)")
+    off.set_defaults(func=cmd_offline)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1768,6 +1773,18 @@ def cmd_serve(args):
         if why := local_speech.problem(cfg.stt):
             print(f"note: push to talk will not work yet. {why}", flush=True)
         local_speech.preload(cfg.stt)
+    if split_spec(cfg.provider)[0] == "local":
+        # The model Heffy runs itself: start it now, so the first request does not wait.
+        from . import local_vision
+
+        try:
+            if why := local_vision.problem(local_vision.spec_model(cfg.provider)):
+                print(f"note: {why}", flush=True)
+            else:
+                print("note: your model runs on this PC; nothing you ask leaves it", flush=True)
+                local_vision.preload(cfg.provider)
+        except ValueError as exc:
+            print(f"note: {exc}", flush=True)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 
@@ -1909,6 +1926,126 @@ def cmd_speech_model(args):
         return 1
     print("ready", flush=True)
     return 0
+
+
+def cmd_offline(args):
+    """"Keep it on this PC", lines the app reads (like speech-model).
+
+    plan [--language xx]: `speech <spec>` (the speech model for that
+    language), `vision <spec>`, `need <bytes to download> <bytes in all>`,
+    `device fast|slow [card]` (a card the runner would use with room for the
+    model: steps take seconds; else about a minute on the processor),
+    and `ready` when everything is here, or `unavailable <why>`.
+    install [--speech SPEC]: `step vision|speech|test`, `progress <done>
+    <total>` (bytes, both models together), `tested <ms> <gpu|cpu>`, then
+    `ready` or `error <why>`. A stopped download continues next time.
+    test: `tested <ms> <gpu|cpu>` or `error <why>`.
+    remove: the runner and the vision model; `missing`."""
+    from . import local_vision as lv
+    from .audio import local_speech
+
+    vision = lv.DEFAULT
+    if not lv.supported():
+        print(f"unavailable {lv.WINDOWS_ONLY}", flush=True)
+        return 0 if args.action == "plan" else 1
+    if args.action == "plan" and (why := lv.plan_problem(vision)):
+        print(f"unavailable {why}", flush=True)
+        return 0
+    if args.action == "remove":
+        try:
+            lv.remove(vision)
+        except lv.LocalVisionError as exc:
+            print(f"error {exc}", flush=True)
+            return 1
+        print("missing", flush=True)
+        return 0
+    speech = args.speech or speech_for(args.language)
+    if not local_speech.is_local(speech):
+        print(f"error {speech} is not a speech model on this PC", flush=True)
+        return 1
+
+    def speech_left() -> int:
+        if local_speech.installed(speech):
+            return 0
+        return sum(size for _, size, _ in local_speech.MODELS[speech].files.values())
+
+    if args.action == "plan":
+        # Hashed, not just measured: a file of the right size that is not the
+        # pinned one is still to be downloaded, and is not "ready".
+        left, total = lv.to_download(vision, verify=True)
+        s_total = sum(size for _, size, _ in local_speech.MODELS[speech].files.values())
+        print(f"vision {vision}", flush=True)
+        print(f"speech {speech}", flush=True)
+        print(f"need {left + speech_left()} {total + s_total}", flush=True)
+        fast, card = lv.speed(vision)
+        print(f"device {'fast' if fast else 'slow'} {card}".rstrip(), flush=True)
+        if left == 0 and local_speech.installed(speech):
+            print("ready", flush=True)
+        return 0
+    if args.action == "test":
+        try:
+            ms, device = lv.check(vision)
+        except lv.LocalVisionError as exc:
+            print(f"error {exc}", flush=True)
+            return 1
+        print(f"tested {ms:.0f} {device}", flush=True)
+        return 0
+    v_left, v_total = lv.to_download(vision)
+    s_total = sum(size for _, size, _ in local_speech.MODELS[speech].files.values())
+    total = v_total + s_total
+    shown = [-1]
+
+    def progress(done: int) -> None:
+        # About every half percent: the app redraws the bar on each line.
+        step = done * 200 // max(1, total)
+        if step > shown[0] or done == total:
+            shown[0] = step
+            print(f"progress {done} {total}", flush=True)
+
+    try:
+        print("step vision", flush=True)
+        lv.install(vision, lambda done, _t: progress(done))
+        print("step speech", flush=True)
+        if not local_speech.python_supported():
+            raise lv.LocalVisionError(local_speech.UNSUPPORTED)
+        if not local_speech.runtime_available():
+            raise lv.LocalVisionError(local_speech.NO_RUNTIME)
+        try:
+            local_speech.install(speech, lambda p: progress(v_total + int(p * s_total)))
+        except local_speech.LocalSpeechError as exc:
+            raise lv.LocalVisionError(str(exc)) from exc
+        progress(total)
+        print("step test", flush=True)
+        ms, device = lv.check(vision)
+    except lv.LocalVisionError as exc:
+        print(f"error {exc}", flush=True)
+        return 1
+    print(f"tested {ms:.0f} {device}", flush=True)
+    print("ready", flush=True)
+    return 0
+
+
+# Parakeet v3's 25 languages (NVIDIA's model card).
+PARAKEET_LANGUAGES = frozenset(
+    "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split()
+)
+
+
+def speech_for(language: str | None) -> str:
+    """The speech model "Keep it on this PC" downloads for a language:
+    GigaAM v4 for Russian (about half Parakeet v3's word errors on Russian,
+    REPORT-VOICE), Parakeet v3 for its 25 European languages, Whisper Small
+    (99 languages) for any other. No language: the one Windows shows."""
+    from .audio import local_speech
+
+    code = (language or "").replace("_", "-").split("-")[0].lower()
+    if not code or code == "auto":
+        code = local_speech.language(("other", *sorted(PARAKEET_LANGUAGES)))
+    if code == "ru":
+        return "gigaam:v4"
+    if code in PARAKEET_LANGUAGES:
+        return "parakeet:v3"
+    return "whisper:small"
 
 
 def cmd_mcp(args):
