@@ -1266,12 +1266,14 @@ mod tests {
         let chip = js_part("    const live = h('button', { class: 'p-livechip'", "window.addEventListener('ff-shown', () => show(liveNeed, false));");
         let gate = chip.find("if (!V.live_on && !ls.ready) {").expect("the check");
         assert!(gate < chip.find("send({ type: 'live', on: !V.live_on });").expect("the switch"));
-        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'keys:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor]"));
+        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor]"));
+        assert!(JS.contains("detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor]"));
         assert_eq!(
-            parse_message(r#"{"type":"open_settings_at","tab":"keys:GEMINI_API_KEY"}"#),
-            PageMsg::Action(UiAction::OpenSettingsAt { tab: "keys:GEMINI_API_KEY".into() })
+            parse_message(r#"{"type":"open_settings_at","tab":"models:GEMINI_API_KEY"}"#),
+            PageMsg::Action(UiAction::OpenSettingsAt { tab: "models:GEMINI_API_KEY".into() })
         );
-        // API keys opens the key a button sent the person for.
+        // Models & keys opens the key a button sent the person for, and the
+        // old `keys:` links still land there.
         assert!(JS.contains("const el = h('div', { class: 'r key-r', 'data-anchor': env }") && JS.contains("wantKey === env ||"));
     }
 
@@ -1346,21 +1348,45 @@ mod tests {
     }
 
     /// Merge 7 seam: the Settings tabs of the alt wave do not collide, and
-    /// every field the controller fills for them is read by a page. Updates
-    /// (alt-update) live in About, "Keep it on this PC" (alt-offline) in
-    /// Models, the saved-routine and help answers (alt-instant) in the
-    /// panel's answer and history lines; each is drawn once.
+    /// every field the controller fills for them is read by a page. Settings
+    /// has five tabs (UX-6): Updates live in System, "Keep it on this PC"
+    /// (alt-offline) in Models & keys, the saved-routine and help answers
+    /// (alt-instant) in the panel's answer and history lines; each is drawn
+    /// once and no group is duplicated or hidden.
     #[test]
     fn the_alt_wave_settings_do_not_collide_and_every_new_field_is_shown() {
         let tabs = js_part("    const TABS = [\n      { id: 'general'", "    ];\n    let tab = 'general';");
         let ids: Vec<&str> = tabs.split("{ id: '").skip(1).filter_map(|r| r.split('\'').next()).collect();
         let unique: std::collections::BTreeSet<&&str> = ids.iter().collect();
         assert_eq!(ids.len(), unique.len(), "a Settings tab id twice: {ids:?}");
-        assert_eq!(ids.len(), 8, "the wave adds no tab: {ids:?}");
+        assert_eq!(ids, ["general", "models", "voice", "companion", "system"], "five Settings tabs");
+        let tempty = tabs;
+        for label in ["General", "Models & keys", "Voice", "Companion", "System"] {
+            assert!(tempty.contains(&format!("t: '{label}'")), "{label} tab label");
+        }
         // One group each, in the tab it belongs to.
         assert_eq!(JS.matches("group('Updates',").count(), 1);
         assert_eq!(JS.matches("const updates = UpdatesGroup();").count(), 1);
         assert_eq!(JS.matches("function PcGroup(").count(), 1);
+        assert_eq!(JS.matches("group('Setup',").count(), 1);
+        assert_eq!(JS.matches("Run setup again").count(), 1);
+        assert_eq!(JS.matches("group('Behaviour',").count(), 1);
+        assert_eq!(JS.matches("group('What leaves your PC',").count(), 1);
+        assert_eq!(JS.matches("group('Safety',").count(), 1);
+        assert_eq!(JS.matches("group('Startup and memory',").count(), 1);
+        assert_eq!(JS.matches("function ModelsAndKeys()").count(), 1);
+        assert_eq!(JS.matches("function SystemPane()").count(), 1);
+        let general = js_part("  function General() {", "\n  }\n");
+        assert!(!general.contains("Run setup again"), "Setup moved to System");
+        let system = js_part("  function SystemPane() {", "\n  }\n");
+        assert!(system.contains("UpdatesGroup()"), "Updates is in System");
+        assert!(system.contains("Appearance()") && system.contains("Shortcuts()") && system.contains("About()"));
+        assert!(system.contains("Run setup again") && system.contains("open_onboarding"));
+        let mk = js_part("  function ModelsAndKeys() {", "\n  }\n");
+        assert!(mk.contains("Models()") && mk.contains("Keys()"));
+        assert!(mk.contains("keys.dataset.anchor = 'keys'"), "the keys anchor stays");
+        assert!(JS.contains("const ALIAS = { keys: 'models', about: 'system', appearance: 'system', shortcuts: 'system' };"));
+        assert!(JS.contains("if ((tab === 'models' || tab === 'keys') && env)"), "old keys links still open the key");
         // The update card asks for a decision: its text follows the person's text size.
         for rule in [".p-upd .u-title {", ".p-upd .u-text {", ".p-upd-line {"] {
             let at = CSS.find(rule).unwrap_or_else(|| panic!("{rule} is in the style"));
@@ -1371,10 +1397,11 @@ mod tests {
         let pc = js_part("  function PcGroup() {", "\n  // A card whose first row opens the rest.");
         assert!(pc.contains("ctl.replaceChildren(...(control ? [control] : []))"), "no control, no child");
         let about = js_part("  function About() {", "\n  }\n");
-        assert!(about.contains("UpdatesGroup()"), "Updates is in About");
+        assert!(!about.contains("UpdatesGroup()"), "Updates moved to System, not duplicated in About");
         let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
         assert!(models.contains("PcGroup("), "Keep it on this PC is in Models");
         assert!(!models.contains("UpdatesGroup(") && !about.contains("PcGroup("));
+        assert!(about.contains("Open on GitHub") && about.contains("Show licences") && about.contains("Version "));
         // Every field of the two new views, the saved-routine marks and the
         // update opt-in is read by the page.
         let contracts = lf(include_str!("../contracts.rs"));
