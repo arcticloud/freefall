@@ -580,7 +580,7 @@ mod tests {
             "'Set up speech to text first'",
             "'Setting up the wake word'",
             "'Continue without the wake word'",
-            "run: () => send({ type: 'wake_setup' })",
+            "remember(); send({ type: 'wake_setup' })",
             "send({ type: 'accept_disclosure' }); go('voice', 'I understand')",
             "off: S().capture_mode === 'private' && !S().private_app",
             "'Agree to what is sent first'",
