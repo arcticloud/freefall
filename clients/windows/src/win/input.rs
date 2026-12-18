@@ -274,7 +274,6 @@ impl WinInput {
             Self::checks(held, events, target)
         };
         guard()?;
-        let (screen, layout) = screen_and_layout();
         // Every check of real input passed: where UI Automation does exactly
         // what this click or this typing would, it does it and the person's
         // pointer and keyboard stay theirs (`crate::handsoff`). The checks run
@@ -287,6 +286,11 @@ impl WinInput {
             Next::Stop(why) => return Err(why),
             Next::Real => {}
         }
+        // Real input. The checks run once more in the geometry it is sent
+        // with: read here, held steady across the check, used to convert the
+        // points (a monitor that arrives meanwhile sends nothing).
+        let screen = keys::steady_screen(&|| screen_and_layout().0, &guard)?;
+        let layout = screen_and_layout().1;
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.

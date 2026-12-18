@@ -341,6 +341,24 @@ pub enum Record {
 /// The virtual desktop: `[x, y, width, height]` in physical pixels.
 pub type VirtualScreen = [i32; 4];
 
+/// The screen geometry real input is sent with, read once and held steady
+/// across the last check: read it, run `check` (which judges the points the
+/// events land on in that geometry), read it again. A layout that changed in
+/// between (a monitor plugged in, resolution or scale changed) means the
+/// check judged one pixel and the conversion would press another: nothing is
+/// sent, and the caller says so.
+pub fn steady_screen(
+    read: &dyn Fn() -> VirtualScreen,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<VirtualScreen, String> {
+    let before = read();
+    check()?;
+    if read() != before {
+        return Err("bad_command: the screen layout changed just now, so nothing was sent; try again".into());
+    }
+    Ok(before)
+}
+
 fn buttons(b: Button) -> (u32, u32) {
     match b {
         Button::Left => (0x0002, 0x0004),
@@ -1641,5 +1659,25 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn the_screen_the_last_check_judged_is_the_screen_the_events_are_converted_with() {
+        // SOL2-2: a second monitor arrives while the checks run.
+        use std::cell::Cell;
+        let reads = Cell::new(0);
+        let layouts = [[0, 0, 1920, 1080], [0, 0, 3840, 1080]];
+        let read = || {
+            let i = reads.get();
+            reads.set(i + 1);
+            layouts[i.min(1)]
+        };
+        let err = steady_screen(&read, &|| Ok(())).unwrap_err();
+        assert!(err.starts_with("bad_command"), "{err}");
+        // Steady: the very geometry the check ran in.
+        let calm = || [0, 0, 1920, 1080];
+        assert_eq!(steady_screen(&calm, &|| Ok(())), Ok([0, 0, 1920, 1080]));
+        // A refusing check passes its error on, before any second read.
+        assert_eq!(steady_screen(&calm, &|| Err("off_target_window".into())), Err("off_target_window".into()));
     }
 }
