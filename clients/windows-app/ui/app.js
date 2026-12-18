@@ -1041,9 +1041,13 @@
       // question say what Heffy does in their own lines.
       const wk = v.wake || {};
       const name = (v.settings && v.settings.wake_word) || 'Heffy';
-      const micOpen = !!wk.listening || !!v.listening;
+      const wt = v.wake_test || {};
+      const micOpen = !!wk.listening || !!v.listening || !!wt.on;
       let full = word;
-      if (wk.listening) {
+      if (wt.on) {
+        word = 'Testing the name';
+        full = word + '. Microphone on: listening for \u201C' + (wt.word || name) + '\u201D, nothing is kept.';
+      } else if (wk.listening) {
         full = word + '. Microphone on: ' + (wk.heard ? 'heard the name, listening to the request.' : 'listening for “' + name + '”.');
         word = wk.heard ? 'Listening to you' : 'Listening for “' + name + '”';
       } else if (v.listening) {
@@ -1908,12 +1912,45 @@
       const el = wakeAudio(v);
       wakeAudioBox.replaceChildren(...(el ? [el] : []));
     });
+    // "Test the name": the brain's detector listens for a few seconds and
+    // says whether it heard the name. It opens the microphone, so only a real
+    // mouse click starts it (answerButtons; the shell checks it again);
+    // Cancel is any click. The texts under it are the brain's.
+    const testable = () => !!(V && V.wake_test && V.wake_test.available && !V.wake_test.on && !V.wake_test.starting);
+    const testBtn = answerButtons(() => 0, () => testable())('Test the name', 'small', () => testable() && ({ type: 'wake_test_start' }));
+    const testCancel = button('Cancel', 'small', () => send({ type: 'wake_test_stop' }));
+    const testLine = h('div', { class: 'sz sel' });
+    const testHint = h('div', { class: 'sz sel' });
+    const testRow = h('div', { class: 'r' },
+      h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Test the name'), testLine, testHint),
+      h('div', { class: 'ctl row' }, testBtn, testCancel));
+    on((v) => {
+      const t = v.wake_test || {};
+      let line = '', hint = '';
+      if (t.starting) line = 'Starting the test\u2026';
+      else if (t.on) {
+        line = 'Say \u201C' + (t.word || S().wake_word || 'Heffy') + '\u201D now.';
+        if (t.seconds_left != null) line += ' ' + t.seconds_left + ' s left.';
+        if (t.level_db != null) line += ' Level ' + Math.round(t.level_db) + ' dBFS' + (t.gate_open ? ', speech.' : '.');
+      } else if (t.error) line = t.error;
+      else if (t.result) { line = t.result.message || ''; hint = t.result.hint_text || ''; }
+      else if (!t.available) line = 'Works when the brain Heffy started is connected and the name detector is on this PC.';
+      else line = 'Listens for the name for 10 seconds and says whether it heard it. Nothing is kept or sent.';
+      setText(testLine, line);
+      setText(testHint, hint);
+      show(testHint, !!hint);
+      testLine.classList.toggle('bad', !!t.error && !t.on && !t.starting);
+      show(testBtn, !t.on && !t.starting);
+      testBtn.disabled = !t.available;
+      show(testCancel, !!(t.on || t.starting));
+    });
     const wakeGroup = group('Wake word',
       toggleRow('Listen for the name', WAKE_LINE, 'wake_on'),
       wakeAudioBox,
       wakeState,
       nameRow,
       sensRow,
+      testRow,
       chimeRow);
     wakeGroup.append(h('div', { style: { height: '10px' } }), wakeModelRow);
     wakeGroup.dataset.anchor = 'wake';
