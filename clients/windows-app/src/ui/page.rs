@@ -14,6 +14,43 @@ const TEMPLATE: &str = include_str!("../../ui/index.html");
 const CSS: &str = include_str!("../../ui/style.css");
 const JS: &str = include_str!("../../ui/app.js");
 
+/// The fonts of Settings > Appearance (SIL OFL 1.1, the licence next to each
+/// family in `fonts/`), cut to the weights and letters the pages use
+/// (`fonts/web-subset.py`). Only the panel and Settings carry them.
+const FONTS: [(&str, &[u8]); 3] = [
+    ("Atkinson Hyperlegible Next", include_bytes!("../../fonts/atkinson-hyperlegible/web/atkinson-hyperlegible.woff2")),
+    ("Lexend", include_bytes!("../../fonts/lexend/web/lexend.woff2")),
+    ("Source Sans 3", include_bytes!("../../fonts/source-sans-3/web/source-sans-3.woff2")),
+];
+
+fn with_fonts(kind: PageKind) -> bool {
+    matches!(kind, PageKind::Panel | PageKind::Settings)
+}
+
+/// `@font-face` rules with each font inline as a `data:` URL.
+fn font_faces() -> String {
+    let mut out = String::new();
+    for (family, bytes) in FONTS {
+        out.push_str(&format!(
+            "@font-face{{font-family:\"{family}\";src:url(data:font/woff2;base64,{}) format(\"woff2\");font-weight:400 700;font-style:normal;font-display:block}}\n",
+            base64(bytes)
+        ));
+    }
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageKind {
     Panel,
@@ -47,9 +84,11 @@ impl PageKind {
 /// The page for `kind`. `nonce` goes into the CSP and on the inline style
 /// and script; `backdrop` lets the window's Mica / acrylic show through.
 pub fn html(kind: PageKind, nonce: &str, backdrop: bool) -> String {
+    // Fonts come only inline, and only where a page has them.
+    let fonts = if with_fonts(kind) { "data:" } else { "'none'" };
     let csp = format!(
         "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; \
-         font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; \
+         font-src {fonts}; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; \
          worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'"
     );
     TEMPLATE
@@ -61,8 +100,9 @@ pub fn html(kind: PageKind, nonce: &str, backdrop: bool) -> String {
         // The companions' drawings (Settings, onboarding) and the app mark,
         // as data the script reads; built in, `<` escaped.
         .replacen("{{DATA}}", &crate::companion::page_json(matches!(kind, PageKind::Settings | PageKind::Onboarding)), 1)
-        // Last: the stylesheet and script are inserted whole, never scanned
-        // for placeholders.
+        // Last: the fonts, stylesheet and script are inserted whole, never
+        // scanned for placeholders.
+        .replacen("{{FONTS}}", &if with_fonts(kind) { font_faces() } else { String::new() }, 1)
         .replacen("{{CSS}}", CSS, 1)
         .replacen("{{JS}}", JS, 1)
 }
@@ -143,6 +183,11 @@ pub enum PageMsg {
     Close,
     /// Refresh the running apps for the Private mode picker.
     RefreshApps,
+    /// Send the drawings of the built-in companion with this id
+    /// ([`crate::companion::art_message`]).
+    Companion(String),
+    /// Send the plane's pose with this name ([`crate::companion::pose_message`]).
+    Pose(String),
     /// A script error in the page, for the log.
     Error(String),
     Unknown(String),
@@ -164,6 +209,8 @@ pub fn parse_message(json: &str) -> PageMsg {
         "ui_open_licences" => PageMsg::OpenLicences,
         "ui_close" => PageMsg::Close,
         "ui_apps" => PageMsg::RefreshApps,
+        "ui_companion" => PageMsg::Companion(s("id")),
+        "ui_pose" => PageMsg::Pose(s("name")),
         "ui_error" => PageMsg::Error(s("message")),
         _ => match serde_json::from_value::<UiAction>(v) {
             Ok(a) => PageMsg::Action(a),
@@ -293,6 +340,10 @@ mod tests {
             if matches!(k, PageKind::Settings | PageKind::Onboarding) {
                 assert_eq!(n, crate::companion::all().len());
                 assert_eq!(v["companions"][0]["id"], crate::companion::DEFAULT_ID);
+                // The drawings come over the bridge, never inside the page.
+                for c in v["companions"].as_array().unwrap() {
+                    assert!(c.get("states").is_none(), "{k:?} carries the drawings of {}", c["id"]);
+                }
             } else {
                 assert_eq!(n, 0, "{k:?} needs only the mark");
             }
@@ -300,14 +351,16 @@ mod tests {
         assert_eq!(nonce().len(), 32);
     }
 
-    /// The accent is cobalt #3D5BFF, not the orange of the app Heffy was
-    /// forked from, and the owner said no to violet. No colour in the pages
-    /// may be orange or violet (the yellow "waiting", the red error and
-    /// listening dot, the green done are other hues and stay), white text
-    /// on the primary button reads at 4.5:1, accent text on the window at
-    /// 4.5:1, and the accent itself at 3:1 as a control colour.
+    /// Round 3, the graphite design the owner chose: the chrome has no accent
+    /// colour. Primary buttons are ink-black (light) or near-white (dark),
+    /// selection is neutral, and the cobalt companion is the only colour on
+    /// the pages. So no page colour may be orange (the app Heffy was forked
+    /// from), violet (the owner said no) or blue (no accent in the chrome);
+    /// the green done, red error and listening dot and yellow waiting are
+    /// other hues and stay. Text on the primary button reads at 4.5:1 in
+    /// both themes, and so does the secondary text on the window.
     #[test]
-    fn the_accent_is_cobalt_and_no_page_colour_is_orange_or_violet() {
+    fn the_chrome_is_graphite_and_no_page_colour_is_orange_violet_or_blue() {
         fn rgb(h: &str) -> [f64; 3] {
             let v = u32::from_str_radix(h, 16).unwrap();
             [((v >> 16) & 255) as f64, ((v >> 8) & 255) as f64, (v & 255) as f64]
@@ -350,32 +403,36 @@ mod tests {
                 colours.push((format!("rgba({body})"), [n[0], n[1], n[2]]));
             }
         }
-        assert!(colours.len() > 100, "{}", colours.len());
+        assert!(colours.len() > 60, "{}", colours.len());
         for (name, c) in &colours {
             let (h, sat) = hue_sat(*c);
             assert!(!(sat > 0.45 && (8.0..36.0).contains(&h)), "orange colour {name} (hue {h:.0})");
             assert!(!(sat > 0.35 && (245.0..300.0).contains(&h)), "violet colour {name} (hue {h:.0})");
+            assert!(!(sat > 0.35 && (180.0..245.0).contains(&h)), "blue accent colour {name} (hue {h:.0}) in the chrome");
         }
-        let var = |name: &str| {
-            let at = CSS.find(&format!("  --{name}: #")).unwrap_or_else(|| panic!("--{name}"));
-            let hex = &CSS[at + name.len() + 7..at + name.len() + 13];
-            (hex.to_ascii_lowercase(), rgb(hex))
+        // The light tokens are in :root, the dark ones in the media block.
+        let dark_at = CSS.find("@media (prefers-color-scheme: dark)").expect("a dark theme");
+        let var = |name: &str, dark: bool| {
+            let (from, pre) = if dark { (dark_at, format!("    --{name}: #")) } else { (0, format!("  --{name}: #")) };
+            let at = from + CSS[from..].find(&pre).unwrap_or_else(|| panic!("--{name} (dark {dark})"));
+            rgb(&CSS[at + pre.len()..at + pre.len() + 6])
         };
-        assert_eq!(var("canopy").0, "3d5bff");
-        assert_eq!(var("action").0, "3d5bff");
-        let white = [255.0; 3];
-        for v in ["action", "action-hi"] {
-            assert!(ratio(white, var(v).1) >= 4.5, "white on --{v}");
+        for dark in [false, true] {
+            assert!(ratio(var("on-fill", dark), var("fill", dark)) >= 4.5, "text on the primary button (dark {dark})");
+            assert!(ratio(var("on-fill", dark), var("fill-hover", dark)) >= 4.5, "text on the hovered primary button (dark {dark})");
+            let (_, sat) = hue_sat(var("fill", dark));
+            assert!(sat < 0.1, "the primary button is graphite, not a colour (dark {dark})");
         }
-        for v in ["surface", "raised"] {
-            assert!(ratio(var("canopy-text").1, var(v).1) >= 4.5, "--canopy-text on --{v}");
-            assert!(ratio(var("canopy-hi").1, var(v).1) >= 3.0, "--canopy-hi on --{v}");
+        assert!(ratio(var("ink", false), var("mica", false)) >= 7.0);
+        for v in ["ink-2", "ink-3", "ok", "bad", "warn"] {
+            assert!(ratio(var(v, false), var("mica", false)) >= 4.5, "--{v} on the light window");
         }
-        // Cobalt itself is a fill and a mark on the window; on a raised
-        // surface it is darker than 3:1, so the focus ring uses --canopy-hi.
-        assert!(ratio(var("canopy").1, var("surface").1) >= 3.0);
-        assert!(CSS.contains(":focus-visible { outline: 2px solid var(--canopy-hi);"));
-        // The overlay (pill, drawings, confirmation) uses the same cobalt.
+        for v in ["ok", "bad", "warn"] {
+            assert!(ratio(var(v, true), var("mica", true)) >= 4.5, "--{v} on the dark window");
+        }
+        assert!(CSS.contains(":focus-visible { outline: 2px solid var(--ink);"), "the focus ring is ink, in both themes");
+        // The overlay (pill, drawings, confirmation) keeps the cobalt of the
+        // companion it draws.
         let light = crate::overlay::theme::Palette::new(false);
         assert_eq!([light.canopy.r, light.canopy.g, light.canopy.b].map(|x| (x * 255.0).round() as u8), [0x3D, 0x5B, 0xFF]);
         for dark in [false, true] {
@@ -422,9 +479,10 @@ mod tests {
 
     /// Merge 3, the onboarding of four branches: Connect a brain first
     /// (connect), then the disclosure, permissions, voice with the wake word
-    /// box (voice), Choose your companion (companion) and practice. Every
-    /// step has its title, body and hero, the pills count the tabs the steps
-    /// name, and the step line says "of" that count, not a fixed three.
+    /// (voice), Choose your companion (companion) and practice. Round 3 tells
+    /// them as a conversation: every step still has its turns, opened by its
+    /// first turn, each turn belongs to a known step, the dots count the tabs
+    /// the steps name, and the step line says "of" that count, not a fixed three.
     #[test]
     fn the_onboarding_has_every_branchs_step_in_order_and_pills_for_each() {
         let ob = &JS[JS.find("function OnboardingPage()").unwrap()..];
@@ -444,18 +502,166 @@ mod tests {
         indices.retain(|i| *i >= 0);
         indices.dedup();
         assert_eq!(indices, (0..tabs.len() as i32).collect::<Vec<_>>(), "each pill is one step's or more, in order");
-        for key in ["COPY", "bodies", "heroes"] {
-            let at = ob.find(&format!("const {key} = ")).unwrap();
-            let block = &ob[at..at + ob[at..].find("};").unwrap()];
-            for s in &steps {
-                assert!(block.contains(&format!("{s}:")), "{key} has no {s}");
+        // Every step opens on a turn, and every turn is one step's.
+        let first = list("FIRST");
+        assert_eq!(first.len(), steps.len(), "{first:?}");
+        for (kv, s) in first.iter().zip(&steps) {
+            assert!(kv.starts_with(&format!("{s}:")), "FIRST is in step order: {kv} for {s}");
+        }
+        let turn_step = list("TURN_STEP");
+        let mut owners: Vec<String> = Vec::new();
+        for kv in &turn_step {
+            let owner = kv.split(':').nth(1).unwrap().trim().trim_matches('\'').to_string();
+            assert!(steps.contains(&owner), "the turn {kv} names a step");
+            if owners.last() != Some(&owner) {
+                owners.push(owner);
             }
+        }
+        assert_eq!(owners, steps, "the turns run through the steps in order");
+        for kv in &first {
+            let turn = kv.split(':').nth(1).unwrap().trim().trim_matches('\'');
+            assert!(ob.contains(&format!("      {turn}: ")), "the turn {turn} is drawn");
         }
         assert!(ob.contains("' of ' + TABS.length"), "the step line counts the pills");
         assert!(!ob.contains("of 3"), "no fixed count of three");
         // The wake word is on for a new install, so the permission step's
         // microphone line says it also listens for the name.
         assert!(JS.contains("'Hears you while you hold the talk keys, and listens on this PC for its name while the wake word is on.'"));
+    }
+
+    /// Round 3: the conversation keeps the locks of the steps it replaced.
+    /// Continue waits for a model that passed its check, for speech to text
+    /// and for the wake word to listen or be off; Skip on the brain step warns
+    /// once; the wake word starts only from Start listening; the disclosure is
+    /// agreed by its own button, and skipping never passes it.
+    #[test]
+    fn the_conversation_keeps_every_lock_of_the_setup() {
+        let ob = &JS[JS.find("function OnboardingPage()").unwrap()..];
+        let ob = &ob[..ob.find("\n  }\n").or_else(|| ob.find("\n  }\r\n")).unwrap()];
+        for want in [
+            "off: !connected()",
+            "'Connect a brain to continue'",
+            "skipArmed ? 'Skip anyway'",
+            "'Heffy will not work until a brain is connected. You can connect one later from the Heffy panel.'",
+            "if (!connected() && !skipArmed) { skipArmed = true; render(); return; }",
+            "go('share', 'Set up later')",
+            "off: !!problem || k === 'busy' || k === 'bad'",
+            "'Set up speech to text first'",
+            "'Setting up the wake word'",
+            "'Continue without the wake word'",
+            "run: () => send({ type: 'wake_setup' })",
+            "send({ type: 'accept_disclosure' }); go('perm', 'I understand')",
+            "off: S().capture_mode === 'private' && !S().private_app",
+            "'Agree to what is sent first'",
+            "save({ onboarded: true });",
+            "send({ type: 'finish_onboarding' });",
+        ] {
+            assert!(ob.contains(want), "the onboarding lost: {want}");
+        }
+        assert_eq!(ob.matches("type: 'wake_setup'").count(), 2, "Start listening and Try again only");
+        // A key goes only into a check with its provider, never saved first.
+        assert!(!ob.contains("type: 'save_key'"));
+    }
+
+    /// Round 3, Settings > Appearance: four text sizes and four fonts for the
+    /// panel. The fonts ride inline (no network, no files) in the panel and
+    /// Settings only, each family has its SIL OFL licence next to it, and the
+    /// page knows exactly the values the settings file takes.
+    #[test]
+    fn the_panel_and_settings_carry_the_appearance_fonts() {
+        for k in PageKind::ALL {
+            let h = html(k, "n", false);
+            let faces = h.matches("@font-face{").count();
+            if with_fonts(k) {
+                assert_eq!(faces, FONTS.len(), "{k:?}");
+                assert!(h.contains("font-src data:;"), "{k:?}");
+                for (family, _) in FONTS {
+                    assert!(h.contains(&format!("font-family:\"{family}\";src:url(data:font/woff2;base64,")), "{family} in {k:?}");
+                    assert!(CSS.contains(&format!("\"{family}\"")), "the stylesheet names {family}");
+                }
+            } else {
+                assert_eq!(faces, 0, "{k:?} needs no fonts");
+                assert!(h.contains("font-src 'none';"), "{k:?}");
+            }
+        }
+        for (_, bytes) in FONTS {
+            assert_eq!(&bytes[..4], b"wOF2");
+            assert!(bytes.len() < 64_000, "subset fonts stay small: {}", bytes.len());
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+        for family in ["atkinson-hyperlegible", "lexend", "source-sans-3"] {
+            let licence = std::fs::read_to_string(dir.join(family).join("OFL.txt")).unwrap_or_default();
+            assert!(licence.contains("SIL OPEN FONT LICENSE Version 1.1"), "{family} ships with its licence");
+        }
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+        // The values of settings.text_size and settings.font, and a class for each.
+        for (list, values, prefix) in [
+            ("const TEXT_SIZES = [", ["small", "default", "large", "xlarge"], ".ts-"),
+            ("const FONTS = [", ["system", "atkinson", "lexend", "source-sans"], ".pf-"),
+        ] {
+            let at = JS.find(list).unwrap_or_else(|| panic!("{list}"));
+            let body = &JS[at..at + JS[at..].find("];").unwrap()];
+            for v in values {
+                assert!(body.contains(&format!("v: '{v}'")), "{v} in {list}");
+                assert!(CSS.contains(&format!("{prefix}{v} ")), "{prefix}{v} in the stylesheet");
+            }
+        }
+        assert!(JS.contains("save({ text_size: ") && JS.contains("save({ font: "), "Appearance saves both");
+    }
+
+    /// N4, round 3: a long question grows the panel up to what fits on a
+    /// 1366x768 screen above the taskbar, then its text scrolls in its own
+    /// box. Yes waits for the settle time and for the text read to the end,
+    /// answers only a real mouse click, and goes with the question's own id.
+    #[test]
+    fn yes_waits_for_the_whole_question_to_be_read() {
+        assert!(JS.contains("Math.min(696,"), "the panel stops at 696 px");
+        assert!(JS.contains("readyAt = performance.now() + 1240"), "the settle time");
+        assert!(JS.contains("(e, b) => settled(e) && (!b.classList.contains('yes') || readToEnd())"), "Yes waits for the end of the text");
+        assert!(JS.contains("send({ ...reply, injected: false, points: [...press.point, ...release] })"));
+        assert!(JS.contains("e.isTrusted && e.isPrimary && e.pointerType === 'mouse' && e.button === 0"));
+        assert!(JS.contains("type: 'confirm_reply', id: V.confirm.id"), "the reply carries the question's id");
+        let css = CSS.split(".c-actions.stack").nth(1).expect("the buttons stack when two do not fit");
+        assert!(css.split('}').next().unwrap().contains("grid-template-columns: 1fr"));
+    }
+
+    /// Round 2's rule, kept in round 3: the panel is quiet. Idle shows the
+    /// request line and the mode; everything else is one step away and still
+    /// there. S20: while the microphone is open the header says so, with the
+    /// red dot, whatever the panel shows (a task, a question). Where things
+    /// go is one grey line whose click shows the whole sentence. History and
+    /// Quit are icons, Recent lives in History and the last result shows as
+    /// one line for a minute after a task ends, and Live is a small switch.
+    #[test]
+    fn the_panel_is_quiet_and_keeps_every_function() {
+        let panel = &JS[JS.find("function Panel()").unwrap()..JS.find("// ---------------------------------------------------------------- History").unwrap()];
+        // S20: the open microphone takes the header's words and its red dot.
+        assert!(panel.contains("const micOpen = !!wk.listening || !!v.listening;"));
+        assert!(panel.contains("statusText.classList.toggle('hot', micOpen);"));
+        assert!(panel.contains("word = wk.heard ? 'Listening to you' : 'Listening for \u{201C}' + name + '\u{201D}';"));
+        assert!(CSS.contains(".p-status.hot .rec-dot { display: inline-block; }"));
+        let head = &panel[..panel.find("const head").unwrap()];
+        assert!(head.contains("role: 'status'"), "the header's words are read out");
+        // Where things go: the short line, and the whole sentence behind it.
+        assert!(panel.contains("setText(goesLine, goesText(v));") && panel.contains("setText(goesFull, sendingText(v) + '.');"));
+        assert!(panel.contains("'aria-expanded': 'false', 'aria-controls': 'p-goes-full'"));
+        let short = &JS[JS.find("function goesText").unwrap()..];
+        let short = &short[..short.find("\n  }").unwrap()];
+        assert!(short.contains("recipients(s, v.live_on)"), "the short line names the same companies");
+        // History, Quit, Live and the last result are still on the panel.
+        assert!(panel.contains("iconBtn('clock', 'History', 'open_history')") && panel.contains("iconBtn('power', 'Quit Heffy', 'quit')"));
+        assert!(panel.contains("role: 'switch', 'aria-label': 'Live mode', onclick: () => send({ type: 'live', on: !V.live_on })"));
+        assert!(panel.contains("const LAST_FOR = 60;") && panel.contains("onclick: () => send({ type: 'open_history' }) }, lastGlyph"));
+        // And idle carries nothing else: no Recent list, no rows of text.
+        for gone in ["'Recent'", "'See all'", "p-wakemic", "p-sending", "p-heard", "'Talk while it watches and acts'", "modelLink"] {
+            assert!(!panel.contains(gone), "{gone} is back on the panel");
+        }
+        let top = &panel[panel.find("const top = ").unwrap()..];
+        assert_eq!(&top[..top.find(';').unwrap()], "const top = h('div', { class: 'p-top' }, head, problem, askCard, confirmCard, ask, notices, modeBox)");
     }
 
     /// A page goes to WebView2 through `NavigateToString`, which refuses more
@@ -497,6 +703,8 @@ mod tests {
         assert_eq!(parse_message(r#"{"type":"ui_size","height":512.5}"#), PageMsg::Size(512.5));
         assert_eq!(parse_message(r#"{"type":"ui_record","on":true}"#), PageMsg::Record(true));
         assert_eq!(parse_message(r#"{"type":"ui_ready"}"#), PageMsg::Ready);
+        assert_eq!(parse_message(r#"{"type":"ui_companion","id":"paw-cat"}"#), PageMsg::Companion("paw-cat".into()));
+        assert_eq!(parse_message(r#"{"type":"ui_pose","name":"wave-hello"}"#), PageMsg::Pose("wave-hello".into()));
         assert!(matches!(parse_message("not json"), PageMsg::Unknown(_)));
         assert!(matches!(parse_message(r#"{"type":"format_disk"}"#), PageMsg::Unknown(_)));
         // A whole settings object round-trips (the Settings page posts it).

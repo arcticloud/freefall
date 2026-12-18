@@ -155,8 +155,16 @@ many small pieces. The tool takes such a set as it is:
 ```
 cd clients/windows-app/companions
 PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-plane paper-plane.json --art art/paper-plane
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-crane paper-crane.json --art art/paper-crane
 PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paper-arrow paper-arrow.json --art art/paper-arrow
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paw-cat paw-cat.json --art art/paw-cat
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paw-dog paw-dog.json --art art/paw-dog
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json paw-gecko paw-gecko.json --art art/paw-gecko
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json hedgehog hedgehog.json --art art/hedgehog
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json robot-pincer robot-pincer.json --art art/robot-pincer
+PYTHONUTF8=1 python tools/svg2companion.py --set C:\path\to\set\manifest.json robot-glove robot-glove.json --art art/robot-glove
 PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.json paper-plane mark.json
+PYTHONUTF8=1 python tools/svg2companion.py --set-poses C:\path\to\set\manifest.json paper-plane poses/paper-plane.json wave-hello celebrate sleeping fly-arc
 ```
 
 - The set's states map to the app's: `idle` to `idle`, `wake` to
@@ -179,13 +187,31 @@ PYTHONUTF8=1 python tools/svg2companion.py --set-mark C:\path\to\set\manifest.js
   pixel at the largest size each is drawn: the full drawing at most about
   1.7 px per unit (the big preview in Settings on a 200 % display), the
   cursor-size one below 72 px, about 0.3 px per unit.
-- Every companion rides inline in the Settings and onboarding pages, and
-  WebView2 loads about 1.4 MB of page. The app's own code and style take
-  about 220 KB and the mark 85 KB; a traced character takes 390 to 700 KB.
-  The cobalt plane (390 KB) and arrow (440 KB) fit; a third character from
-  the same set (the crane, 426 KB, is the lightest) takes Settings to
-  1.59 MB and does not. `cargo test` (`every_page_fits_what_webview2_can_load`)
-  fails before a heavier set reaches anyone.
+- Heffy has no violet anywhere. `cargo test`
+  (`no_companion_and_not_the_mark_draws_violet`) checks every colour of
+  every companion, the poses and the mark (violet or lavender: hue 236 to
+  300 degrees, coloured, neither ink nor paper). The final cobalt set
+  (`C:\ft-site\r3\mascot\manifest.json`, accent cobalt, 17.12.2026) draws
+  thinking in sky cyan and passes as it is. For a set that still has violet
+  somewhere, `--no-violet OTHER_SET` takes such a state from another set
+  with the same drawing in the same place (within 2 units, so the tip does
+  not move); thinking without one keeps the idle drawing, any other violet
+  state is refused. Nothing is ever recoloured.
+- `--set-poses` writes the plane's poses the pages use (`poses/`, a 600 x
+  400 canvas): a wave on the welcome screen, celebrate on the last word of
+  the setup, fly-arc while a speech model downloads and sleeping on the
+  panel when no brain is connected. Each is one traced drawing with its
+  bounds, so the page frames the figure; a pose shows only while the plane
+  is the companion.
+- The pages carry the list of companions (name, blurb, sizes) in their HTML
+  and get the drawings over the bridge: the page asks `ui_companion` with a
+  built-in id (or `ui_pose` with a pose name) and the shell posts that
+  companion's states (or the pose) back. A traced
+  character takes 410 to 710 KB and WebView2 loads about 1.4 MB of page, so
+  the drawings stay out of it, and a page can only name a built-in
+  companion, never hand the app a drawing. `cargo test`
+  (`every_page_fits_what_webview2_can_load`,
+  `every_built_in_companion_reaches_the_pages_over_the_bridge`) checks both.
 
 Then look before you ship, through the app's own renderer, without replacing
 anything:
