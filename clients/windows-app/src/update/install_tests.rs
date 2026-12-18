@@ -288,6 +288,32 @@ fn a_declined_prompt_is_remembered_for_that_version() {
     assert!(declined(&folder, "0.3.0"));
 }
 
+/// G7: any install that did not finish (policy blocked it, the package failed,
+/// the person closed the prompt) stops Quit from running it again for that
+/// version; a finished one (0, or 3010 asking for a restart of Windows) does not
+/// leave the mark.
+#[test]
+fn an_install_that_did_not_finish_is_not_started_again_on_every_quit() {
+    for (code, marked) in [(1603, true), (1625, true), (1223, true), (-1, true), (1602, true), (0, false), (3010, false)] {
+        let s = setup(&format!("failed{code}"), "0.3.0");
+        let verify = |_: &Path, _: &str| verified(&s);
+        let f = Finish {
+            local: s.local.clone(),
+            system32: system32(&s, Some(code)),
+            installed: None,
+            installed_version: None,
+            elevated: false,
+            env: env(),
+            reopen_env: env(),
+            verify: &verify,
+        };
+        assert_eq!(finish_in(&s.staged, false, &f), Ok(Some(code)));
+        let folder = Folder::open(&s.local, false).unwrap().unwrap();
+        assert_eq!(declined(&folder, "0.3.0"), marked, "exit code {code}");
+        assert!(!declined(&folder, "0.4.0"), "a newer version is tried again");
+    }
+}
+
 #[test]
 fn nothing_installs_when_the_last_check_fails() {
     let s = setup("refused", "0.3.0");

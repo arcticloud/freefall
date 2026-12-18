@@ -81,6 +81,8 @@ pub const FINISH_FLAG: &str = "--finish-update";
 pub const RELEASES_URL: &str = "https://github.com/arcticloud/heffy/releases";
 /// Windows Installer: the person said no to the prompt.
 pub const MSI_DECLINED: i32 = 1602;
+/// Windows Installer: installed, and Windows should restart.
+pub const MSI_RESTART_DUE: i32 = 3010;
 
 pub const UNREADABLE: &str = "Heffy could not read the update check's answer. Try again later.";
 pub const STOP_TASK_FIRST: &str = "Stop the current task first. Heffy closes to install the update.";
@@ -1002,9 +1004,11 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
         .map(|st| st.code().unwrap_or(-1))
         .unwrap_or(-1);
     drop(held);
-    // 0 done, 3010 done (a restart of Windows is due), 1602 the person said no.
+    // 0 done, 3010 done (a restart of Windows is due), 1602 the person said no;
+    // anything else (policy, a failed package, no msiexec) did not install it,
+    // and quitting must not start it again every time (G7).
     log(&format!("msiexec ended with {code}"));
-    if code == MSI_DECLINED {
+    if code != 0 && code != MSI_RESTART_DUE {
         let _ = folder.write(
             DECLINED_FILE,
             serde_json::json!({ "version": s.version }).to_string().as_bytes(),
