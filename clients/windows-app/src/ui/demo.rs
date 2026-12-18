@@ -52,6 +52,7 @@ pub fn base_view() -> AppView {
         brain: BrainView { state: BrainState::Ready, detail: None },
         brain_unverified: false,
         cant_think: None,
+        dry_run: None,
         settings_ask: None,
         buddy: BuddyState::Working,
         label: "Working".into(),

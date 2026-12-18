@@ -3380,3 +3380,197 @@ fn the_talk_key_says_when_the_speech_model_is_not_on_this_pc() {
     h.act(UiAction::TalkDown);
     assert_eq!(h.rec.borrow().mic_starts, 1, "downloaded: the talk key records");
 }
+
+// ------------------------------------------------- first run, part 2: the mode
+
+/// Setup's "do things for me, or only show me?": saved as the mode the
+/// panel starts in, marked as chosen, and `confirm_risky` left alone.
+#[test]
+fn setup_saves_the_chosen_start_mode_and_nothing_else() {
+    let fresh = Settings { onboarded: false, ..accepted() };
+    assert!(!fresh.start_mode_chosen && fresh.mode == "dry-run", "nothing chosen on a fresh install");
+    let mut h = Harness::connected(fresh.clone());
+    h.act(UiAction::ChooseStartMode { mode: "background".into() });
+    let s = h.ctl.settings().clone();
+    assert!(s.mode == "background" && s.start_mode_chosen && s.confirm_risky, "{s:?}");
+    let saved = crate::settings::load_from(&h.dir);
+    assert!(saved.mode == "background" && saved.start_mode_chosen, "saved: the panel starts in it");
+    h.brain_ready();
+    // Background acts on one app on Windows: with none picked the session
+    // runs in Dry-run and says why (effective_mode), as before.
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
+    assert!(h.ctl.view().notices.iter().any(|n| n.starts_with("Background acts on one app")));
+    let mut h = Harness::connected(Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..fresh.clone() });
+    h.act(UiAction::ChooseStartMode { mode: "background".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "background");
+
+    let mut h = Harness::connected(fresh.clone());
+    h.act(UiAction::ChooseStartMode { mode: "dry-run".into() });
+    assert!(h.ctl.settings().mode == "dry-run" && h.ctl.settings().start_mode_chosen);
+    // Guide and Drive are not setup's answers; Drive keeps its own consent.
+    for m in ["drive", "guide", "anything"] {
+        let mut h = Harness::connected(fresh.clone());
+        h.act(UiAction::ChooseStartMode { mode: m.into() });
+        assert!(h.ctl.settings().mode == "dry-run" && !h.ctl.settings().start_mode_chosen, "{m}");
+    }
+    let off = Settings { confirm_risky: false, ..fresh };
+    let mut h = Harness::connected(off);
+    h.act(UiAction::ChooseStartMode { mode: "background".into() });
+    assert!(!h.ctl.settings().confirm_risky, "this screen does not touch confirm_risky");
+}
+
+fn dry_task(h: &mut Harness, id: i64, title: &str, origin: Option<&str>) {
+    for state in ["active", "done"] {
+        h.event(SessionEvent::Task(TaskUpdated {
+            task_id: json!(id),
+            state: state.into(),
+            title: title.into(),
+            notes: None,
+            routine: None,
+            origin: origin.map(Into::into),
+        }));
+    }
+}
+
+/// Background on Windows acts on one app: Private mode with it picked.
+fn with_app() -> Settings {
+    Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..accepted() }
+}
+
+fn real_click(task_id: &str) -> UiAction {
+    UiAction::RunForReal { task_id: task_id.into(), injected: false }
+}
+
+/// The owner asked to open Edge in Dry-run and nothing happened. Now the
+/// result says so, and "Do it for real" runs the same request in Background
+/// on the person's click, with risky steps still asking.
+#[test]
+fn a_dry_run_result_says_nothing_was_clicked_and_do_it_for_real_reruns_it() {
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 1, "open Microsoft Edge", Some("user"));
+    let d = h.ctl.view().dry_run.clone().expect("the Dry-run line");
+    assert_eq!((d.task_id.as_str(), d.title.as_str(), d.line.as_str()), ("s1/1", "open Microsoft Edge", DRY_RUN_LINE));
+    assert!(!d.needs_app);
+    assert_eq!(pill_says(&mut h), Some((BuddyState::Done, Some(DRY_RUN_LINE.into()))), "the bubble says it too");
+
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "background");
+    assert!(h.ctl.settings().confirm_risky, "risky steps still ask");
+    assert_eq!(h.ctl.view().dry_run, None);
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "background");
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    let asks: Vec<_> = h.sent().into_iter().filter(|m| matches!(m, Inbound::Ask { .. })).collect();
+    assert_eq!(asks, vec![Inbound::Ask { text: "open Microsoft Edge".into(), replay: false }], "the person's own request, once");
+    // A risky step inside the rerun asks, and only a real click answers it.
+    h.event(SessionEvent::ConfirmAsk(ConfirmAsk {
+        confirm_id: "c1".into(),
+        cmd_id: None,
+        summary: "Open Microsoft Edge".into(),
+        seconds: 8.0,
+        wake: false,
+        detail: None,
+    }));
+    assert!(h.ctl.view().confirm.is_some(), "the question is on screen");
+    // A Background result carries no Dry-run line.
+    dry_task(&mut h, 2, "open Microsoft Edge", Some("user"));
+    assert_eq!(h.ctl.view().dry_run, None);
+}
+
+/// Only the person's click: not a synthetic one, not the model, not a wake
+/// request, not a timer, and only for the result on screen.
+#[test]
+fn nothing_but_a_real_click_runs_it_for_real() {
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 1, "delete the old files", Some("user"));
+    // A program's click (SendInput), or a message with no flag at all.
+    h.act(UiAction::RunForReal { task_id: "s1/1".into(), injected: true });
+    let bare: UiAction = serde_json::from_str(r#"{"type":"run_for_real","task_id":"s1/1"}"#).unwrap();
+    assert_eq!(bare, UiAction::RunForReal { task_id: "s1/1".into(), injected: true }, "no flag counts as synthetic");
+    h.act(bare);
+    // The model: a task it adds, its words, a question, anything it sends.
+    h.event(SessionEvent::Log("Do it for real".into()));
+    h.event(task(5, "active", "Do it for real"));
+    h.event(task(5, "done", "Do it for real"));
+    // A wake request saying the words goes to the brain as speech, in Dry-run.
+    dry_task(&mut h, 6, "do it for real", Some("wake"));
+    // Time passes.
+    for _ in 0..50 {
+        h.ctl.tick();
+    }
+    assert_eq!(h.ctl.settings().mode, "dry-run", "nothing switched the mode");
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Ask { .. })), "nothing ran again");
+    // A result that is no longer on screen.
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "dry-run", "s1/1 is not the result on screen");
+
+    // A task the model added ends in Dry-run: no button for it.
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 9, "tidy the desktop", Some("model"));
+    assert_eq!(h.ctl.view().dry_run, None);
+    h.act(real_click("s1/9"));
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+
+    // A wake request's result may be run for real by a click, as a replay,
+    // which the brain checks at least as strictly as the wake word.
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 3, "open the bank site", Some("wake"));
+    assert!(h.ctl.view().dry_run.is_some());
+    h.act(real_click("s1/3"));
+    assert_eq!(h.ctl.settings().mode, "background");
+    h.brain_ready();
+    h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
+    assert!(h.sent().contains(&Inbound::Ask { text: "open the bank site".into(), replay: true }));
+}
+
+/// Mid-task, or after the mode changed, the button does nothing.
+#[test]
+fn do_it_for_real_waits_for_the_screen_to_be_quiet_and_goes_with_a_mode_change() {
+    let mut h = Harness::connected(with_app());
+    dry_task(&mut h, 1, "open notepad", Some("user"));
+    h.event(task(2, "active", "something else"));
+    assert_eq!(h.ctl.view().dry_run, None, "another task started");
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+
+    let mut h = Harness::connected(accepted());
+    dry_task(&mut h, 1, "open notepad", Some("user"));
+    h.act(UiAction::SetMode { mode: "guide".into() });
+    assert_eq!(h.ctl.view().dry_run, None, "the mode changed");
+}
+
+/// Background on Windows works in one app the person picked. With none,
+/// "Do it for real" would only show the same plan again: it says what to
+/// pick and leaves the mode and the result as they are.
+#[test]
+fn do_it_for_real_with_no_app_for_background_says_what_to_pick() {
+    let mut h = Harness::connected(accepted());
+    dry_task(&mut h, 1, "open Microsoft Edge", Some("user"));
+    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| d.needs_app));
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "dry-run");
+    assert!(h.ctl.view().dry_run.is_some(), "the button stays for after the app is picked");
+    assert_eq!(h.ctl.view().notices.last().map(String::as_str), Some(NEEDS_APP_LINE));
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Ask { .. })));
+    let s = Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..h.ctl.settings().clone() };
+    h.act(UiAction::SaveSettings { settings: s });
+    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| !d.needs_app));
+    h.act(real_click("s1/1"));
+    assert_eq!(h.ctl.settings().mode, "background");
+}
+
+/// The shell's rule for the button (ui/win.rs): only the panel, only while
+/// it shows that result, and only a click the mouse hook saw.
+#[test]
+fn the_shell_lets_only_a_real_panel_click_through_to_run_for_real() {
+    let win = include_str!("../ui/win.rs");
+    let rule = win.split("if let UiAction::RunForReal { task_id, injected } = &mut a {").nth(1).expect("the rule");
+    let rule = &rule[..rule.find("\n                }").unwrap()];
+    assert!(rule.contains("self.view.dry_run.as_ref().is_some_and(|d| d.task_id == *task_id)"), "{rule}");
+    assert!(
+        rule.contains("kind != PageKind::Panel || !self.panel_visible || !shown || !panel_click(self.hosts[i].hwnd, json)"),
+        "{rule}"
+    );
+    assert!(rule.contains("*injected = true;"));
+}

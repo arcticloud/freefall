@@ -174,6 +174,10 @@ pub struct Settings {
     /// The custom OpenAI-compatible endpoints the person added, to switch
     /// between them. Only `provider_base_url` decides where frames go.
     pub custom_providers: Vec<CustomProvider>,
+    /// The person answered setup's "do things for me, or only show me?":
+    /// `mode` is then their choice, and setup shows it selected. False on a
+    /// fresh install, so nothing looks chosen that they did not choose.
+    pub start_mode_chosen: bool,
 }
 
 pub const TEXT_SIZE_DEFAULT: &str = "default";
@@ -252,6 +256,7 @@ impl Default for Settings {
             wake_chime: true,
             provider_base_url: String::new(),
             custom_providers: Vec::new(),
+            start_mode_chosen: false,
         }
     }
 }
@@ -423,6 +428,21 @@ pub enum UiAction {
     /// ones. `injected` as for `ConfirmReply`.
     SettingsAnswer { keep: bool, injected: bool },
     SetMode { mode: String },
+    /// Setup's answer to "do things for me, or only show me?": `background`
+    /// or `dry-run`, saved as the mode the panel starts in. Leaves
+    /// `confirm_risky` as it is.
+    ChooseStartMode { mode: String },
+    /// "Do it for real" under a Dry-run result: Background, and the same
+    /// request again. Only the person's own click on the panel's button
+    /// counts: the shell sets `injected` unless the mouse hook saw a real
+    /// click there (as for `ConfirmReply`), and a missing flag counts as
+    /// synthetic. Nothing else sends it: not the model, not a wake request,
+    /// not a timer.
+    RunForReal {
+        task_id: String,
+        #[serde(default = "synthetic")]
+        injected: bool,
+    },
     SaveSettings { settings: Settings },
     SaveKey { env: String, value: Secret },
     DeleteKey { env: String },
@@ -677,6 +697,25 @@ pub struct SettingsAsk {
     pub changes: Vec<(String, String, String)>,
 }
 
+fn synthetic() -> bool {
+    true
+}
+
+/// A task that ended in Dry-run: what the panel and the bubble say, and the
+/// task "Do it for real" runs again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DryRunDone {
+    pub task_id: String,
+    /// The request, as History shows it.
+    pub title: String,
+    /// "I only showed what I would do. Nothing was clicked."
+    pub line: String,
+    /// Background acts on one app on Windows (Private mode with an app):
+    /// none is picked, so "Do it for real" cannot run it yet and says so.
+    pub needs_app: bool,
+}
+
 /// Why Heffy cannot think now, in plain words, and the one thing that fixes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -705,6 +744,10 @@ pub struct AppView {
     /// brain is connected or on its way.
     #[serde(default)]
     pub cant_think: Option<CantThink>,
+    /// The last task ended in Dry-run: the line and the "Do it for real"
+    /// button. None once anything else starts or the mode changes.
+    #[serde(default)]
+    pub dry_run: Option<DryRunDone>,
     pub buddy: BuddyState,
     /// Brain label as sent (`Thinking`), for the status line.
     pub label: String,

@@ -39,6 +39,12 @@ enum NoBrain {
 }
 
 /// What the pill says while a request ends because the brain went away.
+/// What a task that ended in Dry-run says, in the panel and the bubble.
+pub const DRY_RUN_LINE: &str = "I only showed what I would do. Nothing was clicked.";
+
+/// "Do it for real" with no app picked for Background.
+pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
+
 const LOST_BRAIN: &str = "Lost my brain: ask again";
 
 /// `client` in session.create.
@@ -248,6 +254,11 @@ pub struct Controller {
     /// Why the last start or session ended without a brain (for the panel's
     /// reason and the talk key's answer); None while one runs or starts.
     no_brain: Option<NoBrain>,
+    /// The Dry-run task on screen (`view.dry_run`) was the person's own,
+    /// typed or said with the talk key, not heard after the wake word: its
+    /// rerun is theirs too. A wake request reruns as a replay, which the
+    /// brain checks at least as strictly.
+    dry_run_user: bool,
     brain_failures: u32,
     pending: Vec<Inbound>,
     route: SharedRoute,
@@ -656,6 +667,7 @@ impl Controller {
             brain_at: None,
             brain_moved: None,
             no_brain: None,
+            dry_run_user: false,
             brain_failures: 0,
             pending: Vec::new(),
             route: Arc::new(Mutex::new(Route::default())),
@@ -943,6 +955,10 @@ impl Controller {
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
         self.view.cant_think = self.cant_think();
+        let needs_app = private_app(&self.settings).is_none();
+        if let Some(d) = self.view.dry_run.as_mut() {
+            d.needs_app = needs_app;
+        }
         self.view.wake.off = self.wake_off_reason();
         self.view.mode = self.settings.mode.clone();
         self.view.recent = self.history.recent(RECENT);
@@ -1457,6 +1473,8 @@ impl Controller {
                     self.set_mode(&mode)
                 }
             }
+            UiAction::ChooseStartMode { mode } => self.choose_start_mode(&mode),
+            UiAction::RunForReal { task_id, injected } => self.run_for_real(task_id, injected),
             UiAction::SaveSettings { settings } => match weakens_safety(&self.settings, &settings) {
                 Some(what) if self.busy() => self.refuse(what),
                 _ => self.save_settings(settings),
@@ -1881,9 +1899,68 @@ impl Controller {
             return;
         }
         self.settings.mode = mode.into();
+        self.view.dry_run = None;
         self.persist();
         if self.session.is_some() || self.conn != Conn::Off {
             self.connect();
+        }
+    }
+
+    /// Setup's "do things for me, or only show me?". Only the two answers it
+    /// offers; Guide and Drive stay in the panel (Drive with its consent).
+    fn choose_start_mode(&mut self, mode: &str) {
+        if !matches!(mode, "background" | "dry-run") {
+            self.notice(format!("Unknown start mode {mode:?}"));
+            return;
+        }
+        self.set_mode(mode);
+        if self.settings.mode == mode && !self.settings.start_mode_chosen {
+            self.settings.start_mode_chosen = true;
+            self.persist();
+        }
+        log(&format!("setup: starts in {mode}"));
+    }
+
+    /// "Do it for real": Background, and the request on screen again. The
+    /// person's own click only (`injected` is set by the shell unless the
+    /// mouse hook saw a real click on the button), and only for the Dry-run
+    /// result the panel shows. `confirm_risky` is untouched, so a risky
+    /// step in the rerun still asks.
+    fn run_for_real(&mut self, task_id: String, injected: bool) {
+        if injected {
+            log("run for real: a synthetic click was ignored");
+            self.trace("run_for_real:injected".into());
+            return;
+        }
+        let Some(d) = self.view.dry_run.clone().filter(|d| d.task_id == task_id) else {
+            log("run for real: not the Dry-run result on screen");
+            self.trace("run_for_real:stale".into());
+            return;
+        };
+        if self.busy() {
+            self.refuse("the mode");
+            return;
+        }
+        if private_app(&self.settings).is_none() {
+            // Background would open as Dry-run again (effective_mode): the
+            // request is not rerun to show the same plan twice.
+            log("run for real: Background has no app to act on");
+            self.notice(NEEDS_APP_LINE);
+            return;
+        }
+        self.view.dry_run = None;
+        self.set_mode("background");
+        if self.settings.mode != "background" {
+            return;
+        }
+        log("run for real: Background, the same request again");
+        self.trace("run_for_real".into());
+        if self.dry_run_user {
+            // The person's request, as they made it; memory has it already.
+            self.replays.push(d.title.clone());
+            self.ask(&d.title, false);
+        } else {
+            self.ask(&d.title, true);
         }
     }
 
@@ -3014,7 +3091,17 @@ impl Controller {
         }
         let finished = rec.finished();
         let item = rec.item();
+        // A Dry-run result says what happened, with "Do it for real" for a
+        // request the person made (typed, the talk key, or the wake word),
+        // never for one the model added.
+        let origin = rec.origin.clone();
+        let ours = matches!(origin.as_deref(), None | Some("user") | Some("wake"));
+        let dry = (t.state == "done" && rec.mode == "dry-run" && ours)
+            .then(|| DryRunDone { task_id: key.clone(), title: rec.title.clone(), line: DRY_RUN_LINE.into(), needs_app: false });
         if t.state == "active" {
+            if self.view.dry_run.as_ref().is_some_and(|d| d.task_id != key) {
+                self.view.dry_run = None;
+            }
             self.active_task = Some(key.clone());
         } else if finished && self.active_task.as_deref() == Some(key.as_str()) {
             self.active_task = None;
@@ -3034,8 +3121,13 @@ impl Controller {
         }
         self.history.upsert(item);
         self.history.mark();
+        if let Some(d) = dry {
+            self.dry_run_user = origin.as_deref() != Some("wake");
+            self.view.dry_run = Some(d);
+        }
         if t.state == "done" && self.view.buddy != BuddyState::Error {
-            self.buddy(BuddyState::Done, None);
+            let line = self.view.dry_run.as_ref().filter(|d| d.task_id == key).map(|d| d.line.clone());
+            self.buddy(BuddyState::Done, line);
         }
         if finished && self.settings.follow_cursor {
             self.overlay(OverlayCmd::Follow);
