@@ -287,12 +287,12 @@ impl Overlay {
             let target = match self.gfx.target(hwnd, r.w as u32, r.h as u32) {
                 Ok(t) => t,
                 Err(e) => {
-                    let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+                    let was_visible = IsWindowVisible(hwnd).as_bool();
                     let _ = DestroyWindow(hwnd);
                     if was_visible {
                         crate::ui::shield::note_changed();
                     }
-                    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    if !IsWindow(Some(hwnd)).as_bool() {
                         crate::ui::shield::forget(hwnd.0 as isize);
                     }
                     return Err(format!("swap chain: {e}"));
