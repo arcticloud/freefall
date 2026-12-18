@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import socket
 import sys
 import threading
@@ -1703,3 +1704,41 @@ def test_g6_settings_calls_it_in_use_only_when_the_plan_says_ready():
     group = js[js.index("function PcGroup"):]
     group = group[: group.index("\n  }")]
     assert "o.active && o.state === 'ready'" in group, group
+
+
+def _junction(link: Path, target: Path) -> None:
+    import subprocess
+
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+
+def test_g4_a_junction_above_the_models_folder_stops_install_remove_and_the_device_file(catalogue, tmp_path, monkeypatch):
+    """[G4] `%USERPROFILE%\\.heffy` swapped for a junction: nothing is created,
+    written or deleted in the place it leads to."""
+    victim = tmp_path / "victim"
+    (victim / "models" / lv.MODELS["test"].folder).mkdir(parents=True)
+    keep = victim / "models" / lv.MODELS["test"].folder / "m.gguf"
+    keep.write_bytes(b"precious")
+    link = tmp_path / "dot-heffy"
+    _junction(link, victim)
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(link / "models"))
+    before = sorted(str(p) for p in victim.rglob("*"))
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv.install("test", client=client(catalogue))
+    assert catalogue.requests == []
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv.remove("test")
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv._write_device("test", "cpu")
+    assert keep.read_bytes() == b"precious"
+    assert sorted(str(p) for p in victim.rglob("*")) == before, "nothing was made or removed there"
+
+
+def test_g4_a_dangling_junction_in_place_of_the_runner_folder_is_not_skipped(catalogue, tmp_path):
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    _junction(lv.runner_dir(), gone) if lv.models_root().mkdir(parents=True, exist_ok=True) is None else None
+    gone.rmdir()  # the link now points nowhere: .exists() says False
+    assert not lv.runner_dir().exists() and os.path.lexists(lv.runner_dir())
+    with pytest.raises(lv.LocalVisionError, match="link"):
+        lv.install("test", client=client(catalogue))

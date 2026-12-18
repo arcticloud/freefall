@@ -425,15 +425,29 @@ def _open_plain(path: Path, mode: str):
     return f
 
 
+def _no_links_above(d: Path) -> None:
+    """Before anything is made, written or removed in or under `d`: no folder
+    of the path from the drive down is a link (a junction put in place of
+    `.heffy` would send all of it elsewhere), and the drive is a local one.
+    What does not exist yet cannot be a link."""
+    for p in _chain(d):
+        try:
+            attrs = os.lstat(p).st_file_attributes
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise LocalVisionError(f"Heffy cannot check {p} ({exc.strerror or exc}), so it does not save the model there.") from exc
+        if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+            raise LocalVisionError(f"{p} is a link to another place, so Heffy does not touch the model there.")
+    if sys.platform == "win32" and _kernel32().GetDriveTypeW(Path(os.path.abspath(d)).anchor) == 4:  # DRIVE_REMOTE
+        raise LocalVisionError(f"{Path(os.path.abspath(d)).anchor} is a network drive, so Heffy does not save the model there.")
+
+
 def _guard_dir(d: Path) -> None:
-    """Before anything is written in `d`: it is not a link and only this user
-    and the system can change it (the check `hold` makes at every start)."""
-    try:
-        attrs = os.lstat(d).st_file_attributes
-    except (FileNotFoundError, AttributeError):
-        attrs = 0
-    if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
-        raise LocalVisionError(f"{d} is a link to another place, so Heffy does not save the model there.")
+    """Before anything is written in `d`: it and what is above it are not
+    links and only this user and the system can change it (the check `hold`
+    makes at every start)."""
+    _no_links_above(d)
     if not _trusted(d):
         raise LocalVisionError(f"The folder {d} lets other programs or users change it, so Heffy does not save the model there.")
 
@@ -595,10 +609,13 @@ def install(
     http = client or download_client()
     root = models_root()
     try:
+        _no_links_above(root)  # before even one folder is made
         root.mkdir(parents=True, exist_ok=True)
         _guard_dir(root)
-        if bundled_runner() is None and runner_dir().exists():
-            _guard_dir(runner_dir())
+        if bundled_runner() is None:
+            _no_links_above(runner_dir())
+            if os.path.lexists(runner_dir()):  # also a link that leads nowhere
+                _guard_dir(runner_dir())
         # A paused install can be killed while it unpacks: its folder stays.
         for left in root.glob(RUNNER.folder + ".*.tmp"):
             shutil.rmtree(left, ignore_errors=True)
@@ -617,6 +634,7 @@ def install(
             z.unlink(missing_ok=True)
         base = 0 if bundled_runner() is not None else RUNNER.archive.size
         d = model_dir(spec)
+        _no_links_above(d)
         d.mkdir(parents=True, exist_ok=True)
         _guard_dir(d)
         for f in m.files:
@@ -636,7 +654,10 @@ def remove(spec: str = DEFAULT) -> None:
     stop()
     root = models_root()
     # The installer's runner is not ours to remove.
-    for p in ((model_dir(spec),) if bundled_runner() else (runner_dir(), model_dir(spec))):
+    targets = (model_dir(spec),) if bundled_runner() else (runner_dir(), model_dir(spec))
+    for p in (root, *targets):
+        _no_links_above(p)
+    for p in targets:
         try:
             shutil.rmtree(p)
         except FileNotFoundError:
@@ -1204,6 +1225,7 @@ def _write_device(spec: str, device: str) -> None:
     """device.txt, written to a new file and renamed over the old one: a link
     or a second name left in its place is replaced, never written through."""
     d = model_dir(spec)
+    _no_links_above(d)
     fd, tmp = tempfile.mkstemp(prefix="device.", suffix=".tmp", dir=d)
     try:
         with os.fdopen(fd, "w", encoding="ascii") as f:
