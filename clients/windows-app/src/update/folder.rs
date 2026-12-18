@@ -71,12 +71,13 @@ impl Folder {
         &self.path
     }
 
-    /// The held folder is still a plain folder (asked of the open handle,
-    /// not of the name).
+    /// Every held folder from the drive down is still a plain folder and each
+    /// one is where the one above it says (asked of the open handles, not of
+    /// the names): none was swapped for a link, none opened through one (G5).
     fn still_plain(&self) -> bool {
         #[cfg(windows)]
         {
-            self.held.last().is_some_and(win::plain_dir)
+            win::chain_whole(&self.held)
         }
         #[cfg(not(windows))]
         {
@@ -286,6 +287,7 @@ mod win {
         fn GetCurrentProcess() -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
         fn GetFileInformationByHandle(file: *mut c_void, info: *mut ByHandleInfo) -> i32;
+        fn GetFinalPathNameByHandleW(file: *mut c_void, out: *mut u16, len: u32, flags: u32) -> u32;
     }
 
     pub(super) fn elevated() -> bool {
@@ -306,7 +308,7 @@ mod win {
     /// One folder of the chain, opened as itself (a link is opened as the
     /// link), shared for reading and writing (renames and links made inside
     /// need that) but never for delete or rename.
-    fn open_dir(p: &Path, last: bool) -> std::io::Result<File> {
+    pub(super) fn open_dir(p: &Path, last: bool) -> std::io::Result<File> {
         let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | if last { READ_CONTROL | WRITE_DAC } else { 0 };
         File::options()
             .access_mode(access)
@@ -318,6 +320,32 @@ mod win {
     pub(super) fn plain_dir(f: &File) -> bool {
         f.metadata()
             .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    }
+
+    /// Where the open handle really is (`\\?\C:\...`), lower-cased.
+    fn final_path(f: &File) -> Option<String> {
+        let mut buf = vec![0u16; 4096];
+        // SAFETY: a live handle and a buffer of the length given.
+        let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+        (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]).to_lowercase())
+    }
+
+    /// Each folder in `held` (the drive first) is a plain folder, and each one
+    /// below the first lies directly under the one before it. A folder that
+    /// became a junction after it was opened fails the first test; one that
+    /// was opened through a junction (its parent was one a moment before)
+    /// fails the second, even if the junction is gone again (G5).
+    pub(super) fn chain_whole(held: &[File]) -> bool {
+        if held.is_empty() || !held.iter().all(plain_dir) {
+            return false;
+        }
+        let paths: Option<Vec<String>> = held.iter().map(final_path).collect();
+        paths.is_some_and(|p| {
+            p.windows(2).all(|w| {
+                let parent = w[0].trim_end_matches('\\');
+                w[1].strip_prefix(parent).is_some_and(|rest| rest.starts_with('\\') && !rest[1..].contains('\\'))
+            })
+        })
     }
 
     pub(super) fn open(local_dir: &Path, create: bool) -> Result<Option<Folder>, String> {
@@ -352,6 +380,12 @@ mod win {
             }
             held.push(f);
         }
+        // Every folder above `updates` can be turned into a junction in place
+        // while it is empty (it is shared for writing), or `updates` opened
+        // through one: ask all the handles again, not only the last (G5).
+        if !chain_whole(&held) {
+            return Err(REFUSED.into());
+        }
         let dir = held.last().ok_or(REFUSED)?;
         if !freefall_windows::trust::handle_trusted(dir) {
             protect(dir)?;
@@ -364,7 +398,7 @@ mod win {
         // for renames inside to work. A held file inside means it is never
         // empty. The check after it catches a swap made before it existed.
         let anchor = anchor(&path)?;
-        if !plain_dir(held.last().ok_or(REFUSED)?) {
+        if !chain_whole(&held) {
             return Err(REFUSED.into());
         }
         Ok(Some(Folder { path, held, _anchor: Some(anchor) }))
@@ -699,6 +733,29 @@ mod tests {
         junction_in_place(&loose, &target, 0x4000_0000).unwrap();
         assert!(std::fs::symlink_metadata(&loose).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir(&loose);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn g5_a_folder_opened_through_a_junction_is_not_a_whole_chain() {
+        let root = scratch("g5");
+        let local = root.join("Heffy");
+        let f = Folder::open(&local, true).unwrap().unwrap();
+        assert!(win::chain_whole(&f.held), "an ordinary chain is whole");
+        drop(f);
+        // An empty Heffy turns into a junction to `target` after it was
+        // opened, and `updates` is then opened by its path, through it.
+        let (heffy, target) = (root.join("heffy2"), root.join("target"));
+        std::fs::create_dir_all(&heffy).unwrap();
+        std::fs::create_dir_all(path_in(&target)).unwrap();
+        let held = [win::open_dir(&root, false).unwrap(), win::open_dir(&heffy, false).unwrap()];
+        assert!(win::chain_whole(&held));
+        junction_in_place(&heffy, &target, 0x4000_0000).unwrap();
+        assert!(!win::chain_whole(&held), "Heffy itself became a link");
+        // `updates` opened by its path now lands in the target: not under Heffy.
+        let through = win::open_dir(&path_in(&heffy), true).unwrap();
+        let [root_h, heffy_h] = held;
+        assert!(!win::chain_whole(&[root_h, heffy_h, through]));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
