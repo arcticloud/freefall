@@ -6376,10 +6376,30 @@ fn a_notification_sound_heffy_plays_itself_is_not_other_sound_either() {
     assert!(sent.contains(&Inbound::WakeSound(Sound::Unknown)), "{sent:?}");
     assert!(!sent.contains(&Inbound::WakeSound(Sound::Playing)));
     assert!(!sent.contains(&Inbound::WakeSound(Sound::Silent)));
+    // The rule the controller applied, on the non-empty timeline itself:
+    // a peak inside one of Heffy's own sounds is not other sound, and it is
+    // never a silence certificate either.
+    assert_eq!(
+        super::wakesound::verdict(
+            Some(&readings),
+            from,
+            std::time::Instant::now(),
+            &[],
+            &h.rec.borrow().own_spans.clone()
+        ),
+        Sound::Unknown,
+        "the rule: a masked peak is neither playing nor silent"
+    );
     // The same readings with an empty timeline: the peak is other sound.
     h.rec.borrow_mut().own_spans = Arc::new(crate::audio::OwnSpans::new());
     assert_eq!(
-        super::wakesound::verdict(Some(&readings), from, std::time::Instant::now(), &[], &crate::audio::OwnSpans::new()),
+        super::wakesound::verdict(
+            Some(&readings),
+            from,
+            std::time::Instant::now(),
+            &[],
+            &crate::audio::OwnSpans::new()
+        ),
         Sound::Playing,
         "same readings, empty timeline: playing"
     );
@@ -6387,7 +6407,9 @@ fn a_notification_sound_heffy_plays_itself_is_not_other_sound_either() {
 
 /// The chime and a notification right behind it: two own sounds in a row in
 /// the lookback are both left out — not other sound, and never certified as
-/// silence — and the request still runs hands-free.
+/// silence — and the request still runs hands-free. The clock is
+/// deterministic: both sounds are moved into the recent past, where the
+/// meter's readings already reach, so no real sleep has to pass first.
 #[test]
 fn the_chime_and_a_sound_right_behind_it_are_both_left_out() {
     use heffy_client_core::protocol::Sound;
@@ -6403,25 +6425,79 @@ fn the_chime_and_a_sound_right_behind_it_are_both_left_out() {
     assert_eq!(spans.len(), 1, "the chime's span is on the timeline");
     assert_eq!(spans[0], (c_at, c_at + c_len + crate::audio::own_spans::DEVICE_TAIL));
     // A notification right behind the chime's tail, registered the same way
-    // (300 ms of synthetic PCM at the 24 kHz render rate).
+    // (300 ms of synthetic PCM at the 24 kHz render rate). Both sounds move
+    // back as a whole, the chime's heard window and its span with them, so
+    // the meter sees both without any wall time passing.
     let pcm = vec![0i16; 24_000 * 3 / 10];
     let len = std::time::Duration::from_secs_f64(pcm.len() as f64 / 24_000.0);
-    let at = c_at + c_len + crate::audio::own_spans::DEVICE_TAIL;
-    h.rec.borrow().own_spans.register(at, len);
-    own.borrow_mut().push((at, len));
-    // Give the meter time to hear both sounds, then the request ends.
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(len, std::time::Duration::from_millis(300));
+    let ms = std::time::Duration::from_millis;
+    let now = std::time::Instant::now();
+    let c2 = now.checked_sub(ms(900)).expect("the chime in the recent past");
+    let n_at = c2 + c_len + crate::audio::own_spans::DEVICE_TAIL;
+    let timeline = Arc::new(crate::audio::OwnSpans::new());
+    timeline.register(c2, c_len);
+    timeline.register(n_at, len);
+    let shifted = timeline.spans();
+    assert_eq!(
+        shifted,
+        vec![
+            (c2, c2 + c_len + crate::audio::own_spans::DEVICE_TAIL),
+            (n_at, n_at + len + crate::audio::own_spans::DEVICE_TAIL),
+        ],
+        "both spans, computed by the same production calculation"
+    );
+    h.rec.borrow_mut().own_spans = timeline.clone();
+    h.rec.borrow_mut().chime_heard = Some((c2, c_len));
+    own.borrow_mut().clear();
+    own.borrow_mut().push((c2, c_len));
+    own.borrow_mut().push((n_at, len));
+    // The request ends with no sleep: the meter's readings already cover
+    // both windows.
     h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
     let sent = h.sent();
     assert!(sent.contains(&Inbound::WakeSound(Sound::Unknown)), "{sent:?}");
     assert!(!sent.contains(&Inbound::WakeSound(Sound::Playing)));
     assert!(!sent.contains(&Inbound::WakeSound(Sound::Silent)));
-    // The same readings with an empty timeline: the peaks are other sound.
-    h.rec.borrow_mut().own_spans = Arc::new(crate::audio::OwnSpans::new());
-    let from = std::time::Instant::now().checked_sub(super::wakesound::LOOKBACK).expect("the lookback");
+    // Each sound produced its own peak: a loud reading inside the chime's
+    // span and a loud reading inside the notification's span.
+    let from = now.checked_sub(super::wakesound::LOOKBACK).expect("the lookback");
     let readings = OwnMeter(h.rec.clone(), own.clone()).readings(from).expect("readings");
+    assert!(
+        readings
+            .iter()
+            .any(|(t, p)| *p >= 0.3 && *t >= c2 && *t <= c2 + c_len + crate::audio::own_spans::DEVICE_TAIL),
+        "the chime produced its own peak"
+    );
+    assert!(
+        readings
+            .iter()
+            .any(|(t, p)| *p >= 0.3 && *t >= n_at && *t <= n_at + len + crate::audio::own_spans::DEVICE_TAIL),
+        "the notification produced its own peak"
+    );
+    // The rule the controller applied, on the non-empty timeline itself:
+    // peaks inside Heffy's own sounds are not other sound, and they are
+    // never a silence certificate either.
     assert_eq!(
-        super::wakesound::verdict(Some(&readings), from, std::time::Instant::now(), &[], &crate::audio::OwnSpans::new()),
+        super::wakesound::verdict(
+            Some(&readings),
+            from,
+            std::time::Instant::now(),
+            &[],
+            &timeline
+        ),
+        Sound::Unknown,
+        "the rule: masked peaks are neither playing nor silent"
+    );
+    // The same readings with an empty timeline: the peaks are other sound.
+    assert_eq!(
+        super::wakesound::verdict(
+            Some(&readings),
+            from,
+            std::time::Instant::now(),
+            &[],
+            &crate::audio::OwnSpans::new()
+        ),
         Sound::Playing,
         "same readings, empty timeline: playing"
     );
