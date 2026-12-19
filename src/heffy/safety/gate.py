@@ -419,7 +419,19 @@ def _windows_search(rx: re.Pattern, text: str) -> bool:
 _DEFENDER_ARM_V1 = "\n          | (?:set|add)-mppreference\\b[^;&|\\r\\n]*?\\s[-–—―](?:d\\w*+|exclusion\\w*+)"
 if WINDOWS_DENY_TEXT_V1.pattern.count(_DEFENDER_ARM_V1) != 1:
     raise RuntimeError("WINDOWS_DENY_TEXT_V1 lost its Defender arm")
-WINDOWS_DENY_TEXT_ANYWHERE = re.compile(WINDOWS_DENY_TEXT_V1.pattern.replace(_DEFENDER_ARM_V1, ""), re.I | re.X)
+# V1 predates the round-two fix for `-cmd -cmd ...` (S1 review, F11): a
+# shell's name right after - or / is a switch, not the shell. The
+# anywhere-reading keeps the same fix, or it scans every switch again from
+# each name (quadratic: about 250 ms at 6,000 characters).
+_SHELL_V1 = "(?:\\b(?:cmd|powershell|pwsh)(?:\\.exe)?"
+if WINDOWS_DENY_TEXT_V1.pattern.count(_SHELL_V1) != 1:
+    raise RuntimeError("WINDOWS_DENY_TEXT_V1 lost its shell arm")
+WINDOWS_DENY_TEXT_ANYWHERE = re.compile(
+    WINDOWS_DENY_TEXT_V1.pattern.replace(_DEFENDER_ARM_V1, "").replace(
+        _SHELL_V1, "(?:(?<![-/])\\b(?:cmd|powershell|pwsh)(?:\\.exe)?"
+    ),
+    re.I | re.X,
+)
 # Characters prose may hold besides letters, digits and whitespace.
 _PROSE_CHARS = frozenset(".,!?'-:\\/")
 # Words after which start is a command, not prose: start itself, saps,
