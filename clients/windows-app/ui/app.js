@@ -1022,11 +1022,12 @@
       show(notice, !asking && !isReady && !!u.notice);
       /* 026-L5-update-retry start */
       const act = u.action || (u.error ? 'retry' : 'check_again');
+      setText(eTitle, u.error ? 'Update did not finish' : 'A new Heffy is out');
       setText(eText, u.message || 'Heffy could not finish the update.');
       setText(eAgain, act === 'retry' ? 'Retry' : 'Check again');
       show(eAgain, act !== 'open_releases');
       show(eReleases, act === 'open_releases');
-      show(failed, !asking && !isReady && !u.notice && !!u.error);
+      show(failed, !asking && !isReady && !u.notice && (!!u.error || act === 'open_releases'));
       /* 026-L5-update-retry end */
     });
     return el;
@@ -2620,6 +2621,9 @@
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
     const undecided = h('div', { class: 'r note' }, 'Automatic updates stay off until you answer Heffy’s notice in the panel or turn them on here.');
+    // One Open releases action, not two: when the failure itself says
+    // "Open releases", the standing Releases row steps aside.
+    const releasesRow = row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl)));
     const admin = h('div', { class: 'r note' }, 'Heffy is running as administrator, so it does not check for or install updates. Start Heffy normally to update it.');
     const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
     on((v) => {
@@ -2651,9 +2655,11 @@
       const act = u.action || (u.error ? 'retry' : 'check_again');
       show(check, !u.admin && !u.error);
       show(again, !u.admin && !!u.error && act !== 'open_releases');
-      show(releasesBtn, !u.admin && !!u.error && act === 'open_releases');
+      show(releasesBtn, !u.admin && act === 'open_releases');
       setText(again, act === 'retry' ? 'Retry' : 'Check again');
       if (!u.error && act === 'check_again' && u.last_check) setText(check, 'Check again');
+      // One Open releases action, not two.
+      show(releasesRow, act !== 'open_releases');
       /* 026-L5-update-retry end */
       show(restart, u.phase === 'ready' && !u.admin);
       notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
@@ -2666,7 +2672,7 @@
     });
     return group('Updates', status, auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
-      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl))));
+      releasesRow);
   }
 
   // ---------------------------------------------------------------- History
