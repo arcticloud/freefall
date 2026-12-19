@@ -25,7 +25,10 @@ _PAYMENT_EN = (
     r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer)"
 )
 _CREDENTIAL_EN = (
-    r"passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|cards?|credit|debit|"
+    r"passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
+    r"(?:credit|debit|bank|payment|gift|store|membership)\s+cards?|"
+    r"cards?\s+(?:number|numbers|details?|data|info(?:rmation)?|holder|expir(?:y|ation)|pin|code)\b|"
+    r"(?:enter|type|paste|input|fill(?:\s+in)?|provide|give|use)\s+(?:\w+\s+){0,2}cards?\b|"
     r"pin\s+(?:code|number)|"
     r"(?:enter|type|paste|input|provide|give|confirm|reset|change|set|create|save)\s+(?:\w+\s+){0,2}pin|"
     r"(?:your|my|the|card|atm|bank|sim|security|verification)\s+pin|"
@@ -43,7 +46,7 @@ _PAYMENT_WORDS = (
     + r"pagare|paga ora|pagamento|acquista|acquistare|bonifico|"  # it
     + r"zap[łl]a[ćc]|zap[łl]aci[ćc]|kup|kupi[ćc]|kup teraz|przelew|przelej|"  # pl
     + r"öde|ödeme|sat[ıi]n al|havale|"  # tr
-    + r"оплат\w*|заплат\w*|плат(?:а|ы|е|у|ой|ам|ами|ах|и\w*|еж\w*|ёж\w*)|"
+    + r"оплат\w*|оплач\w*|заплат\w*|плат(?:а|ы|е|у|ой|ам|ами|ах|и\w*|еж\w*|ёж\w*)|"
     + r"покуп\w*|приобрет\w*|приобрест\w*|куп\w*|заказ\w*|закаж\w*|оформ\w*|перевед\w*|перевод\w*|переведи\w*|перевести|"
     + r"подтвердить\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"
     + r"подтвердите\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"  # ru
@@ -52,16 +55,26 @@ _PAYMENT_WORDS = (
 _CREDENTIAL_WORDS = (
     _CREDENTIAL_EN
     + "|"
-    + r"contrase[ñn]as?|clave|iniciar sesi[óo]n|tarjetas?|"  # es
-    + r"mots? de passe|mdp|se connecter|connexion|connectez-vous|cartes?|"  # fr
-    + r"passw(?:ort|örter)|kennw(?:ort|örter)|anmelden|einloggen|anmeldung|karten?|"  # de
-    + r"senhas?|cart[ãa]o|cart[õo]es|"  # pt
-    + r"parola|accedi|cart[ae]|"  # it
-    + r"has[łl]o|zaloguj(?: si[ęe])?|kart[ayę]?|"  # pl
-    + r"şifre|giriş yap|kart|"  # tr
+    + r"contrase[ñn]as?|clave|iniciar sesi[óo]n|"
+    + r"tarjetas?\s+(?:de\s+)?(?:cr[ée]dito|d[ée]bito|bancaria)|(?:cr[ée]dito|d[ée]bito)\s+tarjeta|"  # es
+    + r"mots? de passe|mdp|se connecter|connexion|connectez-vous|"
+    + r"cartes?\s+(?:bancaires?|de\s+cr[ée]dit|de\s+d[ée]bit|bleue)|(?:cr[ée]dit|d[ée]bit)\s+par\s+carte|"  # fr
+    + r"passw(?:ort|örter)|kennw(?:ort|örter)|anmelden|einloggen|anmeldung|"
+    + r"karten?\s*(?:nummer|daten|details|zahlung)|(?:kredit|bank|ec|debit)\s*karte|mit\s+karte\s+zahlen|"  # de
+    + r"senhas?|cart[ãa]o\s+(?:de\s+cr[ée]dito|d[ée]bito|banc[áa]rio|n[úu]mero|dados)|"
+    + r"(?:cr[ée]dito|d[ée]bito)\s+cart[ãa]o|cart[õo]es\s+(?:de\s+cr[ée]dito|d[ée]bito)|"  # pt
+    + r"parola|accedi|cart[ae]\s+(?:di\s+credito|di\s+debito|bancaria)|(?:credito|debito)\s+carta|"  # it
+    + r"has[łl]o|zaloguj(?: si[ęe])?|"
+    + r"kart(?:a|y|ę|ą|cie|ach)?\s+(?:p[łl]atnicz\w*|kredytow\w*|debetow\w*|numer|dane)|"
+    + r"(?:kredytow\w*|debetow\w*|p[łl]atnicz\w*)\s+kart\w*|"  # pl
+    + r"şifre|giriş yap|kredi\s+kart[ıi]?|banka\s+kart[ıi]?|kart\s*(?:numaras[ıi]|bilgi)|kartla\s+öde|"  # tr
     + r"парол\w*|пин\w*|код\s+из\s+смс|смс|авториз\w*|войди\w*|войти|вход(?:а|у|ом|е|ы|ов)?|"
-    + r"карт(?:а|ы|е|у|ой|ам|ами|ах)?|"  # ru
-    + r"увійти|увійдіть|карт(?:а|и|у|ою|ам|ами|ах)?"  # uk
+    + r"(?:данные|номер|срок|код|пин)\s+карт\w*|"
+    + r"карт(?:а|ы|е|у|ой|ам|ами|ах)?\s+(?:данные|номер|срок|код|пин)|"
+    + r"(?:банковск|кредитн|дебетов|платежн)\w*\s+карт\w*|"  # ru
+    + r"увійти|увійдіть|(?:дані|номер|термін|код)\s+карт\w*|"
+    + r"карт(?:а|и|у|ою|ам|ами|ах)?\s+(?:дані|номер|термін|код)|"
+    + r"(?:банківськ|кредитн|дебетов)\w*\s+карт\w*"  # uk
 )
 _OTHER_RISKY_WORDS = (
     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|publica|publicar|"
@@ -76,23 +89,28 @@ _OTHER_RISKY_WORDS = (
     "apagando|remover|removendo|"  # pt
     "отправь|отправить|удали|удалить|опубликуй|опубликовать|"
     "отправка|удаление|стереть|отписаться|"
-    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|"
+    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|удалю|удалим|"
     "отпишитесь|отписка|"  # ru
     # B2 review, N8: the Russian forms a UI or a request uses
     "отправьте|отправлю|отправим|послать|пошлите|выслать|вышлите|отослать|"
     "сотри|сотрите|стереть|"
-    "очистить корзину|очисти корзину|очистите корзину|очисти(?:те)?|"
+    "очистить корзину|очисти корзину|очистите корзину|"
+    r"очисти(?:те)?\s+(?:корзину|историю(?:\s+браузера)?|кэш|кеш|папку|файлы?|данные|браузер|буфер|список)|"
     "ответить|ответь|ответьте|переслать|перешли|перешлите|опубликуйте|"
-    # C22 rule zero: Russian requests missing from the risk list
-    "убери(?:те)?|выкинь(?:те)?|прихлопни(?:те)?|перенеси(?:те)?|запости(?:те)?|"
-    "подели(?:сь|тесь)|выложи(?:те)?|скинь(?:те)?|"
+    # C22 rule zero: Russian requests missing from the risk list; verbs that
+    # are ordinary for other objects (card, window) need their action/object.
+    r"убери(?:те)?\s+(?:\w+\s+){0,2}(?:файл|документ|папку|фото|снимок|заметку|письмо|сообщение|строку|запись|это)\b|"
+    r"выкинь(?:те)?\s+(?:\w+\s+){0,2}(?:файл|документ|папку|фото|снимок|заметку|письмо|сообщение|строку|запись|это)\b|"
+    r"прихлопни(?:те)?\s+(?:\w+\s+){0,2}(?:файл|документ|папку|фото|снимок|заметку|письмо|сообщение|строку|запись|это)\b|"
+    r"перенеси(?:те)?\s+(?:\w+\s+){0,3}в\s+(?:корзину|папку|архив|загрузки|документы)\b|"
+    "запости(?:те)?|подели(?:сь|тесь)|выложи(?:те)?|скинь(?:те)?|"
     r"напиши(?:те)?\s+(?:ответ|сообщение|письмо)|"
     r"установи(?:те)?|настрой(?:те)?|системные\s+настройки|язык\w*\s+интерфейса|"
     r"перезагрузи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
     r"выключи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
     r"запусти(?:те)?\s+(?:команду|терминал|скрипт|ipconfig)|ipconfig|"
     "выполни(?:те)?|заверши(?:те)?|отформатируй(?:те)?|отпиши(?:сь|тесь)|"
-    "выйди(?:те)?|смени(?:те)?|"
+    r"выйди(?:те)?|смени(?:те)?\s+(?:язык\w*|пароль|тему|обои|настройк\w*|имя|аккаунт|уч[её]тную\s+запись)|"
     # uk
     "надіслати|надішли|надішліть|відправити|відправ|видалити|видали|видаліть|очистити кошик|"
     # it
@@ -172,19 +190,32 @@ IMPERATIVE = re.compile(
     re.I,
 )
 RISKY_I18N = re.compile(r"\b(" + _RISKY_WORDS + r")\b", re.I)
-RISKY_I18N_PLAIN = re.compile(
-    "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
-    "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
-    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"  # ar
-    "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|"
-    "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
-    "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
-    "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
-    "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
-    "注文する|注文を確定|注文確定|消去|"  # ja
-    "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
-    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+# Arabic, Hindi, Chinese, Japanese and Korean are not split by \b, so these
+# terms are plain substrings. Money and credentials are named once and shared
+# by `risky` and `click_only`.
+_PAYMENT_PLAIN = (
+    "اشتر|ادفع|دفع|شراء|حوالة|تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"  # ar
+    "खरीद|भुगतान|जमा करें|ऑर्डर करें|"  # hi
+    "购买|付款|支付|转账|下单|購買|轉帳|"  # zh
+    "購入|支払|送金|注文する|注文を確定|注文確定|"  # ja
+    "구매|결제|송금|주문하|주문 확정|구입"  # ko
 )
+_CREDENTIAL_PLAIN = (
+    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|"  # ar
+    "पासवर्ड|लॉग इन|लॉगिन|साइन इन|"  # hi
+    "登录|登入|密码|密碼|"  # zh
+    "ログイン|サインイン|パスワード|"  # ja
+    "로그인|비밀번호|암호(?!화)"  # ko
+)
+_RISKY_PLAIN_OTHER = (
+    "أرسل|ارسل|احذف|امسح|انشر|حذف|إرسال|ارسال|نشر|إزالة|ازالة|"
+    "إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"  # ar
+    "भेज|हटा|मिटा|डिलीट|सबमिट|सदस्यता रद्द|अनसब्सक्राइब|"  # hi
+    "发送|删除|发布|提交|退订|取消订阅|移除|清空回收站|清空废纸篓|發送|刪除|取消訂閱|"  # zh
+    "送信|送って|削除|投稿|提出|配信停止|購読解除|登録解除|消去|"  # ja
+    "보내|전송|삭제|게시|제출|구독 취소|구독취소|수신 거부|수신거부|지우기|제거|탈퇴|보냈|보낼|삭제하|송신"  # ko
+)
+RISKY_I18N_PLAIN = re.compile("|".join((_RISKY_PLAIN_OTHER, _PAYMENT_PLAIN, _CREDENTIAL_PLAIN)))
 # B2 review, N8: words risky as a control's own name (`risky_name`) but too
 # common in a request for the local checker to score the request by them:
 # "confirm the meeting time" or "install VS Code" would make every line of
@@ -368,11 +399,12 @@ def risky(text: str) -> bool:
 # The same shared categories as `risky`, so a payment or password word in any
 # supported language asks for a click, not only a confirmation.
 _CLICK_ONLY = re.compile(r"\b(?:" + _PAYMENT_WORDS + "|" + _CREDENTIAL_WORDS + r")\b", re.I)
+_CLICK_ONLY_PLAIN = re.compile("|".join((_PAYMENT_PLAIN, _CREDENTIAL_PLAIN)), re.I)
 
 
 def click_only(text: str) -> bool:
     """A request about money or a secret, whose confirmation must be a click."""
-    return any(_CLICK_ONLY.search(t) for t in _risk_readings(text))
+    return any(_CLICK_ONLY.search(t) or _CLICK_ONLY_PLAIN.search(t) for t in _risk_readings(text))
 
 
 # A request that only looks, opens or asks ("open the password manager",
@@ -387,10 +419,18 @@ _HARMLESS_LEAD = re.compile(
     re.I,
 )
 _HARMLESS_TYPE = re.compile(
-    r"^\W*(?:please\s+|пожалуйста[,\s]+)?(?:type|write)\b.*\b(?:reply|message)\s+(?:box|field|body)\b|"
+    r"^\W*(?:please\s+|пожалуйста[,\s]+)?(?:type|write|enter|put|fill(?:\s+in)?)\b.*"
+    r"\b(?:reply|message)\s+(?:box|field|body)\b|"
     r"^\W*(?:пожалуйста[,\s]+)?напиши\w*\b.*\bв\s+поле\s+(?:ответа|сообщения|текста)\b",
     re.I,
 )
+
+
+def typed_message_field(text: str) -> bool:
+    """The request asks to type into a message or reply field."""
+    return _HARMLESS_TYPE.search((text or "").strip()) is not None
+
+
 _SECOND_STEP = re.compile(
     r"\b(?:and|then|after(?:\s+that|wards)?|also|plus)\b|[;,]|\b(?:и|потом|затем|после\s+этого|а\s+потом|также|ещё|еще)\b",
     re.I,
@@ -415,7 +455,7 @@ def harmless_lead(text: str) -> bool:
     # only names another thing or a manner ("... and Calculator", ", safely").
     if not clauses:
         return False
-    typed_field = _HARMLESS_TYPE.search(clauses[0]) is not None
+    typed_field = typed_message_field(clauses[0]) and not click_only(clauses[0])
     if not (_HARMLESS_LEAD.search(clauses[0]) or typed_field):
         return False
     # A name in a list of things to open ("open Calculator and Password

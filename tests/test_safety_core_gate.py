@@ -222,7 +222,7 @@ def test_terminal_typing_keeps_the_hard_deny(monkeypatch):
     assert v.action == "deny", v
 
 
-def test_a_field_only_labelled_search_still_asks_on_return(monkeypatch):
+def test_a_search_label_that_is_not_the_exact_search_field_still_asks_on_return(monkeypatch):
     as_brain_host(monkeypatch, "windows")
     gate = SafetyGate(LocalDecider(), platform="windows")
     request = "press enter in the search field"
@@ -230,7 +230,7 @@ def test_a_field_only_labelled_search_still_asks_on_return(monkeypatch):
         gate.assess(
             parse_line("press return"),
             context=f"Task: {request}",
-            targets=[{"role": "field", "title": "Search"}],
+            targets=[{"role": "field", "title": "Search notes"}],
             request=request,
         )
     )
@@ -259,3 +259,179 @@ def test_a_failing_confirm_callback_counts_as_no():
     gate = SafetyGate(live=True, confirm=explode, platform="macos")
     v = asyncio.run(gate.finalize(parse_line("click 10 10"), Verdict("confirm", "test question")))
     assert v.action == "deny" and "(not confirmed)" in v.reason
+
+
+# ---------------------------------------------------------------- round-2 Sol review findings
+@pytest.mark.parametrize("title", ["Send", "Delete", "Pay"])
+def test_a_link_labelled_with_a_risky_action_still_asks_under_a_harmless_request(title, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=[{"role": "link", "title": title}],
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", (title, v)
+
+
+def test_a_risky_name_and_a_risky_dialog_are_both_kept(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=[{"role": "button", "title": "Send", "dialog": "Delete report 12?"}],
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", v
+    floor = SafetyGate.floor(
+        parse_line("click 4 6"), "", [{"role": "button", "title": "Send", "dialog": "Delete report 12?"}]
+    )
+    assert 'target is button "Send"' in floor and 'in dialog "Delete report 12?"' in floor, floor
+
+
+@pytest.mark.parametrize(
+    ("wording", "target"),
+    [
+        ("type my password in the message field", {"role": "document", "title": "Message body"}),
+        ("type my password", {"role": "document", "title": "Message body"}),
+        ("enter my card details in the reply box", {"role": "document", "title": "Reply body"}),
+    ],
+)
+def test_explicit_secret_entry_in_a_message_field_is_click_only(wording, target, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line('type "hunter2"'),
+            context=f"Task: {wording}",
+            targets=[target],
+            request=wording,
+        )
+    )
+    assert v.action == "confirm" and v.secret is True, v
+
+
+@pytest.mark.parametrize("dialog", ["Pay $12 with card ending 1234?", "Pagar la factura de $12?"])
+def test_a_generic_ok_in_a_payment_dialog_is_click_only(dialog, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=[{"role": "button", "title": "OK", "dialog": dialog}],
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm" and v.secret is True, v
+
+
+def test_task_manager_open_runs_but_another_shell_match_still_asks(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+
+    def verdict(line, request):
+        return asyncio.run(gate.assess(parse_line(line), context=f"Task: {request}", request=request))
+
+    assert verdict('open "Task Manager"', "open Task Manager").action == "allow"
+    assert verdict('open "Task Manager\\cmd.exe"', "open Task Manager").action == "confirm"
+    assert verdict('open "cmd"', "open Task Manager").action == "confirm"
+
+
+def test_verified_windows_search_field_runs_on_return(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press enter in the search field"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press return"),
+            context=f"Task: {request}",
+            targets=[{"role": "field", "title": "Search"}],
+            request=request,
+        )
+    )
+    assert v.action == "allow", v
+
+
+def test_windows_search_note_containing_search_still_asks_on_return(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press enter in the search field"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press return"),
+            context=f"Task: {request}",
+            targets=[{"role": "field", "title": "Search notes"}],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and "Return may send" in v.reason, v
+
+
+def test_verified_windows_document_runs_on_space(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press the space bar"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press space"),
+            context=f"Task: {request}",
+            targets=[{"role": "document", "title": "Document"}],
+            request=request,
+        )
+    )
+    assert v.action == "allow", v
+
+
+def test_every_ambiguous_windows_space_target_needs_verified_evidence(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press the space bar"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press space"),
+            context=f"Task: {request}",
+            targets=[
+                {"role": "document", "title": "Document"},
+                {"role": "document", "title": "Inbox"},
+            ],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and "Space may press" in v.reason, v
+
+
+def test_windows_space_does_not_use_the_macos_editor_allowlist(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press the space bar"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press space"),
+            context=f"Task: {request}",
+            targets=[{"role": "document", "title": "Inbox", "app": "com.apple.notes"}],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and "Space may press" in v.reason, v
+
+
+def test_a_securefield_named_credit_card_in_a_click_only_request_still_asks(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "pay with my card"
+    v = asyncio.run(
+        gate.assess(
+            parse_line('type "4242"'),
+            context=f"Task: {request}",
+            targets=[{"role": "securefield", "title": "Credit card"}],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and v.secret is True, v

@@ -300,3 +300,18 @@ def test_reply_and_forward_in_every_listed_language(word):
 )
 def test_russian_subscribe_and_write_off_on_a_control(name):
     assert risky_name(name), name
+
+
+def test_ordinary_card_and_window_moves_stay_unscored_while_russian_forms_are_restored():
+    from heffy.decide.local import click_only
+
+    for text in ["оплачиваю", "удалю", "удалим", "перенеси это в корзину", "очисти историю браузера"]:
+        assert risky(text), text
+    assert click_only("оплачиваю")
+    for text in [
+        "сделай открытку на день рождения",
+        "make a birthday card",
+        "перенеси окно",
+        "очисти окно",
+    ]:
+        assert not risky(text), text
