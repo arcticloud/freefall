@@ -591,6 +591,14 @@ class Session(WakeListening):
                 self._wake_in = payload  # receive() feeds it off the event loop (S23)
                 self._wake_ts = ts
             return
+        if kind == 2 and self.followup_token is not None:
+            # 026-B5: the answer to a question back the model asked. Its own
+            # recording, never the talk-key buffer: nothing of it joins the
+            # next push-to-talk request (review, finding 3).
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            self.followup_feed(payload, ts)
+            return
         if kind == 2:
             if len(payload) % 2:
                 self.drop_audio()
@@ -848,6 +856,11 @@ class Session(WakeListening):
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                if self.followup_token is not None:
+                    # 026-B5: the recording is the answer to the model's
+                    # question (or the window closed without an answer).
+                    await self.followup_end()
+                    return
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -1317,6 +1330,11 @@ class Session(WakeListening):
             raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
+        # 026-B5 review, finding 13: the answer to the model's question
+        # continues the SAME task, not a new one. followup_hint() consumes
+        # the answer marker (it is bound to this one recording) and returns
+        # the private hint that carries the original request and question.
+        followup = "" if origin != "wake" else self.followup_hint(text)
         try:
             b = self.brain(
                 provider,
@@ -1329,7 +1347,21 @@ class Session(WakeListening):
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(self._task_title or text, activate=True)
+        if followup:
+            # The answer continues the same task: the planner is told what
+            # the original request and question were (private, never in the
+            # run log).
+            b.hints.append(followup)
+            b.private_hints.append(followup)
+        if key is None and followup and self.followup_continued is not None:
+            # 026-B5 review, finding 13: the same task is re-activated, so the
+            # answer continues it in the History and on the panel.
+            t = self.tasks.activate(self.followup_continued)
+            self.followup_continued = None
+        else:
+            t = self.tasks.activate(key) if key else self.tasks.add(self._task_title or text, activate=True)
+        if t is None:
+            t = self.tasks.add(self._task_title or text, activate=True)
         self.planned_by[t.id] = "routine" if routine else (provider or self.cfg.provider)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -2029,6 +2061,10 @@ class Session(WakeListening):
 
     async def stop(self, notify=True):
         await self.withdraw_wake_question()
+        # 026-B5: Stop ends the conversation: the answer window closes, the
+        # recording is discarded and a later request does not continue the
+        # stopped task (review, findings 3 and 6).
+        self.followup_cancel("stop")
         self.stopping = True
         try:
             cancelled = []

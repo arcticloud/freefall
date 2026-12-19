@@ -32,6 +32,7 @@ from heffy.providers import get_provider
 from heffy.providers._tools import tool_call_line
 from heffy.safety.gate import SafetyGate
 from heffy.safety.killswitch import KillSwitch
+from heffy.server.session import HEADER
 from heffy.types import DisplayGeometry, Frame
 
 FIXTURES = Path(__file__).parent / "fixtures" / "providers"
@@ -240,7 +241,8 @@ def test_acting_tools_cover_click_type_done_and_ask_user():
 def test_acting_tools_speak_the_session_coordinate_space():
     pixels = acting_tools("pixels")
     grid = acting_tools("norm1000")
-    by_name = lambda tools: {t.name: t for t in tools}
+    def by_name(tools):
+        return {t.name: t for t in tools}
     click = by_name(grid)["click"]
     x = click.parameters["properties"]["x"]
     assert "0-1000 grid" in x["description"] and x["maximum"] == 1000 and x["minimum"] == 0
@@ -400,11 +402,50 @@ def test_ask_user_tool_becomes_a_question_line_with_a_question_mark(offline, ser
 
 
 # ---------------------------------------- follow-up answer continues the same task
-def test_follow_up_answer_continues_the_same_task_in_the_session(offline, server, monkeypatch):
+#
+# 026-B5 review, finding 13: the answer is the follow-up recording itself
+# (real audio through the session), it continues the SAME task, and every
+# way the window can close without an answer invalidates the continuation.
+
+SPEECH = b"\x00\x10\x00\xf0" * 40  # not silence: the fake transcriber hears it
+
+
+def _wait_job_done(s):
+    async def wait():
+        while s.job is not None and not s.job.done():
+            await asyncio.sleep(0.01)
+
+    return wait()
+
+
+async def _ask_and_get_question(offline, server, monkeypatch):
+    """The original request in Drive; the model asks back and the window is
+    open. Returns (ws, s, task_id)."""
     configure(monkeypatch, server, "anthropic")
     as_brain_host(monkeypatch, "windows")
-    server.replies = [fixture("anthropic_question.sse"), fixture("anthropic_tool_use.sse")]
+    server.replies = [fixture("anthropic_question.sse")]
+    async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+        s.cfg.provider = "anthropic:claude-haiku-5-5"
+        s.cfg.app_response_timeout_s = 0.02
+        await send(ws, "input.text.append", text=ORIGINAL)
+        said = await until(ws, "say")
+        assert said["text"] == QUESTION
+        say_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+        assert say_cmd["line"] == f'say "{QUESTION}"'
+        await ack(ws, say_cmd)
+        done = await until(ws, "task.updated", state="done", title=ORIGINAL)
+        await _wait_job_done(s)
+        assert s.followup_token is not None, "the answer window is open"
+        assert s.followup_context is not None and s.followup_context["task_id"] == done["task_id"]
+        return ws, s, done["task_id"]
 
+
+@pytest.mark.parametrize("name", ["anthropic"])
+def test_follow_up_answer_continues_the_same_task_in_the_session(offline, server, monkeypatch, name):
+    server.replies = [fixture(f"{name}_question.sse"), fixture(f"{name}_tool_use.sse")]
+
+    configure(monkeypatch, server, "anthropic")
+    as_brain_host(monkeypatch, "windows")
     async def run():
         async with client("drive", platform="windows", drive_consent=True) as (ws, s):
             s.cfg.provider = "anthropic:claude-haiku-5-5"
@@ -415,10 +456,17 @@ def test_follow_up_answer_continues_the_same_task_in_the_session(offline, server
             say_cmd = (await until(ws, "computer.commands"))["cmds"][0]
             assert say_cmd["line"] == f'say "{QUESTION}"'
             await ack(ws, say_cmd)
-            # A question back does not fail and does not act.
-            await until(ws, "task.updated", state="done")
-            # The person answers; the next task is the same conversation.
-            await send(ws, "input.text.append", text=FOLLOW_UP)
+            done = await until(ws, "task.updated", state="done", title=ORIGINAL)
+            task_id = done["task_id"]
+            await _wait_job_done(s)
+            assert s.followup_token is not None, "the answer window is open"
+            # The person answers over the open microphone: real audio, then
+            # the end of the recording.
+            await ws.send(HEADER.pack(2, 0.5, 1) + SPEECH)
+            await send(ws, "input.audio.end")
+            # The SAME task is re-activated and carries the task on.
+            again = await until(ws, "task.updated", state="active", task_id=task_id)
+            assert again["title"] == ORIGINAL, "the answer continues the same task"
             seq = 18
             for _ in range(3):
                 c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -426,12 +474,89 @@ def test_follow_up_answer_continues_the_same_task_in_the_session(offline, server
                 await ws.send(frame(seq, "red" if seq % 2 else "blue"))
                 await send(ws, "media.frame.meta", seq=seq, display=7)
                 seq += 1
-            await until(ws, "task.updated", state="done", title=FOLLOW_UP)
+            await until(ws, "task.updated", state="done", task_id=task_id)
 
     asyncio.run(run())
     assert len(server.requests) == 2
     second = server.requests[1]
     context = body_text(second)
     assert "continues the same task" in context
-    assert ORIGINAL in context and QUESTION in context and FOLLOW_UP in context
+    assert ORIGINAL in context and QUESTION in context and "search" in context
     assert offline == []
+
+
+def test_a_window_closed_without_an_answer_continues_nothing(offline, server, monkeypatch):
+    # 026-B5 review, finding 6: nobody answered; the next request is its own
+    # task, with no hint about the earlier question.
+    server.replies = [
+        fixture("anthropic_question.sse"),
+        fixture("anthropic_question.sse"),  # the next request is planned plainly
+    ]
+
+    configure(monkeypatch, server, "anthropic")
+    as_brain_host(monkeypatch, "windows")
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "anthropic:claude-haiku-5-5"
+            s.cfg.app_response_timeout_s = 0.02
+            await send(ws, "input.text.append", text=ORIGINAL)
+            await until(ws, "say")
+            say_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, say_cmd)
+            await until(ws, "task.updated", state="done", title=ORIGINAL)
+            await _wait_job_done(s)
+            assert s.followup_token is not None
+            # The window closed without an answer (empty recording).
+            await send(ws, "input.audio.end")
+            await _wait_window(s, open_=False)
+            assert s.followup_context is None, "the continuation is invalidated"
+            # A new unrelated request inherits nothing.
+            await send(ws, "input.text.append", text="write a haiku about the rain")
+            await until(ws, "task.updated", state="active", title="write a haiku about the rain")
+            say2 = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, say2)
+            await until(ws, "task.updated", state="done", title="write a haiku about the rain")
+
+    asyncio.run(run())
+    assert len(server.requests) == 2
+    assert "continues the same task" not in body_text(server.requests[1])
+    assert offline == []
+
+
+def test_stop_invalidates_the_follow_up(offline, server, monkeypatch):
+    # 026-B5 review, finding 6: a stop ends the conversation for good.
+    server.replies = [fixture("anthropic_question.sse")]
+
+    configure(monkeypatch, server, "anthropic")
+    as_brain_host(monkeypatch, "windows")
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "anthropic:claude-haiku-5-5"
+            s.cfg.app_response_timeout_s = 0.02
+            await send(ws, "input.text.append", text=ORIGINAL)
+            await until(ws, "say")
+            say_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, say_cmd)
+            await until(ws, "task.updated", state="done", title=ORIGINAL)
+            await _wait_job_done(s)
+            assert s.followup_context is not None
+            # Stop like the Stop button does: Esc twice (computer.input.nack).
+            await send(ws, "computer.input.nack", scope="escape")
+            await _wait_window(s, open_=False)
+            assert s.followup_context is None
+            assert not s.followup_pcm, "the answer recording was discarded"
+
+    asyncio.run(run())
+    assert offline == []
+
+
+def _wait_window(s, open_: bool):
+    """Wait until the server-side answer window is (not) open: the test sends
+    its messages over the wire, the brain answers a beat later."""
+    async def wait():
+        async with asyncio.timeout(3):
+            while (s.followup_token is not None) != open_:
+                await asyncio.sleep(0.01)
+
+    return wait()
+

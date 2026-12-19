@@ -746,6 +746,12 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
+            # 026-B5 review, finding 1: a say that asks the person a question
+            # back in an acting mode opens the answer window. What the person
+            # says next is heard like a request after the name (origin
+            # "wake", confirmations on), never as the trusted talk key.
+            if s.mode in ("drive", "background") and looks_like_question(cmd.args["text"]):
+                s.followup_begin()
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
@@ -1168,30 +1174,30 @@ class SessionBrain(Brain):
 
     async def run(self, task):
         """026-B5: a question back keeps the conversation going. When the
-        next request arrives soon after the model asked the person a question,
-        the planner is told what the original task and question were, so the
-        answer continues the same task."""
-        s = self.executor.s
-        context = getattr(s, "followup_context", None)
-        if context is not None:
-            when, mode, earlier, question = context
-            if s.clock.now() - when <= FOLLOWUP_TTL_S and s.mode == mode:
-                hint = (
-                    "The person is answering your earlier question, so this continues the same task. "
-                    f"Their original request was: {earlier!r}. You asked: {question!r}. "
-                    f"Their answer is: {self._close_plain(task)!r}. Carry out the original request with that answer."
-                )
-                self.hints.append(hint)
-                self.private_hints.append(hint)
-            s.followup_context = None
+        model asks the person a question in an acting mode, the question and
+        the task that asked it are remembered with the answer window's own
+        token. The hint for the next planner run is attached where that
+        window's answer starts (session.start, followup_hint): any other
+        request within the window never inherits it, and Stop or a window
+        closed without an answer invalidates the whole thing (review,
+        finding 6)."""
         result = await super().run(task)
+        s = self.executor.s
         if result.status == "asked" and looks_like_question(result.summary or ""):
-            s.followup_context = (
-                s.clock.now(),
-                s.mode,
-                self._close_plain(task),
-                self._close_plain(result.summary or ""),
-            )
+            token = getattr(s, "followup_token", None)
+            if token is not None:
+                s.followup_context = {
+                    "when": s.clock.now(),
+                    "mode": s.mode,
+                    "earlier": self._close_plain(task),
+                    "question": self._close_plain(result.summary or ""),
+                    "task_id": s.current,
+                    "token": token,
+                }
+            else:
+                s.followup_context = None
+        else:
+            s.followup_context = None
         await self.report_updates()
         return result
 
