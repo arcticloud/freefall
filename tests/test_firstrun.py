@@ -151,11 +151,11 @@ def test_serve_says_where_the_key_came_from(monkeypatch, platform, where):
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("HEFFY_APP_KEYS", "OPENROUTER_API_KEY")
-    notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
+    notes = serve_notes(Config(provider="openrouter:x/y", decider="local", stt="off"))
     assert notes == [f"model openrouter:x/y uses OPENROUTER_API_KEY, {where}"]
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("HEFFY_APP_KEYS")
-    assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[0].endswith("from this environment")
+    assert serve_notes(Config(provider="openrouter:x/y", decider="local", stt="off"))[0].endswith("from this environment")
 
 
 @pytest.mark.parametrize(
@@ -169,10 +169,10 @@ def test_serve_without_key_says_who_should_supply_it(monkeypatch, platform, app,
     _clear_keys(monkeypatch)
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("HEFFY_APP_KEYS", "")  # started by the app, nothing saved
-    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
+    note = serve_notes(Config(provider="openrouter:x/y", decider="local", stt="off"))[0]
     assert f"not saved in {app}: tasks will fail until you paste it in {paste} " in note
     monkeypatch.delenv("HEFFY_APP_KEYS")  # started by hand
-    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
+    note = serve_notes(Config(provider="openrouter:x/y", decider="local", stt="off"))[0]
     assert setting in note and f"Keys saved in {app} reach only the brain the app starts" in note
 
 
@@ -181,11 +181,13 @@ def test_missing_key_advice_matches_preview_platform(monkeypatch, platform):
     _clear_keys(monkeypatch)
     monkeypatch.delenv("HEFFY_APP_KEYS", raising=False)
     monkeypatch.setattr("sys.platform", platform)
-    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[-1]
+    note = serve_notes(Config(provider="openrouter:x/y", decider="local", stt="off"))[-1]
     assert "needs OPENROUTER_API_KEY" in note and "Heffy.app" not in note
     if platform == "win32":
-        assert "user environment variables" in note and "export " not in note
-        assert "restart" in note
+        # Our Windows advice points at PowerShell (0.2.x wording), upstream's
+        # at the user environment variables; both name the one fix.
+        assert "$env:OPENROUTER_API_KEY" in note and "export " not in note
+        assert "in PowerShell" in note
     else:
         assert "export OPENROUTER_API_KEY=" in note
 

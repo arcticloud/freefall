@@ -31,7 +31,7 @@ DENY = [
     "HEFFY run --LIVE --YES-LIVE --text hi",
     "uvx heffy run --live --yes-live --text hi",
     "~/.local/bin/heffy run --live --yes-live --text hi",
-    "h''effy run --live --yes-live --text hi",  # the same obfuscation of the name (upstream's tree says its own name)
+    "he''ffy run --live --yes-live --text hi",  # the name spelled with quotes inside
     "cd ~; heffy run --live --yes-live --text hi",
     "true && heffy run --live --no-confirm --text hi",
     "heffy-client connect --mode drive --confirmations off",
@@ -174,11 +174,8 @@ def test_the_rule_stays_fast_at_the_type_cap(unit):
     lead = "\u2028" * 1333 if unit.startswith("'a/") else ""
     text = (lead + unit * MAX_TYPE_CHARS)[:MAX_TYPE_CHARS]
     best = 1.0
-    for _ in range(5):
+    for _ in range(3):
         t0 = time.perf_counter()
         starts_heffy_agent(text)
         best = min(best, time.perf_counter() - t0)
-    # About 2-3 ms on a quiet machine, up to about 20 ms on a loaded shared
-    # one. A real regression is a backtracking blowup that takes seconds, so
-    # 50 ms catches it without failing on a busy runner.
-    assert best < 0.05, (unit, best)
+    assert best < 0.015, (unit, best)  # about 2 ms here

@@ -779,7 +779,7 @@ class WakeListening:
         playing sound does not matter: the steps that follow still ask before
         anything dangerous. Busy: refused like any other request (ValueError,
         the caller reports it)."""
-        from ..decide.local import risky
+        from ..decide.local import harmless_lead, risky
 
         if self.guard_tripped():
             return
@@ -787,7 +787,7 @@ class WakeListening:
         await self.withdraw_wake_question()
         # Older `open.launch` clients get a question before every spoken
         # direct open; clients with `open.launch.direct` start it in silence.
-        if not risky(text) and (self.launch_direct() or not self.launch_request(text)):
+        if (not risky(text) or harmless_lead(text)) and (self.launch_direct() or not self.launch_request(text)):
             log_wake(f"request heard: started (origin wake, {len(text)} characters)")
             await self._start_with_title(text, title, origin="wake")
             return
@@ -814,11 +814,9 @@ class WakeListening:
                 detail = confirm_detail(text)
                 if detail:
                     extra["detail"] = detail
-            from ..decide.local import payment_or_secret
-
-            # A spoken yes works, but a question with whole text for reading
-            # (detail) and one about payment or a password needs a click.
-            voice = detail is None and not payment_or_secret(text)
+            # A spoken yes works, except for a question with whole text for
+            # reading (detail), which needs a click.
+            voice = detail is None
             approved = await self.request(
                 key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
                 countdown_s=WAKE_ASK_S, wake=True, voice=voice, **extra,

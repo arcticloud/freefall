@@ -409,7 +409,6 @@ fn created() -> SessionCreated {
         voice_local: None,
         owner_proof: None,
         local_routines: None,
-        stt: None,
     }
 }
 
@@ -4474,18 +4473,18 @@ fn an_older_profile_moves_to_acting_once() {
     let moved = acting_default(&old).unwrap();
     assert!(moved.mode == "drive" && moved.drive_consent && moved.acting_default && moved.start_mode_chosen);
     assert!(acting_default(&moved).is_none(), "once");
-    // Dry run that was never chosen moves too; one that was chosen stays.
+    // Only the protected values decide: Dry run stays whether or not setup
+    // marked it as chosen (the settings file alone proves nothing).
     let never = Settings { acting_default: false, mode: "dry-run".into(), ..accepted() };
-    assert_eq!(acting_default(&never).unwrap().mode, "drive");
-    let chosen = Settings { start_mode_chosen: true, ..never.clone() };
-    let kept = acting_default(&chosen).unwrap();
+    let kept = acting_default(&never).unwrap();
     assert!(kept.mode == "dry-run" && !kept.drive_consent && kept.acting_default);
+    // Without the person's agreement to share the screen nothing moves.
+    let no_ok = Settings { disclosure_accepted: false, mode: "background".into(), ..never.clone() };
+    assert_eq!(acting_default(&no_ok).unwrap().mode, "background");
     // Background in a picked app, Guide and a profile that never finished setup stay.
     let app = Settings { mode: "background".into(), capture_mode: "private".into(), private_app: Some("msedge".into()), ..never.clone() };
     assert_eq!(acting_default(&app).unwrap().mode, "background");
     assert_eq!(acting_default(&Settings { mode: "guide".into(), ..never.clone() }).unwrap().mode, "guide");
-    let unfinished = Settings { onboarded: false, mode: "background".into(), ..never.clone() };
-    assert_eq!(acting_default(&unfinished).unwrap().mode, "background");
     // Through the controller: the owner's profile (Background, no app) starts in Drive.
     let dir = crate::settings::temp_dir("controller-acting-default");
     let owner = Settings { mode: "background".into(), start_mode_chosen: true, acting_default: false, ..accepted() };

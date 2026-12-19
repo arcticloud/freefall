@@ -87,7 +87,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
-def _config_from_args(args, *, app_owned: bool = False) -> Config:
+def _config_from_args(args, *, app_owned: bool = False, bounded: bool = False) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
         "decider": getattr(args, "decider", None),
@@ -101,9 +101,16 @@ def _config_from_args(args, *, app_owned: bool = False) -> Config:
         "pointer": getattr(args, "pointer", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
-    if app_owned:
-        extra["app_owned"] = True
-    cfg = load_config(getattr(args, "config", None), overrides, **extra)
+    if bounded:
+        from .diagnostics_export import load_config_bounded
+
+        cfg = load_config_bounded(getattr(args, "config", None), overrides, app_owned=app_owned, **extra)
+    else:
+        # app_owned only when set, so a load_config stand-in with the old
+        # signature keeps working for every other command.
+        if app_owned:
+            extra["app_owned"] = True
+        cfg = load_config(getattr(args, "config", None), overrides, **extra)
     from .audio.stt import normalize_language
 
     try:
@@ -793,6 +800,39 @@ def brain_start_hint() -> str:
     if sys.platform == "win32":
         return f"start one with {w.serve}"
     return f"{w.app} starts one by itself; by hand: {w.serve}"
+
+
+def cmd_diagnostics_export(args) -> int:
+    from .diagnostics_export import export_bundle
+
+    cfg = _config_from_args(args, bounded=True)
+    out = Path(args.out).expanduser() if args.out else None
+
+    def save_unique(folder: Path) -> Path:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{NAME}-diagnostics-{stamp}"
+        for number in range(1, 1000):
+            name = f"{base}.zip" if number == 1 else f"{base}-{number}.zip"
+            try:
+                return export_bundle(folder / name, {}, cfg=cfg)
+            except FileExistsError:
+                continue
+        raise FileExistsError(f"no free diagnostics file name for {base} in {folder}")
+
+    if out is None:
+        downloads = Path.home() / "Downloads"
+        folder = downloads if downloads.is_dir() else Path.home()
+        saved = save_unique(folder)
+    elif out.is_dir():
+        saved = save_unique(out)
+    else:
+        try:
+            saved = export_bundle(out, {}, cfg=cfg)
+        except FileExistsError:
+            print(f"error: {out} already exists; choose another --out path", file=sys.stderr)
+            return 1
+    print(saved)
+    return 0
 
 
 def cmd_doctor(args) -> int:
@@ -1553,6 +1593,13 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--port", type=int, default=None, help="the brain's port for --json (default 8765)")
     d.set_defaults(func=cmd_doctor)
 
+    diag = sub.add_parser("diagnostics", help="export a redacted diagnostics bundle")
+    dsub = diag.add_subparsers(dest="diagnostics_cmd", required=True)
+    de = dsub.add_parser("export", help="save a zip with facts, settings, doctor and logs")
+    common(de)
+    de.add_argument("--out", metavar="PATH", help="where to save the zip (default: your Downloads or home folder)")
+    de.set_defaults(func=cmd_diagnostics_export)
+
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
     m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
@@ -2309,7 +2356,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except home.ElevatedProcessError as exc:
         print(f"error: {exc}", file=sys.stderr, flush=True)
-        return 2
+        return home.ELEVATED_EXIT
     except home.HomeWriteError as exc:
         print(f"heffy-home-error: {exc}", file=sys.stderr, flush=True)
         return home.HOME_ACCESS_EXIT if exc.repairable else home.HOME_ERROR_EXIT

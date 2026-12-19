@@ -1168,8 +1168,8 @@
           setText(dismiss, ru ? 'Не надо' : 'No thanks');
           setText(text, kind === 'confirm'
             ? (ru
-              ? 'Хотите, чтобы я сразу открывал приложения и ссылки без вопроса? Я спросил, потому что сейчас показываю шаги. Перед опасным я всё равно спрошу.'
-              : 'Want me to open apps and links right away, without asking? I asked because I am only showing steps now. I still ask before risky ones.')
+              ? 'Хотите, чтобы я делал задачи на вашем экране, а не только показывал шаги? Перед опасным я всё равно спрошу.'
+              : 'Want me to do tasks on your screen instead of only showing the steps? I still ask before anything dangerous.')
             : (ru
               ? 'Сейчас режим показа: я ничего не делаю сам.'
               : 'Right now I only show what I would do; I do nothing myself.'));
@@ -3920,7 +3920,7 @@
         });
         const runBtn = button([icon('play'), 'Show me'], 'small', () => { practice.run(); runBtn.lastChild.textContent = 'Run again'; });
         const ask = h('span');
-        on(() => setText(ask, S().confirm_risky ? 'I ask first before sends, deletes, purchases, payments and passwords.' : 'Asking first is off. Turn it on in Settings > General.'));
+        on(() => setText(ask, S().confirm_risky ? 'Finish lets me do tasks on your whole screen. I ask first before deleting, sending, paying, passwords, settings, installing or running a command.' : 'Asking first is off. Turn it on in Settings > General.'));
         const openKeys = h('span', { class: 'lead' });
         on((v) => {
           const open = (v.ui && v.ui.open) || fmtShortcut(S().open_shortcut);
@@ -3948,7 +3948,7 @@
                 sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
                 sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')))),
           say: () => 'All set. Try me now.',
-          lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
+          lede: () => readyLine(S().mode === 'drive' ? { ...S(), drive_consent: true } : S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
           mood: () => 'done',
           pose: () => 'celebrate',
           foot: () => ({ primary: { t: 'Finish', run: finish, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' } }),
@@ -3988,7 +3988,11 @@
       go('share', said || name || modelLabel(S()));
     }
     function finish() {
+      // The settings are saved whole, so the choice of mode goes after them:
+      // Finishing setup is the OK to do tasks on the whole screen, also when
+      // the voice step was skipped.
       save({ onboarded: true });
+      if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'drive' });
       send({ type: 'finish_onboarding' });
     }
     // Skipping the brain step asks once more (connect). Skipping the voice

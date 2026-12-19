@@ -108,7 +108,7 @@ def test_an_elevated_brain_cannot_create_or_migrate_its_home(monkeypatch, tmp_pa
     monkeypatch.setattr(home, "home_dir", lambda: directory)
     monkeypatch.setattr(_win32, "process_elevated", lambda: True)
 
-    assert cli.main(["serve", "--provider", "fake:x"]) == 2
+    assert cli.main(["serve", "--provider", "fake:x"]) == home.ELEVATED_EXIT
     assert "Heffy is running as administrator." in capsys.readouterr().err
     with pytest.raises(home.ElevatedProcessError):
         home.check_writable()

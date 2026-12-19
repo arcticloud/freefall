@@ -319,6 +319,11 @@ def focus_report(state) -> tuple | None:
     return key if key[0] else None
 
 
+def key_is_secret(key: tuple | None) -> bool:
+    """A focus report that is a password field."""
+    return bool(key) and ("secure" in key[0].lower() or "password" in key[0].lower())
+
+
 def describe_focus(key: tuple, other: tuple | None = None) -> str:
     """A focus report key for the person; next to `other`, what differs:
     the dialog or the program when role and name are the same."""
@@ -488,11 +493,12 @@ class WireGate(SafetyGate):
             full = str(cmd.args.get("text") or "") if cmd.verb in TEXT_VERBS else None
         detail = confirm_detail(full)
         summary = confirm_summary(cmd, target, self.held, lead=lead)
-        # B2: never re-derive safety from the summary text (it loses the
-        # risk score, target purpose, focus context and structural rules).
-        # Voice only for an explicit safe category, with a known low score and
-        # no detail to read to the end on the panel.
-        voice = detail is None and verdict.voice_ok and not verdict.terminal and not verdict.runs
+        # A spoken yes may answer any question but one about typing into a
+        # password field and one with a long text to read to the end on the
+        # panel. The silence rules of the voice answer are the protection.
+        pointed = getattr(s, "pointer_seen", None)
+        seen_now = [before, pointed[1] if pointed and pointed[0] == s.cmd_id else None]
+        voice = detail is None and not verdict.secret and not (cmd.verb in ("type", "el_type") and any(key_is_secret(k) for k in seen_now))
         # Every focus report that arrives while the question is open (B2
         # review, N7), not only the last one.
         s.focus_log = []
@@ -530,8 +536,15 @@ class WireGate(SafetyGate):
             if before is None and seen and not again:
                 # Asked because the focus was unknown; now a report names it:
                 # ask again with the control named.
+                now = seen[-1]
                 return await self.ask(
-                    cmd, replace(verdict, reason=f"the focused element is now {describe_focus(seen[-1])}"), again=True
+                    cmd,
+                    replace(
+                        verdict,
+                        reason=f"the focused element is now {describe_focus(now)}",
+                        secret=verdict.secret or key_is_secret(now),
+                    ),
+                    again=True,
                 )
         return await self.same_under_pointer(cmd)
 
@@ -591,7 +604,10 @@ class WireGate(SafetyGate):
             if runs is not None:
                 # It runs a program or pastes into a terminal (S1 review): asks
                 # whatever the switch, like the same press on a table entry.
-                return replace(v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1])
+                return replace(
+                    v, action="confirm", reason=runs[1], terminal=runs[0], runs=runs[1],
+                    secret=v.secret or self.touches_secret(cmd, "", [el], runs[1]),
+                )
             if v.seen is None:
                 # Where the click lands, for the gate's place (gate.Lines): a
                 # right click on a terminal pastes into it.
@@ -600,16 +616,25 @@ class WireGate(SafetyGate):
                     return v
             floor = self.floor(cmd, "", [el])
             if floor:
-                return replace(v, action="confirm", reason=floor)
+                return replace(v, action="confirm", reason=floor, secret=v.secret or self.touches_secret(cmd, "", [el], floor))
             if names_control(report):
                 return v
         if seen == "pointed" or self.sees_screen(v):
             return v
-        return replace(v, action="confirm", reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""))
+        return replace(
+            v,
+            action="confirm",
+            reason=UNKNOWN_UNDER_POINTER + (CUT_TABLE if seen == "cut" else ""),
+            secret=v.secret or (el is not None and self.touches_secret(cmd, "", [el], "")),
+        )
 
     async def finalize(self, cmd, v):
         v = await self.check_pointer(cmd, self.ordered_verdict(cmd, v))
         s = self.s
+        if v.action == "allow" and cmd.verb == "type" and key_is_secret(focus_report(s.state)):
+            # Scored before the focus moved into a password field (a streamed
+            # line): the field known now decides.
+            v = replace(v, action="confirm", reason="types into a password field", secret=True)
         # S14a: computer.safety.started goes out once the gate decided, and
         # names where the line will act only when the gate lets it through
         # unasked. A line that asks shows no point before the person answered

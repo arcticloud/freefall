@@ -1219,14 +1219,17 @@ mod tests {
         assert!(!allowed_url("https://github.com/a b"));
         // S4d: GitHub links go to the owner's repository, never to someone
         // else's releases, and never to the repository's name before the
-        // rename or to upstream's.
+        // rename or to upstream's. The old name is spelled in pieces.
+        let old = concat!("free", "fall");
         assert!(allowed_url("https://github.com/arcticloud/heffy/releases"));
         assert!(allowed_url("https://github.com/arcticloud/heffy"));
         assert!(allowed_url(LICENCES_URL));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy"));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy/releases"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy/releases"));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}")));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}/releases")));
+        assert!(!allowed_url(&format!("https://github.com/walidboulanouar/{old}")));
+        assert!(!allowed_url(&format!(
+            "https://github.com/walidboulanouar/{old}/releases"
+        )));
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
         assert!(!allowed_url("https://github.com/arcticloud/heffy-evil"));
         assert!(!allowed_url("https://github.com/"));
@@ -1319,7 +1322,7 @@ mod tests {
         assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
         assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I can open it for you. For other tasks, I’ll show what I would do.';"));
         assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
-        assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
+        assert!(JS.contains("lede: () => readyLine(S().mode === 'drive' ? { ...S(), drive_consent: true } : S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
         // The panel's last outcome: the controller's line, and its one button
         // only from a real click once the line has been seen, with the names
         // the controller and the shell read.

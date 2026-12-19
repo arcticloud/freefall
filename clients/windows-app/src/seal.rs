@@ -199,25 +199,24 @@ impl Safety {
     }
 }
 
-/// 0.2.5: Heffy does the task by default. A profile that finished setup and
-/// agreed to screen sharing, and sits on one of the old non-acting defaults
-/// (Background with no app picked, or Dry run that was never chosen), is
-/// moved once to Drive with its consent: finishing setup earlier stands for
-/// the consent. A deliberate choice (Dry run chosen in setup, Background with
-/// an app, Guide, Drive already) stays. `None`: nothing to change. The
-/// returned settings carry `acting_default`, so it never runs again.
+/// 0.2.5: Heffy does the task by default. A profile with a protected copy
+/// that agreed to screen sharing and sits on the 0.2.4 default (Background
+/// with no app picked) is moved once to Drive with its consent: its setup,
+/// where "Do it for me" was the recommended answer, stands for the OK. Only
+/// sealed values decide this (the settings file can be edited by anyone, so
+/// `onboarded` and `start_mode_chosen` are not read). A deliberate Dry run,
+/// Guide, Background in a picked app or Drive stay. `None`: nothing to
+/// change. The returned settings carry `acting_default`, so it never runs
+/// again.
 pub fn acting_default(s: &Settings) -> Option<Settings> {
     if s.acting_default {
         return None;
     }
     let mut n = s.clone();
     n.acting_default = true;
-    if s.onboarded && s.disclosure_accepted && !s.drive_consent {
-        let mode = s.mode.trim();
-        let open_background = mode == "background"
-            && !(s.capture_mode.trim() == "private" && s.private_app.as_deref().is_some_and(|a| !a.trim().is_empty()));
-        let never_chosen_dry = mode == "dry-run" && !s.start_mode_chosen;
-        if open_background || never_chosen_dry {
+    if s.disclosure_accepted && !s.drive_consent && s.mode.trim() == "background" {
+        let picked_app = s.capture_mode.trim() == "private" && s.private_app.as_deref().is_some_and(|a| !a.trim().is_empty());
+        if !picked_app {
             n.mode = "drive".into();
             n.drive_consent = true;
             n.start_mode_chosen = true;

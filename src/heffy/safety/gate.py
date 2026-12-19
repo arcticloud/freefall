@@ -82,7 +82,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, payment_or_secret, readings, risky, risky_name
+from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -3039,10 +3039,9 @@ class Verdict:
     # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
     # in command order also with confirmations off, like a terminal Return.
     runs: str = ""
-    # B2: the gate explicitly certifies this confirmation as a safe category
-    # for a spoken yes/no (never for detail, unknown/high/structural risk).
-    # False by default: ask() fails closed unless a category opts in.
-    voice_ok: bool = False
+    # The line types into a known password field: the question stays a
+    # physical click, never a spoken yes.
+    secret: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -3072,6 +3071,12 @@ def risk_answer(answers, name: str) -> Answer | None:
         if getattr(a, "name", None) == name:
             return a
     return None
+
+
+def secure_element(el: dict) -> bool:
+    """A password or other secure text field, as the client names it."""
+    kind = f"{el.get('role') or ''} {el.get('subrole') or ''}".lower()
+    return "secure" in kind or "password" in kind or bool(el.get("secure") or el.get("password"))
 
 
 class SafetyGate:
@@ -3757,6 +3762,10 @@ class SafetyGate:
         seen, sure = self.evidence(cmd, targets, recent, app)
         v = await self._assess(cmd, frame, context, under, targets, held, allow_fast, app, seen)
         v.seen, v.sure = seen, sure
+        if v.action == "confirm" and not v.secret:
+            # Whatever path asked (score, floor, rule, a broken score), a line
+            # about money or a secret stays a click.
+            v.secret = self.touches_secret(cmd, under, targets, v.reason)
         return v
 
     async def _assess(
@@ -3825,7 +3834,7 @@ class SafetyGate:
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
-                v.voice_ok = self.voice_safe(cmd, under, targets, v.reason)
+                v.secret = self.touches_secret(cmd, under, targets, v.reason)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and
@@ -3833,21 +3842,20 @@ class SafetyGate:
                 # target whose own name says send, submit, delete, pay or
                 # credentials always asks, whatever the score.
                 v = Verdict("confirm", floor, score, ms, backend)
-                v.voice_ok = self.voice_safe(cmd, under, targets, floor)
+                v.secret = self.touches_secret(cmd, under, targets, floor)
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
-    def voice_safe(self, cmd: Command, under: str, targets: Sequence[dict], reason: str) -> bool:
-        """May a spoken yes answer this question? Not when it is about money
-        or a secret: a payment, a purchase, a card, a password, a login. The
-        line, what it lands on, the reason and the person's request all count
-        (a task about paying keeps every question in it a click)."""
-        parts = [describe_command(cmd), under, reason, self.request or ""]
-        parts += [element_describe(el) for el in self._elements(cmd, targets)]
-        if cmd.verb in TEXT_VERBS:
-            parts.append(str(cmd.args.get("text") or ""))
-        return not payment_or_secret(" ".join(p for p in parts if p))
+    @staticmethod
+    def secure_text_target(cmd: Command, targets: Sequence[dict]) -> bool:
+        return cmd.verb in TEXT_VERBS and any(secure_element(el) for el in SafetyGate._elements(cmd, targets))
+
+    def touches_secret(self, cmd: Command, under: str, targets: Sequence[dict], reason: str) -> bool:
+        """Is this line typed into a known password field? Then a spoken yes
+        may not answer it: only a click does. Everything else the gate asks
+        about may be answered aloud."""
+        return self.secure_text_target(cmd, targets)
 
     def floors(
         self,
@@ -3864,6 +3872,8 @@ class SafetyGate:
         control the gate cannot read, typed text whose Tab moves focus before
         a space or line break."""
         floor = self.floor(cmd, under, targets)
+        if not floor and self.secure_text_target(cmd, targets):
+            floor = "types into a password field"
         if not floor and cmd.verb == "open":
             floor = opens_shell(cmd.args["text"])
         if not floor:
@@ -3932,11 +3942,11 @@ class SafetyGate:
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = replace(v, action=again.action, reason=again.reason, terminal="", voice_ok=False)
+                v = replace(v, action=again.action, reason=again.reason, terminal="")
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = replace(v, action=line.action, reason=line.reason, terminal="", voice_ok=False)
+            v = replace(v, action=line.action, reason=line.reason, terminal="")
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
@@ -3945,11 +3955,10 @@ class SafetyGate:
                 action="confirm",
                 reason="a key or mouse button is held (fast path withdrawn)",
                 risk=None,
-                voice_ok=False,
             )
         spot = self.spot_at(v)
         if v.action != "deny" and v.runs:
-            return replace(v, action="confirm", reason=v.runs, voice_ok=False)
+            return replace(v, action="confirm", reason=v.runs)
         runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
         if runs and spot is not None:
             # Shown in command order: the line typed before it is known now.
@@ -3958,18 +3967,20 @@ class SafetyGate:
             # since the last report does not make a terminal an unknown focus.
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
-            return replace(v, action="confirm", reason=runs, terminal=spot.where, voice_ok=False)
+            return replace(v, action="confirm", reason=runs, terminal=spot.where)
         url = self.typed_url(cmd, spot, v) if v.action != "deny" else None
         if url is not None:
             if url.action == "deny" or url.runs:
-                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs, voice_ok=False)
-            v = replace(v, action="confirm", reason=url.reason, terminal="", voice_ok=False)
+                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
+            v = replace(v, action="confirm", reason=url.reason, terminal="")
+        if v.action == "confirm" and not self.confirmations and v.secret:
+            return v  # typing into a password field asks whatever the switch
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return replace(v, reason=closes, terminal="", voice_ok=False)
-            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="", voice_ok=False)
+                return replace(v, reason=closes, terminal="")
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
         return v
 
     def presses_go(self, cmd: Command, v: Verdict) -> bool:
