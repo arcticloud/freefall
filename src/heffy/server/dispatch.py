@@ -12,7 +12,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, action_key
 from ..clock import ActionTiming
 from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
@@ -721,6 +721,45 @@ class WireSink(Executor):
         # The launch step (Session.start_instant): the person's own `open`
         # goes out with `launch` and the client opens it for real.
         self.launch = False
+        # The exactly-once ledger of task actions (issue #11): every action
+        # line goes out with the task's id and a step id, unique within the
+        # task and reused only while the planner is still on the same step
+        # (a duplicate line, or a re-send after the client reported the step
+        # failed). The client's ledger answers a step that is already
+        # applied or whose outcome is unknown instead of running it again;
+        # `retry` only ever rides a step the client reported as failed.
+        # task id -> step id -> "planned" (not sent yet), "sent" (on its
+        # way), "applied", "failed" or "uncertain".
+        self.step_serial = 0
+        self.step_task = None
+        self.steps: dict[str, str] = {}
+        self.step_key = None  # the action the current step id belongs to
+        self.step_id = None
+        self.step_retry = False
+
+    def begin_turn(self):
+        """A new planner turn starts new steps: only a repeated emission
+        within a turn is the same step again. The states stay (an applied
+        step is still applied)."""
+        self.step_key = None
+        self.step_id = None
+        self.step_retry = False
+
+    def begin_step(self, cmd: Command, task_id) -> str:
+        """The step id this emission of an action gets (issue #11). A new
+        step when the planner is on a different action, or in another task;
+        the same one while it repeats the action it is on, so the client's
+        ledger answers the duplicate instead of acting twice."""
+        key = action_key(cmd)
+        if self.step_task != task_id:
+            self.step_task, self.step_serial, self.step_key = task_id, 0, None
+            self.steps.clear()
+        if key != self.step_key or self.step_id is None:
+            self.step_serial += 1
+            self.step_key = key
+            self.step_id = f"s{self.step_serial}"
+            self.steps.setdefault(self.step_id, "planned")
+        return self.step_id
 
     async def _fresh_screen(self) -> bool:
         """True when the newest frame is at most FRAME_MAX_AGE_S old, waiting
@@ -776,6 +815,14 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if self.step_id is not None:
+            # The exactly-once ledger (issue #11): the task this step
+            # belongs to and which planner step it is.
+            item["step_id"] = self.step_id
+            if s.current is not None:
+                item["task_id"] = str(s.current)
+            if self.step_retry:
+                item["retry"] = True
         if point := target(cmd, frame):
             item["target"] = point
         if self.launch and cmd.verb == "open":
@@ -806,9 +853,38 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
+        if self.step_id is not None:
+            self.steps[self.step_id] = "sent"  # on its way; only the client's answer moves it on
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
+            if self.step_id is not None:
+                # A failed answer ends the step; the planner re-sends it
+                # only with the explicit retry flag (issue #11).
+                self.steps[self.step_id] = "failed"
+                self.step_key = None
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        observed = reply.get("observed")
+        status = observed.get("status") if isinstance(observed, dict) else None
+        if status == "already_applied":
+            # The client's ledger ran this step before (issue #11): the
+            # step is on the screen, it is never sent again.
+            self.steps[self.step_id] = "applied"
+        elif status == "uncertain":
+            self.steps[self.step_id] = "uncertain"
+            self.step_key = None  # a repeat is a new step, for the planner to decide on
+            return ExecResult(
+                cmd,
+                error="ledger_uncertain: the client was interrupted with this step and cannot say whether it ran",
+            )
+        elif status == "not_retried":
+            self.steps[self.step_id] = "failed"
+            self.step_key = None
+            return ExecResult(
+                cmd,
+                error="ledger_not_retried: the step failed earlier and the client reruns it only with the retry flag",
+            )
+        elif self.step_id is not None:
+            self.steps[self.step_id] = "applied"
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -856,6 +932,10 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    "ledger_uncertain": "the client was interrupted with this step and cannot say whether it ran. Read the newest "
+    "screenshot: the step's effect visible means it ran, go on; otherwise do the step again.",
+    "ledger_not_retried": "this step failed earlier and the client reruns it only when you send the same step again "
+    "as an explicit retry. Read the screen and do the step another way, or repeat it once if it must run.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -1032,7 +1112,7 @@ class SessionBrain(Brain):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
-        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
+        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped") or timing.extra.get("ledger_skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
             # and it was never sent: the stop or interrupt already in force
             # decides what happens next.
