@@ -681,12 +681,22 @@ class Session(WakeListening):
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
-                # Nothing was said: end the push to talk quietly. The
-                # completion label is the app's signal to leave "Thinking"
-                # for idle; there is nothing to fix, so no error and no
-                # banner. (After the name the request already ended with
-                # `wake.ended`; the label clears the pill it left waiting.)
-                await self.label("Listening", again=True)
+                # Nothing was said: end the push to talk quietly, with no
+                # error and no banner. While a task runs, "Listening" would
+                # tell the app the task ended, so it would drop queued work,
+                # let go of held keys and deny pending questions while the
+                # task keeps running here: send the task's own label again
+                # instead. With no task, the completion label is the app's
+                # signal to leave "Thinking" for idle. (After the name the
+                # request already ended with `wake.ended`; this clears the
+                # pill it left waiting.)
+                if self.turn_busy():
+                    keep = self.status
+                    if keep in ("", "Listening", "Paused"):
+                        keep = "Working"
+                    await self.label(keep, again=True)
+                else:
+                    await self.label("Listening", again=True)
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):

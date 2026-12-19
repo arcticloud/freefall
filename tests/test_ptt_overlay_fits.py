@@ -208,12 +208,49 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
     assert len("Heffy is still finishing that request.") <= LIMIT  # audio_busy (test_issue264_ptt)
 
 
+def test_silence_during_a_task_keeps_the_task_label(monkeypatch):
+    """Review fix round 2, finding 10: a silent recording during an active
+    task must not send `Listening`. The client takes Listening as task
+    completion and would drop queued commands, let go of held input and
+    deny pending confirmations while the task keeps running. The task's own
+    label goes again instead; no error banner either way."""
+
+    async def run():
+        s = Session(Config(stt="openai:x", provider="fake:scripted", decider="local"))
+        events = []
+
+        async def emit(kind, **data):
+            events.append((kind, data))
+
+        s.emit = emit
+        s.status = "Working"
+        blocker = asyncio.create_task(asyncio.sleep(5))
+        s.job = blocker
+        try:
+            await s.listen(b"\x00\x00" * 4000)
+            # Even if the stored status were Listening, a busy task never
+            # gets the completion label while it runs.
+            s.status = "Listening"
+            await s.listen(b"\x00\x00" * 4000)
+        finally:
+            blocker.cancel()
+            await asyncio.gather(blocker, return_exceptions=True)
+            s.job = None
+            await s.close()
+        return events
+
+    events = asyncio.run(run())
+    labels = [data["label"] for kind, data in events if kind == "computer.label.updated"]
+    assert labels == ["Working", "Working"], events
+    assert not any(kind == "error" for kind, _ in events), events
+
+
 def test_silence_ends_the_push_to_talk_without_a_banner():
     """0.2.5 review: a push to talk that heard nothing still ends.
 
-    The brain sends its completion (`label Listening`) so the app leaves
-    "Thinking" for idle, and no error: there is nothing to fix, so no
-    banner, and the next push to talk just works.
+    With no task running the brain sends its completion (`label Listening`)
+    so the app leaves "Thinking" for idle, and no error: there is nothing
+    to fix, so no banner, and the next push to talk just works.
     """
 
     async def run():
