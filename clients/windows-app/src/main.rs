@@ -253,35 +253,150 @@ fn diagnostic(line: &str, detail: Option<&str>, trusted_only: bool) {
 /// rotated or renamed, and a planted link or directory is left alone.
 #[cfg(windows)]
 fn trusted_line(line: &str) -> bool {
-    trusted_line_in(std::path::Path::new(&heffy_windows::win::system_dirs().windows), line)
+    trusted_line_in(
+        std::path::Path::new(&heffy_windows::win::system_dirs().windows),
+        line,
+        &admin_owner,
+    )
+}
+
+/// Who may own the trusted chain: only the system, the Administrators
+/// group or TrustedInstaller. The folders are made by the elevated helper
+/// and inherit that owner; a folder or file owned by anyone else was
+/// planted.
+fn admin_owner(sd: &heffy_windows::trust::Security) -> bool {
+    sd.owner.as_deref().is_some_and(|o| heffy_windows::trust::SYSTEM_SIDS.contains(&o))
 }
 
 #[cfg(windows)]
-fn trusted_line_in(windows_dir: &std::path::Path, line: &str) -> bool {
+fn trusted_line_in(
+    windows_dir: &std::path::Path,
+    line: &str,
+    owner_ok: &dyn Fn(&heffy_windows::trust::Security) -> bool,
+) -> bool {
     use std::fs::OpenOptions;
     use std::io::Write;
-    use std::os::windows::fs::MetadataExt;
-    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_APPEND_DATA, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    };
     if windows_dir.as_os_str().is_empty() {
         return false;
     }
-    let path = windows_dir.join("Logs").join("Heffy").join("heffy.log");
-    if let Ok(m) = std::fs::metadata(&path) {
-        // Only a plain file: a planted link or directory is never followed.
-        if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return false;
-        }
+    // Every directory of the chain, held open and proven real (a plain
+    // directory, no reparse point, the expected owner) before anything
+    // below it is opened: a planted link or directory is never followed,
+    // and a held handle cannot be renamed or deleted, so nothing can be
+    // swapped in between the check and the write.
+    let chain = [windows_dir.to_path_buf(), windows_dir.join("Logs"), windows_dir.join("Logs").join("Heffy")];
+    let mut held = Vec::new();
+    for path in chain.iter() {
+        let opened = OpenOptions::new()
+            .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&*path);
+        let dir = match opened
+        {
+            // Only a plain directory owned as expected: a planted link or
+            // directory is never followed, and nothing is created inside
+            // one either.
+            Ok(f) if trusted_dir(&f, owner_ok) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::create_dir(&*path).is_err() {
+                    return false;
+                }
+                match OpenOptions::new()
+                    .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
+                    .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                    .open(&*path)
+                {
+                    Ok(f) if trusted_dir(&f, owner_ok) => f,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        held.push(dir);
     }
-    let Some(dir) = path.parent() else { return false };
-    if std::fs::create_dir_all(dir).is_err() {
+    // The file: opened without following links (OPEN_REPARSE_POINT),
+    // validated through its own handle — a plain file, no reparse point,
+    // one name (no hard link), the expected owner — and then written
+    // through that same handle, never by name again.
+    let log = chain[chain.len() - 1].join("heffy.log");
+    let open = |create_new: bool| {
+        // READ_CONTROL with the append right: the owner is read through the
+        // same held handle, never by name.
+        OpenOptions::new()
+            .create_new(create_new)
+            .access_mode(FILE_APPEND_DATA.0 | READ_CONTROL.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&log)
+    };
+    let mut file = match open(false) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match open(true) {
+            Ok(f) => f,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let Some((sd, _)) = heffy_windows::trust::file_security(&file) else { return false };
+    let mut info = ByHandleInfo::default();
+    // SAFETY: a live handle the checks above held on to, and a struct of
+    // the documented layout.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
+    if !read
+        || info.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || info.attributes & 0x10 != 0 // FILE_ATTRIBUTE_DIRECTORY
+        || info.links != 1
+        || !owner_ok(&sd)
+    {
         return false;
     }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut f| f.write_all(format!("heffy: {line}\r\n").as_bytes()))
-        .is_ok()
+    file.write_all(format!("heffy: {line}\r\n").as_bytes()).is_ok()
+}
+
+/// What `GetFileInformationByHandle` says about an open file (the stable
+/// read through the handle, not the name): its attributes, including a
+/// reparse point, and how many names it has (a hard link has more than
+/// one).
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct ByHandleInfo {
+    attributes: u32,
+    created: [u32; 2],
+    accessed: [u32; 2],
+    written: [u32; 2],
+    volume: u32,
+    size_high: u32,
+    size_low: u32,
+    links: u32,
+    index_high: u32,
+    index_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut ByHandleInfo) -> i32;
+}
+
+#[cfg(windows)]
+fn trusted_dir(file: &std::fs::File, owner_ok: &dyn Fn(&heffy_windows::trust::Security) -> bool) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    match (file.metadata(), heffy_windows::trust::file_security(file)) {
+        (Ok(m), Some((sd, _))) => {
+            m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 && owner_ok(&sd)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(not(windows))]
@@ -312,7 +427,7 @@ struct Effects<'a> {
     ui_demo: &'a dyn Fn() -> Result<(), String>,
     mic_test: &'a dyn Fn() -> Result<(), String>,
     /// The one message box, the interactive GUI's last resort.
-    dialog: &'a mut dyn FnMut(&str),
+    dialog: &'a mut dyn FnMut(&str, Option<&str>),
     /// One fixed line in a sink (`true`: the trusted one), the detailed
     /// error on the console only.
     line: &'a mut dyn FnMut(&str, Option<&str>, bool),
@@ -329,17 +444,30 @@ fn start(decision: Decision, args: &[String], debug: bool, fx: &mut Effects) -> 
         return finish(fx, HARDEN_FAILED, Some(&e), failure_report(decision, false), true);
     }
     // The repair helper runs elevated by design and never touches the app
-    // log. It takes no path or other argument from anyone.
+    // log. It takes no path or other argument from anyone. The sink is
+    // chosen after the token check: without administrator rights the
+    // helper cannot write the trusted sink (only administrators can
+    // create it), so its refusal goes to the app log it can write.
     if decision.route == Route::Repair {
-        return match (fx.repair)() {
-            Ok(()) => (fx.exit)(0),
-            Err(e) => finish(
+        return match (fx.elevated)() {
+            Err(e) => finish(fx, CHECK_FAILED, Some(&e), failure_report(decision, false), true),
+            Ok(false) => finish(
                 fx,
                 fixed_line(Route::Repair),
-                Some(&e),
+                Some("The repair helper runs only with administrator rights."),
                 failure_report(decision, false),
-                true,
+                false,
             ),
+            Ok(true) => match (fx.repair)() {
+                Ok(()) => (fx.exit)(0),
+                Err(e) => finish(
+                    fx,
+                    fixed_line(Route::Repair),
+                    Some(&e),
+                    failure_report(decision, false),
+                    true,
+                ),
+            },
         };
     }
     let elevated = match (fx.elevated)() {
@@ -352,11 +480,12 @@ fn start(decision: Decision, args: &[String], debug: bool, fx: &mut Effects) -> 
         }
         // The person opened the panel as administrator: start it again with
         // their own (unelevated) token and leave without a word. Only when
-        // the relaunch fails is the existing message shown.
-        if let ElevatedStep::Exit(code) = after_relaunch((fx.relaunch)()) {
+        // the relaunch fails is the existing message shown, with why.
+        let relaunch = (fx.relaunch)();
+        if let ElevatedStep::Exit(code) = after_relaunch(relaunch.clone()) {
             return (fx.exit)(code);
         }
-        return dialog(fx, home_acl::ADMIN_MESSAGE);
+        return dialog(fx, home_acl::ADMIN_MESSAGE, relaunch.as_ref().err().map(String::as_str));
     }
     // The waiter exits with msiexec's own code (0 done, 3010 done with a
     // restart of Windows due); everything else failed.
@@ -410,7 +539,7 @@ fn tool(debug: bool, flag: &str, run: impl FnOnce() -> Result<(), String>) -> Re
 /// code, or the message box for the interactive GUI.
 fn finish(fx: &mut Effects, line: &str, detail: Option<&str>, report: Report, trusted_only: bool) -> i32 {
     match report {
-        Report::Dialog => dialog(fx, line),
+        Report::Dialog => dialog(fx, line, detail),
         Report::Log(code) => {
             (fx.line)(line, detail, trusted_only);
             (fx.exit)(code)
@@ -419,8 +548,9 @@ fn finish(fx: &mut Effects, line: &str, detail: Option<&str>, report: Report, tr
 }
 
 /// The one message box, only ever reached from the interactive GUI start.
-fn dialog(fx: &mut Effects, line: &str) -> i32 {
-    (fx.dialog)(line);
+/// The person also sees why: the original error under the fixed sentence.
+fn dialog(fx: &mut Effects, line: &str, detail: Option<&str>) -> i32 {
+    (fx.dialog)(line, detail);
     (fx.exit)(EXIT_FAILED)
 }
 
@@ -477,7 +607,13 @@ fn exit_real(code: i32) -> i32 {
 fn real_effects() -> Effects<'static> {
     let line: &'static mut dyn FnMut(&str, Option<&str>, bool) =
         Box::leak(Box::new(|l: &str, d: Option<&str>, t: bool| diagnostic(l, d, t)));
-    let dialog: &'static mut dyn FnMut(&str) = Box::leak(Box::new(|l: &str| ui::fatal(l)));
+    let dialog: &'static mut dyn FnMut(&str, Option<&str>) = Box::leak(Box::new(|l: &str, d: Option<&str>| {
+        let text = match d {
+            Some(d) => format!("{l}\r\n\r\n{d}"),
+            None => l.to_string(),
+        };
+        ui::fatal(&text)
+    }));
     Effects {
         harden: &harden,
         elevated: &elevated_real,
@@ -564,7 +700,7 @@ mod start_tests {
     ) -> Recorded {
         let dialog = std::cell::Cell::new(false);
         let mut lines: Vec<String> = Vec::new();
-        let mut dialog_call = |_: &str| dialog.set(true);
+        let mut dialog_call = |_: &str, _: Option<&str>| dialog.set(true);
         let mut line = |l: &str, _: Option<&str>, _: bool| lines.push(l.to_string());
         let exit = |code: i32| code;
         let mut fx = Effects {
@@ -749,6 +885,184 @@ mod start_tests {
         }
     }
 
+    /// What one run of the production start recorded, with every helper
+    /// effect failing.
+    struct Failed {
+        code: i32,
+        /// The fixed lines, with the sink each went to (`true`: trusted).
+        lines: Vec<(String, bool)>,
+        dialog: bool,
+    }
+
+    /// The production start (`start`) with the harden step and the token
+    /// check as given and every other effect failing: no route may reach a
+    /// dialog, and each leaves exactly its fixed line and a code.
+    fn failing(
+        decision: Decision,
+        args: &[String],
+        debug: bool,
+        harden: Result<(), String>,
+        elevated: Result<bool, String>,
+    ) -> Failed {
+        let dialog = std::cell::Cell::new(false);
+        let mut lines: Vec<(String, bool)> = Vec::new();
+        let mut dialog_call = |_: &str, _: Option<&str>| dialog.set(true);
+        let mut line = |l: &str, _: Option<&str>, t: bool| lines.push((l.to_string(), t));
+        let mut fx = Effects {
+            harden: &|| harden.clone(),
+            elevated: &|| elevated.clone(),
+            relaunch: &|| Err("no desktop".into()),
+            repair: &boom,
+            handoff: &|_| boomed(),
+            controller: &|_| boom(),
+            overlay_demo: &boom,
+            companion_sheet: &|_| boom(),
+            ui_demo: &boom,
+            mic_test: &boom,
+            dialog: &mut dialog_call,
+            line: &mut line,
+            exit: &|c| c,
+        };
+        let code = start(decision, args, debug, &mut fx);
+        Failed {
+            code,
+            lines,
+            dialog: dialog.get(),
+        }
+    }
+
+    fn boom() -> Result<(), String> {
+        Err("boom".into())
+    }
+
+    fn boomed() -> Result<i32, String> {
+        Err("boom".into())
+    }
+
+    #[test]
+    fn every_failing_helper_leaves_its_line_a_code_and_no_dialog() {
+        let waiter = s(&[
+            "--finish-update",
+            "--file",
+            "x.msi",
+            "--version",
+            "0.3.0",
+            "--sha256",
+            &"a".repeat(64),
+            "--size",
+            "1",
+        ]);
+        let ok = Ok(());
+        let good = Ok(false);
+        for (name, decision, args, debug, harden, elevated, line, code, trusted) in [
+            (
+                "the waiter",
+                decide(None, &waiter, true),
+                waiter.clone(),
+                true,
+                ok.clone(),
+                good.clone(),
+                fixed_line(Route::Handoff).to_string(),
+                EXIT_FAILED,
+                false,
+            ),
+            (
+                "the repair helper without administrator rights",
+                decide(None, &s(&["--repair-home-access"]), true),
+                s(&["--repair-home-access"]),
+                true,
+                ok.clone(),
+                good.clone(),
+                fixed_line(Route::Repair).to_string(),
+                EXIT_FAILED,
+                false,
+            ),
+            (
+                "the repair helper as administrator",
+                decide(None, &s(&["--repair-home-access"]), true),
+                s(&["--repair-home-access"]),
+                true,
+                ok.clone(),
+                Ok(true),
+                fixed_line(Route::Repair).to_string(),
+                EXIT_FAILED,
+                true,
+            ),
+            (
+                "a CLI command",
+                decide(None, &s(&["--self-test"]), true),
+                s(&["--self-test"]),
+                true,
+                ok.clone(),
+                good.clone(),
+                fixed_line(Route::Cli).to_string(),
+                EXIT_FAILED,
+                false,
+            ),
+            (
+                "a demonstration tool in a debug build",
+                decide(None, &s(&["--ui-demo"]), true),
+                s(&["--ui-demo"]),
+                true,
+                ok.clone(),
+                good.clone(),
+                fixed_line(Route::UiDemo).to_string(),
+                EXIT_FAILED,
+                false,
+            ),
+            (
+                "a demonstration tool in a release build",
+                decide(None, &s(&["--ui-demo"]), false),
+                s(&["--ui-demo"]),
+                false,
+                ok.clone(),
+                good.clone(),
+                fixed_line(Route::UiDemo).to_string(),
+                EXIT_FAILED,
+                false,
+            ),
+            (
+                "the waiter, before its token is checked",
+                decide(None, &waiter, true),
+                waiter.clone(),
+                true,
+                Err("unsafe".into()),
+                good.clone(),
+                HARDEN_FAILED.to_string(),
+                EXIT_FAILED,
+                true,
+            ),
+            (
+                "a CLI command, when the token cannot be checked",
+                decide(None, &s(&["--self-test"]), true),
+                s(&["--self-test"]),
+                true,
+                ok.clone(),
+                Err("cannot tell".into()),
+                CHECK_FAILED.to_string(),
+                EXIT_FAILED,
+                true,
+            ),
+        ] {
+            let r = failing(decision, &args, debug, harden, elevated);
+            assert!(!r.dialog, "{name} must never show a dialog");
+            assert_eq!(r.code, code, "{name}");
+            assert_eq!(r.lines, vec![(line, trusted)], "{name}");
+        }
+        // The one dialog is the interactive GUI's, when its own start fails
+        // before the panel can run.
+        let gui = failing(
+            decide(None, &s(&["--fake"]), true),
+            &s(&["--fake"]),
+            true,
+            Err("unsafe".into()),
+            good,
+        );
+        assert!(gui.dialog, "the GUI's failure is the dialog");
+        assert_eq!(gui.code, EXIT_FAILED);
+        assert!(gui.lines.is_empty());
+    }
+
     #[test]
     fn an_elevated_gui_relaunches_unelevated_first_and_shows_a_message_only_if_that_fails() {
         // The decision: the GUI alone relaunches; helpers and CLI paths
@@ -794,6 +1108,59 @@ mod start_tests {
     }
 
     #[test]
+    fn the_dialog_tells_why_the_start_failed() {
+        // The interactive GUI keeps the original error: the person sees the
+        // fixed sentence and, under it, what actually happened.
+        let shown: std::cell::RefCell<Vec<(String, Option<String>)>> = Default::default();
+        let gui = decide(None, &s(&["--fake"]), true);
+        // A failed start of the panel itself keeps the panel's error.
+        {
+            let mut fx = Effects {
+                harden: &|| Ok(()),
+                elevated: &|| Ok(false),
+                relaunch: &boom,
+                repair: &boom,
+                handoff: &|_| boomed(),
+                controller: &|_| Err("the panel could not be built".into()),
+                overlay_demo: &boom,
+                companion_sheet: &|_| boom(),
+                ui_demo: &boom,
+                mic_test: &boom,
+                dialog: &mut |l: &str, d: Option<&str>| shown.borrow_mut().push((l.into(), d.map(String::from))),
+                line: &mut |_: &str, _: Option<&str>, _: bool| {},
+                exit: &|c| c,
+            };
+            assert_eq!(start(gui, &s(&["--fake"]), true, &mut fx), EXIT_FAILED);
+        }
+        // A failed unelevated relaunch keeps the relaunch's error, too.
+        {
+            let mut fx = Effects {
+                harden: &|| Ok(()),
+                elevated: &|| Ok(true),
+                relaunch: &|| Err("no desktop".into()),
+                repair: &boom,
+                handoff: &|_| boomed(),
+                controller: &|_| boom(),
+                overlay_demo: &boom,
+                companion_sheet: &|_| boom(),
+                ui_demo: &boom,
+                mic_test: &boom,
+                dialog: &mut |l: &str, d: Option<&str>| shown.borrow_mut().push((l.into(), d.map(String::from))),
+                line: &mut |_: &str, _: Option<&str>, _: bool| {},
+                exit: &|c| c,
+            };
+            assert_eq!(start(gui, &s(&["--fake"]), true, &mut fx), EXIT_FAILED);
+        }
+        assert_eq!(
+            shown.into_inner(),
+            vec![
+                ("Heffy could not start.".to_string(), Some("the panel could not be built".to_string())),
+                (home_acl::ADMIN_MESSAGE.to_string(), Some("no desktop".to_string())),
+            ]
+        );
+    }
+
+    #[test]
     fn the_waiter_keeps_msiexecs_own_success_codes_and_reports_failures() {
         let waiter = s(&[
             "--finish-update",
@@ -827,18 +1194,26 @@ mod start_tests {
     fn the_trusted_sink_takes_one_line_and_refuses_a_planted_one() {
         let root = std::env::temp_dir().join(format!("heffy-trusted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        // The test's own folders stand in for the chain here (they are
+        // owned by this user or, elevated, by Administrators); the
+        // production owner check itself is tested just below.
+        let me = heffy_windows::trust::current_user_sid().unwrap();
+        let ok = move |sd: &heffy_windows::trust::Security| {
+            sd.owner.as_deref().is_some_and(|o| o == me || heffy_windows::trust::SYSTEM_SIDS.contains(&o))
+        };
         assert!(!trusted_line_in(
             std::path::Path::new(""),
-            "never an empty Windows directory"
+            "never an empty Windows directory",
+            &ok
         ));
         assert!(
-            trusted_line_in(&root, "one test line"),
+            trusted_line_in(&root, "one test line", &ok),
             "the trusted sink takes one line"
         );
         let path = root.join("Logs").join("Heffy").join("heffy.log");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "heffy: one test line\r\n");
         assert!(
-            trusted_line_in(&root, "a second test line"),
+            trusted_line_in(&root, "a second test line", &ok),
             "lines append, nothing rotates"
         );
         assert_eq!(
@@ -848,9 +1223,57 @@ mod start_tests {
         // A planted directory in the file's name is never followed.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(!trusted_line_in(&root, "a third test line"));
+        assert!(!trusted_line_in(&root, "a third test line", &ok));
         assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+        std::fs::remove_dir(&path).unwrap();
+        // A hard link is refused through its held handle: a name more than
+        // one means the file can be changed from somewhere else.
+        let other = root.join("other.log");
+        std::fs::write(&other, b"").unwrap();
+        let mklink = |kind: &str, from: &std::path::Path, to: &std::path::Path| {
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", kind])
+                .arg(from)
+                .arg(to)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        assert!(mklink("/H", &path, &other), "the hard link can be made in the same volume");
+        assert!(!trusted_line_in(&root, "a hard-linked file", &ok));
+        std::fs::remove_file(&path).unwrap();
+        // A symbolic link (a reparse point) as the file is refused too, when
+        // this account may make one at all (that takes a privilege Medium
+        // integrity does not grant).
+        if mklink("", &path, &other) {
+            assert!(!trusted_line_in(&root, "a linked file", &ok));
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), "", "nothing written through the link");
+            std::fs::remove_file(&path).unwrap();
+        }
+        // A junction in the chain points elsewhere: never followed, nothing
+        // written on the other side.
+        let away = root.join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::create_dir(root.join("Logs")).ok();
+        std::fs::remove_dir(root.join("Logs").join("Heffy")).ok();
+        assert!(mklink("/J", &root.join("Logs").join("Heffy"), &away));
+        assert!(!trusted_line_in(&root, "through a junction", &ok));
+        assert!(std::fs::read_dir(&away).unwrap().next().is_none(), "the junction stayed closed");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_administrators_own_the_trusted_chain() {
+        let sd = |owner: &str| heffy_windows::trust::Security {
+            owner: Some(owner.into()),
+            dacl: None,
+        };
+        for owner in heffy_windows::trust::SYSTEM_SIDS {
+            assert!(admin_owner(&sd(owner)), "{owner} owns the trusted chain");
+        }
+        assert!(!admin_owner(&sd("S-1-5-21-123")), "a user does not");
+        assert!(!admin_owner(&heffy_windows::trust::Security { owner: None, dacl: None }));
     }
 
     #[test]
@@ -885,11 +1308,14 @@ mod start_tests {
         let main = include_str!("main.rs").replace("\r\n", "\n");
         let dialog_call = concat!("ui::", "fatal(");
         assert_eq!(main.matches(dialog_call).count(), 1, "one guarded call");
-        assert!(main.contains(concat!("Box::leak(Box::new(|l: &str| ui::", "fatal(l)))")));
+        // (`format!`, not a literal: the pattern's closing brace cannot sit
+        // in an `assert!`'s expression.)
+        let leak = format!("Box::leak(Box::new(|l: &str, d: Option<&str>| {{");
+        assert!(main.contains(&leak));
         // The dialog path exists exactly once, in `finish`'s Dialog arm.
         // (The pattern is split so this source line cannot match itself.)
         assert_eq!(
-            main.matches(concat!("Report::Dialog => dialog(fx, ", "line),")).count(),
+            main.matches(concat!("Report::Dialog => dialog(fx, ", "line, detail),")).count(),
             1
         );
     }
