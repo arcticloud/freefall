@@ -156,8 +156,12 @@ pub trait Speech {
     fn speaking(&self) -> bool {
         false
     }
-    /// The short soft sound when the wake word is heard.
-    fn chime(&mut self) {}
+    /// The short soft sound when the wake word is heard. Returns how long it
+    /// sounds (zero when nothing played): the sound report must not count
+    /// Heffy's own chime as other sound on this computer.
+    fn chime(&mut self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 pub trait KeyPort {

@@ -240,7 +240,9 @@ def test_the_programs_shipped_are_the_app_and_the_client():
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
     # The old prompt-loop launcher is gone: the app is the Start menu entry.
     assert not (PKG / "heffy.cmd").exists()
-    assert "heffy.cmd is still installed" in CHECK
+    # check-msi.ps1 names the old launcher the way the product spells it:
+    # $OldBrand is built in pieces, never the old name in plain text.
+    assert "$OldBrand.cmd is still installed" in CHECK
 
 
 def test_heffy_brain_cmd_works_by_name_from_path():

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heffy"
-version = "0.2.4"
+version = "0.2.5"
 description = "The brain of Heffy, an open-source voice and screen assistant for Windows that works with the model you pick"
 readme = "README.md"
 license = { text = "MIT" }
@@ -106,7 +106,7 @@ local-stt = [
 ]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
-       "coverage==7.18.0"]
+       "coverage==7.18.0", "pytest-cov==7.1.0"]
 # Render docs/diagrams/*.html to docs/assets/heffy-*.png (scripts/render_visuals.py).
 # Only docs work needs it, so it is not in the main dependencies.
 visuals = ["playwright==1.66.1"]

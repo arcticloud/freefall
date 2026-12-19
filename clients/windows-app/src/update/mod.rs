@@ -678,6 +678,39 @@ pub fn installed_exe() -> Option<PathBuf> {
     }
 }
 
+/// Where the waiter opens Heffy again after the restart. A test of the
+/// real waiter must never be able to start the owner's installed Heffy,
+/// so it gives its own target in its own environment; the production
+/// handoff cannot carry the variable (the app starts the waiter with
+/// `minimal_env`'s pinned names only), and [`reopen`] still opens the
+/// target only when only trusted accounts can change it.
+pub fn reopen_target() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = std::env::var_os("HEFFY_TEST_REOPEN_EXE") {
+            // The test override is the only target once it is set. A
+            // missing, non-file or UNC path is invalid: refuse and start
+            // nothing — the real installed Heffy is never a fallback for
+            // it, so a test of the waiter can never start it either.
+            return test_reopen_target(&raw);
+        }
+        installed_exe()
+    }
+    #[cfg(not(windows))]
+    {
+        installed_exe()
+    }
+}
+
+/// A test's own reopen target: a local drive path that is a real file.
+/// Anything else — missing, a directory, a UNC path — is invalid and
+/// refuses, so the waiter starts nothing.
+#[cfg(windows)]
+fn test_reopen_target(raw: &std::ffi::OsStr) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    (heffy_windows::trust::local_path(path) && path.is_file()).then(|| path.to_path_buf())
+}
+
 /// This process is the installed heffy.exe (not a developer build, not the waiter).
 pub fn installed_here() -> bool {
     let (Some(want), Ok(me)) = (installed_exe(), std::env::current_exe()) else {
@@ -931,7 +964,12 @@ pub struct Finish<'a> {
 }
 
 /// The waiter (`heffy-handoff.exe --finish-update ...`), see [`finish_in`].
-pub fn finish(args: &[String]) -> Result<(), String> {
+/// Its exit code is the truth about the handoff: msiexec's own 0 (done) or
+/// 3010 (done, a restart of Windows is due), or a quiet 0 when the person
+/// said no to the prompt. Everything else failed — staging gone, the last
+/// check refused, msiexec failed — and says so instead of leaving the
+/// handoff silently half-done.
+pub fn finish(args: &[String]) -> Result<i32, String> {
     let (s, relaunch, app) = parse_waiter_args(args)?;
     // The app quits right after starting this; the installer would end it
     // anyway, but it gets to save its history first.
@@ -939,7 +977,7 @@ pub fn finish(args: &[String]) -> Result<(), String> {
         wait_for_exit(pid, Duration::from_secs(30));
     }
     let sys = heffy_windows::win::system_dirs();
-    let installed = installed_exe();
+    let installed = reopen_target();
     let brain = installed.clone();
     let verify = move |dir: &Path, current: &str| -> Outcome {
         let Some(exe) = brain.as_deref() else {
@@ -962,7 +1000,13 @@ pub fn finish(args: &[String]) -> Result<(), String> {
         env,
         verify: &verify,
     };
-    finish_in(&s, relaunch, &f).map(|_| ())
+    match finish_in(&s, relaunch, &f) {
+        Ok(Some(0)) => Ok(0),
+        Ok(Some(MSI_RESTART_DUE)) => Ok(MSI_RESTART_DUE),
+        Ok(Some(MSI_DECLINED)) => Ok(0),
+        Ok(_) => Err("The update was not installed.".into()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Holds the folder, the installer, the manifest and the signature; the
