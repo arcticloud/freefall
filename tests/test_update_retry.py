@@ -194,6 +194,25 @@ def test_tampered_file_on_the_mirror_is_rejected(server, key, tmp_path):
     assert list(out_dir.iterdir()) == [], "the tampered file is not kept"
 
 
+def test_a_tampered_primary_stops_before_the_mirror(server, key, tmp_path):
+    """Wrong bytes are refused at once: no later source is tried, so a hash
+    mismatch can never be overwritten by a later source's network error and
+    turned into a retriable failure."""
+    priv, keys = key
+    mirror_url = f"{server.base}/mirror/{NAME}"
+    release(server, priv, mirrors=[mirror_url])
+    (server.root / "mirror").mkdir()
+    (server.root / "mirror" / NAME).write_bytes(DMG)  # the mirror is fine
+    d, _, _ = release(server, priv)
+    (d / NAME).write_bytes(DMG[:-1] + b"X")  # the primary serves other bytes
+    out_dir = tmp_path / "dl"
+    with pytest.raises(UpdateError, match="SHA-256") as e:
+        update.download("0.2.0", out_dir, "macos-arm64", feed(server, keys))
+    assert e.value.kind == "hash_mismatch"
+    assert server.requests.count(f"/mirror/{NAME}") == 0, "the good mirror is never contacted"
+    assert list(out_dir.iterdir()) == []
+
+
 def test_mirror_on_another_host_is_not_contacted(server, key, tmp_path):
     priv, keys = key
     release(server, priv, mirrors=["https://evil.example/Heffy-macOS.dmg"])
@@ -299,4 +318,23 @@ def test_cli_error_surfaces_retry_after_for_the_app(server, key, monkeypatch, ca
     assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "error" and "limiting requests" in out["error"]
+    assert out["error_class"] == "rate_limited", "the class the app retries by"
     assert out["retry_after"] == 45
+
+
+def test_cli_error_surfaces_the_class_for_the_app(server, key, monkeypatch, capsys):
+    """The app retries by the brain's error class, so it travels in the CLI's
+    answer: an HTTP 400 is bad_manifest, never a retriable server error."""
+    from heffy import home
+
+    priv, keys = key
+    release(server, priv)
+    api = f"/api/repos/{REPO}/releases?per_page=20"
+    server.script[api] = [("status", 400)]
+    monkeypatch.setenv(update.TEST_FEED_ENV, server.base)
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
+    monkeypatch.setattr(home, "require_normal_user", lambda: None)
+    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["error_class"] == "bad_manifest"
+    assert out["status"] == "error"

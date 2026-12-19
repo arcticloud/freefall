@@ -587,6 +587,13 @@ def download(
             _download_from(feed, source, a, out_dir, final, timeout, progress, keep_manifest, found)
             return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
         except UpdateError as exc:
+            # A source sent the wrong bytes (size, SHA-256) or something that
+            # is not the signed update at all: no other source can fix that
+            # — trying on would only hand a refusal a second time and make a
+            # retry loop look legitimate. Only a source that could not be
+            # reached lets the next one be tried.
+            if exc.kind in ("hash_mismatch", "size_mismatch", "bad_signature"):
+                raise
             last = exc
     assert last is not None
     raise last
@@ -812,6 +819,10 @@ def cmd_update(args) -> int:
             "status": "error",
             "current": current,
             "error": str(exc),
+            # The machine-readable class the app retries by: the app never
+            # re-guesses it from the words, so an HTTP 400 (bad_manifest here)
+            # is not mistaken for a server problem and retried.
+            "error_class": exc.kind,
             "releases_url": Feed().releases_page,
         }
         if exc.retry_after is not None:

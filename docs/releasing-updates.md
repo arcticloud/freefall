@@ -43,12 +43,24 @@ error classes: `offline`, `rate_limited`, `timeout`, `http_server`,
 Only `offline`, `rate_limited`, `timeout` and `http_server` are retried. The
 Windows app (`update/retry.rs`) retries a failed `check`, `download` or
 `verify`: three attempts in total, with a backoff of 2 s before the second
-attempt and 8 s before the third (the schedule is 2 s / 8 s / 30 s, plus a
-little jitter so retries do not line up). A `Retry-After` header on a 429, 403
-or 5xx answer sets the wait (at least the backoff), capped at 30 s so a daily
-check never hangs on a server asking for an hour. A bad manifest,
-a SHA-256 or size mismatch and a bad signature are never retried. The folder
-ACL, held handles, waiter and `msiexec` checks are unchanged.
+attempt and 8 s before the third, plus a little jitter so retries do not line
+up. The app retries by the error class the brain's JSON answer carries
+(`error_class`), never by guessing again from the words — an HTTP 400 arrives
+as `bad_manifest` and is not mistaken for a server problem. A `Retry-After`
+header on a 429, 403 or 5xx answer defers the next attempt until the
+deadline the server named (at least the backoff): the server's instruction is
+honoured in full, however long it is, and the person can always quit Heffy
+and start it again. A bad manifest, a SHA-256 or size mismatch and a bad
+signature are never retried. The folder ACL, held handles, waiter and
+`msiexec` checks are unchanged.
+
+**Staged rollout for mirrors.** An older client refuses a manifest that
+carries fields it does not know, so `mirrors` may appear in a signed manifest
+only after a Heffy release that understands it is out and is the minimum
+installed version: ship the mirror-aware release first (it reads `mirrors`,
+and ignores a manifest without them), and only then start signing manifests
+with a `mirrors` list. Until then, publishing `mirrors` would make every
+older copy refuse the update.
 
 The signed `heffy-update.json` may carry an optional `mirrors` list of direct
 URLs for the installer file:
@@ -79,24 +91,30 @@ mirror URL must name the same installer file as the manifest. When the
 primary download fails, the mirrors are tried in order; each source gets the
 same retries for transient failures and the same file-name, size-cap, exact
 size and SHA-256 check, and a failed part file is deleted before the next
-source is tried.
+source is tried. A source that sends the wrong bytes — a SHA-256 or size
+mismatch, or something that is not the signed update — is refused at once and
+no further source is tried: another mirror cannot fix wrong bytes, and trying
+on would turn a refusal into a retry loop.
 
-Each check, download, verify or install writes one record to
+Each attempt of each stage writes one record to
 `%LOCALAPPDATA%\Heffy\update-result.json` through `record_update_result(...)`
-in `clients/windows-app/src/update/retry.rs`. The file is replaced on every
-stage and has this format (Unix seconds; no URL, key or path from the brain is
-stored):
+in `clients/windows-app/src/update/retry.rs`, as it happens: a download that
+retries leaves the first attempt's record behind for a moment, and the file
+always holds the last attempt when the stage ends. The record carries the
+real attempt number, when the stage started and when the attempt ended (Unix
+seconds; no URL, key or path from the brain is stored):
 
 ```json
 {
   "schema": 1,
   "stage": "download",
-  "attempt": 1,
+  "attempt": 2,
   "ok": false,
   "error_class": "hash_mismatch",
   "message": "The download does not match the signed manifest (SHA-256), so it was refused and deleted.",
   "current": "0.2.6",
   "version": "0.3.0",
+  "started": 1766150400.0,
   "at": 1766150402.5
 }
 ```
