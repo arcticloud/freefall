@@ -772,21 +772,29 @@ class WakeListening:
             self._task_title = None
 
     async def wake_heard_request(self, text: str, *, title: str | None = None) -> None:
-        """A request transcribed after the name (not a stop): hands-free only
-        when nothing played, else asked first. Busy: refused like any other
-        request (ValueError, the caller reports it)."""
-        sound = await self.wake_sound_report()
+        """A request transcribed after the name (not a stop): it starts at
+        once, like any other request, and is asked first only when the
+        request itself names something dangerous (the gate's own word list:
+        sending, deleting, paying, passwords, ...). Whether this computer was
+        playing sound does not matter: the steps that follow still ask before
+        anything dangerous. Busy: refused like any other request (ValueError,
+        the caller reports it)."""
+        from ..decide.local import harmless_lead, risky
+
         if self.guard_tripped():
             return
         self.idle()
         await self.withdraw_wake_question()
         # Older `open.launch` clients get a question before every spoken
         # direct open; clients with `open.launch.direct` start it in silence.
-        if sound == "silent" and (self.launch_direct() or not self.launch_request(text)):
-            log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
+        if (not risky(text) or harmless_lead(text)) and (self.launch_direct() or not self.launch_request(text)):
+            log_wake(f"request heard: started (origin wake, {len(text)} characters)")
             await self._start_with_title(text, title, origin="wake")
             return
-        log_wake(f"request heard while sound was {sound}: asked first ({len(text)} characters)")
+        sound = await self.wake_sound_report()
+        if self.guard_tripped():
+            return
+        log_wake(f"request heard with a dangerous word, sound was {sound}: asked first ({len(text)} characters)")
         self.wake_question = asyncio.create_task(self.wake_ask(text, sound, title=title))
 
     async def wake_ask(self, text: str, sound: str, *, user: bool = False, title: str | None = None) -> None:
@@ -806,11 +814,9 @@ class WakeListening:
                 detail = confirm_detail(text)
                 if detail:
                     extra["detail"] = detail
-            from ..decide.local import risky
-
-            # B2: an ordinary heard request may be answered by voice, but a
-            # question with whole text for reading (detail) needs a click.
-            voice = not risky(text) and detail is None
+            # A spoken yes works, except for a question with whole text for
+            # reading (detail), which needs a click.
+            voice = detail is None
             approved = await self.request(
                 key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
                 countdown_s=WAKE_ASK_S, wake=True, voice=voice, **extra,

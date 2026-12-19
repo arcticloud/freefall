@@ -295,3 +295,8 @@ bench-speed: venv
 bench-report: venv
 	$(PY) scripts/bench_report.py
 
+
+# Render docs/diagrams/*.html to docs/assets/heffy-*.png (needs the visuals extra).
+.PHONY: visuals
+visuals:
+	$(PY) scripts/render_visuals.py

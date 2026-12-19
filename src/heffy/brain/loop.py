@@ -54,6 +54,7 @@ from ..safety.gate import (
     SafetyGate,
     Verdict,
     leaves_field_at,
+    secure_element,
 )
 from ..safety.acting import acting_async
 from ..safety.killswitch import KillSwitch
@@ -521,6 +522,7 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._open_done: str | None = None  # the `open` that ran last, with nothing done after it (one request, one open)
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -674,6 +676,11 @@ class Brain:
         ):
             return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
+
+    @staticmethod
+    def _open_key(cmd) -> str:
+        text = " ".join(str(cmd.args.get("text", "")).split())
+        return text if SCHEME.match(text) else text.casefold()
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -935,6 +942,8 @@ class Brain:
             out.append(self._hit(*self._pointer_at))
         elif focus_key or (v == "type" and any(c == " " or c in LINE_BREAKS for c in a["text"])):
             out += self._focused()
+        elif v == "type" and any(e and secure_element(e) for e in self._focused()):
+            out += self._focused()  # typed into a known password field: the gate must see it
         elif v in ("press", "hold", "type") and (self.gate.enters_line(cmd, held) or self.gate.acts_on_item(cmd, held)):
             # Control+M and Control+J run the line like Return (S1): the gate
             # needs the focused element to tell a terminal or a text box. So
@@ -1365,6 +1374,19 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
+        if cmd.verb == "open" and self._open_key(cmd) == self._open_done:
+            # One request, one open: it was opened a moment ago, so the same
+            # line again is not sent (it would open a second window).
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "already opened"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            self.confirmed.append(f"{cmd.as_written} (skipped: already opened in this task)")
+            self.feedback.append(f"{cmd.as_written} was not sent again: it is already open. Say done.")
+            self._finish_timing(timing)
+            return
         if cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1533,11 +1555,14 @@ class Brain:
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
+            self._open_done = self._open_key(cmd)
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+        elif res.error is None and cmd.verb in MUTATING:
+            self._open_done = None  # something else was done since: opening again is a new request
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)

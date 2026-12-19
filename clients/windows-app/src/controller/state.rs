@@ -69,8 +69,6 @@ fn shown_name(name: &str) -> String {
     cap(&heffy_client_core::safety::shown_text(name), 48)
 }
 
-/// "Do it for real" with no app picked for Background.
-pub const NEEDS_APP_LINE: &str = "Background works in one app you pick, and none is picked yet. In Settings \u{2192} General, set Share to Private: one app and pick the app, then press Do it for real again.";
 
 const LOST_BRAIN: &str = "Lost the connection: ask again";
 
@@ -107,6 +105,9 @@ const SAY_MUTE: Duration = Duration::from_millis(1500);
 /// After Heffy's voice ends, the wake stream stays muted this much longer
 /// (the room's echo; S21).
 const SAY_TAIL: Duration = Duration::from_millis(400);
+/// The device keeps sounding a moment after the chime's last sample is
+/// queued: the meter does not count this long after it (S17).
+const CHIME_TAIL: Duration = Duration::from_millis(150);
 /// How long the brain has to answer wake.start before the app gives up
 /// listening for the name (S20). Loading the detector takes a few seconds.
 const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
@@ -329,6 +330,9 @@ pub struct Controller {
     /// picked opens it in the launch step).
     open_tasks: HashSet<String>,
     background_requested: bool,
+    /// The request came from the person's own click on the hint (the OK Drive
+    /// needs), not from speech.
+    background_by_click: bool,
     /// What the launch step opened, by task, until the task ends.
     launches: HashMap<String, (OpenKind, String, Option<String>)>,
     /// The app "Work in" picks: (task, program file name), with the
@@ -441,12 +445,23 @@ struct WakeWord {
     /// Spans the stream was muted for Heffy's own voice: the detector heard
     /// nothing then, so the output meter does not count there (S17).
     muted: Vec<(Instant, Option<Instant>)>,
+    /// Spans Heffy's own wake chime sounded (start, end with the device
+    /// tail): the output meter hears it, so it must not count as other sound.
+    own: Vec<(Instant, Instant)>,
     /// The sound reported with the last request heard (S17).
     last_sound: Option<Sound>,
     /// Spoken stops heard lately (S17: the panel counts them).
     stops: Vec<Instant>,
     /// What refused it last, in the header's words ("detector failed").
     fail: Option<&'static str>,
+}
+
+impl WakeWord {
+    /// Everything the output meter hears that is Heffy's own: its voice
+    /// (muted spans) and its chime.
+    fn quiet_spans(&self) -> Vec<(Instant, Option<Instant>)> {
+        self.muted.iter().copied().chain(self.own.iter().map(|(a, b)| (*a, Some(*b)))).collect()
+    }
 }
 
 /// "Test the name" (Settings > Voice): the microphone opens only on the
@@ -551,7 +566,7 @@ pub fn effective_mode(s: &Settings) -> (Mode, Option<String>) {
     match Mode::parse(s.mode.trim()) {
         Some(Mode::Drive) if !s.drive_consent => (
             Mode::DryRun,
-            Some("Drive needs your consent in Settings, so Heffy runs in Dry run.".into()),
+            Some("Heffy needs your OK once to act on your screen. Finish setup, or press Do it in the panel. Until then it only shows what it would do.".into()),
         ),
         Some(Mode::Background) if private_app(s).is_none() => (
             Mode::DryRun,
@@ -744,6 +759,7 @@ impl Controller {
         let mut settings_ask = None;
         let stored = ports.keys.safety_read();
         let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
+        let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if serde_json::from_str::<crate::seal::Safety>(json).is_ok());
         let mut settings = match crate::seal::start(&file_settings, exists, stored) {
             crate::seal::Start::Use { settings, write, notice } => {
                 if write {
@@ -819,6 +835,27 @@ impl Controller {
                 }
             }
         }
+        // 0.2.5: Heffy does the task by default; an existing profile on the
+        // 0.2.4 default (Background, no app) is moved once. Only a profile
+        // whose protected copy was read counts, and the file follows only
+        // after the protected copy was written.
+        if settings_ask.is_none()
+            && protected_copy_read
+            && let Some(moved) = crate::seal::acting_default(&settings)
+        {
+            match ports.keys.safety_write(&moved) {
+                Ok(()) => {
+                    if moved.mode != settings.mode {
+                        log("settings: Heffy acts by default now: the mode moved to Drive");
+                    }
+                    settings = moved;
+                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                        log(&format!("settings: {e}"));
+                    }
+                }
+                Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
+            }
+        }
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
@@ -891,6 +928,7 @@ impl Controller {
             dry_run_user: false,
             open_tasks: HashSet::new(),
             background_requested: false,
+            background_by_click: false,
             launches: HashMap::new(),
             work_in: None,
             talk_cut: false,
@@ -1199,10 +1237,7 @@ impl Controller {
         self.view.listening = self.listening;
         self.view.live_on = self.live_on;
         self.view.cant_think = self.cant_think();
-        let needs_app = private_app(&self.settings).is_none();
-        if let Some(d) = self.view.dry_run.as_mut() {
-            d.needs_app = needs_app && !d.opens;
-        }
+        // "Do it for real" switches to Drive, which needs no app picked.
         self.view.wake.off = self.wake_off_reason();
         self.view.wake_test.available = self.brain_wake_test && self.conn == Conn::Connected && self.session.is_some();
         self.view.mode = self.settings.mode.clone();
@@ -1770,6 +1805,7 @@ impl Controller {
                 if !injected && self.background_hint().as_deref() == Some(&id) {
                     if enable {
                         self.background_requested = true;
+                        self.background_by_click = true;
                         self.apply_background_request();
                     } else {
                         self.settings.background_hint_dismissed = true;
@@ -2243,19 +2279,53 @@ impl Controller {
         }
     }
 
-    /// Setup's "do things for me, or only show me?". Only the two answers it
-    /// offers; Guide and Drive stay in the panel (Drive with its consent).
+    /// Setup's "do things for me, or only show me?". "drive" is Heffy doing
+    /// the task on the whole screen: choosing it (or continuing past setup's
+    /// line that says so) is the one-time consent Drive needs, asked nowhere
+    /// else. "background" and "dry-run" stay as choices; Guide stays in the
+    /// panel.
     fn choose_start_mode(&mut self, mode: &str) {
-        if !matches!(mode, "background" | "dry-run") {
+        if !matches!(mode, "drive" | "background" | "dry-run") {
             self.notice(format!("Unknown start mode {mode:?}"));
             return;
         }
-        self.set_mode(mode);
+        if mode == "drive" {
+            if !self.allow_acting() {
+                return;
+            }
+        } else {
+            self.set_mode(mode);
+        }
         if self.settings.mode == mode && !self.settings.start_mode_chosen {
             self.settings.start_mode_chosen = true;
             self.persist();
         }
         log(&format!("setup: starts in {mode}"));
+    }
+
+    /// The person's own OK to let Heffy do the task on the whole screen
+    /// (setup, "Do it" in the panel, "Do it for real"): Drive and its consent,
+    /// saved, and a new session when either changed. False when the agent is
+    /// acting (it waits, as every safety setting does).
+    fn allow_acting(&mut self) -> bool {
+        if self.busy() && (self.settings.mode != "drive" || !self.settings.drive_consent) {
+            self.refuse("Drive mode");
+            return false;
+        }
+        let changed = self.settings.mode != "drive" || !self.settings.drive_consent || !self.settings.start_mode_chosen;
+        self.settings.drive_consent = true;
+        self.settings.mode = "drive".into();
+        self.settings.start_mode_chosen = true;
+        if changed {
+            self.view.dry_run = None;
+            self.view.opened = None;
+            self.work_in = None;
+            self.persist();
+            if self.session.is_some() || self.conn != Conn::Off {
+                self.connect();
+            }
+        }
+        true
     }
 
     fn background_hint(&self) -> Option<String> {
@@ -2273,13 +2343,20 @@ impl Controller {
     fn apply_background_request(&mut self) {
         if self.background_requested && self.confirm.is_none() && !self.busy() {
             self.background_requested = false;
+            let by_click = std::mem::take(&mut self.background_by_click);
             if matches!(self.settings.mode.as_str(), "dry-run" | "guide") {
-                self.set_mode("background");
-                self.notice(if private_app(&self.settings).is_some() {
-                    "I can now work in the app you shared. I still ask before risky steps."
-                } else {
-                    "Background mode is on. Choose an app in Settings to let me work inside it."
-                });
+                if (by_click || self.settings.drive_consent) && self.allow_acting() {
+                    // The person's own click on "Do it" is the OK Drive needs;
+                    // speech alone never gives it.
+                    self.notice("I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, settings, installing or running commands.");
+                } else if !by_click && !self.settings.drive_consent {
+                    self.set_mode("background");
+                    self.notice(if private_app(&self.settings).is_some() {
+                        "I can now work in the app you shared. I still ask before risky steps."
+                    } else {
+                        "Background mode is on. Choose an app in Settings to let me work inside it."
+                    });
+                }
             }
         }
     }
@@ -2304,20 +2381,12 @@ impl Controller {
             self.refuse("the mode");
             return;
         }
-        if private_app(&self.settings).is_none() && !d.opens {
-            // Background would open as Dry-run again (effective_mode): the
-            // request is not rerun to show the same plan twice. An `open`
-            // is the exception: the launch step opens it with no app.
-            log("run for real: Background has no app to act on");
-            self.notice(NEEDS_APP_LINE);
-            return;
-        }
         self.view.dry_run = None;
-        self.set_mode("background");
-        if self.settings.mode != "background" {
+        // The person's own click on "Do it for real" is the OK Drive needs.
+        if !self.allow_acting() {
             return;
         }
-        log("run for real: Background, the same request again");
+        log("run for real: Drive, the same request again");
         self.trace("run_for_real".into());
         if self.dry_run_user {
             // The person's request, as they made it; memory has it already.
@@ -3340,7 +3409,7 @@ impl Controller {
                 now.checked_sub(wakesound::NOW_WINDOW).unwrap_or(now)
             };
             let readings = self.ports.sound.readings(from);
-            let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
+            let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.quiet_spans());
             // B2 third review: report only what the meter actually saw, not
             // `now` while the last poll may be up to MAX_GAP older.
             let measured_to = wakesound::measure_end(readings.as_deref(), from, now);
@@ -3385,7 +3454,7 @@ impl Controller {
         let heard = self.wake_word.heard_at.take().unwrap_or(now);
         let from = heard.checked_sub(wakesound::LOOKBACK).unwrap_or(heard);
         let readings = self.ports.sound.readings(from);
-        let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.muted);
+        let sound = wakesound::verdict(readings.as_deref(), from, now, &self.wake_word.quiet_spans());
         log(&format!("wake: request heard; {}", wakesound::said(sound)));
         self.trace(format!("wake_sound:{sound:?}"));
         self.wake_word.last_sound = Some(sound);
@@ -3436,6 +3505,7 @@ impl Controller {
         self.wake_word.was_speaking = false;
         self.wake_word.heard_at = None;
         self.wake_word.muted.clear();
+        self.wake_word.own.clear();
         {
             // A tail chunk held for a reconnect would reach the brain outside
             // the wake stream: it goes nowhere.
@@ -3941,7 +4011,15 @@ impl Controller {
                 self.wake_word.mute_until = None;
                 self.ports.speech.stop();
                 if self.settings.wake_chime {
-                    self.ports.speech.chime();
+                    let start = Instant::now();
+                    let len = self.ports.speech.chime();
+                    if !len.is_zero() {
+                        self.wake_word.own.push((start, start + len + CHIME_TAIL));
+                        let now = Instant::now();
+                        self.wake_word
+                            .own
+                            .retain(|(_, end)| now.saturating_duration_since(*end) < Duration::from_secs(60));
+                    }
                 }
                 self.buddy(BuddyState::Listening, None);
             }

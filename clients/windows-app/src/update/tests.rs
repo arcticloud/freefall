@@ -970,3 +970,19 @@ fn the_next_action_follows_the_error() {
     assert_eq!(retry::Stage::Check.as_str(), "check");
     assert_eq!(retry::Stage::Install.as_str(), "install");
 }
+
+/// Finding 5 (round 3): an invalid test override for the waiter's reopen
+/// target is refused — the waiter starts nothing and never falls back to
+/// the real installed Heffy.
+#[cfg(windows)]
+#[test]
+fn an_invalid_test_reopen_target_refuses_and_never_names_the_installed_exe() {
+    // The one valid override: a local drive path that is a real file.
+    let me = std::env::current_exe().unwrap();
+    assert_eq!(test_reopen_target(me.as_os_str()), Some(me.clone()));
+    // UNC, a directory and a missing path are all invalid — and none of
+    // them may name the installed Heffy instead.
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"\\server\share\heffy.exe")), None);
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\Windows")), None);
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\heffy-tests\missing\heffy.exe")), None);
+}

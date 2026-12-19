@@ -613,7 +613,7 @@
   function runsAs(s) {
     const m = s.mode || 'dry-run';
     if (m === 'background' && !sharedApp(s)) return { mode: 'launch', why: 'I open apps, folders and links for you. Inside an app I only show what I would do, until you let me work in it.' };
-    if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run', why: 'Drive needs your consent in Settings. Until then, I only show what I would do.' };
+    if (m === 'drive' && !s.drive_consent) return { mode: 'dry-run', why: 'I need your OK once to act on your screen. Finish setup, or press Do it in the panel. Until then, I only show what I would do.' };
     if (m !== 'dry-run' && m !== 'guide' && providerOf(s.provider || '').vendor === 'fake') return { mode: m, why: 'The Demo model is a scripted example, not a real model. Pick a real model before you ask me to do things.' };
     return { mode: m, why: '' };
   }
@@ -1109,21 +1109,22 @@
     // the controller stay dry-run and background.
     const PANEL_MAIN_MODES = [
       { v: 'dry-run', t: 'Show me', note: 'Shows what it would do. Nothing is clicked until you press Do it for real.' },
-      { v: 'background', t: 'Do it', note: 'Opens apps and acts in the one you let it work in, while you keep working. Your pointer stays put.' },
+      { v: 'drive', t: 'Do it', note: 'Does the task on your screen with your mouse and keyboard. Move to take over. It asks first only before something dangerous.' },
     ];
     const PANEL_MORE_MODES = [
-      { v: 'drive', t: 'Drive', note: 'Uses your real mouse and keyboard. Move to take over.' },
+      { v: 'background', t: 'Background', note: 'Acts in the one app you let it work in, while you keep working. Your pointer stays put.' },
       { v: 'guide', t: 'Guide', note: 'Explains, points and draws. You do the clicking; it never acts.' },
     ];
     let moreOpen = false;
-    const modeSeg = segments('Mode', PANEL_MAIN_MODES, () => V.mode, (m) => { moreOpen = false; send({ type: 'set_mode', mode: m }); });
-    const moreSeg = segments('More modes', PANEL_MORE_MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }), (m) => m === 'drive' && !V.settings.drive_consent);
+    // Do it is Drive; pressing it is the one-time OK Drive needs (the controller keeps it).
+    const modeSeg = segments('Mode', PANEL_MAIN_MODES, () => V.mode, (m) => { moreOpen = false; send(m === 'drive' ? { type: 'choose_start_mode', mode: m } : { type: 'set_mode', mode: m }); });
+    const moreSeg = segments('More modes', PANEL_MORE_MODES, () => V.mode, (m) => send({ type: 'set_mode', mode: m }));
     const moreModes = h('div', { class: 'p-more-modes hidden', id: 'p-more-modes' }, moreSeg);
     const moreBtn = h('button', { class: 'link quiet p-more-toggle', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'p-more-modes',
       onclick: () => { moreOpen = !moreOpen; drawMoreModes(); } }, 'More modes', icon('chevdown', 'chev'));
     function drawMoreModes() {
       if (!V) return;
-      const extra = V.mode === 'drive' || V.mode === 'guide';
+      const extra = V.mode === 'background' || V.mode === 'guide';
       const open = moreOpen || extra;
       show(moreModes, open);
       moreBtn.setAttribute('aria-expanded', String(open));
@@ -1170,7 +1171,7 @@
         const id = V && V.background_hint;
         return id && id.startsWith(kind + '/') ? { type: 'background_hint', id, enable } : null;
       });
-      const enable = choice('Switch to Background', true, 'small');
+      const enable = choice('Switch to Do it', true, 'small');
       const dismiss = choice('No thanks', false, 'small');
       const row = h('div', { class: 'mode-hint hidden' }, text, enable, dismiss);
       return {
@@ -1184,8 +1185,8 @@
           setText(dismiss, ru ? 'Не надо' : 'No thanks');
           setText(text, kind === 'confirm'
             ? (ru
-              ? 'Хотите, чтобы я сразу открывал приложения и ссылки без вопроса? Я спросил, потому что сейчас показываю шаги. Перед опасным я всё равно спрошу.'
-              : 'Want me to open apps and links right away, without asking? I asked because I am only showing steps now. I still ask before risky ones.')
+              ? 'Хотите, чтобы я делал задачи на вашем экране, а не только показывал шаги? Перед опасным я всё равно спрошу.'
+              : 'Want me to do tasks on your screen instead of only showing the steps? I still ask before anything dangerous.')
             : (ru
               ? 'Сейчас режим показа: я ничего не делаю сам.'
               : 'Right now I only show what I would do; I do nothing myself.'));
@@ -1326,8 +1327,7 @@
         setText(outFix, why[1]);
         outFix.onclick = why[2];
       }
-      const app = sharedApp(s);
-      realBtn.title = d && d.opens && !app ? 'Switches to Background and opens it' : app ? 'Switches to Background and does it in ' + app : '';
+      realBtn.title = 'Switches to Do it and does it on your screen';
       show(outActs, !!(o ? o.button : d));
       settleOut();
     }
@@ -3760,18 +3760,16 @@
         // existing wake_test, no new protocol) and the wake word and speech
         // settings in Advanced (the old wake/stt/sttdo/listen turns).
         const choose = (mode) => { send({ type: 'choose_start_mode', mode }); };
-        const doIt = tile('hand', 'Do it for me', '', () => choose('background'), h('span', { class: 'note' }, 'Recommended'));
+        const doIt = tile('hand', 'Do it for me', '', () => choose('drive'), h('span', { class: 'note' }, 'Recommended'));
         const showMe = tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.', () => choose('dry-run'));
         doIt.setAttribute('role', 'radio');
         showMe.setAttribute('role', 'radio');
         const demo = h('div', { class: 'ob-hint' }, 'You are on the Demo model, a scripted example. It can open apps, but pick a real model before you ask me to do anything else.');
         on(() => {
           const s = S();
-          const app = sharedApp(s);
-          setText(doIt.querySelector('.d'), (app ? 'I work in ' + app + ' without taking your mouse' : 'I open apps for you and work inside the one you let me, without taking your mouse')
-            + (s.confirm_risky ? ', and I still ask before anything risky.' : '.'));
+          setText(doIt.querySelector('.d'), 'I do the task on your whole screen with your mouse and keyboard. I ask first only before something dangerous: deleting, sending, paying, passwords, system settings, installing or running a command.');
           const chosen = s.mode;
-          doIt.setAttribute('aria-checked', String(chosen === 'background'));
+          doIt.setAttribute('aria-checked', String(chosen === 'drive'));
           showMe.setAttribute('aria-checked', String(chosen === 'dry-run'));
           show(demo, providerOf(s.provider || '').vendor === 'fake');
         });
@@ -3923,10 +3921,10 @@
           foot: () => {
             const problem = sttProblem(S());
             const k = kind();
-            // Background is the default (B1); remember the pick on the way
+            // Doing the task is the default; continuing here is the one OK it needs. Remember the pick on the way
             // out if the tiles were not clicked.
             const remember = () => {
-              if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'background' });
+              if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'drive' });
             };
             if (k === 'before') return { primary: { t: 'Start listening', off: !!problem, run: () => { remember(); send({ type: 'wake_setup' }); } }, note: problem ? 'Set up speech to text first' : '', skipVoice: true };
             return { primary: { t: 'Continue', off: !!problem || k === 'busy' || k === 'bad', run: () => { remember(); go('ready', ({ ok: 'Listening', wait: 'Ready' })[k] || 'Continue'); } },
@@ -3956,7 +3954,7 @@
         });
         const runBtn = button([icon('play'), 'Show me'], 'small', () => { practice.run(); runBtn.lastChild.textContent = 'Run again'; });
         const ask = h('span');
-        on(() => setText(ask, S().confirm_risky ? 'I ask first before sends, deletes, purchases, payments and passwords.' : 'Asking first is off. Turn it on in Settings > General.'));
+        on(() => setText(ask, S().confirm_risky ? 'Finish lets me do tasks on your whole screen. I ask first before deleting, sending, paying, passwords, settings, installing or running a command.' : 'Asking first is off. Turn it on in Settings > General.'));
         const openKeys = h('span', { class: 'lead' });
         on((v) => {
           const open = (v.ui && v.ui.open) || fmtShortcut(S().open_shortcut);
@@ -3984,7 +3982,7 @@
                 sw('Also speak replies', 'Answers are always written on screen. This reads them out loud too.', 'voice_on'),
                 sw('Remember my recent tasks', 'Kept on this PC. A short summary goes with each request.', 'memory_enabled')))),
           say: () => 'All set. Try me now.',
-          lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
+          lede: () => readyLine(S().mode === 'drive' ? { ...S(), drive_consent: true } : S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),
           mood: () => 'done',
           pose: () => 'celebrate',
           foot: () => ({ primary: { t: 'Finish', run: finish, note: !S().disclosure_accepted ? 'Agree to what is sent first' : '' } }),
@@ -4024,7 +4022,11 @@
       go('share', said || name || modelLabel(S()));
     }
     function finish() {
+      // The settings are saved whole, so the choice of mode goes after them:
+      // Finishing setup is the OK to do tasks on the whole screen, also when
+      // the voice step was skipped.
       save({ onboarded: true });
+      if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'drive' });
       send({ type: 'finish_onboarding' });
     }
     // Skipping the brain step asks once more (connect). Skipping the voice

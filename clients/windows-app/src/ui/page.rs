@@ -584,7 +584,7 @@ mod tests {
             "send({ type: 'accept_disclosure' }); go('voice', 'I understand')",
             "off: S().capture_mode === 'private' && !S().private_app",
             "'Agree to what is sent first'",
-            "if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'background' })",
+            "if (!S().start_mode_chosen) send({ type: 'choose_start_mode', mode: S().mode === 'dry-run' ? 'dry-run' : 'drive' })",
             "send({ type: 'choose_start_mode', mode })",
             "save({ onboarded: true });",
             "send({ type: 'finish_onboarding' });",
@@ -1045,22 +1045,24 @@ mod tests {
         assert!(panel.contains("show(updateCard, !problemShown);"));
     }
 
-    /// UX-3a: the panel shows the two everyday modes as Show me (dry-run)
-    /// and Do it (background), and folds Drive and Guide into a compact
-    /// More modes disclosure that opens itself while one of them is picked.
-    /// Settings keeps its four-way Mode control, and the values sent stay
-    /// dry-run, background, drive and guide.
+    /// UX-3a, 0.2.5: the panel shows the two everyday modes as Show me
+    /// (dry-run) and Do it (drive, whose first press is the one OK it needs),
+    /// and folds Background and Guide into a compact More modes disclosure
+    /// that opens itself while one of them is picked. Settings keeps its
+    /// four-way Mode control, and the values sent stay dry-run, background,
+    /// drive and guide.
     #[test]
     fn the_panel_shows_two_main_modes_and_folds_the_rest() {
         let panel = &JS[JS.find("function Panel()").unwrap()..JS.find("// ---------------------------------------------------------------- History").unwrap()];
         assert!(panel.contains("{ v: 'dry-run', t: 'Show me'"), "Show me is one of the two main choices");
-        assert!(panel.contains("{ v: 'background', t: 'Do it'"), "Do it is one of the two main choices");
-        assert!(panel.contains("const PANEL_MORE_MODES = [") && panel.contains("{ v: 'drive', t: 'Drive'") && panel.contains("{ v: 'guide', t: 'Guide'"));
+        assert!(panel.contains("{ v: 'drive', t: 'Do it'"), "Do it is one of the two main choices");
+        assert!(panel.contains("const PANEL_MORE_MODES = [") && panel.contains("{ v: 'background', t: 'Background'") && panel.contains("{ v: 'guide', t: 'Guide'"));
         assert!(panel.contains("'More modes'") && panel.contains("'aria-expanded': 'false'") && panel.contains("'aria-controls': 'p-more-modes'"));
-        assert!(panel.contains("const extra = V.mode === 'drive' || V.mode === 'guide';"));
+        assert!(panel.contains("const extra = V.mode === 'background' || V.mode === 'guide';"));
         assert!(panel.contains("const open = moreOpen || extra;"), "Drive or Guide opens More modes");
         assert!(panel.contains("moreBtn.setAttribute('aria-expanded', String(open));"));
         assert!(panel.contains("send({ type: 'set_mode', mode: m })"), "the mode values are unchanged");
+        assert!(panel.contains("send(m === 'drive' ? { type: 'choose_start_mode', mode: m } : { type: 'set_mode', mode: m })"), "pressing Do it is the one OK");
         assert!(panel.contains("modeLine(Object.assign({}, v.settings, { mode: v.mode }))"), "the mode line stays");
         assert!(panel.contains("const modeBox = h('div', { class: 'p-mode' }, modeSeg, moreBtn, moreModes"));
         // Settings still offers all four modes in its own control.
@@ -1217,14 +1219,17 @@ mod tests {
         assert!(!allowed_url("https://github.com/a b"));
         // S4d: GitHub links go to the owner's repository, never to someone
         // else's releases, and never to the repository's name before the
-        // rename or to upstream's.
+        // rename or to upstream's. The old name is spelled in pieces.
+        let old = concat!("free", "fall");
         assert!(allowed_url("https://github.com/arcticloud/heffy/releases"));
         assert!(allowed_url("https://github.com/arcticloud/heffy"));
         assert!(allowed_url(LICENCES_URL));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy"));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy/releases"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy/releases"));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}")));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}/releases")));
+        assert!(!allowed_url(&format!("https://github.com/walidboulanouar/{old}")));
+        assert!(!allowed_url(&format!(
+            "https://github.com/walidboulanouar/{old}/releases"
+        )));
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
         assert!(!allowed_url("https://github.com/arcticloud/heffy-evil"));
         assert!(!allowed_url("https://github.com/"));
@@ -1287,18 +1292,18 @@ mod tests {
         assert!(voice.contains("say: () => 'Should I do things for you, or only show what I would do?'"));
         assert!(voice.contains("tile('hand', 'Do it for me'") && voice.contains("h('span', { class: 'note' }, 'Recommended')"));
         assert!(voice.contains("tile('eye', 'Only show me', 'I open apps, folders and links when you ask. For other tasks, I show what I would do.'"));
-        assert!(voice.contains("without taking your mouse") && voice.contains("s.confirm_risky ? ', and I still ask before anything risky.'"));
+        assert!(voice.contains("I do the task on your whole screen") && voice.contains("I ask first only before something dangerous: deleting, sending, paying, passwords, system settings, installing or running a command."));
         assert!(mode.contains("const choose = (mode) => { send({ type: 'choose_start_mode', mode }); };"));
-        assert!(mode.contains("choose('background')") && mode.contains("choose('dry-run')"));
+        assert!(mode.contains("choose('drive')") && mode.contains("choose('dry-run')"));
         assert!(voice.contains("const chosen = s.mode;"));
-        assert!(voice.contains("doIt.setAttribute('aria-checked', String(chosen === 'background'));"));
+        assert!(voice.contains("doIt.setAttribute('aria-checked', String(chosen === 'drive'));"));
         assert!(!mode.contains("save(") && !mode.contains("set_mode"));
         assert!(voice.contains("'Try your voice'"));
         assert!(voice.contains("'Advanced'"));
         let contracts = lf(include_str!("../contracts.rs"));
         assert!(contracts.contains("ChooseStartMode { mode: String },") && contracts.contains("pub start_mode_chosen: bool,"));
         let state = lf(include_str!("../controller/state.rs"));
-        assert!(state.contains("if !matches!(mode, \"background\" | \"dry-run\") {"));
+        assert!(state.contains("if !matches!(mode, \"drive\" | \"background\" | \"dry-run\") {"));
         // The ready step holds the companion, the practice run, the switches
         // and the summary, and it no longer sets a mode on the side.
         let ready = js_part("      ready: (() => {", "\n    // ---- moving through the talk");
@@ -1317,7 +1322,7 @@ mod tests {
         assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
         assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I can open it for you. For other tasks, I’ll show what I would do.';"));
         assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
-        assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
+        assert!(JS.contains("lede: () => readyLine(S().mode === 'drive' ? { ...S(), drive_consent: true } : S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
         // The panel's last outcome: the controller's line, and its one button
         // only from a real click once the line has been seen, with the names
         // the controller and the shell read.
