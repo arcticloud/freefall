@@ -2,7 +2,7 @@
 
 ## Is Heffy free?
 
-Heffy is free and open source under the MIT licence. The model and speech provider you choose may charge you for use. If you use your own key, the provider bills your account. If you use "Keep it on this PC", the models run on your PC and cost nothing. Heffy sends no telemetry to its makers.
+Heffy is free and open source under the MIT licence. The model and speech provider you choose may charge you for use. If you use your own key, the provider bills your account. If you use "Keep it on this PC", the models run on your PC and cost nothing. Heffy sends no telemetry to its makers by default.
 
 ## Do I need an API key?
 
@@ -28,7 +28,7 @@ If you use a cloud model or cloud speech service, Heffy needs the internet while
 
 ## Does Heffy send anything to its makers?
 
-No. Heffy sends no telemetry. Your screen, voice, typed text and the names of buttons and fields go only to the model and speech providers you picked. GitHub receives update checks and model downloads from the hosts Heffy uses. Read [Safety and privacy](safety.md) for the exact list of what stays on the PC.
+No, not by default. Heffy sends no telemetry, and crash reports are off by default and sent only if you explicitly turn them on. This version has no crash report sender yet, so in this build nothing goes to Heffy's makers. Your screen, voice, typed text and the names of buttons and fields go only to the model and speech providers you picked. GitHub receives update checks and model downloads from the hosts Heffy uses. Read [Safety and privacy](safety.md) for the exact list of what stays on the PC and what goes out.
 
 ## Can Heffy see my passwords?
 
@@ -52,7 +52,7 @@ Live is an optional switch in the panel that keeps the microphone open so you ca
 
 ## Does Heffy start when I sign in?
 
-The installer offers to start Heffy with Windows, and a new install turns on "Open Heffy when I sign in" in Settings under "General". You can turn it off or on in Settings under "General".
+When you install from a release MSI, the installer offers to start Heffy with Windows, and a new install turns on "Open Heffy when I sign in" in Settings under "General". You can turn it off or on in Settings under "General".
 
 ## How do I uninstall Heffy, and what stays behind?
 

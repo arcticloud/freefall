@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs" / "guide"
 UI_FILES = (
@@ -31,26 +29,6 @@ QUOTED = re.compile(r'"([^"\n]+)"')
 FENCE = re.compile(r"```.*?```", re.DOTALL)
 
 EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "#")
-
-
-@pytest.fixture(autouse=True)
-def _acting_lock_per_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Use a test lock and tolerate the base branch having no legacy lock path."""
-    from heffy.safety import acting
-
-    path = tmp_path / acting.FILE_NAME
-    monkeypatch.setattr(acting, "lock_path", lambda: path)
-    if hasattr(acting, "legacy_lock_path"):
-        monkeypatch.setattr(acting, "legacy_lock_path", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def _real_home_folder_never_moves(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The base branch has no migrate_legacy to stub; keep the test independent."""
-    from heffy import home
-
-    if hasattr(home, "migrate_legacy"):
-        monkeypatch.setattr(home, "migrate_legacy", lambda home=None: [])
 
 
 def pages() -> list[Path]:

@@ -24,7 +24,7 @@ Open Settings, choose "General", set "Share" to "Private: one app", and pick the
 
 ## 6. Windows SmartScreen or my antivirus warns about the installer
 
-The installer is not code-signed yet, so Windows warns before it runs. Check the MSI file against `SHA256SUMS` from the same release, then choose **More info** and **Run anyway** in the SmartScreen warning. If your antivirus still blocks Heffy, allow it in your antivirus settings.
+The MSI is not code-signed yet. Check the file against `SHA256SUMS` from the same release first. If the hash matches and SmartScreen says it protected your PC because the publisher is unknown, choose **More info** and then **Run anyway**. That is a publisher warning for the unsigned, hash-checked MSI, not an antivirus detection. If your antivirus reports the file as a detection, read what it detected and decide whether to allow that file in your antivirus or wait for a signed release; do not turn off your antivirus protection just to install Heffy.
 
 ## 7. An update fails or does not install
 

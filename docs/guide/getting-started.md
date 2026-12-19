@@ -12,17 +12,13 @@ You need an internet connection the first time you use a cloud model or cloud sp
 
 The installer puts Heffy in `C:\Program Files\Heffy` for all users on the PC, so Windows asks for administrator permission once. You also need a model for Heffy to think with. You can use your ChatGPT plan through the Codex app, a key from a provider, a model on this PC, or a model through Ollama or LM Studio.
 
-## Install from the MSI
+## Install from the MSI when a release is available
 
-The shorter way is to run this command in PowerShell. It downloads the latest installer from GitHub, checks its hash against the release file called `SHA256SUMS`, and then starts the installer.
+The MSI is the public release path. Use this route when the [releases page](https://github.com/arcticloud/heffy/releases) shows a published release. If the page has no release yet, no public MSI is available to download.
 
-```powershell
-irm https://raw.githubusercontent.com/arcticloud/heffy/main/scripts/install.ps1 | iex
-```
+When a release is available, download `Heffy-windows-x64.msi` and download `SHA256SUMS` from the same release. Run the MSI file only after you check that it is the file the release built.
 
-You can also install by hand. Open the [releases page](https://github.com/arcticloud/heffy/releases), download `Heffy-windows-x64.msi` and download `SHA256SUMS` from the same release. Run the MSI file after you check that it is the file the release built.
-
-The installer is not code-signed yet, so Windows SmartScreen warns you before it runs. You can check the file in PowerShell before you choose **More info** and then **Run anyway**. Put the MSI file and `SHA256SUMS` in the same folder and run this command in that folder.
+The installer is not code-signed yet. After the hash check matches, Windows SmartScreen may say it protected your PC because the publisher is unknown. This is a SmartScreen publisher warning for the unsigned, hash-checked MSI, not an antivirus detection. Put the MSI file and `SHA256SUMS` in the same folder and run this command in that folder.
 
 ```powershell
 $f = "Heffy-windows-x64.msi"
@@ -31,7 +27,9 @@ $hash = if (Test-Path -LiteralPath $f) { (Get-FileHash -LiteralPath $f -Algorith
 if ($hash -and $line.Count -eq 1 -and $line[0].Line.Split(" ")[0] -eq $hash) { "OK: matches SHA256SUMS" } else { "STOP: does not match, do not run it" }
 ```
 
-Run the MSI only when the check says OK. The installer asks for administrator permission, then shows its options page. You can keep or change these choices: start Heffy with Windows, add a shortcut to the desktop, add Heffy to the Start menu, and open Heffy after installation. Windows then installs Heffy and shows the last page with the folder where it went.
+Run the MSI only when the check says OK. When SmartScreen shows its publisher warning, choose **More info** and then **Run anyway**. If your antivirus reports the file as a detection, that is a separate warning. Read what it detected and decide whether to allow that file in your antivirus or wait for a signed release; do not turn off your antivirus protection just to install Heffy.
+
+The installer asks for administrator permission, then shows its options page. You can keep or change these choices: start Heffy with Windows, add a shortcut to the desktop, add Heffy to the Start menu, and open Heffy after installation. Windows then installs Heffy and shows the last page with the folder where it went.
 
 If Heffy is already running during an upgrade or an uninstall, Windows may ask you to close it first.
 
@@ -67,7 +65,7 @@ Try a simple request first. `open Notepad` opens Notepad. If you chose "Do it fo
 
 If you chose "Only show me", Heffy plans the steps and shows where it would click without touching your screen, except that it can still open apps, folders and links you ask for directly. Guide mode explains and points at things, and never clicks or types in the app. Drive mode uses your real mouse and keyboard and must be turned on in Settings first.
 
-A normal request runs at once without questions. Heffy asks before a step it cannot take back, such as sending a message, deleting a file or paying. When Heffy asks, the question waits for your real mouse click on "Allow" or "Don’t send". If you do not answer before the countdown ends, Heffy treats it as "Don’t send".
+A request you type or speak with the talk keys runs at once without extra questions. Heffy asks before a step it cannot take back, such as sending a message, deleting a file or paying. A request heard after the wake word can also ask you to confirm what it heard when the PC was playing sound or Heffy cannot tell, and it always asks you to click before it opens an app, folder or link for real. A risky question waits for your real mouse click on "Allow" or "Don’t send". A short ordinary wake word confirmation can also be answered with yes or no when the panel says so. If you do not answer before the countdown ends, Heffy treats it as "Don’t send".
 
 Press `Esc` twice quickly to stop everything at any time. You can also press "Stop" in the panel or choose "Stop" in the tray menu. To see what you asked and what Heffy did, open "History" from the panel or the tray menu.
 
