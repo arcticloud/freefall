@@ -14,9 +14,12 @@
 //! `old_version_blocks_upgrade` and `uac_declined` are installer/upgrade
 //! conditions; the app does not fail on them (a second launch opens the
 //! running app's panel, and an upgrade is the installer's job). In the
-//! update waiter `uac_declined` and `old_version_blocks_upgrade` are mapped
-//! from real outcomes (`upgrade_outcome`); `heffy_running_blocks_upgrade`
-//! remains an explicit deferral until the MSI itself is tested.
+//! update waiter `uac_declined` comes from the elevated launch result itself
+//! (`ShellExecuteExW` failing with `ERROR_CANCELLED` 1223), never from an
+//! MSI exit code; a staged downgrade refused by the signed verifier is
+//! `old_version_blocks_upgrade`; both are persisted for the app UI, which
+//! shows the sentence and action. `heffy_running_blocks_upgrade` remains an
+//! explicit deferral until the MSI itself is tested.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -80,6 +83,12 @@ impl Code {
             Code::NoPermission => "no_permission",
             Code::UacDeclined => "uac_declined",
         }
+    }
+
+    /// The code with this stable name (the same names Python mirrors), or
+    /// `None` for anything else.
+    pub fn from_name(name: &str) -> Option<Code> {
+        ALL.iter().copied().find(|code| code.name() == name)
     }
 }
 
@@ -200,25 +209,26 @@ pub fn blocker(facts: &Facts) -> Option<Code> {
     None
 }
 
-/// The one `msiexec` exit code that says the installer itself was refused
-/// for lack of privileges (Windows Installer error 1925: "You do not have
-/// sufficient privileges to complete this installation for all users of
-/// the machine"). Exit 1602 is the person's generic cancellation of any
-/// installer dialog and must not be read as a permission answer; the update
-/// flow records it in `declined.json` instead.
-pub const MSI_ELEVATION_REFUSED: i32 = 1925;
+/// Windows' error code when the person declines a UAC elevation prompt
+/// (`ShellExecuteExW` with `runas`).
+pub const ERROR_CANCELLED: u32 = 1223;
 
-/// Maps an update-waiter outcome that has a stable code. Reading the actual
-/// `msiexec` exit code is production code in `update::finish_in`; a staged
-/// update that is not newer than what is installed is refused by the signed
-/// verifier before the installer runs, and `update::downgrade_rejected`
-/// classifies that on the rejection path. `heffy_running_blocks_upgrade`
+/// Maps the result of launching the installer elevated. `Err(error)` is the
+/// Win32 error of the elevated launch itself (`ShellExecuteExW`): only
+/// `ERROR_CANCELLED` (1223) means the person declined the permission
+/// prompt. `Ok(msi_exit)` is `msiexec`'s own exit code, which is never an
+/// elevation answer: 1602 stays the person's cancellation in
+/// `declined.json`, and 1925 is an installer error, not proof that UAC was
+/// declined. Reading the actual launch result is production code in
+/// `update::finish_in`; a staged downgrade refused by the signed verifier is
+/// classified on the rejection path as `old_version_blocks_upgrade`, and
+/// both refusals are persisted for the app UI. `heffy_running_blocks_upgrade`
 /// stays an explicit deferral until the MSI itself can be tested.
-pub fn upgrade_outcome(msi_exit: i32) -> Option<Code> {
-    if msi_exit == MSI_ELEVATION_REFUSED {
-        return Some(Code::UacDeclined);
+pub fn upgrade_outcome(launch: Result<i32, u32>) -> Option<Code> {
+    match launch {
+        Err(ERROR_CANCELLED) => Some(Code::UacDeclined),
+        _ => None,
     }
-    None
 }
 
 /// The map from `PROCESSOR_ARCHITECTURE` (or `PROCESSOR_ARCHITEW6432`) to an
@@ -881,9 +891,29 @@ mod tests {
 
     #[test]
     fn upgrade_outcomes_use_the_shared_codes() {
-        assert_eq!(upgrade_outcome(MSI_ELEVATION_REFUSED), Some(Code::UacDeclined));
-        assert_eq!(upgrade_outcome(1602), None, "1602 is a generic cancellation");
-        assert_eq!(upgrade_outcome(0), None);
-        assert_eq!(upgrade_outcome(1603), None);
+        assert_eq!(upgrade_outcome(Err(ERROR_CANCELLED)), Some(Code::UacDeclined));
+        assert_eq!(
+            upgrade_outcome(Err(5)),
+            None,
+            "another launch error is not a declined prompt"
+        );
+        assert_eq!(upgrade_outcome(Err(0)), None);
+        assert_eq!(upgrade_outcome(Ok(1602)), None, "1602 stays the person's cancellation");
+        assert_eq!(
+            upgrade_outcome(Ok(1925)),
+            None,
+            "1925 is an MSI error, never UAC declined"
+        );
+        assert_eq!(upgrade_outcome(Ok(0)), None);
+        assert_eq!(upgrade_outcome(Ok(1603)), None);
+    }
+
+    #[test]
+    fn every_code_name_round_trips_through_from_name() {
+        for code in ALL {
+            assert_eq!(Code::from_name(code.name()), Some(code));
+        }
+        assert_eq!(Code::from_name(""), None);
+        assert_eq!(Code::from_name("hr"), None);
     }
 }

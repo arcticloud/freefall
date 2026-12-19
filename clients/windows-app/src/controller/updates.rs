@@ -52,6 +52,8 @@ pub(super) struct Updates {
     declined: bool,
     /// `%LOCALAPPDATA%\Heffy` (the updates folder is inside).
     local: PathBuf,
+    /// The waiter's last refusal, shown in the UI until dismissed.
+    refusal: Option<crate::preflight::Code>,
 }
 
 impl Controller {
@@ -68,6 +70,13 @@ impl Controller {
             return;
         };
         self.upd.last_check = update::read_last_check(&f);
+        // The waiter's refusal (a downgrade, or a declined UAC prompt) is
+        // read once and shown in the app UI with its sentence and action.
+        if let Some(code) = update::read_refusal(&f) {
+            log(&format!("update: the last update was refused: {}", code.name()));
+            self.upd.refusal = Some(code);
+            f.remove(update::REFUSAL_FILE);
+        }
         if !self.ports.updates.can_install() {
             return;
         }
@@ -251,6 +260,7 @@ impl Controller {
         self.upd.offer = None;
         self.upd.staged = Some(staged);
         self.upd.declined = false;
+        self.upd.refusal = None;
         self.upd.phase = Phase::Ready;
         self.upd.message.clear();
         self.upd.error = false;
@@ -317,6 +327,11 @@ impl Controller {
             }
             UiAction::CheckUpdates { .. } => self.check_updates(true),
             UiAction::RestartToUpdate { injected } => self.restart_to_update(injected),
+            UiAction::DismissUpdateRefusal => {
+                if self.upd.refusal.take().is_some() {
+                    log("update: the refusal notice was dismissed");
+                }
+            }
             UiAction::UpdateNoticeShown => {
                 // Seeing the notice decides nothing: automatic checks start
                 // only when the person turns them on, on the notice or in
@@ -436,6 +451,13 @@ impl Controller {
             (_, Some(o)) => (o.version.clone(), o.size, o.notes_url.clone()),
             _ => (String::new(), 0, String::new()),
         };
+        let (refusal_code, refusal_sentence, refusal_action) = match u.refusal {
+            Some(code) => {
+                let (sentence, action) = crate::preflight::message(code);
+                (code.name().to_string(), sentence.to_string(), action.to_string())
+            }
+            None => (String::new(), String::new(), String::new()),
+        };
         UpdateView {
             phase: phase.into(),
             version,
@@ -450,6 +472,9 @@ impl Controller {
             can_install: self.ports.updates.can_install(),
             admin: self.ports.updates.elevated(),
             declined: u.declined && u.phase == Phase::Ready,
+            refusal_code,
+            refusal_sentence,
+            refusal_action,
         }
     }
 }
