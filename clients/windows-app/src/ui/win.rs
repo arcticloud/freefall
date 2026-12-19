@@ -363,7 +363,10 @@ pub struct Shell {
     recording: bool,
     /// The model may see Heffy's windows (`see_heffy`): their
     /// display affinity, as the overlay's.
-    see_heffy: bool,
+    see_heffy: SeeHeffy,
+    /// The shield's affinity epoch last answered for: when Windows really
+    /// changed a window's display affinity, live WebViews are refreshed.
+    affinity_seen: u64,
     panel_visible: bool,
     panel_hidden_at: Option<Instant>,
     /// The question the panel last showed while it was open (U3-10).
@@ -494,6 +497,77 @@ fn style_window(hwnd: HWND, panel: bool, want_backdrop: bool) -> bool {
 fn set_capture_affinity(hwnd: HWND, visible: bool) {
     if let Err(e) = super::shield::set_affinity(hwnd, visible) {
         eprintln!("heffy: {e}");
+    }
+}
+
+/// Tells a WebView2 host to look again at where its parent window is and how
+/// big its surface is. After a window's display affinity changes, WebView2
+/// can stop compositing and leave a grey empty rectangle until it is told
+/// again (the "Let the model see Heffy" toggle did this to the panel). The
+/// page itself stays: no reload, no pause, `painted` stays as it was.
+fn refresh_webview(controller: &ICoreWebView2Controller, hwnd: HWND) {
+    unsafe {
+        let _ = controller.NotifyParentWindowPositionChanged();
+        let r = client_rect(hwnd);
+        if r.right - r.left > 2 && r.bottom - r.top > 2 {
+            // SetBounds with the very same rect can be dropped as a no-op,
+            // so nudge one pixel and set the real rect right after.
+            let nudge = RECT { left: r.left, top: r.top, right: r.right - 1, bottom: r.bottom - 1 };
+            let _ = controller.SetBounds(nudge);
+        }
+        let _ = controller.SetBounds(r);
+    }
+}
+
+/// One hosted window as the "Let the model see Heffy" toggle sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HostPaint {
+    hwnd: isize,
+    /// A WebView2 controller is attached to this window.
+    live: bool,
+    /// The page has drawn at least once.
+    painted: bool,
+}
+
+/// The "Let the model see Heffy" toggle as the shell applies it. The display
+/// affinity goes on each top-level window only, and each live WebView2 host
+/// is refreshed right after so it keeps painting. A page that has painted
+/// stays painted: the toggle never resets or reloads it.
+#[derive(Debug)]
+struct SeeHeffy {
+    on: bool,
+}
+
+impl SeeHeffy {
+    fn new(on: bool) -> Self {
+        SeeHeffy { on }
+    }
+
+    fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Applies `on` when it changed: asks `affinity` for every window and
+    /// `refresh` for every live WebView2 host. Answers whether it changed.
+    /// Every host keeps its `painted` state.
+    fn apply(
+        &mut self,
+        on: bool,
+        hosts: &mut [HostPaint],
+        mut affinity: impl FnMut(isize, bool),
+        mut refresh: impl FnMut(isize),
+    ) -> bool {
+        if self.on == on {
+            return false;
+        }
+        self.on = on;
+        for h in hosts.iter() {
+            affinity(h.hwnd, on);
+            if h.live {
+                refresh(h.hwnd);
+            }
+        }
+        true
     }
 }
 
@@ -708,7 +782,8 @@ impl Shell {
             open: Shortcut::ALT_SHIFT_SPACE,
             hook: None,
             recording: false,
-            see_heffy: false,
+            see_heffy: SeeHeffy::new(false),
+            affinity_seen: super::shield::affinity_epoch(),
             panel_visible: false,
             panel_hidden_at: None,
             confirm_seen: None,
@@ -756,6 +831,7 @@ impl Shell {
                 self.wake_pending.store(false, Ordering::Release);
                 tick(self);
                 self.drain();
+                self.refresh_after_affinity();
             }
         }
         unsafe {
@@ -779,10 +855,29 @@ impl Shell {
             super::clicks::reset();
         }
         self.view = view.clone();
-        if view.settings.see_heffy != self.see_heffy {
-            self.see_heffy = view.settings.see_heffy;
-            for h in &self.hosts {
-                set_capture_affinity(h.hwnd, self.see_heffy);
+        if view.settings.see_heffy != self.see_heffy.on() {
+            let mut hosts: Vec<HostPaint> = self
+                .hosts
+                .iter()
+                .map(|h| HostPaint { hwnd: h.hwnd.0 as isize, live: h.controller.is_some(), painted: h.painted })
+                .collect();
+            let current = &self.hosts;
+            self.see_heffy.apply(
+                view.settings.see_heffy,
+                &mut hosts,
+                // Top-level window only; WebView2 keeps painting the page.
+                |hwnd, see| set_capture_affinity(HWND(hwnd as *mut _), see),
+                |hwnd| {
+                    if let Some(h) = current.iter().find(|h| h.hwnd.0 as isize == hwnd) {
+                        if let Some(c) = &h.controller {
+                            refresh_webview(c, h.hwnd);
+                        }
+                    }
+                },
+            );
+            // The toggle never resets a page that had drawn.
+            for (h, p) in self.hosts.iter_mut().zip(hosts.iter()) {
+                h.painted = p.painted;
             }
         }
         self.update_tip();
@@ -797,6 +892,23 @@ impl Shell {
     /// The panel shows the updates notice now (open, its page loaded): the
     /// controller is told once per run. That decides nothing: automatic
     /// updates start only from the person's own answer.
+    /// After Windows really changed a Heffy window's display affinity (a
+    /// frame grab hides the windows and restores them), every live WebView2
+    /// host is told to refresh its placement and bounds, so the window keeps
+    /// painting instead of turning into a grey rectangle.
+    fn refresh_after_affinity(&mut self) {
+        let epoch = super::shield::affinity_epoch();
+        if epoch == self.affinity_seen {
+            return;
+        }
+        self.affinity_seen = epoch;
+        for i in 0..self.hosts.len() {
+            if let Some(c) = &self.hosts[i].controller {
+                refresh_webview(c, self.hosts[i].hwnd);
+            }
+        }
+    }
+
     fn note_update_notice(&mut self) {
         if self.update_notice_told || !self.panel_visible || !self.hosts[0].ready || !self.view.update.notice {
             return;
@@ -1745,7 +1857,7 @@ impl Shell {
         };
         let Ok(hwnd) = hwnd else { return };
         set_role(hwnd, ROLE_WINDOW);
-        set_capture_affinity(hwnd, self.see_heffy);
+        set_capture_affinity(hwnd, self.see_heffy.on());
         MIN_SIZE.with(|m| m.borrow_mut().push((hwnd.0 as isize, (minw, minh))));
         let solid = std::env::var("HEFFY_SOLID").is_ok_and(|v| v == "1");
         style_window(hwnd, false, !solid && self.backdrop);
@@ -2310,5 +2422,62 @@ mod panel_tests {
         let mut cleared = changed.clone();
         cleared.cant_think = None;
         assert!(!super::needs_panel_for(&changed, &cleared), "the error cleared");
+    }
+
+    /// Owner bug 4: toggling "Let the model see Heffy" on, off and on again
+    /// puts the affinity on every top-level window, refreshes each live
+    /// WebView2 host so it keeps painting, and never resets the panel's
+    /// painted state (no grey empty rectangle).
+    #[test]
+    fn toggling_see_heffy_keeps_the_panel_painted_and_refreshes_the_webview() {
+        let mut toggle = super::SeeHeffy::new(false);
+        let mut hosts = vec![
+            super::HostPaint { hwnd: 10, live: true, painted: true }, // the panel
+            super::HostPaint { hwnd: 20, live: true, painted: true }, // the Settings window
+            super::HostPaint { hwnd: 30, live: false, painted: false }, // no controller yet
+        ];
+        fn step(
+            toggle: &mut super::SeeHeffy,
+            on: bool,
+            hosts: &mut [super::HostPaint],
+        ) -> (bool, Vec<(isize, bool)>, Vec<isize>) {
+            let mut affinity = Vec::new();
+            let mut refreshed = Vec::new();
+            let changed = toggle.apply(on, hosts, |h, s| affinity.push((h, s)), |h| refreshed.push(h));
+            (changed, affinity, refreshed)
+        }
+
+        // The first view already carries the value the shell started with.
+        let (changed, aff, refr) = step(&mut toggle, false, &mut hosts);
+        assert!(!changed);
+        assert!(aff.is_empty() && refr.is_empty(), "no change, no work");
+
+        // Off -> on: affinity on each top-level window, refresh of live hosts.
+        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
+        assert!(changed);
+        assert_eq!(aff, vec![(10, true), (20, true), (30, true)]);
+        assert_eq!(refr, vec![10, 20], "only hosts with a WebView2 are refreshed");
+        assert!(hosts[0].painted, "the panel stays painted");
+        assert!(toggle.on());
+
+        // On -> off: same, with false; the panel still stays painted.
+        let (changed, aff, refr) = step(&mut toggle, false, &mut hosts);
+        assert!(changed);
+        assert!(!toggle.on());
+        assert_eq!(aff, vec![(10, false), (20, false), (30, false)]);
+        assert_eq!(refr, vec![10, 20]);
+        assert!(hosts[0].painted, "the panel stays painted when the toggle is turned off");
+
+        // Off -> on again: still painted, refreshed again.
+        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
+        assert!(changed);
+        assert_eq!(aff, vec![(10, true), (20, true), (30, true)]);
+        assert_eq!(refr, vec![10, 20]);
+        assert!(hosts[0].painted && hosts[1].painted, "both painted pages stay painted");
+        assert!(!hosts[2].painted, "a host that had not painted is not marked painted by the toggle");
+
+        // Viewing the same value again does nothing.
+        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
+        assert!(!changed && aff.is_empty() && refr.is_empty());
     }
 }

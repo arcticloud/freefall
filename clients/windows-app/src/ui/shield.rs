@@ -9,6 +9,7 @@
 //! lasts (S11c).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -276,10 +277,28 @@ fn lock() -> std::sync::MutexGuard<'static, Shield> {
     global().lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Bumped whenever Windows really changes a Heffy window's display affinity.
+/// The UI thread reads it to tell WebView2 hosts to refresh (a WebView2
+/// window whose affinity was set again can stop painting otherwise).
+static AFFINITY_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// How many display affinity changes Windows really made for Heffy's windows.
+pub fn affinity_epoch() -> u64 {
+    AFFINITY_EPOCH.load(Ordering::Acquire)
+}
+
 #[cfg(windows)]
 fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    // Asking Windows for the affinity a window already has is not free: a
+    // WebView2 host whose display affinity is set again can stop painting
+    // (the panel went grey when "Let the model see Heffy" was toggled). A
+    // new window already has WDA_NONE, and `hidden` is what Windows applied.
+    if s.hidden.contains(&hwnd) == hide {
+        s.report(hwnd, hide, true);
+        return Ok(());
+    }
     let aff = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
     // SAFETY: a plain call on a window of this process (a gone window just
     // makes the call fail).
@@ -287,6 +306,7 @@ fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
     let ok = r.is_ok();
     s.report(hwnd, hide, ok);
     if ok {
+        AFFINITY_EPOCH.fetch_add(1, Ordering::Release);
         if hide {
             s.hidden.insert(hwnd);
         } else {
@@ -304,6 +324,7 @@ fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
     } else {
         s.hidden.remove(&hwnd);
     }
+    AFFINITY_EPOCH.fetch_add(1, Ordering::Release);
     Ok(())
 }
 
@@ -516,6 +537,32 @@ mod tests {
 
     fn guard_lock() -> std::sync::MutexGuard<'static, ()> {
         GUARD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Owner bug 4: a window that already has the affinity Windows wants is
+    /// not asked again (the toggle used to call SetWindowDisplayAffinity on
+    /// every Heffy window, which stopped WebView2 painting). A new window
+    /// already has the default WDA_NONE, so asking for visible is no call;
+    /// excluding it still asks Windows and a refusal is kept until cleared.
+    #[cfg(windows)]
+    #[test]
+    fn a_window_already_in_the_wanted_affinity_is_not_asked_again() {
+        let mut s = Shield::default();
+        let bogus = 0x7fff_2b3c;
+        let before = affinity_epoch();
+        assert!(apply(bogus, false, &mut s).is_ok(), "default affinity already fits");
+        assert_eq!(affinity_epoch(), before, "no affinity call was made");
+        assert!(s.open.is_empty() && !s.hidden.contains(&bogus));
+        // Excluding really asks Windows, which refuses a handle that is not
+        // a window of this process.
+        assert!(apply(bogus, true, &mut s).is_err());
+        assert_eq!(affinity_epoch(), before);
+        assert!(s.open.contains(&bogus));
+        // Back to visible: Windows never excluded it, so no call is needed,
+        // and the refusal is cleared.
+        assert!(apply(bogus, false, &mut s).is_ok());
+        assert_eq!(affinity_epoch(), before);
+        assert!(!s.open.contains(&bogus));
     }
 
     #[test]
