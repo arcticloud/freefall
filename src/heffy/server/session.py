@@ -430,9 +430,13 @@ class Session(WakeListening):
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, again=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
+        if again and value == self.status:
+            # 0.2.5 review: a push to talk that heard nothing must still end
+            # with its completion event, even when the label did not change.
+            self.status = ""  # send the event again though the label is the same
         if value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
@@ -677,6 +681,12 @@ class Session(WakeListening):
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
+                # Nothing was said: end the push to talk quietly. The
+                # completion label is the app's signal to leave "Thinking"
+                # for idle; there is nothing to fix, so no error and no
+                # banner. (After the name the request already ended with
+                # `wake.ended`; the label clears the pill it left waiting.)
+                await self.label("Listening", again=True)
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):

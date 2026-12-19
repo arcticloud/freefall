@@ -7,6 +7,7 @@ whole hint in at most 40 characters, and the longer reason goes to brain.log.
 """
 
 import asyncio
+import json
 import socket
 
 import httpx
@@ -205,3 +206,26 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
     assert messages[1] == "Over 120 s. Say it in parts."
     assert all(0 < len(m) <= LIMIT for m in messages), messages
     assert len("Heffy is still finishing that request.") <= LIMIT  # audio_busy (test_issue264_ptt)
+
+
+def test_silence_ends_the_push_to_talk_without_a_banner():
+    """0.2.5 review: a push to talk that heard nothing still ends.
+
+    The brain sends its completion (`label Listening`) so the app leaves
+    "Thinking" for idle, and no error: there is nothing to fix, so no
+    banner, and the next push to talk just works.
+    """
+
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x00" * 4000)
+            await send(ws, "input.audio.end")
+            with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "error":
+                        raise AssertionError(f"a banner appeared for silence: {event['data']}")
+                    if event["type"] == "computer.label.updated" and event["data"]["label"] == "Listening":
+                        return
+
+    asyncio.run(run())
