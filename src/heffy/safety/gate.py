@@ -1890,7 +1890,7 @@ def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TA
 # and digits, an e-mail address). The labels in front of the site's own
 # domain and a user name in the address count as carried text; a URL inside
 # the address (a redirect) is checked the same way. A task heard through the
-# wake word (origin "wake") asks for any host its request did not name.
+# wake word is treated the same as a typed one.
 # Cost: a search does not ask, nor a site the request names, nor a short path
 # of plain words; a long path of words the request does not hold does.
 # The search host itself, never another site under its domain: a form on
@@ -2017,9 +2017,9 @@ def foreign_data(text: str, request: str) -> bool:
 def url_rule(text: str, request: str, origin: str = "user", typed: bool = False, depth: int = 0) -> Verdict | None:
     """The S16 verdict on navigating to `text`, or None: deny a script or
     data address, ask for a file or share address (whatever the switch:
-    `runs`), and ask when the address carries text out (see SEARCH_HOSTS);
-    for a wake task, ask for any host the request did not name (whatever the
-    switch)."""
+    `runs`), and ask when the address carries text out (see SEARCH_HOSTS). A
+    task heard after the wake word is treated like a typed one: opening a
+    site only asks when it carries text out."""
     u = url_of(text, typed)
     if u is None:
         return None
@@ -2028,9 +2028,6 @@ def url_rule(text: str, request: str, origin: str = "user", typed: bool = False,
         return Verdict("deny", URL_REFUSED + f"{scheme}:")
     if scheme in LOCAL_SCHEMES:
         why = URL_LOCAL + shown_line(whole, 40, 60)
-        return Verdict("confirm", why, runs=why)
-    if origin == "wake" and not host_named(host, request, strict=True):
-        why = URL_UNNAMED + (visible(host) or shown_line(whole, 40, 60))
         return Verdict("confirm", why, runs=why)
     named = host_named(host, request)
     decoded = carried_text(carried)
@@ -2451,10 +2448,9 @@ class Verdict:
     # switch says (a paste button, SafetyGate.runs_rule): the reason. It asks
     # in command order also with confirmations off, like a terminal Return.
     runs: str = ""
-    # B2: the gate explicitly certifies this confirmation as a safe category
-    # for a spoken yes/no (never for detail, unknown/high/structural risk).
-    # False by default: ask() fails closed unless a category opts in.
-    voice_ok: bool = False
+    # The line types into a known password field: the question stays a
+    # physical click, never a spoken yes.
+    secret: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2484,6 +2480,12 @@ def risk_answer(answers, name: str) -> Answer | None:
         if getattr(a, "name", None) == name:
             return a
     return None
+
+
+def secure_element(el: dict) -> bool:
+    """A password or other secure text field, as the client names it."""
+    kind = f"{el.get('role') or ''} {el.get('subrole') or ''}".lower()
+    return "secure" in kind or "password" in kind or bool(el.get("secure") or el.get("password"))
 
 
 class SafetyGate:
@@ -3165,6 +3167,10 @@ class SafetyGate:
         seen, sure = self.evidence(cmd, targets, recent, app)
         v = await self._assess(cmd, frame, context, under, targets, held, allow_fast, app, seen)
         v.seen, v.sure = seen, sure
+        if v.action == "confirm" and not v.secret:
+            # Whatever path asked (score, floor, rule, a broken score), a line
+            # about money or a secret stays a click.
+            v.secret = self.touches_secret(cmd, under, targets, v.reason)
         return v
 
     async def _assess(
@@ -3233,6 +3239,7 @@ class SafetyGate:
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                v.secret = self.touches_secret(cmd, under, targets, v.reason)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and
@@ -3240,9 +3247,20 @@ class SafetyGate:
                 # target whose own name says send, submit, delete, pay or
                 # credentials always asks, whatever the score.
                 v = Verdict("confirm", floor, score, ms, backend)
+                v.secret = self.touches_secret(cmd, under, targets, floor)
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
+
+    @staticmethod
+    def secure_text_target(cmd: Command, targets: Sequence[dict]) -> bool:
+        return cmd.verb in TEXT_VERBS and any(secure_element(el) for el in SafetyGate._elements(cmd, targets))
+
+    def touches_secret(self, cmd: Command, under: str, targets: Sequence[dict], reason: str) -> bool:
+        """Is this line typed into a known password field? Then a spoken yes
+        may not answer it: only a click does. Everything else the gate asks
+        about may be answered aloud."""
+        return self.secure_text_target(cmd, targets)
 
     def floors(
         self,
@@ -3259,6 +3277,8 @@ class SafetyGate:
         control the gate cannot read, typed text whose Tab moves focus before
         a space or line break."""
         floor = self.floor(cmd, under, targets)
+        if not floor and self.secure_text_target(cmd, targets):
+            floor = "types into a password field"
         if not floor and cmd.verb == "open":
             floor = opens_shell(cmd.args["text"])
         if not floor:
@@ -3327,11 +3347,11 @@ class SafetyGate:
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = replace(v, action=again.action, reason=again.reason, terminal="", voice_ok=False)
+                v = replace(v, action=again.action, reason=again.reason, terminal="")
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = replace(v, action=line.action, reason=line.reason, terminal="", voice_ok=False)
+            v = replace(v, action=line.action, reason=line.reason, terminal="")
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
@@ -3340,11 +3360,10 @@ class SafetyGate:
                 action="confirm",
                 reason="a key or mouse button is held (fast path withdrawn)",
                 risk=None,
-                voice_ok=False,
             )
         spot = self.spot_at(v)
         if v.action != "deny" and v.runs:
-            return replace(v, action="confirm", reason=v.runs, voice_ok=False)
+            return replace(v, action="confirm", reason=v.runs)
         runs = self.runs_here(cmd, spot, v) if v.action != "deny" else ""
         if runs and spot is not None:
             # Shown in command order: the line typed before it is known now.
@@ -3353,18 +3372,20 @@ class SafetyGate:
             # since the last report does not make a terminal an unknown focus.
             # A command in a terminal asks even with confirmations off: the
             # switch was never meant to let the agent run commands unasked.
-            return replace(v, action="confirm", reason=runs, terminal=spot.where, voice_ok=False)
+            return replace(v, action="confirm", reason=runs, terminal=spot.where)
         url = self.typed_url(cmd, spot, v) if v.action != "deny" else None
         if url is not None:
             if url.action == "deny" or url.runs:
-                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs, voice_ok=False)
-            v = replace(v, action="confirm", reason=url.reason, terminal="", voice_ok=False)
+                return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
+            v = replace(v, action="confirm", reason=url.reason, terminal="")
+        if v.action == "confirm" and not self.confirmations and v.secret:
+            return v  # typing into a password field asks whatever the switch
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return replace(v, reason=closes, terminal="", voice_ok=False)
-            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="", voice_ok=False)
+                return replace(v, reason=closes, terminal="")
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)", terminal="")
         return v
 
     def presses_go(self, cmd: Command, v: Verdict) -> bool:

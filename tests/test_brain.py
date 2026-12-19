@@ -516,3 +516,40 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_one_request_opens_the_app_once():
+    """0.2.5: an `open` that already ran is not sent again in the same task,
+    and it does not end the task as stuck."""
+    brain, provider, backend, _ = make(
+        ['open "Edge"\n', 'open "Edge"\n', 'done "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=4,
+    )
+    result = asyncio.run(brain.run("open Edge"))
+    assert result.status != "stuck", result
+    opens = [c for c in brain.confirmed if c.startswith('open "Edge"')]
+    assert len(opens) == 2 and "skipped: already opened" in opens[1], brain.confirmed
+
+
+def test_opening_something_else_between_is_not_a_repeat():
+    """The same open after another open (A, B, A) is a new request."""
+    brain, provider, backend, _ = make(
+        ['open "Edge"\n', 'open "Notepad"\n', 'open "Edge"\n', 'done "ok"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=5,
+    )
+    asyncio.run(brain.run("open things"))
+    opens = [c for c in brain.confirmed if c.startswith("open ")]
+    assert len(opens) == 3 and not any("skipped" in c for c in opens), brain.confirmed
+
+
+def test_waiting_between_two_opens_is_not_a_new_request():
+    brain, provider, backend, _ = make(
+        ['open "Edge"\n', 'wait 50\n', 'open "Edge"\n', 'done "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=5,
+    )
+    asyncio.run(brain.run("open Edge"))
+    opens = [c for c in brain.confirmed if c.startswith('open "Edge"')]
+    assert len(opens) == 2 and "skipped: already opened" in opens[1], brain.confirmed
