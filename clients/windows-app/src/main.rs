@@ -4,9 +4,9 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod audio;
-mod companion;
 mod autostart;
 mod brainhost;
+mod companion;
 mod contracts;
 mod controller;
 mod desk;
@@ -35,8 +35,10 @@ fn harden() -> Result<(), String> {
     // the app's own folder is not needed either.
     #[cfg(windows)]
     heffy_windows::win::harden_process()?;
-    let names: Vec<std::ffi::OsString> =
-        std::env::vars_os().map(|(k, _)| k).filter(|k| is_webview2_env(&k.to_string_lossy())).collect();
+    let names: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| is_webview2_env(&k.to_string_lossy()))
+        .collect();
     for k in names {
         // SAFETY: main's first call; no other thread exists yet to read the
         // environment.
@@ -121,12 +123,22 @@ pub enum ElevatedStep {
 /// heffy.exe copied as heffy-handoff.exe, so its identity alone keeps even a
 /// bare start of it out of the GUI.
 pub fn decide(exe: Option<&std::path::Path>, args: &[String], debug: bool) -> Decision {
-    let named_waiter = exe.and_then(std::path::Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("heffy-handoff.exe"));
+    let named_waiter = exe
+        .and_then(std::path::Path::file_name)
+        .is_some_and(|n| n.eq_ignore_ascii_case("heffy-handoff.exe"));
     if named_waiter || args.first().is_some_and(|a| a.as_str() == update::FINISH_FLAG) {
-        return Decision { kind: StartKind::Handoff, route: Route::Handoff, dialog: false };
+        return Decision {
+            kind: StartKind::Handoff,
+            route: Route::Handoff,
+            dialog: false,
+        };
     }
     if args.first().is_some_and(|a| a.as_str() == home_acl::REPAIR_FLAG) {
-        return Decision { kind: StartKind::Repair, route: Route::Repair, dialog: false };
+        return Decision {
+            kind: StartKind::Repair,
+            route: Route::Repair,
+            dialog: false,
+        };
     }
     // The panel takes no argument, or only `--fake`; in debug builds also
     // `--brain URL` (a URL, never another option: `--brain --self-test` is
@@ -147,7 +159,11 @@ pub fn decide(exe: Option<&std::path::Path>, args: &[String], debug: bool) -> De
         }
     }
     if gui {
-        return Decision { kind: StartKind::InteractiveGui, route: Route::Panel, dialog: true };
+        return Decision {
+            kind: StartKind::InteractiveGui,
+            route: Route::Panel,
+            dialog: true,
+        };
     }
     // A CLI path: one line and a code, never a dialog. The demonstration
     // tools start by their first argument.
@@ -158,7 +174,11 @@ pub fn decide(exe: Option<&std::path::Path>, args: &[String], debug: bool) -> De
         Some("--mic-test") => Route::MicTest,
         _ => Route::Cli,
     };
-    Decision { kind: StartKind::Subcommand, route, dialog: false }
+    Decision {
+        kind: StartKind::Subcommand,
+        route,
+        dialog: false,
+    }
 }
 
 /// How a failed or elevated start reports its problem: one line in a sink
@@ -313,7 +333,13 @@ fn start(decision: Decision, args: &[String], debug: bool, fx: &mut Effects) -> 
     if decision.route == Route::Repair {
         return match (fx.repair)() {
             Ok(()) => (fx.exit)(0),
-            Err(e) => finish(fx, fixed_line(Route::Repair), Some(&e), failure_report(decision, false), true),
+            Err(e) => finish(
+                fx,
+                fixed_line(Route::Repair),
+                Some(&e),
+                failure_report(decision, false),
+                true,
+            ),
         };
     }
     let elevated = match (fx.elevated)() {
@@ -337,12 +363,20 @@ fn start(decision: Decision, args: &[String], debug: bool, fx: &mut Effects) -> 
     if decision.route == Route::Handoff {
         return match (fx.handoff)(args.get(1..).unwrap_or(&[])) {
             Ok(code) => (fx.exit)(code),
-            Err(e) => finish(fx, fixed_line(Route::Handoff), Some(e.as_str()), failure_report(decision, elevated), elevated),
+            Err(e) => finish(
+                fx,
+                fixed_line(Route::Handoff),
+                Some(e.as_str()),
+                failure_report(decision, elevated),
+                elevated,
+            ),
         };
     }
     let result = match decision.route {
         Route::OverlayDemo => tool(debug, "--overlay-demo", || (fx.overlay_demo)()),
-        Route::CompanionSheet => tool(debug, "--companion-sheet", || (fx.companion_sheet)(args.get(1..).unwrap_or(&[]))),
+        Route::CompanionSheet => tool(debug, "--companion-sheet", || {
+            (fx.companion_sheet)(args.get(1..).unwrap_or(&[]))
+        }),
         Route::UiDemo => tool(debug, "--ui-demo", || (fx.ui_demo)()),
         Route::MicTest => tool(debug, "--mic-test", || (fx.mic_test)()),
         // The panel and every CLI path `controller::run` parses. (Repair
@@ -352,7 +386,13 @@ fn start(decision: Decision, args: &[String], debug: bool, fx: &mut Effects) -> 
     };
     match result {
         Ok(()) => (fx.exit)(0),
-        Err(e) => finish(fx, fixed_line(decision.route), Some(e.as_str()), failure_report(decision, elevated), elevated),
+        Err(e) => finish(
+            fx,
+            fixed_line(decision.route),
+            Some(e.as_str()),
+            failure_report(decision, elevated),
+            elevated,
+        ),
     }
 }
 
@@ -543,7 +583,11 @@ mod start_tests {
             exit: &exit,
         };
         let code = start(decision, args, debug, &mut fx);
-        Recorded { code, lines, dialog: dialog.get() }
+        Recorded {
+            code,
+            lines,
+            dialog: dialog.get(),
+        }
     }
 
     /// [`recorded`] on the decision `decide` makes.
@@ -561,16 +605,32 @@ mod start_tests {
             &["--fake", "--no-brain"],
         ] {
             let d = decide(None, &s(gui), true);
-            assert_eq!(d, Decision { kind: StartKind::InteractiveGui, route: Route::Panel, dialog: true }, "{gui:?}");
+            assert_eq!(
+                d,
+                Decision {
+                    kind: StartKind::InteractiveGui,
+                    route: Route::Panel,
+                    dialog: true
+                },
+                "{gui:?}"
+            );
             assert_eq!(failure_report(d, false), Report::Dialog, "{gui:?}");
         }
         assert_eq!(
             decide(None, &s(&["--repair-home-access"]), true),
-            Decision { kind: StartKind::Repair, route: Route::Repair, dialog: false }
+            Decision {
+                kind: StartKind::Repair,
+                route: Route::Repair,
+                dialog: false
+            }
         );
         assert_eq!(
             decide(None, &s(&["--finish-update", "--relaunch", "--wait-pid", "1"]), true),
-            Decision { kind: StartKind::Handoff, route: Route::Handoff, dialog: false }
+            Decision {
+                kind: StartKind::Handoff,
+                route: Route::Handoff,
+                dialog: false
+            }
         );
         for cli in [
             &["--self-test"][..],
@@ -634,7 +694,10 @@ mod start_tests {
         assert!(decide(None, &s(&["--fake"]), false).dialog);
         // The demonstration tools start by their first argument.
         assert_eq!(decide(None, &s(&["--ui-demo"]), true).route, Route::UiDemo);
-        assert_eq!(decide(None, &s(&["--companion-sheet", "x"]), true).route, Route::CompanionSheet);
+        assert_eq!(
+            decide(None, &s(&["--companion-sheet", "x"]), true).route,
+            Route::CompanionSheet
+        );
     }
 
     #[test]
@@ -652,8 +715,18 @@ mod start_tests {
             "1",
         ]);
         for (name, exe, args, elevated) in [
-            ("bare heffy-handoff.exe", Some(handoff) as Option<&std::path::Path>, Vec::new(), false),
-            ("heffy-handoff.exe with the panel's flags", Some(handoff), s(&["--fake"]), false),
+            (
+                "bare heffy-handoff.exe",
+                Some(handoff) as Option<&std::path::Path>,
+                Vec::new(),
+                false,
+            ),
+            (
+                "heffy-handoff.exe with the panel's flags",
+                Some(handoff),
+                s(&["--fake"]),
+                false,
+            ),
             ("the waiter, unelevated", None, waiter.clone(), false),
             ("the waiter, elevated", None, waiter.clone(), true),
             ("the repair helper", None, s(&["--repair-home-access"]), true),
@@ -683,7 +756,21 @@ mod start_tests {
         assert_eq!(elevated_report(decide(None, &s(&["--fake"]), true)), None);
         for kind in [
             decide(None, &s(&["--repair-home-access"]), true),
-            decide(None, &s(&["--finish-update", "--file", "x.msi", "--version", "0.3.0", "--sha256", &"a".repeat(64), "--size", "1"]), true),
+            decide(
+                None,
+                &s(&[
+                    "--finish-update",
+                    "--file",
+                    "x.msi",
+                    "--version",
+                    "0.3.0",
+                    "--sha256",
+                    &"a".repeat(64),
+                    "--size",
+                    "1",
+                ]),
+                true,
+            ),
             decide(None, &s(&["--self-test"]), true),
         ] {
             assert_eq!(elevated_report(kind), Some(Report::Log(EXIT_ELEVATED)), "{kind:?}");
@@ -700,7 +787,10 @@ mod start_tests {
         let failed = recorded(gui, &s(&["--fake"]), true, true, Err("no desktop".into()), Ok(0));
         assert_eq!(failed.code, EXIT_FAILED);
         assert!(failed.dialog, "the failed relaunch shows the message");
-        assert!(failed.lines.is_empty(), "the fallback shows the message, it does not log one");
+        assert!(
+            failed.lines.is_empty(),
+            "the fallback shows the message, it does not log one"
+        );
     }
 
     #[test]
@@ -720,7 +810,10 @@ mod start_tests {
         // msiexec done: the waiter ends with 0. Done with a restart of
         // Windows due: 3010 is still a success and stays the exit code.
         assert_eq!(recorded(d, &waiter, true, false, Ok(()), Ok(0)).code, 0);
-        assert_eq!(recorded(d, &waiter, true, false, Ok(()), Ok(update::MSI_RESTART_DUE)).code, update::MSI_RESTART_DUE);
+        assert_eq!(
+            recorded(d, &waiter, true, false, Ok(()), Ok(update::MSI_RESTART_DUE)).code,
+            update::MSI_RESTART_DUE
+        );
         // Failed (nothing staged, a refused check, msiexec failed): one
         // fixed line and a failing code of its own, never a dialog.
         let failed = recorded(d, &waiter, true, false, Ok(()), Err("gone".into()));
@@ -734,11 +827,20 @@ mod start_tests {
     fn the_trusted_sink_takes_one_line_and_refuses_a_planted_one() {
         let root = std::env::temp_dir().join(format!("heffy-trusted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        assert!(!trusted_line_in(std::path::Path::new(""), "never an empty Windows directory"));
-        assert!(trusted_line_in(&root, "one test line"), "the trusted sink takes one line");
+        assert!(!trusted_line_in(
+            std::path::Path::new(""),
+            "never an empty Windows directory"
+        ));
+        assert!(
+            trusted_line_in(&root, "one test line"),
+            "the trusted sink takes one line"
+        );
         let path = root.join("Logs").join("Heffy").join("heffy.log");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "heffy: one test line\r\n");
-        assert!(trusted_line_in(&root, "a second test line"), "lines append, nothing rotates");
+        assert!(
+            trusted_line_in(&root, "a second test line"),
+            "lines append, nothing rotates"
+        );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "heffy: one test line\r\nheffy: a second test line\r\n"
@@ -763,8 +865,14 @@ mod start_tests {
             ("brainhost.rs", include_str!("brainhost.rs")),
             ("clients/windows/src/main.rs", include_str!("../../windows/src/main.rs")),
             ("clients/windows/src/lib.rs", include_str!("../../windows/src/lib.rs")),
-            ("clients/windows/src/agent.rs", include_str!("../../windows/src/agent.rs")),
-            ("clients/windows/src/brain.rs", include_str!("../../windows/src/brain.rs")),
+            (
+                "clients/windows/src/agent.rs",
+                include_str!("../../windows/src/agent.rs"),
+            ),
+            (
+                "clients/windows/src/brain.rs",
+                include_str!("../../windows/src/brain.rs"),
+            ),
         ] {
             assert!(!source.contains(box_call), "{name} must not show a message box");
         }
@@ -780,7 +888,10 @@ mod start_tests {
         assert!(main.contains(concat!("Box::leak(Box::new(|l: &str| ui::", "fatal(l)))")));
         // The dialog path exists exactly once, in `finish`'s Dialog arm.
         // (The pattern is split so this source line cannot match itself.)
-        assert_eq!(main.matches(concat!("Report::Dialog => dialog(fx, ", "line),")).count(), 1);
+        assert_eq!(
+            main.matches(concat!("Report::Dialog => dialog(fx, ", "line),")).count(),
+            1
+        );
     }
 }
 

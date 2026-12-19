@@ -58,7 +58,13 @@ fn process_elevated() -> bool {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return false;
         }
-        GetTokenInformation(token, TOKEN_ELEVATION, (&mut elevated as *mut u32).cast(), 4, &mut returned);
+        GetTokenInformation(
+            token,
+            TOKEN_ELEVATION,
+            (&mut elevated as *mut u32).cast(),
+            4,
+            &mut returned,
+        );
     }
     elevated != 0
 }
@@ -86,11 +92,20 @@ fn final_path(file: *mut c_void) -> Option<String> {
 /// module it loaded, as full lower-case paths, and its exit.
 fn run_and_list_modules(cmd: &mut Command) -> (Vec<String>, bool, Option<i32>) {
     use std::os::windows::process::CommandExt;
-    let mut child = cmd.creation_flags(DEBUG_ONLY_THIS_PROCESS).spawn().expect("the waiter starts");
+    let mut child = cmd
+        .creation_flags(DEBUG_ONLY_THIS_PROCESS)
+        .spawn()
+        .expect("the waiter starts");
     let mut loaded = Vec::new();
     let until = Instant::now() + Duration::from_secs(60);
     let mut ended = false;
-    let mut ev = DebugEvent { code: 0, pid: 0, tid: 0, _pad: 0, info: [0; 20] };
+    let mut ev = DebugEvent {
+        code: 0,
+        pid: 0,
+        tid: 0,
+        _pad: 0,
+        info: [0; 20],
+    };
     while Instant::now() < until {
         // SAFETY: a struct of the documented size; this thread started the process.
         if unsafe { WaitForDebugEvent(&mut ev, 5000) } == 0 {
@@ -223,7 +238,11 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
     // R1-11: the DLLs it loads by name, later, were really loaded, from System32.
     for late in ["msi.dll", "userenv.dll"] {
         let all: Vec<&String> = lower.iter().filter(|m| m.ends_with(&format!("\\{late}"))).collect();
-        assert_eq!(all, [&format!("{sys}\\{late}")], "{late} loaded from System32 and only from there: {lower:?}");
+        assert_eq!(
+            all,
+            [&format!("{sys}\\{late}")],
+            "{late} loaded from System32 and only from there: {lower:?}"
+        );
     }
     assert!(
         imported
@@ -240,7 +259,8 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
         assert_eq!(code, Some(3), "an elevated waiter refuses without a dialog");
     } else {
         assert_eq!(code, Some(1), "with nothing staged the handoff fails and says so");
-        let log = std::fs::read_to_string(dir.join("local").join("Heffy").join("logs").join("app.log")).unwrap_or_default();
+        let log =
+            std::fs::read_to_string(dir.join("local").join("Heffy").join("logs").join("app.log")).unwrap_or_default();
         assert!(log.contains("The update was not installed."), "{log:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);

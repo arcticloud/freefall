@@ -45,10 +45,9 @@ pub fn system_dirs() -> SystemDirs {
 /// True when this process runs with administrator rights. `Err` when the
 /// token could not be read: the caller treats that as a refusal too.
 pub fn process_elevated() -> windows::core::Result<bool> {
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows::Win32::Foundation::CloseHandle;
     let mut token = HANDLE::default();
     let mut elevated = TOKEN_ELEVATION::default();
     let mut size = 0u32;
