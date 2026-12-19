@@ -2,7 +2,7 @@
 
 **English** · [Русский](docs/i18n/README.ru.md) · [Español](docs/i18n/README.es.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md) · [简体中文](docs/i18n/README.zh-CN.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [हिन्दी](docs/i18n/README.hi.md) · [العربية](docs/i18n/README.ar.md)
 
-Heffy is a voice and screen assistant for Windows. You hold Ctrl+Space, say what you want done, and Heffy does it on your screen: it finds the button, clicks it, types the text, scrolls the page. Before anything you cannot take back, like sending a message, deleting a file or paying, it stops and asks you first.
+Heffy is a voice and screen assistant for Windows, with macOS support in progress. You hold Ctrl+Space, say what you want done, and Heffy does it on your screen for real: it finds the button, clicks it, types the text and scrolls the page. A normal request runs at once. Heffy asks first only before something truly dangerous: deleting, sending or posting, paying, entering a password or card data, changing system settings, installing software, or running a terminal command. Paying and passwords need your own physical click; other questions can be answered by voice.
 
 It is free and open source under the MIT licence. You can read more about it at [heffy.dev](https://heffy.dev).
 
@@ -12,11 +12,13 @@ It is free and open source under the MIT licence. You can read more about it at 
 
 ## Who it is for
 
-Heffy is for people who spend the day in Windows apps and would rather say "open my last invoice and send it to Anna" than click through five windows to do it. It also helps when your hands are busy, when the mouse is hard to use, or when you simply don't know where a setting lives and want someone to show you. In Guide mode it never acts at all: it points at the right place on the screen and explains, and you do the clicking yourself.
+Heffy is for people who spend the day in Windows apps and would rather say "open my last invoice and send it to Anna" than click through five windows to do it. It also helps when your hands are busy, when the mouse is hard to use, or when you simply don't know where a setting lives and want someone to show you. If you choose Guide mode, it never acts at all: it points at the right place on the screen and explains, and you do the clicking yourself.
 
 ## Install
 
-You need Windows 10 or 11 on a 64-bit PC.
+Heffy runs on Windows and macOS. Windows is supported. macOS is supported and still in progress. Linux is not supported: the code stays in the repository, but there are no Linux builds and no fixes for Linux.
+
+On Windows you need Windows 10 or 11 on a 64-bit PC.
 
 **The easy way: ask your coding agent.** Paste this into Claude Code, Codex, Cursor or OpenCode:
 
@@ -47,7 +49,7 @@ if ($hash -and $line.Count -eq 1 -and $line[0].Line.Split(" ")[0] -eq $hash) { "
 
 Both files come from the same page, so this catches a broken or swapped download, but not a release page that someone else controls. If you have the GitHub CLI, `gh attestation verify Heffy-windows-x64.msi --repo arcticloud/heffy --signer-workflow arcticloud/heffy/.github/workflows/release.yml` also checks that GitHub's own build of this repository made the file. Run the installer only when the check says OK.
 
-Heffy installs for all users in `Program Files\Heffy` and adds **Heffy** to the Start menu. When you open it the first time, it asks you to pick a model, paste its key and read what it will send and to whom. Only after you agree does it start looking at your screen.
+Heffy installs for all users in `Program Files\Heffy` and adds **Heffy** to the Start menu. When you open it the first time, it asks you to pick a model, paste its key and read what it will send and to whom. Setup also asks once for your OK to let Heffy work on your whole screen. After you agree, it starts looking at your screen, and from then on a normal request runs at once and for real.
 
 An upgrade or uninstall tries to close the installed Heffy in the installer's Windows session. If Heffy is still running, Windows may ask you to close it.
 
@@ -57,8 +59,8 @@ Heffy checks GitHub for a new version when you press Check now in Settings > Abo
 
 - **Talk to it.** Hold Ctrl+Space, say what to do, and let go. If your Chinese, Japanese or Korean input method already uses Ctrl+Space, Heffy picks Ctrl+Shift+Space on its first start. You can change both shortcuts in Settings. Alt+Shift+Space opens the panel, where you can type a request instead.
 - **Call it by name.** Say "Heffy, open the browser". On a new install the wake word box is checked on the voice step of the first run, and you can uncheck it there or turn it off later in Settings > Voice. Nothing listens until you finish that step, and nothing listens while no brain is connected. While it listens, the tray icon shows a red dot, and a small detector on your PC waits for the name, so nothing leaves the computer before you say it. "Heffy, stop" always stops it.
-- **See what it is doing.** A small companion on the screen (a paper plane or a paper arrow, or none at all, as you choose) shows whether Heffy is listening, thinking or working, and points at the spot it is about to click. When a step needs your OK, it asks right there, and only your own mouse click answers.
-- **Choose how much it may do.** On a new install, setup asks once: **Do it for me** (Background, the recommended default) or **Only show me** (Dry-run). Background works inside one app you pick while you keep using the rest of the PC. Dry-run shows where it would click and touches nothing. Drive moves your real mouse and types, and you have to turn it on in Settings first. Guide explains and points, and never acts.
+- **See what it is doing.** A small companion on the screen (a paper plane or a paper arrow, or none at all, as you choose) shows whether Heffy is listening, thinking or working, and points at the spot it is about to click. When a step needs your OK, it asks right there. Paying and passwords need your own physical click, and other questions can be answered by voice.
+- **Choose how much it may do.** On a new install, setup asks once for your OK to let Heffy act on the whole screen (Drive, shown as **Do it for me**). After that one consent, Heffy uses your real mouse and keyboard by default and asks first only before something dangerous: deleting, sending or posting, paying, passwords and card data, system settings, installing, running a terminal command. You can still choose Background (inside one app you pick while you keep using the rest of the PC), Dry-run (shows where it would click and touches nothing) or Guide (explains and points, and never acts) in Settings.
 - **Use the model you like.** The first step of the setup connects a brain, and Heffy checks that it answers before you go on. It can be the ChatGPT plan you already pay for, signed in through the Codex app, or OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek, Groq or your own OpenAI-compatible server with your own key, or a model running on your PC through Ollama or LM Studio, which needs no key at all.
 - **Choose where your voice goes.** In Settings > Voice you can download a speech model once (Parakeet, GigaAM for Russian, Canary or Whisper), and from then on your voice turns into text right on this computer, without the internet. You can also use Groq, AssemblyAI, Deepgram, Gemini or OpenAI with your key, or your own speech server. With a DeepSeek brain and no other speech key, DeepSeek turns your voice into text with the brain's key.
 - **Keep it on this PC.** In Settings > Models, Keep it on this PC downloads a small vision model (Qwen3-VL 2B) and a speech model, about 2.2 GB together, and runs it on your own computer, so the screenshots, your voice and your requests never leave it and it works with the internet off. Heffy checks the model's files against pinned SHA-256 hashes at every start, and switches to it only after the model has found the Save button on a sample screenshot. With this choice Heffy asks for no key and offers no cloud speech and no Live mode.
@@ -68,7 +70,7 @@ Heffy checks GitHub for a new version when you press Check now in Settings > Abo
 
 ## How it keeps you safe
 
-- **It asks before what you can't undo.** Sending a message or email, deleting, buying or paying, entering a password, and running a command in a terminal all wait for your Yes. Some steps always ask, even if you turn confirmations off: the shortcuts that close an app, window or tab (Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Q), anything typed into a terminal, the Run box or Task Manager, and opening a program or script file.
+- **It asks only before what you can't undo.** Deleting, sending or posting, paying, entering a password or card data, changing system settings, installing software, and running a terminal command all wait for your Yes. Paying and passwords always need your own physical click; other questions can be answered by voice. Some steps always ask, even if you turn confirmations off: the shortcuts that close an app, window or tab (Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Q), anything typed into a terminal, the Run box or Task Manager, and opening a program or script file.
 - **You can always stop it.** Press Esc twice and everything stops. In Drive and Dry-run, touching the mouse or the keyboard stops it too.
 - **Passwords stay out.** Heffy never reads what is in a password field. Before each screenshot goes out, it checks the screen with Windows UI Automation and paints password fields black. If it can't tell where such a field is, it doesn't send that screenshot at all. It rechecks the window in front every second and the other windows every 5 seconds, so a field that appears between two checks can show until the next one, and fields an app doesn't report to UI Automation aren't covered. If the connection drops while you're speaking, Heffy asks you to say the request again.
 - **It keeps away from itself.** Heffy never clicks or types into its own windows, and its own windows are left out of the screenshots unless you allow it in Settings. While a task runs, nobody can change the settings that make Heffy less careful, and that includes the agent itself. Stop the task first, then change them.
@@ -100,7 +102,7 @@ heffy-brain.cmd --port 8799
 heffy-cli --brain ws://127.0.0.1:8799/v1/session --text "open Notepad"
 ```
 
-`heffy-cli` runs in Dry-run unless you ask for another mode. The options are in [`clients/windows/README.md`](clients/windows/README.md).
+`heffy-cli` runs in Dry-run unless you ask for another mode. The options are in [`clients/windows/README.md`](clients/windows/README.md). The desktop app itself acts on the whole screen by default after the one OK in setup.
 
 `heffy-cli doctor` tells you whether Heffy is ready and what to fix if it isn't, and `heffy-cli doctor --json` prints the same for scripts. `heffy-cli mcp` is Heffy's MCP server for coding agents, and `heffy-cli mcp --print-config --client claude` (or `codex`, `cursor`, `opencode`) prints the entry to add to the agent's config. [`skills/heffy/SKILL.md`](skills/heffy/SKILL.md) walks an agent through all of it.
 
