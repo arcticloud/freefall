@@ -180,6 +180,9 @@ pub enum PageMsg {
     Record(bool),
     Copy(String),
     OpenUrl(String),
+    /// Open the folder the last diagnostics export was saved in (026-L6).
+    /// The shell allows only that one folder, never a path the page names.
+    OpenFolder,
     /// Open the licences of Heffy and what it includes ([`licences_file`]).
     OpenLicences,
     /// Close this window (onboarding finished, a Done button).
@@ -209,6 +212,7 @@ pub fn parse_message(json: &str) -> PageMsg {
         "ui_record" => PageMsg::Record(v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)),
         "ui_copy" => PageMsg::Copy(s("text")),
         "ui_open_url" => PageMsg::OpenUrl(s("url")),
+        "ui_open_folder" => PageMsg::OpenFolder,
         "ui_open_licences" => PageMsg::OpenLicences,
         "ui_close" => PageMsg::Close,
         "ui_apps" => PageMsg::RefreshApps,
