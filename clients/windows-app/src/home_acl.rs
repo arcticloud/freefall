@@ -2,15 +2,25 @@
 //! The elevated mode takes no path or SID from the caller. It uses the
 //! desktop user's token and changes only the existing .heffy directory.
 
-#[cfg(windows)]
+// The flag exists on every platform so the start decision (`main.rs`)
+// compiles everywhere; only the Windows helper acts on it.
 pub const REPAIR_FLAG: &str = "--repair-home-access";
 
+/// The message a person sees when Heffy could not leave administrator rights.
+pub const ADMIN_MESSAGE: &str =
+    "Heffy is running as administrator. Open Heffy from the Start menu with your usual permissions.";
+
 #[cfg(windows)]
-pub use win::{is_elevated, repair, request_repair, require_normal_user};
+pub use win::{is_elevated, relaunch_unelevated, repair, request_repair};
 
 #[cfg(not(windows))]
-pub fn require_normal_user() -> Result<(), String> {
-    Ok(())
+pub fn relaunch_unelevated() -> Result<(), String> {
+    Err("Heffy can restart without administrator rights on Windows only.".into())
+}
+
+#[cfg(not(windows))]
+pub fn repair() -> Result<(), String> {
+    Err("Heffy can repair its folder permissions on Windows only.".into())
 }
 
 #[cfg(not(windows))]
@@ -23,30 +33,34 @@ mod win {
     use std::ffi::{OsString, c_void};
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Path, PathBuf};
 
     use heffy_windows::trust::{self, SYSTEM_SIDS, Security};
-    use windows::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WAIT_OBJECT_0,
+    };
     use windows::Win32::Security::{
-        AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
+        AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+        SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE,
+        TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, TokenPrimary,
     };
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
-        PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+        CREATE_NO_WINDOW, CreateProcessWithTokenW, GetCurrentProcess, GetExitCodeProcess, LOGON_WITH_PROFILE,
+        OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_HIDE};
-    use windows::core::{HSTRING, PCWSTR, w};
+    use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
     const REFUSED: &str = "Heffy could not verify that it was safe to change its data folder permissions.";
     const FULL_ACCESS: u32 = 0x1f01ff;
@@ -74,13 +88,17 @@ mod win {
         fn LocalFree(mem: *mut c_void) -> *mut c_void;
     }
 
-    fn token(process: HANDLE) -> windows::core::Result<OwnedHandle> {
+    fn token_with(process: HANDLE, access: TOKEN_ACCESS_MASK) -> windows::core::Result<OwnedHandle> {
         let mut token = HANDLE::default();
         // SAFETY: OpenProcessToken returns an owned handle on success.
         unsafe {
-            OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+            OpenProcessToken(process, access, &mut token)?;
             Ok(OwnedHandle::from_raw_handle(token.0))
         }
+    }
+
+    fn token(process: HANDLE) -> windows::core::Result<OwnedHandle> {
+        token_with(process, TOKEN_QUERY)
     }
 
     pub fn is_elevated() -> windows::core::Result<bool> {
@@ -98,9 +116,126 @@ mod win {
         Ok(value.TokenIsElevated != 0)
     }
 
-    pub fn require_normal_user() -> Result<(), String> {
-        if is_elevated().map_err(|e| format!("Heffy could not check its Windows permissions. {e}"))? {
-            return Err("Heffy is running as administrator. Open Heffy from the Start menu with your usual permissions.".into());
+    /// One argument as Windows parses it in a command line (quoted when it
+    /// has a space, tab or quote; backslashes before a quote are doubled),
+    /// in UTF-16: what the file system names is kept exactly, no lossy
+    /// UTF-8 step in between.
+    fn quote_arg(arg: &std::ffi::OsStr) -> Vec<u16> {
+        let s: Vec<u16> = arg.encode_wide().collect();
+        if !s.is_empty() && !s.iter().copied().any(|c| matches!(c, 0x20 | 0x09 | 0x22)) {
+            return s;
+        }
+        let mut out = vec![0x22];
+        let mut slashes = 0usize;
+        for &c in &s {
+            match c {
+                0x5C => slashes += 1,
+                0x22 => {
+                    out.extend(std::iter::repeat(0x5Cu16).take(slashes * 2 + 1));
+                    out.push(0x22);
+                    slashes = 0;
+                }
+                _ => {
+                    out.extend(std::iter::repeat(0x5Cu16).take(slashes));
+                    slashes = 0;
+                    out.push(c);
+                }
+            }
+        }
+        out.extend(std::iter::repeat(0x5Cu16).take(slashes * 2));
+        out.push(0x22);
+        out
+    }
+
+    /// Starts this program again with the desktop user's own (unelevated)
+    /// token, duplicated from explorer.exe, and returns once it started.
+    /// The elevated copy then exits without showing anything. A desktop that
+    /// itself runs elevated is refused (no unelevated token exists).
+    pub fn relaunch_unelevated() -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("Heffy could not find its own program. {e}"))?;
+        let mut cmdline = quote_arg(exe.as_os_str());
+        for arg in std::env::args_os().skip(1) {
+            cmdline.push(0x20);
+            cmdline.extend(quote_arg(&arg));
+        }
+        cmdline.push(0);
+        // The exact path, as `lpApplicationName`, so the program the copy
+        // starts is this file and nothing shorter than `MAX_PATH` of the
+        // command line. The file system's name survives (surrogates too).
+        let mut program: Vec<u16> = exe.as_os_str().encode_wide().collect();
+        program.push(0);
+
+        // SAFETY: the desktop window belongs to explorer.exe in this session.
+        let desktop = unsafe { GetShellWindow() };
+        let mut pid = 0u32;
+        // SAFETY: desktop is checked and pid is a valid out pointer.
+        if desktop.0.is_null() || unsafe { GetWindowThreadProcessId(desktop, Some(&mut pid)) } == 0 || pid == 0 {
+            return Err("Heffy could not find the desktop to restart with your usual permissions.".into());
+        }
+        // SAFETY: OpenProcess returns an owned handle on success.
+        let process = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                .map_err(|e| format!("Heffy could not reach the desktop process. {e}"))?;
+            OwnedHandle::from_raw_handle(h.0)
+        };
+        let shell_token = token_with(HANDLE(process.as_raw_handle()), TOKEN_QUERY | TOKEN_DUPLICATE)
+            .map_err(|e| format!("Heffy could not read the desktop user's token. {e}"))?;
+        let mut primary = HANDLE::default();
+        // SAFETY: the token handle is live and primary receives an owned handle on success.
+        unsafe {
+            DuplicateTokenEx(
+                HANDLE(shell_token.as_raw_handle()),
+                TOKEN_ACCESS_MASK(0x0200_0000), // MAXIMUM_ALLOWED
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+        }
+        .map_err(|e| format!("Heffy could not copy the desktop user's token. {e}"))?;
+        // SAFETY: DuplicateTokenEx returned an owned primary token.
+        let primary = unsafe { OwnedHandle::from_raw_handle(primary.0) };
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        // SAFETY: the token is live and the buffer is sized for TokenElevation.
+        unsafe {
+            GetTokenInformation(
+                HANDLE(primary.as_raw_handle()),
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            )
+        }
+        .map_err(|e| format!("Heffy could not check the desktop user's permissions. {e}"))?;
+        if elevation.TokenIsElevated != 0 {
+            return Err("The desktop itself runs with administrator rights.".into());
+        }
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        // SAFETY: the token and command line are live for the call; the new
+        // process gets the desktop user's own environment and profile.
+        unsafe {
+            CreateProcessWithTokenW(
+                HANDLE(primary.as_raw_handle()),
+                LOGON_WITH_PROFILE,
+                PCWSTR(program.as_ptr()),
+                Some(PWSTR(cmdline.as_mut_ptr())),
+                CREATE_NO_WINDOW,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        }
+        .map_err(|e| format!("Heffy could not start again with your usual permissions. {e}"))?;
+        // SAFETY: both handles were returned by CreateProcessWithTokenW.
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
         }
         Ok(())
     }
@@ -333,6 +468,26 @@ mod win {
     mod tests {
         use super::*;
         use heffy_windows::trust::Ace;
+
+        #[test]
+        fn a_command_line_argument_is_quoted_the_way_windows_parses_it() {
+            use std::ffi::{OsStr, OsString};
+            let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            assert_eq!(quote_arg(OsStr::new("--fake")), u("--fake"));
+            assert_eq!(
+                quote_arg(OsStr::new(r"C:\Program Files\Heffy\bin\heffy.exe")),
+                u(r#""C:\Program Files\Heffy\bin\heffy.exe""#)
+            );
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), u(r"C:\Heffy\"));
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy dir\")), u(r#""C:\Heffy dir\\""#));
+            assert_eq!(quote_arg(OsStr::new(r#"a "b" c"#)), u(r#""a \"b\" c""#));
+            assert_eq!(quote_arg(OsStr::new("")), u(r#""""#));
+            // UTF-16 all the way: a name with a lone surrogate (a file name
+            // the file system may hold) is not made unreadable by a lossy
+            // UTF-8 step.
+            let lone = OsString::from_wide(&[0x61, 0xD83D]);
+            assert_eq!(quote_arg(&lone), vec![0x61, 0xD83D]);
+        }
 
         #[test]
         fn recognizes_only_the_protected_python_acl_owned_by_administrators() {

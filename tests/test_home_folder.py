@@ -1,8 +1,5 @@
-"""The brain's folder in the user's home (home.py): ~/.heffy on Windows,
-~/.heffy elsewhere, and the one-time move of what a Windows build from
-before the Heffy rename kept in ~/.heffy."""
+"""The brain's folder in the user's home (home.py): ~/.heffy everywhere."""
 
-import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -14,8 +11,8 @@ from heffy import home
 WINDOWS = sys.platform == "win32"
 
 
-def test_the_folder_carries_the_products_name_on_windows():
-    assert home.NAME == (".heffy" if WINDOWS else ".heffy")
+def test_the_folder_carries_the_products_name():
+    assert home.NAME == ".heffy"
     assert home.home_dir().name == home.NAME
 
 
@@ -30,23 +27,8 @@ def test_everything_the_brain_keeps_in_home_is_in_that_folder(tmp_path, monkeypa
     if WINDOWS:
         assert local_speech.models_root() == tmp_path / ".heffy" / "models"
         assert socket_path(8765) == tmp_path / ".heffy" / "control-8765.json"
-        assert not (tmp_path / ".heffy").exists()
-
-
-@pytest.mark.skipif(not WINDOWS, reason="the old folder name only differs on Windows")
-def test_models_an_older_build_downloaded_are_found_until_they_are_moved(tmp_path, monkeypatch):
-    # A brain started by hand never moves ~/.heffy: its speech and wake
-    # models must not look missing (and be downloaded again) because of that.
-    from pathlib import Path
-
-    from heffy.audio import local_speech
-
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.delenv("HEFFY_MODELS_DIR", raising=False)
-    (tmp_path / ".heffy" / "models").mkdir(parents=True)
-    assert local_speech.models_root() == tmp_path / ".heffy" / "models"
-    (tmp_path / ".heffy" / "models").mkdir(parents=True)
-    assert local_speech.models_root() == tmp_path / ".heffy" / "models"
+        # Before the rename a second folder (the one older builds kept their
+        # data in) had to stay absent; there is only one folder name now.
 
 
 def test_the_data_folder_default_is_the_home_folder():
@@ -55,64 +37,25 @@ def test_the_data_folder_default_is_the_home_folder():
     assert Config().data_dir == str(home.home_dir())
 
 
-def test_the_user_config_is_read_under_both_names():
+def test_the_user_config_is_read_under_heffy():
     from heffy import config
 
     names = [p.parent.name for p in config.CONFIG_PATHS if p.name == "config.toml"]
-    assert names == ["heffy", "heffy"]  # the new one later, so it wins
+    assert names == ["heffy"]
 
 
-def make_old(base):
-    old = base / ".heffy"
-    (old / "models" / "parakeet").mkdir(parents=True)
-    (old / "models" / "parakeet" / "model.onnx").write_bytes(b"weights")
-    (old / "app-notes.json").write_text('{"Mail": ["note"]}')
-    (old / "tasks.sqlite").write_bytes(b"db")
-    return old
-
-
-def test_the_move_brings_everything_and_removes_the_empty_old_folder(tmp_path):
-    make_old(tmp_path)
-    moved = home._migrate(tmp_path, ".heffy", ".heffy")
-    assert moved == ["app-notes.json", "models", "tasks.sqlite"]
-    new = tmp_path / ".heffy"
-    assert (new / "models" / "parakeet" / "model.onnx").read_bytes() == b"weights"
-    assert (new / "app-notes.json").read_text() == '{"Mail": ["note"]}'
-    assert not (tmp_path / ".heffy").exists()
-    assert home._migrate(tmp_path, ".heffy", ".heffy") == []  # once
-
-
-def test_what_the_new_folder_already_has_wins_and_the_rest_stays(tmp_path):
-    old = make_old(tmp_path)
-    new = tmp_path / ".heffy"
-    new.mkdir()
-    (new / "app-notes.json").write_text("{}")
-    moved = home._migrate(tmp_path, ".heffy", ".heffy")
-    assert moved == ["models", "tasks.sqlite"]
-    assert (new / "app-notes.json").read_text() == "{}"
-    assert (old / "app-notes.json").exists()  # never overwritten, never deleted
-
-
-def test_nothing_to_move_creates_nothing(tmp_path):
-    assert home._migrate(tmp_path, ".heffy", ".heffy") == []
-    assert not (tmp_path / ".heffy").exists()
-
-
-def test_an_elevated_brain_cannot_create_or_migrate_its_home(monkeypatch, tmp_path, capsys):
+def test_an_elevated_brain_cannot_create_its_home(monkeypatch, tmp_path, capsys):
     from heffy import _win32, cli
 
     directory = tmp_path / ".heffy"
-    old = make_old(tmp_path)
     monkeypatch.setattr(home, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(home, "home_dir", lambda: directory)
     monkeypatch.setattr(_win32, "process_elevated", lambda: True)
 
-    assert cli.main(["serve", "--provider", "fake:x"]) == 2
+    assert cli.main(["serve", "--provider", "fake:x"]) == home.ELEVATED_EXIT
     assert "Heffy is running as administrator." in capsys.readouterr().err
     with pytest.raises(home.ElevatedProcessError):
         home.check_writable()
-    assert home._migrate(tmp_path, ".heffy", ".heffy") == []
-    assert old.is_dir()
     assert not directory.exists()
 
 
@@ -176,82 +119,6 @@ def test_an_existing_private_folder_is_accepted_but_a_link_is_refused(monkeypatc
         home.ensure_home()
 
 
-@pytest.mark.skipif(not WINDOWS, reason="a junction is a Windows folder link")
-def test_an_old_folder_that_is_a_junction_is_left_alone(tmp_path):
-    target = tmp_path / "elsewhere"
-    make_old(target)
-    (target / ".heffy").rename(target / "data")
-    link = tmp_path / ".heffy"
-    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target / "data")], capture_output=True)
-    if made.returncode:
-        pytest.skip("could not make a junction here")
-    assert home._migrate(tmp_path, ".heffy", ".heffy") == []
-    assert (target / "data" / "models").is_dir()
-    os.rmdir(link)
-
-
-def test_the_app_brain_moves_the_old_folder_and_a_hand_started_one_does_not(monkeypatch, tmp_path):
-    """serve moves it only for the app's brain (an owner token): a
-    developer's brain started by hand leaves their folders alone."""
-    from heffy import cli, config
-
-    calls = []
-    monkeypatch.setattr(home, "migrate_legacy", lambda home=None: calls.append(1) or [])
-
-    async def fake_serve(host, port, cfg):
-        pass
-
-    monkeypatch.setattr("heffy.server.serve", fake_serve)
-    monkeypatch.setattr(cli, "serve_notes", lambda cfg: [])
-    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
-    monkeypatch.setattr(config, "CWD_CONFIG", tmp_path / "absent.toml")
-    monkeypatch.delenv("HEFFY_EXIT_WITH_APP", raising=False)
-    monkeypatch.delenv("HEFFY_OWNER_TOKEN", raising=False)
-    argv = ["serve", "--port", "0", "--provider", "fake:x", "--decider", "local"]
-    cli.main(argv)
-    assert calls == []
-    monkeypatch.setenv("HEFFY_OWNER_TOKEN", "a" * 64)
-    cli.main(argv)
-    assert calls == [1]
-
-
-@pytest.mark.skipif(not WINDOWS, reason="the old folder name only differs on Windows")
-def test_an_older_builds_parakeet_still_counts_after_the_move_and_gigaam_goes_where_it_is(tmp_path, monkeypatch):
-    # Merge 3, brand x voice: a set an earlier catalogue pinned (voice's
-    # LocalModel.legacy) in an older build's ~/.heffy/models is installed
-    # before the app's brain moves it and after (brand's migrate_legacy), and
-    # a new model (GigaAM v4) lands in whichever models folder is in use.
-    import hashlib
-    from pathlib import Path
-
-    from heffy.audio import local_speech
-
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.delenv("HEFFY_MODELS_DIR", raising=False)
-    spec = "parakeet:v3"
-    old_files = {"a.onnx": b"o" * 4000, "vocab.txt": b"b" * 10}
-    legacy = {n: (n, len(d), hashlib.sha256(d).hexdigest()) for n, d in old_files.items()}
-    m = local_speech.MODELS[spec]
-    monkeypatch.setitem(
-        local_speech.MODELS,
-        spec,
-        local_speech.LocalModel(m.folder, m.repo, m.revision, m.files, m.kind, m.variant, legacy=(legacy,)),
-    )
-    folder = tmp_path / ".heffy" / "models" / m.folder
-    folder.mkdir(parents=True)
-    for n, d in old_files.items():
-        (folder / n).write_bytes(d)
-    assert local_speech.model_dir(spec) == folder and local_speech.installed(spec)
-    assert local_speech.model_dir("gigaam:v4").parent == tmp_path / ".heffy" / "models"
-
-    # migrate_legacy on this tmp home (conftest keeps the real one from moving).
-    assert "models" in home._migrate(tmp_path, home.LEGACY_NAME, home.NAME)
-    moved = tmp_path / ".heffy" / "models" / m.folder
-    assert local_speech.model_dir(spec) == moved and local_speech.installed(spec)
-    assert local_speech.model_dir("gigaam:v4").parent == tmp_path / ".heffy" / "models"
-    assert not (tmp_path / ".heffy").exists()
-
-
 def test_private_home_security_accepts_only_trusted_sids_and_inherited_entries():
     from heffy import _win32
 
@@ -304,7 +171,6 @@ def test_an_existing_home_with_a_broad_acl_is_reported_repairable(monkeypatch, t
 
 @pytest.mark.skipif(not WINDOWS, reason="Windows ACLs")
 def test_windows_existing_home_acl_is_checked_and_a_broad_acl_fails(tmp_path):
-    import subprocess
     from heffy import _win32
 
     user = _win32.current_user_sid()
