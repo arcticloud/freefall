@@ -5866,9 +5866,10 @@ fn changing_the_shared_app_clears_the_notice_that_named_it() {
     );
 }
 
-/// An error that is true only in one mode (the scripted Demo model, Guide)
-/// is tracked like a mode notice: it stays while the session runs in that
-/// mode and is cleared as soon as the mode changes.
+/// An error that is true only in one mode (Guide) is tracked like a mode
+/// notice: it stays while the session runs in that mode and is cleared as
+/// soon as the mode changes. The scripted Demo model's refusal is not
+/// tracked: it is the message that asks the person to switch, so it stays.
 #[test]
 fn a_mode_only_error_is_cleared_when_the_mode_changes() {
     let drive = Settings { mode: "drive".into(), drive_consent: true, ..accepted() };
@@ -5880,8 +5881,8 @@ Switch to Dry-run, or pick a real model for Background or Drive.";
     h.act(UiAction::SetMode { mode: "dry-run".into() });
     h.brain_ready();
     assert!(
-        !h.ctl.view().notices.iter().any(|n| n.contains("Demo model")),
-        "the Dry-run-only error does not follow into Dry run: {:?}",
+        h.ctl.view().notices.iter().any(|n| n.contains("Demo model")),
+        "the refusal to act outside Dry-run stays until a real model is picked: {:?}",
         h.ctl.view().notices
     );
 
@@ -5901,6 +5902,7 @@ Switch to Dry-run, or pick a real model for Background or Drive.";
     );
 
     // An ordinary error (true in every mode) is not tracked and stays.
+    // (`dry_run_only` counts as ordinary: it is the person's cue to switch.)
     h.event(SessionEvent::Error { code: "offline".into(), message: "Not connected to the brain.".into() });
     h.act(UiAction::SetMode { mode: "background".into() });
     h.brain_ready();

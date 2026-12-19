@@ -4036,9 +4036,11 @@ impl Controller {
                 self.show_error(&message);
                 // 026-B2: an error that is true only in one mode is tracked
                 // like a mode notice, so it goes when the mode changes and
-                // never stays on screen for a mode that is gone.
+                // never stays on screen for a mode that is gone. Guide never
+                // acts. (`dry_run_only` is not tracked: it arrives while
+                // Drive or Background is chosen and asks the person to
+                // switch, so it has to stay.)
                 let mode_only = match code.as_str() {
-                    "dry_run_only" => Some(Mode::DryRun),
                     "guide_mode" => Some(Mode::Guide),
                     _ if message.contains("Guide mode never acts") => Some(Mode::Guide),
                     _ => None,

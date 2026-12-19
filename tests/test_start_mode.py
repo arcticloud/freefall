@@ -100,9 +100,9 @@ def test_session_started_in_drive_never_emits_the_background_notice():
     asyncio.run(run())
 
 
-def test_the_demo_and_guide_errors_carry_their_own_mode():
+def test_the_guide_error_is_true_only_in_guide():
     async def run():
-        assert ONLY_IN_MODE == {"dry_run_only": "dry-run", "guide_mode": "guide"}
+        assert ONLY_IN_MODE == {"guide_mode": "guide"}
         hub = Hub(Config(provider="fake:demo", decider="local"), owner_token=APP_OWNER_TOKEN)
         with socket_dir() as tmp:
             async with ws_connection(hub.websocket, tmp + "/ws") as ws:
@@ -117,29 +117,28 @@ def test_the_demo_and_guide_errors_carry_their_own_mode():
                 await _collect_until(ws, "session.created")
                 s = next(iter(hub.sessions))
 
-                # The real producers: the scripted Demo model refused to act
-                # outside Dry-run, and a Guide step refused to act. In Drive
-                # neither notice is true, so neither goes out.
-                await s.emit("error", code="dry_run_only", message=DRY_RUN_ONLY)
+                # The real producers: a Guide step refused to act. In Drive
+                # that notice is not true, so it does not go out.
                 await s.emit("error", code="guide_mode", message=GUIDE_MODE)
                 await s.emit("error", code="instant", message=f"“open Edge” did not run: {GUIDE_MODE}")
-                assert not _notice_events(await _recv(ws)), "no mode-only error reaches Drive"
+                assert not _notice_events(await _recv(ws)), "no Guide-only error reaches Drive"
 
-                # In Dry-run the Demo error is true and goes out, without the
-                # internal tag; the Guide error still does not.
-                assert await s.call("set_mode", mode="dry-run") == {"mode": "dry-run"}
+                # The scripted Demo model's refusal is not mode-bound: it is
+                # the message that asks the person to switch, so it goes out
+                # in Drive untagged (the owner bug 1 path).
                 await s.emit("error", code="dry_run_only", message=DRY_RUN_ONLY)
-                await s.emit("error", code="instant", message=f"“open Edge” did not run: {GUIDE_MODE}")
                 events = _notice_events(await _recv(ws))
-                assert [e["type"] for e in events] == ["error"], events
+                assert len(events) == 1 and events[0]["type"] == "error", events
                 ev = events[0]
                 assert ev["data"]["code"] == "dry_run_only" and "mode" not in ev["data"], ev["data"]
 
                 # In Guide the Guide error is true: it goes out untagged.
                 assert await s.call("set_mode", mode="guide") == {"mode": "guide"}
                 await s.emit("error", code="guide_mode", message=GUIDE_MODE)
+                await s.emit("error", code="instant", message=f"“open Edge” did not run: {GUIDE_MODE}")
                 events = _notice_events(await _recv(ws))
-                assert len(events) == 1 and events[0]["data"]["message"] == GUIDE_MODE, events
-                assert "mode" not in events[0]["data"], events[0]["data"]
+                assert len(events) == 2, events
+                assert all(GUIDE_MODE in e["data"].get("message", "") for e in events), events
+                assert all("mode" not in e["data"] for e in events), events
 
     asyncio.run(run())
