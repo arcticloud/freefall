@@ -650,10 +650,25 @@ def brain_start_hint() -> str:
 
 
 def cmd_diagnostics_export(args) -> int:
-    from .diagnostics_export import export_bundle
+    from .diagnostics_export import export_bundle, redact_settings
 
     cfg = _config_from_args(args, bounded=True)
     out = Path(args.out).expanduser() if args.out else None
+    # The desktop app adds its own non-secret facts (its version, the
+    # Windows build, the architecture, the install mode, what the last
+    # update check found) through one environment entry; they are redacted
+    # here like every setting, so nothing sensitive rides in with them.
+    app_facts: dict | None = None
+    raw_facts = os.environ.get("HEFFY_APP_FACTS")
+    if raw_facts and len(raw_facts) <= 8192:
+        try:
+            value = json.loads(raw_facts)
+        except ValueError:
+            value = None
+        if isinstance(value, dict) and value:
+            redacted = redact_settings(value)
+            if redacted:
+                app_facts = redacted
 
     def save_unique(folder: Path) -> Path:
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -661,7 +676,7 @@ def cmd_diagnostics_export(args) -> int:
         for number in range(1, 1000):
             name = f"{base}.zip" if number == 1 else f"{base}-{number}.zip"
             try:
-                return export_bundle(folder / name, {}, cfg=cfg)
+                return export_bundle(folder / name, app_facts, cfg=cfg)
             except FileExistsError:
                 continue
         raise FileExistsError(f"no free diagnostics file name for {base} in {folder}")
@@ -674,7 +689,7 @@ def cmd_diagnostics_export(args) -> int:
         saved = save_unique(out)
     else:
         try:
-            saved = export_bundle(out, {}, cfg=cfg)
+            saved = export_bundle(out, app_facts, cfg=cfg)
         except FileExistsError:
             print(f"error: {out} already exists; choose another --out path", file=sys.stderr)
             return 1
