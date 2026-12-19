@@ -1120,7 +1120,8 @@ impl Controller {
     }
 
     fn show_error(&mut self, text: &str) {
-        self.buddy(BuddyState::Error, Some(short(text)));
+        // 026-B1-messages: the pill says what the panel's notice table says.
+        self.buddy(BuddyState::Error, Some(short(&person_text(text))));
     }
 
     fn trace(&mut self, line: String) {
