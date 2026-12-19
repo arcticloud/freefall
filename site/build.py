@@ -69,10 +69,12 @@ PAGE_FOOT = """
 </html>
 """
 
-CHANGELOG_TEMPLATE = PAGE_HEAD.format(
-    title="Changelog: what changed in Heffy",
-    description="Every release of Heffy and what changed in it.",
-) + """
+CHANGELOG_TEMPLATE = (
+    PAGE_HEAD.format(
+        title="Changelog: what changed in Heffy",
+        description="Every release of Heffy and what changed in it.",
+    )
+    + """
 <main id="main">
 <section class="sec sec-tight doc">
   <div class="wrap">
@@ -87,7 +89,9 @@ CHANGELOG_TEMPLATE = PAGE_HEAD.format(
   </div>
 </section>
 </main>
-""" + PAGE_FOOT
+"""
+    + PAGE_FOOT
+)
 
 FALLBACK_BODY = """      <h3>Release notes live on GitHub Releases</h3>
       <p>There is no changelog file in this checkout yet. The latest versions and their notes are on the GitHub Releases page.</p>"""

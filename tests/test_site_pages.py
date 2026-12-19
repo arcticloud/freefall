@@ -93,9 +93,7 @@ def test_download_page_points_at_the_latest_release_asset() -> None:
 def test_faq_page_has_the_same_questions_as_the_guide() -> None:
     assert GUIDE_FAQ.is_file()
     questions = [
-        line[3:].strip()
-        for line in GUIDE_FAQ.read_text(encoding="utf-8").splitlines()
-        if line.startswith("## ")
+        line[3:].strip() for line in GUIDE_FAQ.read_text(encoding="utf-8").splitlines() if line.startswith("## ")
     ]
     assert questions
     page = html_text(FAQ)
