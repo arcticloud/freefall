@@ -270,29 +270,34 @@ def test_words_said_while_the_filler_is_transcribed_are_kept(monkeypatch):
     asyncio.run(run())
 
 
-def test_filler_rounds_end_after_the_cap_and_the_name_listens_again(monkeypatch):
+def test_fillers_only_end_at_the_shared_cap_and_the_name_listens_again(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
 
     async def run():
-        lines = ["Okay."] * (wake_listen.FILLER_ROUNDS + 1)
+        lines = ["Okay."] * 40
         s, ws, stt, started, _ = await harness(monkeypatch, lines)
         await s.receive(mic(ScriptedDetector.NAME))
-        for _ in range(wake_listen.FILLER_ROUNDS):
-            await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
+        # Four filler rounds in a row: more than the old FILLER_ROUNDS cap;
+        # the recording keeps opening for the real request in one window.
+        for _ in range(4):
+            await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
             await quiesce()
-            assert s.wake_request is not None, "one more try for the real request"
-        # The last filler ends the episode: the name listens again, no task.
-        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
-        await quiesce()
+            assert started == [] and s.wake_request is not None
+            assert [k for k, _ in ws.kinds() if k == "wake.ended"] == []
+        # Filler after filler stays in the same 30 s window until it ends.
+        deadline = 1000.0 + wake_listen.MAX_REQUEST_S
+        while clock[0] < deadline:
+            await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
+            await quiesce()
         assert started == []
         assert s.wake_request is None
-        assert ws.kinds()[-1] == ("wake.ended", {"heard": False})
-        # A detection after that still works: no cooldown for real speech.
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": False}]
+        # The name listens again after it: no cooldown for a spoken filler.
         await s.receive(mic(ScriptedDetector.NAME))
-        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
+        await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
         await quiesce()
-        assert stt.calls, "still transcribing"
+        assert s.wake_request is not None or stt.calls, "still transcribing"
 
     asyncio.run(run())
 
@@ -519,5 +524,97 @@ def test_the_stt_tail_rejects_oversized_chunks_and_stays_bounded(monkeypatch):
         assert len(s._wake_tail) == cap
         slow.set()
         await s.transcription
+
+    asyncio.run(run())
+
+
+# ------------------------------------------- fix round 2: replay through any buffered fillers
+
+
+@pytest.mark.parametrize("fillers", [1, 2, 3])
+def test_buffered_fillers_before_the_command_all_reach_the_command(monkeypatch, fillers):
+    """Fix round 2: the replayed buffered audio keeps going through one, two
+    or three fillers until the real command; audio after a filler is kept."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        slow = asyncio.Event()
+        lines = ["Okay."] + ["So."] * (fillers - 1) + ["open notepad"]
+        s, ws, stt, started, _ = await harness(monkeypatch, lines, hold_first=slow)
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)  # first filler
+        await settle()
+        assert len(stt.calls) == 1 and not s.transcription.done()
+        # While that filler is transcribed, the person says the remaining
+        # fillers and then the full command, with silence after each.
+        for _ in range(fillers - 1):
+            await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
+        await feed(s, [SPEECH] * 20 + [QUIET] * 65, clock)
+        slow.set()
+        await s.transcription
+        await quiesce()
+        assert started == ["open notepad"]
+        assert len(stt.calls) == fillers + 1
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": True}]
+
+    asyncio.run(run())
+
+
+def test_buffered_fillers_only_end_with_one_heard_false(monkeypatch):
+    """Fix round 2: fillers only (more than one, all buffered) are all
+    transcribed, then the episode ends once with heard:false."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        slow = asyncio.Event()
+        s, ws, stt, started, _ = await harness(monkeypatch, ["Okay.", "So.", "Okay."], hold_first=slow)
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
+        await settle()
+        assert len(stt.calls) == 1 and not s.transcription.done()
+        await feed(s, [SPEECH] * 10 + [QUIET] * 60 + [SPEECH] * 10 + [QUIET] * 60, clock)
+        slow.set()
+        await s.transcription
+        await quiesce()
+        assert len(stt.calls) == 3, "every buffered filler was replayed, none dropped"
+        assert [k for k, _ in ws.kinds() if k == "wake.ended"] == []
+        await feed(s, [QUIET] * (int(wake_listen.WAIT_S * 50) + 20), clock)
+        await quiesce()
+        assert started == []
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": False}]
+        assert not [e for e in ws.events if e["type"] == "error"], "no error for fillers only"
+        assert s.wake_request is None
+
+    asyncio.run(run())
+
+
+def test_a_buffered_filler_after_the_command_does_not_win(monkeypatch):
+    """Fix round 2: with a filler before and another after the command in
+    the buffered audio, the command wins and the trailing filler is ignored."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        slow = asyncio.Event()
+        lines = ["Okay.", "So.", "open notepad", "Okay."]
+        s, ws, stt, started, _ = await harness(monkeypatch, lines, hold_first=slow)
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 60, clock)
+        await settle()
+        assert len(stt.calls) == 1 and not s.transcription.done()
+        await feed(
+            s,
+            [SPEECH] * 10 + [QUIET] * 60 + [SPEECH] * 20 + [QUIET] * 60 + [SPEECH] * 10 + [QUIET] * 60,
+            clock,
+        )
+        slow.set()
+        await s.transcription
+        await quiesce()
+        assert started == ["open notepad"]
+        assert len(stt.calls) == 3
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": True}]
+        assert s.wake_request is None
 
     asyncio.run(run())

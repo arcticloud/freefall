@@ -34,11 +34,12 @@ MAX_REQUEST_S = 30.0  # one shared deadline for a whole detection, retries inclu
 WAIT_S = 6.0  # the name alone, then nothing this long: no request
 # B4: after the name Heffy listens until the person really says the request.
 # A transcript that is only the name or filler words ("Okay.") is not a
-# request: the recording opens again, up to FILLER_ROUNDS times, all within
-# the same MAX_REQUEST_S deadline of the detection, and the words said while
-# the last transcript was made are replayed through the new VAD. A round
-# that heard nothing real ends quietly, and the name listens again.
-FILLER_ROUNDS = 2
+# request: the recording opens again, all within the same MAX_REQUEST_S
+# deadline of the detection, and the words said while the last transcript was
+# made are replayed through the VAD. The replay keeps going through any
+# number of filler transcripts until it reaches real speech or the buffer /
+# 30 s cap ends; nothing buffered after a filler is dropped. A try that hears
+# nothing real ends quietly, and the name listens again.
 TAIL_S = 6.0  # audio kept while a possible filler's transcript is made
 REQUEST_HANGOVER_MS = 1200  # the silence that ends a request (B4: the person may pause between words)
 HANGOVER_MS = 700  # the pause that ends a spoken yes/no answer (push to talk ends on release instead)
@@ -1016,14 +1017,16 @@ class WakeListening:
         """B4: what was transcribed after the name is not the request (the
         name alone, or only filler words): the recording opens again for the
         real one, so "Heffy … okay … open notepad" is one task, not "Okay.".
-        The words said while the last transcript was being made are replayed
+        The words said while the last transcript was made are replayed
         through the new VAD: a complete request already followed by silence
-        ends right away. FILLER_ROUNDS tries at most, all within the one
-        MAX_REQUEST_S deadline of the detection; after that (or when listening
-        ended meanwhile) the episode ends with a single wake.ended {heard:
-        false} and the name listens again. Returns audio from the replayed
-        tail that is ready to transcribe now (the caller's listen loop
-        transcribes it), or None."""
+        ends right away. Whatever buffered audio followed the utterance that
+        ended the replay stays in the tail for the next round, so the replay
+        keeps going through any number of fillers until real speech or the
+        shared MAX_REQUEST_S deadline of the detection ends it; when that
+        deadline passes (or listening ended meanwhile) the episode ends with
+        a single wake.ended {heard: false} and the name listens again.
+        Returns audio from the replayed tail that is ready to transcribe now
+        (the caller's listen loop transcribes it), or None."""
         word, self._wake_relisten = self._wake_relisten, None
         tail = bytes(self._wake_tail)
         self._wake_tail.clear()
@@ -1037,7 +1040,7 @@ class WakeListening:
         self._wake_sound_open = False
         self.wake_sound = None
         self._wake_sound_seen.clear()
-        if self._wake_rounds >= FILLER_ROUNDS or _monotonic() >= self._wake_deadline:
+        if _monotonic() >= self._wake_deadline:
             log_wake("after the name still not heard: listening for the name again")
             await self._wake_ended_silent()
             return None
@@ -1047,13 +1050,18 @@ class WakeListening:
         log_wake(f"after the name nothing real was heard ({'the name alone' if not text else 'only filler words'})")
         log_wake(f"listening on for the request (try {self._wake_rounds})")
 
-        def replayed_done(pcm: bytes) -> bytes | None:
+        def replayed_done(pcm: bytes, rest: bytes) -> bytes | None:
             self.wake_request = None
             self.audio.clear()
             if not pcm:
                 return None
             self._wake_relisten = word
             self._wake_tail.clear()
+            if rest:
+                # Keep the buffered audio that followed this utterance: if
+                # its transcript is another filler, the next wake_again
+                # replays it (already counted toward the shared window).
+                self._wake_tail += rest
             self.wake_sound = None
             self._wake_sound_seen.clear()
             self._wake_sound_open = True
@@ -1066,12 +1074,12 @@ class WakeListening:
             pcm = self.wake_request_audio(tail[i : i + step], counted=False)
             if pcm is None:
                 continue
-            done = replayed_done(pcm)
+            done = replayed_done(pcm, tail[i + step :])
             if done is None:
                 await self._wake_ended_silent()
             return done
         if self.wake_request is req and self._wake_remaining_audio() <= 0:
-            done = replayed_done(self._wake_cap_end(req))
+            done = replayed_done(self._wake_cap_end(req), b"")
             if done is None:
                 await self._wake_ended_silent()
             return done
