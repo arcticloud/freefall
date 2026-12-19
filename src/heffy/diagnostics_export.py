@@ -15,6 +15,7 @@ import re
 import stat
 import sys
 import tempfile
+import tomllib
 import zipfile
 from collections import deque
 from pathlib import Path
@@ -30,6 +31,7 @@ LOG_LINE_LIMIT = 2000
 _ZIP_HEADROOM = 64 * 1024
 _MASK = "[redacted]"
 _MAX_SNAPSHOT_BYTES = 256 * 1024
+_MAX_CONFIG_BYTES = 1024 * 1024
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _PRIVATE_NAMES = frozenset(
     {
@@ -55,6 +57,7 @@ _SENSITIVE_PARTS = frozenset(
         "key",
         "keys",
         "token",
+        "tokens",
         "secret",
         "secrets",
         "password",
@@ -62,7 +65,9 @@ _SENSITIVE_PARTS = frozenset(
         "passwd",
         "pwd",
         "passcode",
+        "passcodes",
         "card",
+        "cards",
         "credential",
         "credentials",
         "authorization",
@@ -72,19 +77,30 @@ _SENSITIVE_PARTS = frozenset(
 _SENSITIVE_JOINED = frozenset(
     {
         "apikey",
+        "apikeys",
         "accesskey",
+        "accesskeys",
         "secretkey",
+        "secretkeys",
         "privatekey",
+        "privatekeys",
         "cardnumber",
+        "cardnumbers",
         "creditcard",
+        "creditcards",
         "accesstoken",
+        "accesstokens",
         "refreshtoken",
+        "refreshtokens",
         "idtoken",
         "password",
+        "passwords",
         "passwd",
         "pwd",
         "passcode",
+        "passcodes",
         "secret",
+        "secrets",
         "credentials",
         "credential",
         "authorization",
@@ -165,7 +181,9 @@ def _is_url_field(name: str) -> bool:
 
 def _origin_url(value: str) -> str:
     """Scheme, host and port only: no userinfo, path, query or fragment."""
-    text = value.strip()
+    # Scrub before urlsplit lowers the hostname: Google keys start with
+    # capital AIza and configured secrets may be mixed case.
+    text = redact(value.strip())
     marker_host = None
     parsed = text
     if _MASK in parsed:
@@ -239,12 +257,34 @@ def _install_mode() -> str:
     return "source"
 
 
-def _is_sensitive_field(name: str) -> bool:
+def _field_parts(name: str) -> list[str]:
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
-    parts = [p for p in re.split(r"[^A-Za-z0-9]+", text.lower()) if p]
+    return [p for p in re.split(r"[^A-Za-z0-9]+", text.lower()) if p]
+
+
+def _is_sensitive_field(name: str) -> bool:
+    parts = _field_parts(name)
     if any(p in _SENSITIVE_PARTS for p in parts):
         return True
     return "".join(parts) in _SENSITIVE_JOINED
+
+
+def _is_numeric_token_budget(name: str, value: Any) -> bool:
+    """max_tokens / token_limit and similar count budgets are not credentials."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        try:
+            float(value.strip())
+        except ValueError:
+            return False
+    elif not isinstance(value, (int, float)):
+        return False
+    parts = _field_parts(name)
+    if not any(part in ("token", "tokens") for part in parts):
+        return False
+    budget_parts = {"max", "min", "num", "total", "budget", "limit", "count"}
+    return any(part in budget_parts for part in parts)
 
 
 def _redact_scalar(value: Any, *, url: bool = False) -> Any:
@@ -263,6 +303,8 @@ def _redact_scalar(value: Any, *, url: bool = False) -> Any:
 
 def _redact_structure(value: Any, field: str | None = None, *, url: bool = False) -> Any:
     if field is not None and _is_sensitive_field(field) and value not in (None, "", [], {}):
+        if _is_numeric_token_budget(field, value):
+            return value
         return _MASK
     name = "" if field is None else str(field)
     if isinstance(value, dict):
@@ -354,20 +396,56 @@ def _is_reparse(info: os.stat_result) -> bool:
 
 def _trusted_root(root: Path) -> tuple[Path, os.stat_result] | None:
     """A real directory whose whole ancestor chain is free of links/junctions."""
-    for node in (root, *root.parents):
+    # Check top-down: lstat of a child can traverse a link/junction in a
+    # parent, which on Windows can mean opening a UNC share.
+    info: os.stat_result | None = None
+    for node in reversed((root, *root.parents)):
         try:
             info = node.lstat()
         except OSError:
             return None
         if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
             return None
-    try:
-        info = root.lstat()
-    except OSError:
-        return None
-    if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
+    if info is None:
         return None
     return root, info
+
+
+def _lstat_without_reparse(path: Path, *, want_dir: bool) -> os.stat_result | None:
+    """Lstat every prefix top-down without traversing a link/junction.
+
+    Windows uses this before CreateFileW/os.open so a junction to a UNC share
+    cannot trigger remote SMB authentication merely by opening the target.
+    """
+    absolute = _absolute(path)
+    parts = absolute.parts
+    if not parts:
+        return None
+    prefix = Path(parts[0])
+    try:
+        info = prefix.lstat()
+    except OSError:
+        return None
+    if _is_reparse(info) or not stat.S_ISDIR(info.st_mode):
+        return None
+    for index, part in enumerate(parts[1:], start=1):
+        prefix = prefix / part
+        try:
+            info = prefix.lstat()
+        except OSError:
+            return None
+        if _is_reparse(info):
+            return None
+        last = index == len(parts) - 1
+        if last:
+            if want_dir:
+                if not stat.S_ISDIR(info.st_mode):
+                    return None
+            elif not stat.S_ISREG(info.st_mode) or getattr(info, "st_nlink", 1) > 1:
+                return None
+        elif not stat.S_ISDIR(info.st_mode):
+            return None
+    return info
 
 
 def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
@@ -539,6 +617,10 @@ def _windows_open_anchored(root: Path, expected: Path) -> tuple[int, os.stat_res
     close_handle = kernel32.CloseHandle
     close_handle.argtypes = [wintypes.HANDLE]
     close_handle.restype = wintypes.BOOL
+    if _lstat_without_reparse(root, want_dir=True) is None:
+        return None
+    if _lstat_without_reparse(expected, want_dir=False) is None:
+        return None
     handle = create_file(str(root), 0x80, 1 | 2, None, 3, 0x02000000 | 0x00200000, None)
     if not handle or handle in (-1, ctypes.c_void_p(-1).value):
         return None
@@ -550,6 +632,9 @@ def _windows_open_anchored(root: Path, expected: Path) -> tuple[int, os.stat_res
         if not attrs & 0x10 or attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
             return None
         if _windows_path_key(root_path) != _windows_path_key(str(root)):
+            return None
+        # Re-check immediately before os.open; keep the post-open handle checks too.
+        if _lstat_without_reparse(expected, want_dir=False) is None:
             return None
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
@@ -1143,13 +1228,7 @@ def _redact_password_records(text: str) -> str:
                     break
                 index += 1
             out.append(quote + _MASK + quote)
-            if closed:
-                pos = index
-            else:
-                newline = text.find("\n", match.end())
-                pos = len(text) if newline < 0 else newline
-                if pos < len(text) and text[pos - 1 : pos] == "\r":
-                    pass
+            pos = index if closed else len(text)
         else:
             pos = match.end()
     return "".join(out)
@@ -1345,6 +1424,81 @@ def _write_zip(dest: Path, entries: list[tuple[str, bytes]]) -> None:
             pass
 
 
+def _load_config_bounded():
+    """Load config like config.load_config, but read files through the
+    verified/root-bounded input path and a bounded size, so a symlink in the
+    profile or working folder cannot pull in a file outside its folder."""
+    from dataclasses import fields
+
+    from . import config as config_module
+    from .config import Config, ConfigError
+
+    cfg = Config()
+    named: set[str] = set()
+    config_paths = [Path(p) for p in config_module.CONFIG_PATHS]
+    cwd_config = Path(config_module.CWD_CONFIG)
+    for original in config_paths:
+        expanded = original.expanduser()
+        absolute = _absolute(expanded)
+        raw = _read_small(absolute, [absolute.parent], _MAX_CONFIG_BYTES)
+        if raw is None:
+            continue
+        try:
+            # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
+            data = tomllib.loads(raw.decode("utf-8-sig"))
+            cwd = original == cwd_config or expanded == cwd_config.expanduser()
+            if cwd:
+                data = config_module._untrusted(data)
+            if cwd:
+                data = config_module._only_adds_exclusions(cfg, data)
+            named |= config_module._apply(cfg, data)
+        except (OSError, ValueError) as exc:
+            detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+            raise ConfigError(f"cannot read config {expanded}: {detail}") from exc
+    for f in fields(cfg):
+        if f.name in config_module.INTERNAL_FIELDS or f.name in config_module.FILE_ONLY_FIELDS:
+            continue
+        env = f"HEFFY_{f.name.upper()}"
+        raw_value = os.environ.get(env)
+        if raw_value is not None and not isinstance(getattr(cfg, f.name), dict):
+            setattr(cfg, f.name, config_module._coerce(getattr(cfg, f.name), raw_value, env))
+            named.add(f.name)
+    for env, name in config_module.HEFFY_ENVS.items():
+        if os.environ.get(env):
+            setattr(cfg, name, config_module._coerce(getattr(cfg, name), os.environ[env], env))
+            named.add(name)
+    cfg.named = frozenset(named)
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check HEFFY_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, HEFFY_RUNS_DIR or the config file)")
+    if not 1 <= cfg.ring_size <= sys.maxsize:
+        raise ConfigError(f"ring_size must be between 1 and {sys.maxsize} (check HEFFY_RING_SIZE or the config file)")
+    if cfg.max_turns < 0:
+        raise ConfigError(
+            "max_turns must be 0 (the mode's default) or more (check --max-turns, HEFFY_MAX_TURNS or the config file)"
+        )
+    if cfg.frames_per_turn < 1:
+        raise ConfigError("frames_per_turn must be at least 1 (check HEFFY_FRAMES_PER_TURN or the config file)")
+    early = str(cfg.stt_early or "auto").strip().lower()
+    if early not in ("auto", "on", "off"):
+        raise ConfigError(
+            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check HEFFY_STT_EARLY or the config file)"
+        )
+    cfg.stt_early = early
+    from . import net
+
+    try:
+        cfg.proxy = net.check_proxy(cfg.proxy)
+    except ValueError as exc:
+        raise ConfigError(f"{exc} (check the config file)") from None
+    net.configure(cfg.proxy)
+    from .safety.egress import keep_local
+
+    cfg.kept_local = keep_local(cfg)
+    return cfg
+
+
 def export_bundle(
     dest_path: str | Path,
     extra_facts: dict[str, Any] | None = None,
@@ -1361,10 +1515,10 @@ def export_bundle(
     dest = Path(dest_path).expanduser()
     loaded = cfg is None
     if loaded:
-        from .config import Config, ConfigError, load_config
+        from .config import Config, ConfigError
 
         try:
-            cfg = load_config(None, None)
+            cfg = _load_config_bounded()
         except ConfigError:
             cfg = Config()
         if "data_dir" not in getattr(cfg, "named", ()) and not os.environ.get("HEFFY_DATA_DIR"):

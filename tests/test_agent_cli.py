@@ -19,6 +19,42 @@ from mcp.client.stdio import stdio_client
 
 BRAIN = [sys.executable, "-I", "-B", "-m", "heffy.cli"]
 
+# Only harmless OS/system keys survive into subprocesses: no owner provider
+# keys, proxy credentials or HEFFY_* values.
+_SYSTEM_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "LANG",
+    "LC_ALL",
+)
+_LAUNCH_KEYS = {
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "TEMP",
+    "TMP",
+    "HEFFY_KEYCHAIN_SERVICE",
+    "PYTHONUTF8",
+}
+
 
 def private_env(tmp_path):
     home = tmp_path / "home"
@@ -27,7 +63,7 @@ def private_env(tmp_path):
     temp = tmp_path / "temp"
     for folder in (home, local, app_data, temp):
         folder.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HEFFY_")}
+    env = {key: os.environ[key] for key in _SYSTEM_ENV_KEYS if key in os.environ}
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
@@ -41,6 +77,25 @@ def private_env(tmp_path):
         PYTHONUTF8="1",
     )
     return env
+
+
+def _launch_env(env):
+    """Minimal environment passed to the elevated launcher (no secrets)."""
+    allowed = _LAUNCH_KEYS | set(_SYSTEM_ENV_KEYS)
+    return {key: value for key, value in env.items() if key in allowed}
+
+
+def _hidden_launch_options():
+    if os.name != "nt":
+        return {}
+    options = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    startupinfo = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo is not None:
+        info = startupinfo()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+        info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        options["startupinfo"] = info
+    return options
 
 
 def free_port() -> int:
@@ -102,22 +157,11 @@ def run_cli(args, env, tmp_path):
     out_file = tmp_path / "medium-stdout.txt"
     err_file = tmp_path / "medium-stderr.txt"
     code_file = tmp_path / "medium-exit.txt"
-    set_keys = {
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "TEMP",
-        "TMP",
-        "HEFFY_KEYCHAIN_SERVICE",
-        "PYTHONUTF8",
-    }
-    lines = ["@echo off"]
-    for key in sorted(set_keys):
-        if key in env:
-            lines.append(f'set "{key}={env[key]}"')
+    launch_env = _launch_env(env)
+    set_keys = sorted(_LAUNCH_KEYS & set(launch_env))
+    lines = ["@echo off", "setlocal"]
+    for key in set_keys:
+        lines.append(f'set "{key}={launch_env[key]}"')
     lines.extend(
         [
             f'cd /d "{tmp_path}"',
@@ -128,8 +172,10 @@ def run_cli(args, env, tmp_path):
     wrapper.write_text("\r\n".join(lines) + "\r\n", encoding="mbcs")
     subprocess.run(
         ["runas.exe", "/trustlevel:0x20000", f'cmd.exe /d /c ""{wrapper}""'],
+        env=launch_env,
         timeout=120,
         check=False,
+        **_hidden_launch_options(),
     )
     deadline = time.monotonic() + 120
     while not code_file.exists() and time.monotonic() < deadline:
@@ -147,6 +193,18 @@ def test_heffy_cli_diagnostics_export_without_a_brain(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(out)
     assert out.is_file()
+
+
+def test_private_env_drops_inherited_provider_and_proxy_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "owner-openai-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "http://owner:owner-proxy-secret@127.0.0.1:3128")
+    monkeypatch.setenv("HEFFY_OWNER_TOKEN", "owner-token")
+    env = private_env(tmp_path)
+    assert "OPENAI_API_KEY" not in env
+    assert "HTTPS_PROXY" not in env
+    assert "HEFFY_OWNER_TOKEN" not in env
+    assert env["HOME"] == str(tmp_path / "home")
+    assert set(_launch_env(env)) == set(_SYSTEM_ENV_KEYS) & set(env) | _LAUNCH_KEYS & set(env)
 
 
 def test_heffy_cli_doctor_json_without_a_brain(tmp_path):

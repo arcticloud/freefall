@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -29,33 +30,47 @@ FAKE_VERCEL = "v" + "ck_" + "AbCdEfGhIjKlMnOpQrStUvWx"
 FAKE_GROQ = "g" + "sk_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 FAKE_OPENROUTER = "s" + "k-or-v1-" + "QrStUvWxYz0123456789AbCd"
 FAKE_JWT = "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "AbCdEfGhIjKlMnOpQrStUv"
+FAKE_SLACK = "xox" + "b-" + "AbCdEfGhIjKlMnOpQrStUvWx"
+
+
+def _is_redaction_env(name: str) -> bool:
+    upper = name.upper()
+    return (
+        upper.startswith("HEFFY_")
+        or upper.endswith(("_API_KEY", "_KEY", "_TOKEN", "_SECRET"))
+        or "PROXY" in upper
+        or upper in {"SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"}
+    )
 
 
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
     from heffy import config as config_module
+    from heffy import home as home_module
+    from heffy import net
 
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     local = tmp_path / "local"
     (local / "Heffy" / "logs").mkdir(parents=True)
+    # Never let the owner's provider keys or proxy passwords into these tests.
+    for name in list(os.environ):
+        if _is_redaction_env(name):
+            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
-    for name in list(os.environ):
-        if name.startswith("HEFFY_"):
-            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HEFFY_DATA_DIR", str(home / ".heffy"))
     monkeypatch.setenv("HEFFY_KEYCHAIN_SERVICE", f"dev.heffy.test-{tmp_path.name}")
+    monkeypatch.setattr(net, "_proxy", "")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
     cwd_config = tmp_path / "heffy.toml"
     user_config = home / ".config" / "heffy" / "config.toml"
     monkeypatch.setattr(config_module, "CWD_CONFIG", cwd_config)
     monkeypatch.setattr(config_module, "CONFIG_PATHS", [user_config, cwd_config])
-    from heffy import home as home_module
-
     monkeypatch.setattr(diagnostics_export, "_read_protected_settings", lambda: None)
     monkeypatch.setattr(diagnostics_export, "_windows_home_private", lambda _home: True)
     monkeypatch.setattr(home_module, "require_normal_user", lambda: None)
@@ -156,9 +171,9 @@ def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, mon
             f"Authorization: Bearer {FAKE_BEARER}",
             f"login password{chr(61)}{FAKE_PASSWORD}",
             f'quoted password{chr(61)}"abc\\"tail"',
-            f'broken password{chr(61)}"unclosed-fragment',
             f"paid with card {FAKE_CARD}",
             f"grouped card {FAKE_CARD_GROUPED}",
+            f'broken password{chr(61)}"unclosed-fragment',
             "",
         ]
     )
@@ -257,6 +272,32 @@ def test_settings_mask_secret_fields_even_without_a_known_shape():
     assert FAKE_OPENAI not in json.dumps(redacted)
 
 
+def test_plural_credentials_are_masked_and_numeric_token_budgets_survive():
+    redacted = diagnostics_export.redact_settings(
+        {
+            "tokens": ["opaque-token"],
+            "refreshTokens": {"value": "refresh-secret"},
+            "cards": [{"number": "4111111111111111"}],
+            "passcodes": ["1234"],
+            "apiKeys": {"openai": "plain-key"},
+            "max_tokens": 600,
+            "token_limit": 2048,
+            "max_completion_tokens": 4096,
+            "nested": {"tokens": "short", "token_limit": 999},
+        }
+    )
+    assert redacted["tokens"] == "[redacted]"
+    assert redacted["refreshTokens"] == "[redacted]"
+    assert redacted["cards"] == "[redacted]"
+    assert redacted["passcodes"] == "[redacted]"
+    assert redacted["apiKeys"] == "[redacted]"
+    assert redacted["max_tokens"] == 600
+    assert redacted["token_limit"] == 2048
+    assert redacted["max_completion_tokens"] == 4096
+    assert redacted["nested"]["tokens"] == "[redacted]"
+    assert redacted["nested"]["token_limit"] == 999
+
+
 def test_settings_urls_are_exported_as_origins_only():
     redacted = diagnostics_export.redact_settings(
         {
@@ -315,6 +356,58 @@ def test_provider_key_embedded_in_a_url_hostname_is_redacted_archive_wide(fake_h
     assert snapshot["brain_url"].startswith("https://")
     facts = json.loads(files["facts.json"])
     assert "example.com" in facts["support_link"]
+
+
+def test_every_provider_key_shape_in_url_hostnames_is_redacted_archive_wide(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    # Fake configured bearer secret (mixed case) checks pre-normalization scrubbing.
+    monkeypatch.setenv("TEST_BEARER_TOKEN", FAKE_BEARER)
+    shapes = {
+        "openai": FAKE_OPENAI,
+        "anthropic": FAKE_ANTHROPIC,
+        "google": FAKE_GOOGLE,
+        "groq": FAKE_GROQ,
+        "openrouter": FAKE_OPENROUTER,
+        "vercel": FAKE_VERCEL,
+        "jwt": FAKE_JWT,
+        "slack": FAKE_SLACK,
+        "bearer": FAKE_BEARER,
+    }
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    settings = {
+        "provider": "fake:demo",
+        "brain_url": f"https://{FAKE_GOOGLE}.example.com:9443/v1/session",
+        "provider_base_url": f"https://gateway.{FAKE_OPENAI}.example.com/v1",
+        "custom_providers": [
+            {
+                "name": name,
+                "base_url": f"https://{secret}.example.com/private/{name}?token=hidden",
+                "model": "m",
+            }
+            for name, secret in shapes.items()
+        ],
+    }
+    (app_folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    facts = {f"{name}_url": f"https://{secret}.example.com/{name}?key=hidden" for name, secret in shapes.items()}
+    log_text = "\n".join(f"{name} URL https://{secret}.example.com/{name}" for name, secret in shapes.items())
+    (local / "logs" / "app.log").write_text(log_text + "\n", encoding="utf-8")
+    (local / "update-result.json").write_text(
+        json.dumps({f"{name}_url": f"https://{secret}.example.com/" for name, secret in shapes.items()}),
+        encoding="utf-8",
+    )
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "all-hostnames.zip", facts, cfg=cfg)
+
+    files = zip_text(out)
+    for name, content in files.items():
+        for label, secret in shapes.items():
+            assert secret not in content, f"{label} hostname key leaked into {name}"
+        assert "[url]" not in content, name
+    for name in ("settings-redacted.json", "facts.json", "update-result.json"):
+        assert "example.com" in files[name], name
 
 
 def test_protected_settings_reader_uses_the_label_as_dpapi_entropy(monkeypatch):
@@ -499,8 +592,9 @@ def test_multiline_quoted_password_records_do_not_leak_continuation_lines(fake_h
         'start line\nlogin password="FIRST-LINE\nCONTINUATION-SECRET\\"tail\nMORE-SECRET"\nafter line\n',
         encoding="utf-8",
     )
+    # Genuinely unterminated: no closing quote; continuation and later lines must not leak.
     (local / "logs" / "brain.log").write_text(
-        'broken password="UNCLOSED-SECRET\nUNCLOSED-CONTINUATION"\nafter unclosed\n',
+        'broken password="UNCLOSED-SECRET\nUNCLOSED-CONTINUATION\nafter unclosed\n',
         encoding="utf-8",
     )
     cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
@@ -515,11 +609,81 @@ def test_multiline_quoted_password_records_do_not_leak_continuation_lines(fake_h
         "MORE-SECRET",
         "UNCLOSED-SECRET",
         "UNCLOSED-CONTINUATION",
+        "after unclosed",
     ):
         assert secret not in all_text, secret
     assert "start line" in files["logs/app.txt"]
     assert "after line" in files["logs/app.txt"]
     assert 'login password="[redacted]"' in files["logs/app.txt"]
+    assert "broken password" in files["logs/brain.txt"]
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_unterminated_quoted_password_masks_everything_through_eof(quote):
+    text = f"before\nlogin password={quote}OPEN-SECRET\nCONTINUATION-SECRET\nafter\n"
+    redacted = diagnostics_export._redact_password_records(text)
+    assert "before" in redacted
+    assert "OPEN-SECRET" not in redacted
+    assert "CONTINUATION-SECRET" not in redacted
+    assert "after" not in redacted
+    assert f"login password={quote}[redacted]{quote}" in redacted
+
+
+def test_preopen_chain_rejects_reparse_ancestors_and_targets(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("SECRET\n", encoding="utf-8")
+    link = tmp_path / "linked"
+    make_directory_link(link, outside)
+    assert diagnostics_export._lstat_without_reparse(link / "secret.txt", want_dir=False) is None
+    assert diagnostics_export._lstat_without_reparse(link, want_dir=True) is None
+    assert diagnostics_export._lstat_without_reparse(outside / "secret.txt", want_dir=False) is not None
+
+
+def test_bounded_config_loader_reads_a_regular_user_config(fake_home, monkeypatch):
+    from heffy import config as config_module
+
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    user_config = config_module.CONFIG_PATHS[0]
+    user_config.parent.mkdir(parents=True)
+    user_config.write_text('provider = "openai:bounded-model"\n', encoding="utf-8")
+
+    out = export_bundle(tmp / "config-regular.zip", {})
+
+    settings = json.loads(zip_text(out)["settings-redacted.json"])
+    assert settings["provider"] == "openai:bounded-model"
+
+
+def test_config_symlink_escape_is_not_followed(fake_home, monkeypatch):
+    from heffy import config as config_module
+
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    monkeypatch.delenv("HEFFY_DATA_DIR", raising=False)
+    outside_data = tmp / "outside-config-data"
+    (outside_data / "logs").mkdir(parents=True)
+    (outside_data / "logs" / "app.log").write_text("OUTSIDE-CONFIG-SECRET " + FAKE_OPENAI + "\n", encoding="utf-8")
+    outside_config = tmp / "outside-config.toml"
+    outside_config.write_text(
+        f'provider = "openai:outside-model"\ndata_dir = "{outside_data.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    user_config = config_module.CONFIG_PATHS[0]
+    user_config.parent.mkdir(parents=True)
+    try:
+        user_config.symlink_to(outside_config)
+    except OSError as exc:
+        pytest.skip(f"could not create config symlink: {exc}")
+
+    out = export_bundle(tmp / "config-symlink.zip", {})
+
+    files = zip_text(out)
+    settings = json.loads(files["settings-redacted.json"])
+    assert settings["provider"] != "openai:outside-model"
+    for name, content in files.items():
+        assert "OUTSIDE-CONFIG-SECRET" not in content, name
+        assert FAKE_OPENAI not in content, name
 
 
 def test_a_link_above_the_local_data_root_is_rejected(fake_home, monkeypatch):
