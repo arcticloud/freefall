@@ -565,16 +565,18 @@ impl<T: Transport> Client<T> {
         }
         let element = c.element.as_ref().and_then(|r| {
             self.tables.iter().find(|(t, _)| *t == r.table).and_then(|(_, es)| {
-                es.iter().find(|e| e.n == Some(r.n)).map(|e| {
-                    (
-                        r.table.clone(),
-                        r.n,
-                        e.title.clone().or_else(|| e.label.clone()),
-                    )
-                })
+                es.iter()
+                    .find(|e| e.n == Some(r.n))
+                    .map(|e| (r.table.clone(), r.n, e.title.clone().or_else(|| e.label.clone())))
             })
         });
-        Some(LedgerStep { cmd: c, line, app: self.binding(), display: self.cfg.scope.display(), element })
+        Some(LedgerStep {
+            cmd: c,
+            line,
+            app: self.binding(),
+            display: self.cfg.scope.display(),
+            element,
+        })
     }
 
     fn ledger_call(&mut self, call: LedgerCall<'_>) -> Option<Result<Value, String>> {

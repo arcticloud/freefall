@@ -174,13 +174,7 @@ impl Ledger {
     /// Records a step (or moves it on) and keeps the maps bounded.
     fn record(&mut self, task: &str, key: &str, state: StepState) {
         let steps = self.tasks.entry(task.into()).or_default();
-        steps.insert(
-            key.into(),
-            Step {
-                state,
-                updated: now(),
-            },
-        );
+        steps.insert(key.into(), Step { state, updated: now() });
         self.prune();
     }
 
@@ -226,12 +220,7 @@ impl Ledger {
             tasks: self
                 .tasks
                 .iter()
-                .map(|(t, s)| {
-                    (
-                        t.clone(),
-                        s.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                    )
-                })
+                .map(|(t, s)| (t.clone(), s.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
                 .collect(),
         };
         let _ = write_json(path, &saved);
@@ -368,7 +357,9 @@ const K: [u32; 64] = [
 impl Hasher {
     fn new() -> Hasher {
         Hasher {
-            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
             buf: [0; 64],
             used: 0,
             len: 0,
@@ -424,10 +415,7 @@ impl Hasher {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
         for i in 0..64 {
@@ -472,7 +460,13 @@ mod tests {
     }
 
     fn step<'a>(c: &'a WireCommand, line: &'a Line) -> LedgerStep<'a> {
-        LedgerStep { cmd: c, line, app: None, display: 1, element: None }
+        LedgerStep {
+            cmd: c,
+            line,
+            app: None,
+            display: 1,
+            element: None,
+        }
     }
 
     #[test]
@@ -495,16 +489,18 @@ mod tests {
         h.update(b"ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
         let d = h.finish();
         let got: String = d.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            got,
-            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
-        );
+        assert_eq!(got, "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
     }
 
     #[test]
     fn a_repeated_step_answers_already_applied_and_runs_once() {
         let c = command("7", "s1", false);
-        let line = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+        let line = Line::Click {
+            x: 10,
+            y: 20,
+            button: heffy_client_core::lines::Button::Left,
+            count: 1,
+        };
         let s = step(&c, &line);
         let key = key_of(&s);
         let mut l = Ledger::in_memory();
@@ -520,7 +516,12 @@ mod tests {
         let mut l = Ledger::in_memory();
         for step_id in ["s1", "s2", "s3"] {
             let c = command("7", step_id, false);
-            let line = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+            let line = Line::Click {
+                x: 10,
+                y: 20,
+                button: heffy_client_core::lines::Button::Left,
+                count: 1,
+            };
             let s = step(&c, &line);
             let key = key_of(&s);
             assert_eq!(l.before(&key, "7", false), None, "{step_id}");
@@ -541,10 +542,7 @@ mod tests {
         assert_eq!(l.before(&key, "7", false), None); // running when the app quit
         drop(l);
         let reloaded = Ledger::load_at(dir.join("ledger.json"));
-        assert_eq!(
-            reloaded.task_steps("7"),
-            vec![(key.clone(), StepState::Uncertain)]
-        );
+        assert_eq!(reloaded.task_steps("7"), vec![(key.clone(), StepState::Uncertain)]);
         let mut reloaded = reloaded;
         assert_eq!(reloaded.before(&key, "7", false), Some(Answer::Uncertain));
         assert_eq!(reloaded.before(&key, "7", true), Some(Answer::Uncertain));
@@ -553,7 +551,12 @@ mod tests {
     #[test]
     fn a_failed_step_reruns_only_with_the_retry_flag() {
         let c = command("7", "s1", false);
-        let line = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+        let line = Line::Click {
+            x: 10,
+            y: 20,
+            button: heffy_client_core::lines::Button::Left,
+            count: 1,
+        };
         let s = step(&c, &line);
         let key = key_of(&s);
         let mut l = Ledger::in_memory();
@@ -568,7 +571,12 @@ mod tests {
     #[test]
     fn an_after_for_a_step_the_ledger_answered_changes_nothing() {
         let c = command("7", "s1", false);
-        let line = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+        let line = Line::Click {
+            x: 10,
+            y: 20,
+            button: heffy_client_core::lines::Button::Left,
+            count: 1,
+        };
         let s = step(&c, &line);
         let key = key_of(&s);
         let mut l = Ledger::in_memory();
@@ -607,7 +615,12 @@ mod tests {
         let mut l = Ledger::in_memory();
         let c1 = command("7", "s1", false);
         let c2 = command("7", "s1", false);
-        let click = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+        let click = Line::Click {
+            x: 10,
+            y: 20,
+            button: heffy_client_core::lines::Button::Left,
+            count: 1,
+        };
         let type_line = Line::Type { text: "hello".into() };
         let k1 = key_of(&step(&c1, &click));
         let k2 = key_of(&step(&c1, &type_line));
@@ -645,7 +658,12 @@ mod tests {
     #[test]
     fn the_maps_stay_bounded() {
         let mut l = Ledger::in_memory();
-        let click = Line::Click { x: 10, y: 20, button: heffy_client_core::lines::Button::Left, count: 1 };
+        let click = Line::Click {
+            x: 10,
+            y: 20,
+            button: heffy_client_core::lines::Button::Left,
+            count: 1,
+        };
         for t in 0..(MAX_TASKS + 8) {
             let task = format!("{t}");
             for s in 0..12 {

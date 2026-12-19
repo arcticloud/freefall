@@ -328,13 +328,11 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
     let sessions: SessionFactory = Box::new(move |plan: SessionPlan, owner: Option<OwnerSource>| {
         let (tx, inbound) = channel();
         let (events, rx) = channel();
-        r2.borrow_mut()
-            .plans
-            .push((
-                plan.cfg.extra_capabilities.clone(),
-                plan.line_hook.is_some(),
-                plan.ledger_hook.is_some(),
-            ));
+        r2.borrow_mut().plans.push((
+            plan.cfg.extra_capabilities.clone(),
+            plan.line_hook.is_some(),
+            plan.ledger_hook.is_some(),
+        ));
         r2.borrow_mut().drivers.push(Driver {
             inbound,
             events,
@@ -5690,7 +5688,10 @@ mod ledger_e2e {
 
     use super::super::ledger::{self, Ledger};
 
-    const APP: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
+    const APP: TargetBinding = TargetBinding {
+        pid: 4242,
+        start_time: 1,
+    };
     const T: Duration = Duration::from_millis(200);
 
     struct Brain(MemTransport);
@@ -5722,7 +5723,11 @@ mod ledger_e2e {
         let (backends, handles) = fakes::backends(Some(APP));
         let mut cfg = ClientConfig::new("heffy-test/0.1");
         cfg.mode = Mode::Background;
-        cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
         let mut brain = Brain(brain_end);
         brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
         let mut c = Client::new(cfg, client_end, backends);
@@ -5757,7 +5762,11 @@ mod ledger_e2e {
     }
 
     fn clicks(h: &fakes::FakeHandles) -> usize {
-        h.posted.borrow().iter().filter(|(_, e)| e.to_string().contains("mouse_down")).count()
+        h.posted
+            .borrow()
+            .iter()
+            .filter(|(_, e)| e.to_string().contains("mouse_down"))
+            .count()
     }
 
     #[test]
@@ -5772,7 +5781,10 @@ mod ledger_e2e {
         // The same step again: reported, never run again.
         let r = results(&mut brain, &mut c, json!([click("s1", "c2", false)]));
         assert_eq!(r[0]["ok"], json!(true));
-        assert_eq!(r[0]["observed"], json!({"via": "ledger", "status": "already_applied", "task_id": "7", "step_id": "s1"}));
+        assert_eq!(
+            r[0]["observed"],
+            json!({"via": "ledger", "status": "already_applied", "task_id": "7", "step_id": "s1"})
+        );
         assert_eq!(clicks(&h), 1);
         // Even with a retry flag an applied step stays applied.
         let r = results(&mut brain, &mut c, json!([click("s1", "c3", true)]));
