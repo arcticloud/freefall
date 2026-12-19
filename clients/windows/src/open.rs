@@ -457,7 +457,7 @@ pub fn private_open<'a>(
     resolved: Option<&'a Resolved>,
     is_target: &dyn Fn(&AppEntry) -> bool,
 ) -> Result<Option<&'a AppEntry>, &'static str> {
-    use freefall_client_core::open::OFF_TARGET;
+    use heffy_client_core::open::OFF_TARGET;
     if named {
         return Ok(None);
     }
@@ -486,18 +486,17 @@ pub fn is_browser(image_path: &str) -> bool {
     )
 }
 
-/// `open` never starts, switches to or brings forward Freefall itself or
-/// its brain: a page could tell the agent to open Freefall and change its
+/// `open` never starts, switches to or brings forward Heffy itself or
+/// its brain: a page could tell the agent to open Heffy and change its
 /// settings.
 pub const OWN_APP: &str = "open_failed: Heffy does not open or bring forward itself or its brain";
 
-/// Whether `entry` is Freefall: the Start menu's "Freefall" (or "Heffy", the
-/// Windows app built on it), or its program
-/// file is Freefall's (`is_own`, from [`crate::winlist::is_own_image`]).
-/// Anything else that turns out to be Freefall once found is refused by
-/// its window's process.
-pub fn is_freefall(entry: &AppEntry, is_own: &dyn Fn(&str) -> bool) -> bool {
-    matches!(normalize(&entry.name).as_str(), "freefall" | "heffy")
+/// Whether `entry` is Heffy: the Start menu's "Heffy", or its program file is
+/// Heffy's (`is_own`, from [`crate::winlist::is_own_image`]).
+/// Anything else that turns out to be Heffy once found is refused by its
+/// window's process.
+pub fn is_heffy(entry: &AppEntry, is_own: &dyn Fn(&str) -> bool) -> bool {
+    matches!(normalize(&entry.name).as_str(), "heffy")
         || entry.exe.as_deref().is_some_and(is_own)
         || matches!(&entry.launch, Launch::Shell(f) if is_own(f))
 }
@@ -571,16 +570,16 @@ mod tests {
     }
 
     #[test]
-    fn freefall_and_its_brain_are_never_opened() {
-        let exe = r"C:\Program Files\Freefall\bin\freefall-app.exe";
+    fn heffy_and_its_brain_are_never_opened() {
+        let exe = r"C:\Program Files\Heffy\bin\heffy-app.exe";
         let own = |p: &str| crate::winlist::is_own_image(p, exe);
         for e in [
-            entry("Freefall", Some(exe)),
-            entry("freefall", None),
-            entry("My helper", Some(r"C:\Program Files\Freefall\brain\python\python.exe")),
-            entry("brain", Some("freefall-brain.exe")),
+            entry("Heffy", Some(exe)),
+            entry("heffy", None),
+            entry("My helper", Some(r"C:\Program Files\Heffy\brain\python\python.exe")),
+            entry("brain", Some("heffy-brain.exe")),
         ] {
-            assert!(is_freefall(&e, &own), "{e:?}");
+            assert!(is_heffy(&e, &own), "{e:?}");
         }
         let heffy = r"C:\Program Files\Heffy\bin\heffy.exe";
         let own_heffy = |p: &str| crate::winlist::is_own_image(p, heffy);
@@ -589,16 +588,16 @@ mod tests {
             entry("heffy", None),
             entry("My helper", Some(r"C:\Program Files\Heffy\brain\python\python.exe")),
         ] {
-            assert!(is_freefall(&e, &own_heffy), "{e:?}");
+            assert!(is_heffy(&e, &own_heffy), "{e:?}");
         }
         for e in [
             entry("Notepad", Some("notepad.exe")),
             entry("Python 3.12", Some(r"C:\Python312\python.exe")),
             entry("Free Fall game", Some("game.exe")),
-            // The test fixture is not Freefall.
-            entry("Freefall Fixture", Some(r"C:\ft\freefall-fixture.exe")),
+            // The test fixture is not Heffy.
+            entry("Heffy Fixture", Some(r"C:\ft\heffy-fixture.exe")),
         ] {
-            assert!(!is_freefall(&e, &own), "{e:?}");
+            assert!(!is_heffy(&e, &own), "{e:?}");
         }
         assert!(OWN_APP.starts_with("open_failed: "));
     }
@@ -874,7 +873,7 @@ mod tests {
     /// resolves to an app, a folder or nothing at all.
     #[test]
     fn private_open_answers_off_target_for_everything_but_the_target() {
-        use freefall_client_core::open::OFF_TARGET;
+        use heffy_client_core::open::OFF_TARGET;
         let slack = Resolved::App(entry("Slack", Some(r"C:\Slack\slack.exe")));
         let edge = Resolved::App(entry("Microsoft Edge", Some(r"C:\Edge\msedge.exe")));
         let folder = Resolved::Folder(r"C:\Users\me\Downloads".into());

@@ -130,7 +130,7 @@ pub(crate) fn temp_dir(tag: &str) -> PathBuf {
     // same folder and race on its files. The counter keeps them apart.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("freefall-app-{tag}-{}-{nonce}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("heffy-app-{tag}-{}-{nonce}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -163,21 +163,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// settings.json names the overlay switch `see_heffy`; a file an older
-    /// build wrote (`see_freefall`) keeps its value, and the next save uses
-    /// the new name only.
+    /// settings.json carries the overlay switch as `see_heffy`.
     #[test]
-    fn the_file_carries_the_heffy_name_and_an_older_file_still_loads() {
+    fn the_file_carries_the_heffy_name() {
         let dir = temp_dir("settings-renamed");
-        std::fs::write(dir.join(FILE), "{\"see_freefall\": true, \"mode\": \"guide\"}").unwrap();
+        std::fs::write(dir.join(FILE), "{\"see_heffy\": true, \"mode\": \"guide\"}").unwrap();
         let s = load_from(&dir);
-        assert!(s.see_freefall);
+        assert!(s.see_heffy);
         assert_eq!(s.mode, "guide");
         save_to(&dir, &s).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains("\"see_heffy\": true"), "{text}");
-        assert!(!text.to_lowercase().contains("freefall"), "{text}");
-        assert!(load_from(&dir).see_freefall);
+        assert!(load_from(&dir).see_heffy);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

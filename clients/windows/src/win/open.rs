@@ -26,11 +26,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::open::{
+use heffy_client_core::open::{
     LAUNCH_REFUSED, Link, NOT_FOUND, OFF_TARGET, OpenKind, OpenOutcome, OpenRequest, launch_name,
 };
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use heffy_client_core::privacy::TargetBinding;
+use heffy_client_core::protocol::Mode;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{
@@ -120,7 +120,7 @@ pub fn open(cfg: &OpenConfig, req: &OpenRequest) -> Result<OpenOutcome, String> 
     let launch = req.launch;
     let cfg = cfg.clone();
     std::thread::Builder::new()
-        .name("freefall-open".into())
+        .name("heffy-open".into())
         .spawn(move || {
             // SAFETY: COM for this thread only, undone before it ends.
             let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
@@ -242,7 +242,7 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
             Ok(done(OpenKind::Folder, job.mode, None))
         }
         Resolved::App(entry) => {
-            if rules::is_freefall(&entry, &is_own_file) {
+            if rules::is_heffy(&entry, &is_own_file) {
                 return Err(rules::OWN_APP.into());
             }
             if job.mode == Mode::DryRun {
@@ -252,7 +252,7 @@ fn run(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
                 Some(w) if !entry.fresh => w,
                 _ => launch(&entry, cfg.window_wait)?,
             };
-            // Whatever the name said, the window found is Freefall's or its
+            // Whatever the name said, the window found is Heffy's or its
             // brain's: it stays where it is.
             if probe::is_own_pid(pid) || (h != 0 && probe::is_own_window(probe::hwnd(h))) {
                 return Err(rules::OWN_APP.into());
@@ -366,7 +366,7 @@ fn launch_only(cfg: &OpenConfig, job: &Job) -> Result<OpenOutcome, String> {
 fn resolve_launch_app(cfg: &OpenConfig, text: &str) -> Result<AppEntry, String> {
     let mut entry = resolve_app(cfg, text).ok_or(NOT_FOUND)?;
     let builtin = rules::well_known(text, &super::system_dirs()).as_ref() == Some(&entry);
-    if rules::is_freefall(&entry, &is_own_file) {
+    if rules::is_heffy(&entry, &is_own_file) {
         return Err(rules::OWN_APP.into());
     }
     if let Launch::AppsFolder(id) = &entry.launch {
@@ -704,7 +704,7 @@ fn activate_store(aumid: &str) -> Result<u32, String> {
 }
 
 /// Visible app windows, topmost first: (raw HWND, owning app pid). The
-/// shell's own windows and Freefall's overlays are left out; minimized ones
+/// shell's own windows and Heffy's overlays are left out; minimized ones
 /// stay (they can be restored).
 fn app_windows() -> Vec<(isize, u32)> {
     probe::raw_windows()
@@ -788,7 +788,7 @@ fn launch(entry: &AppEntry, wait: Duration) -> Result<(isize, u32), String> {
     }
 }
 
-/// A program file that is Freefall's ([`winlist::is_own_image`]).
+/// A program file that is Heffy's ([`winlist::is_own_image`]).
 fn is_own_file(path: &str) -> bool {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     winlist::is_own_image(path, &exe)
@@ -797,7 +797,7 @@ fn is_own_file(path: &str) -> bool {
 /// Bring a window forward without any input event: restore it when
 /// minimized, then SetForegroundWindow with this thread's input attached to
 /// the foreground window's thread for the moment it takes. Never one of
-/// Freefall's own windows or its brain's (false).
+/// Heffy's own windows or its brain's (false).
 pub fn bring_forward(h: HWND) -> bool {
     if probe::is_own_window(h) {
         return false;

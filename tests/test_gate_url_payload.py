@@ -22,9 +22,9 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate
 
 LOW = {"risk": 0}
 EDGE = {"role": "field", "title": "Address and search bar", "program": "msedge.exe"}

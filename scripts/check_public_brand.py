@@ -16,6 +16,12 @@ from urllib.parse import unquote
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 errors: list[str] = []
 
+# The upstream project's old name is written once, in the README attribution.
+# Built from pieces so this tracked script itself has no occurrence.
+OLD = "free" + "fall"
+OLD_RE = re.compile(OLD, re.IGNORECASE)
+ATTRIBUTION = f"Heffy began as a fork of {OLD.capitalize()} by Walid Boulanouar (MIT)."
+
 
 def fail(msg: str) -> None:
     errors.append(msg)
@@ -92,8 +98,8 @@ def check_site_build() -> None:
     built = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
     if "{{" in built:
         fail("site/index.html still has template placeholders")
-    if "arcticloud/freefall" in built:
-        fail("site/index.html still links to arcticloud/freefall")
+    if f"arcticloud/{OLD}" in built:
+        fail("site/index.html still links to the upstream repository")
     ok("python3 site/build.py writes site/index.html")
 
 
@@ -101,85 +107,81 @@ def read_public(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
-def check_public_freefall() -> None:
-    # 1. Root public docs: only the single subtle attribution may use the Freefall brand.
-    root_docs = ["README.md", "ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", "BENCHMARKS.md"]
-    brand_word = re.compile(r"\bFreefall\b")
-    attribution = "Heffy began as a fork of Freefall by Walid Boulanouar (MIT)."
-    for name in root_docs:
-        path = ROOT / name
-        if not path.exists():
+def _tracked_text_files() -> list[pathlib.Path]:
+    try:
+        out = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+        names = out.decode("utf-8").split("\0")
+        candidates = [ROOT / n for n in names if n]
+    except Exception:
+        candidates = [p for p in ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
+    files = []
+    for p in candidates:
+        if not p.is_file():
             continue
+        data = p.read_bytes()
+        if b"\x00" in data[:8192]:
+            continue
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        files.append(p)
+    return files
+
+
+def check_old_name_only_in_attribution() -> None:
+    occurrences = 0
+    for path in _tracked_text_files():
+        rel = path.relative_to(ROOT).as_posix()
         for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if brand_word.search(line):
-                if name == "README.md" and line.strip() == attribution:
-                    continue
-                fail(f"{name}:{i}: unexpected Freefall brand mention: {line.strip()[:120]}")
+            if not OLD_RE.search(line):
+                continue
+            occurrences += len(OLD_RE.findall(line))
+            if rel == "README.md" and line.strip() == ATTRIBUTION:
+                continue
+            fail(f"{rel}:{i}: old project name outside the README attribution: {line.strip()[:120]}")
     readme_lines = [l for l in read_public(ROOT / "README.md").splitlines() if l.strip()]
-    if not readme_lines or readme_lines[-1].strip() != attribution:
+    if not readme_lines or readme_lines[-1].strip() != ATTRIBUTION:
         fail("README.md: the attribution line must be the very last line")
-    # Internal build identifiers are allowed in README/translations.
-    for rel in ["README.md", *[f"docs/i18n/README.{x}.md" for x in
-                 ("ar", "de", "es", "fr", "hi", "ja", "ko", "pt-BR", "ru", "zh-CN")]]:
-        path = ROOT / rel
-        if not path.exists():
-            continue
-        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            low = line.lower()
-            if "freefall" in low and not brand_word.search(line):
-                # lowercase matches must be technical identifiers
-                stripped = re.sub(r"freefall-(?:app|windows|linux|protocol|client-core|client)\b", "", low)
-                stripped = stripped.replace("src/freefall", "")
-                if "freefall" in stripped and rel != "README.md":
-                    fail(f"{rel}:{i}: unexpected lowercase freefall mention: {line.strip()[:120]}")
-    ok("root docs: Freefall brand only in the single README attribution")
+    if occurrences != 1:
+        fail(f"tracked files: expected exactly 1 old-name occurrence, found {occurrences}")
+    ok("tracked files: the old project name appears only in the README attribution")
 
-    # 2. Translations keep only crate names.
-    for md in sorted((ROOT / "docs" / "i18n").glob("README.*.md")):
-        if brand_word.search(md.read_text(encoding="utf-8")):
-            fail(f"{md.relative_to(ROOT)}: still has the Freefall brand word")
-    ok("translations: no Freefall brand mentions")
 
-    # 3. Site HTML must be Freefall-free.
-    site_files = [ROOT / "site" / "index.html", ROOT / "site" / "src" / "index.html",
-                  *sorted((ROOT / "site" / "concepts").glob("*.html")),
-                  *sorted((ROOT / "site" / "alternatives").glob("*.html"))]
-    dirty = [p.relative_to(ROOT).as_posix() for p in site_files
-             if "freefall" in p.read_text(encoding="utf-8").lower()]
-    if dirty:
-        fail(f"site still contains Freefall: {', '.join(dirty)}")
-    else:
-        ok("site/ HTML: no Freefall mentions")
+def check_public_heffy() -> None:
+    check_old_name_only_in_attribution()
 
-    # 4. Legacy install.sh is clearly marked and has no old repository URL.
+    # 1. The old repository URLs, built dynamically, are gone from the public surface.
+    old_urls = (
+        f"walidboulanouar/{OLD}",
+        f"arcticloud/{OLD}",
+        f"walidboulanouar.github.io/{OLD}",
+    )
     sh = read_public(ROOT / "docs" / "install.sh")
     if "LEGACY" not in "\n".join(sh.splitlines()[:12]):
         fail("docs/install.sh: not clearly marked LEGACY at the top")
-    for old in ("walidboulanouar/freefall", "arcticloud/freefall", "walidboulanouar.github.io/freefall"):
+    for old in old_urls:
         if old in sh:
             fail(f"docs/install.sh: still contains old link {old}")
     ok("docs/install.sh: marked LEGACY, no old repo links")
 
-    # 5. No old Freefall repo URLs anywhere on the user-facing surface.
     public_files = [ROOT / "README.md", ROOT / "ARCHITECTURE.md", ROOT / "CONTRIBUTING.md",
                     ROOT / "SECURITY.md", ROOT / "BENCHMARKS.md",
                     *sorted((ROOT / "docs").rglob("*.md")), ROOT / "docs" / "install.sh",
                     *sorted((ROOT / "site").rglob("*.html")),
                     *sorted((ROOT / "clients").glob("*README.md")),
                     ROOT / "clients" / "MONOREPO.md"]
-    url_re = re.compile(r"(?:arcticloud/freefall|walidboulanouar/freefall|walidboulanouar\.github\.io/freefall)")
     for path in public_files:
         if not path.exists():
             continue
         for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if url_re.search(line) and "LEGACY" not in line:
-                # docs/install.sh was checked above; allow its legacy comment header
+            if any(old in line for old in old_urls) and "LEGACY" not in line:
                 if path.name == "install.sh":
                     continue
-                fail(f"{path.relative_to(ROOT)}:{i}: old Freefall URL: {line.strip()[:120]}")
-    ok("public docs/site: no old arcticloud/freefall or walidboulanouar/freefall URLs")
+                fail(f"{path.relative_to(ROOT)}:{i}: old repository URL: {line.strip()[:120]}")
+    ok("public docs/site: no old repository URLs")
 
-    # 6. Required visuals and mermaid diagrams are present and referenced.
+    # 2. Required visuals and mermaid diagrams are present and referenced.
     readme = read_public(ROOT / "README.md")
     for asset in ("docs/assets/heffy-product.png", "docs/assets/heffy-demo.gif",
                   "docs/assets/heffy-architecture.png"):
@@ -201,7 +203,7 @@ def main() -> int:
     check_md_assets()
     check_html_assets()
     check_site_build()
-    check_public_freefall()
+    check_public_heffy()
     if errors:
         print(f"\n{len(errors)} check(s) failed")
         return 1

@@ -12,11 +12,11 @@ import pytest
 
 from test_instant import NoNetwork, ack, client, send, until
 
-from freefall import instant, instant_lang
-from freefall.server import local_routines
-from freefall.server.dispatch import MissingKey
+from heffy import instant, instant_lang
+from heffy.server import local_routines
+from heffy.server.dispatch import MissingKey
 
-PHRASES = Path(__file__).resolve().parents[1] / "src" / "freefall" / "instant_phrases"
+PHRASES = Path(__file__).resolve().parents[1] / "src" / "heffy" / "instant_phrases"
 SEARCH = dict(name="search", steps=["find", "type", "press enter"], blank=1)
 NOW = 1000.0
 
@@ -261,7 +261,7 @@ def test_again_after_heffys_own_scroll_repeats_it(monkeypatch):
 def test_heffys_own_answer_says_local_and_the_flag_is_in_the_protocol(monkeypatch):
     NoNetwork(monkeypatch)
     root = Path(__file__).resolve().parents[1]
-    spec = json.loads((root / "protocol" / "freefall-protocol.v1.json").read_text(encoding="utf-8"))
+    spec = json.loads((root / "protocol" / "heffy-protocol.v1.json").read_text(encoding="utf-8"))
     assert spec["$defs"]["Say"]["properties"]["local"]["const"] is True
 
     async def run():
@@ -276,7 +276,7 @@ def test_heffys_own_answer_says_local_and_the_flag_is_in_the_protocol(monkeypatc
 def test_a_live_models_say_is_not_marked_local():
     import inspect
 
-    from freefall.live import agent
+    from heffy.live import agent
 
     src = inspect.getsource(agent)
     assert 'emit("say", text=text[:300])' in src  # no local flag on the model's words

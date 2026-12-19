@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use freefall_client_core::media::CapturedAudio;
+pub use heffy_client_core::media::CapturedAudio;
 
 /// Microphone format the brain expects (protocol `x-media` kind 2).
 pub const AUDIO_RATE: u32 = 24_000;
@@ -28,7 +28,7 @@ pub const CHUNK_SAMPLES: usize = 960;
 pub const CHUNK_BYTES: usize = CHUNK_SAMPLES * 2;
 
 /// What the companion shows. Same eight states and words as macOS
-/// (`app/Sources/FreefallClient/UI/Theme.swift`, `BuddyState`).
+/// (`app/Sources/HeffyClient/UI/Theme.swift`, `BuddyState`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuddyState {
@@ -130,9 +130,9 @@ pub struct Settings {
     /// Let the model see Heffy's own overlay in frames. Off by default: Heffy
     /// hides its windows from capture only while a frame is grabbed for the
     /// model, so ordinary screenshots still show Heffy. Named `see_heffy`
-    /// in settings.json; a file from before the rename still loads.
-    #[serde(rename = "see_heffy", alias = "see_freefall")]
-    pub see_freefall: bool,
+    /// in settings.json.
+    #[serde(rename = "see_heffy")]
+    pub see_heffy: bool,
     /// `gemini-live:<model>` or `openai-realtime:<model>`.
     pub live_provider: String,
     /// Speak replies aloud.
@@ -249,7 +249,7 @@ impl Default for Settings {
             font: FONT_DEFAULT.into(),
             follow_cursor: true,
             drawing_on: true,
-            see_freefall: false,
+            see_heffy: false,
             live_provider: "gemini-live:gemini-4-live".into(),
             voice_on: false,
             voice_engine: "system".into(),
@@ -297,7 +297,7 @@ impl Settings {
 }
 
 pub const WAKE_WORD_DEFAULT: &str = "Heffy";
-/// The speech worker's name for the wake word model (`freefall wake-model`).
+/// The speech worker's name for the wake word model (`heffy wake-model`).
 pub const WAKE_MODEL: &str = "wake";
 
 /// Everyday words a name may not be made of alone (S24, GLM W3): said all the
@@ -702,7 +702,7 @@ pub struct OnThisPcView {
     pub active: bool,
 }
 
-/// One model in a provider's list (`freefall connect check`).
+/// One model in a provider's list (`heffy connect check`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelEntry {
@@ -736,7 +736,7 @@ pub struct CheckView {
     pub pinged: bool,
 }
 
-/// A local model server (Ollama, LM Studio) as `freefall connect local` found it.
+/// A local model server (Ollama, LM Studio) as `heffy connect local` found it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalServer {
@@ -1109,7 +1109,7 @@ pub enum OverlayCmd {
     Confirm { id: String, summary: String, seconds: f64, more: bool },
     /// The brain withdrew or answered the request; hide the pill.
     ConfirmDone { id: String },
-    /// Let the model see the overlay in frames (`see_freefall`).
+    /// Let the model see the overlay in frames (`see_heffy`).
     VisibleToCapture { visible: bool },
     Show { visible: bool },
     /// Wake word listening is on: a small mark by the companion while idle.

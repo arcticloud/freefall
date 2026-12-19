@@ -4,7 +4,7 @@
 
 heffy.exe takes its version from the Cargo workspace (clients/Cargo.toml) and
 compares updates against it; the brain's is in pyproject.toml and
-src/freefall/__init__.py; the MSI's ProductVersion comes from the tag. All of
+src/heffy/__init__.py; the MSI's ProductVersion comes from the tag. All of
 them must be the same, or an installed 0.3.0 that calls itself 0.2.0 would
 download and offer 0.3.0 again every day. Prints the version, or says what
 differs and fails. build-msi.ps1 makes the same check before it builds.
@@ -24,12 +24,12 @@ SEMVER = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})")
 def tree_versions(root: Path = ROOT) -> dict[str, str]:
     cargo = tomllib.loads((root / "clients" / "Cargo.toml").read_text(encoding="utf-8"))
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    init = (root / "src" / "freefall" / "__init__.py").read_text(encoding="utf-8")
+    init = (root / "src" / "heffy" / "__init__.py").read_text(encoding="utf-8")
     m = re.search(r'^__version__\s*=\s*"([^"]+)"', init, re.M)
     return {
         "clients/Cargo.toml": str(cargo.get("workspace", {}).get("package", {}).get("version", "")),
         "pyproject.toml": str(project.get("project", {}).get("version", "")),
-        "src/freefall/__init__.py": m.group(1) if m else "",
+        "src/heffy/__init__.py": m.group(1) if m else "",
     }
 
 
@@ -44,7 +44,7 @@ def problems(tag: str | None, root: Path = ROOT) -> list[str]:
     if tag is not None and tag.removeprefix("v") != version:
         out.append(
             f"the tag {tag} is not the version in the tree ({version}): "
-            "raise clients/Cargo.toml, pyproject.toml and src/freefall/__init__.py together"
+            "raise clients/Cargo.toml, pyproject.toml and src/heffy/__init__.py together"
         )
     return out
 

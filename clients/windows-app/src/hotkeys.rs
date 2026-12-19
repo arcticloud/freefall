@@ -7,7 +7,7 @@
 //!   `TalkUp` to a channel. The hook procedure does no work beyond the
 //!   [`TalkMachine`] step and a channel send.
 //! - The open-panel shortcut is watched by the same hook, so a key the
-//!   agent presses with `SendInput` (Drive mode) can never open Freefall's
+//!   agent presses with `SendInput` (Drive mode) can never open Heffy's
 //!   own windows. `RegisterHotKey` fires for injected keys too. Whether
 //!   another program holds the combination is still checked with a
 //!   register-and-release probe ([`held_elsewhere`]).
@@ -168,7 +168,7 @@ pub fn is_modifier(vk: u32) -> bool {
 // Rules
 
 /// What Windows (or every keyboard) already does with a combination, when it
-/// cannot be a Freefall shortcut. `None` when it is free to use.
+/// cannot be a Heffy shortcut. `None` when it is free to use.
 pub fn reserved(s: &Shortcut) -> Option<&'static str> {
     let none = !s.ctrl && !s.shift && !s.alt && !s.win;
     let only = |c: bool, sh: bool, a: bool, w: bool| s.ctrl == c && s.shift == sh && s.alt == a && s.win == w;
@@ -211,7 +211,7 @@ pub fn reserved(s: &Shortcut) -> Option<&'static str> {
     None
 }
 
-/// The two Freefall shortcuts must differ, and each must be usable.
+/// The two Heffy shortcuts must differ, and each must be usable.
 pub fn check_pair(talk: &Shortcut, open: &Shortcut) -> Result<(), String> {
     if let Some(why) = reserved(talk) {
         return Err(format!("{} can't be the talk shortcut: {why}.", format(talk)));
@@ -662,7 +662,7 @@ mod imp {
             OPEN.store(pack(open), Ordering::Relaxed);
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
             let join = std::thread::Builder::new()
-                .name("freefall-talk-hook".into())
+                .name("heffy-talk-hook".into())
                 .spawn(move || unsafe {
                     let tid = GetCurrentThreadId();
                     let module = GetModuleHandleW(None).ok().map(|m| windows::Win32::Foundation::HINSTANCE(m.0));
@@ -1031,7 +1031,7 @@ mod tests {
 /// poc_hotkey_injected.py against the real hook: SendInput presses the
 /// open-panel shortcut (Ctrl+Shift+F13 here) and nothing opens. Installs a
 /// global keyboard hook and presses keys, so it runs only when asked:
-/// `cargo test -p freefall-app -- --ignored injected_keys_never_open`.
+/// `cargo test -p heffy-app -- --ignored injected_keys_never_open`.
 #[cfg(all(test, windows))]
 mod confirm_tests {
     /// G2-1: only Enter and Q pick a menu item.

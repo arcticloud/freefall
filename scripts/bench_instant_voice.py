@@ -1,12 +1,12 @@
 """Instant voice commands: from the end of speech to the first action, with
 on-device speech-to-text.
 
-    PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> python scripts/bench_instant_voice.py \
+    PYTHONUTF8=1 HEFFY_MODELS_DIR=<models> python scripts/bench_instant_voice.py \
         --wav tests/fixtures/voice-bench/scroll.wav --runs 20
 
 Push to talk over the brain's real wire, in this process: the real Hub,
 Session, speech-to-text (an on-device model, `--stt`, default parakeet:v3,
-installed beforehand with `freefall speech-model install`), instant command
+installed beforehand with `heffy speech-model install`), instant command
 grammar and safety gate. The client is simulated in a headless loop: one
 blank frame, no window, no input posted anywhere. The model is a fake that is
 never called for an instant command (a wrong transcript that reaches it is
@@ -181,15 +181,15 @@ async def one_run(port: int, pcm: bytes, speech_end_s: float, args, rng: random.
 
 
 async def run_all(args) -> dict:
-    from freefall.audio import local_speech
-    from freefall.config import Config
-    from freefall.server import Hub
+    from heffy.audio import local_speech
+    from heffy.config import Config
+    from heffy.server import Hub
     from websockets.asyncio.server import serve
 
     for k in [k for k in os.environ if k.endswith("_API_KEY")]:
         del os.environ[k]  # nothing in this process can call a model
     if not local_speech.installed(args.stt):
-        raise SystemExit(f"{args.stt} is not installed: freefall speech-model install {args.stt}")
+        raise SystemExit(f"{args.stt} is not installed: heffy speech-model install {args.stt}")
     local_speech.preload(args.stt)  # the app's brain loads it at start, not on the first request
     rng = random.Random(args.seed)
     modes = ["on", "off"] if args.early == "both" else [args.early]

@@ -19,11 +19,11 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from freefall.commands import parse_line
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.server import session as session_mod
-from freefall.server import wake_listen
+from heffy.commands import parse_line
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import SafetyGate
+from heffy.server import session as session_mod
+from heffy.server import wake_listen
 from test_gate_focus_holds import LOW
 from test_elements import client
 from test_server import frame, send
@@ -36,9 +36,9 @@ async def _ask_once(monkeypatch, script, task, *, origin):
     """Run `task` (origin "wake" through Session.start, or "user" as typed),
     confirmations off, the fake planner writing `script`. Returns (lines
     run, questions); every question is refused."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("HEFFY_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     as_brain_host(monkeypatch, "windows")
     async with client(decider="fake", platform="windows") as (ws, s):

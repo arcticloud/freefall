@@ -14,10 +14,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import local_speech
-from freefall.audio.stt import make_stt
-from freefall.cli import main
-from freefall.config import Config
+from heffy.audio import local_speech
+from heffy.audio.stt import make_stt
+from heffy.cli import main
+from heffy.config import Config
 
 SPEC = "whisper:small"
 
@@ -31,7 +31,7 @@ def files(monkeypatch, tmp_path):
         local_speech.MODELS, SPEC, local_speech.LocalModel("tiny", "org/tiny", "abc123", files, "whisper", "int8")
     )
     monkeypatch.setattr(local_speech, "other_copies", lambda: [])
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     return data
 
 
@@ -265,7 +265,7 @@ def test_the_extra_stays_out_of_the_default_install():
 
 
 def test_local_speech_needs_no_key():
-    from freefall.cli import serve_notes
+    from heffy.cli import serve_notes
 
     cfg = Config(provider="fake:demo", decider="local", stt="parakeet:v3")
     assert serve_notes(cfg) == [] and cfg.stt == "parakeet:v3"
@@ -281,7 +281,7 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_the_app_catalogue_and_the_command_match_the_brain():
     """The Windows app lists the brain's models (spec, folder, size) and the
     `speech-model` command takes exactly those specs."""
-    from freefall.cli import build_parser
+    from heffy.cli import build_parser
 
     src = (Path(__file__).resolve().parents[1] / "clients/windows-app/src/controller/speech.rs").read_text(encoding="utf-8")
     entries = re.findall(r'spec: "([^"]+)",\s*name: "[^"]+",\s*folder: "([^"]+)",\s*size_mb: ([0-9.]+),', src)
@@ -302,7 +302,7 @@ def test_gigaam_is_the_russian_model_and_needs_no_language():
 
 
 def test_language_follows_the_user(monkeypatch):
-    monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
+    monkeypatch.setenv("HEFFY_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
 
 

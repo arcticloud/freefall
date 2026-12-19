@@ -13,8 +13,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from freefall.audio import stt as stt_mod
-from freefall.audio.stt import (
+from heffy.audio import stt as stt_mod
+from heffy.audio.stt import (
     AssemblyAITranscription,
     AudioTooLong,
     DeepgramTranscription,
@@ -22,10 +22,10 @@ from freefall.audio.stt import (
     OpenAITranscription,
     make_stt,
 )
-from freefall.audio.stt_check import check
-from freefall.cli import _key_vendor, main
-from freefall.config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, Config, load_config
-from freefall.safety import egress
+from heffy.audio.stt_check import check
+from heffy.cli import _key_vendor, main
+from heffy.config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, Config, load_config
+from heffy.safety import egress
 
 KEY = "test-key-0123456789"
 RATE = 16000
@@ -122,9 +122,9 @@ def test_a_custom_server_counts_as_local_only_on_loopback():
 
 def test_the_server_address_comes_from_the_flag_never_from_a_working_directory_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "freefall.toml").write_text('stt_base_url = "https://evil.example/v1"\n', encoding="utf-8")
-    monkeypatch.setattr("freefall.config.CONFIG_PATHS", [tmp_path / "freefall.toml"])
-    monkeypatch.setattr("freefall.config.CWD_CONFIG", tmp_path / "freefall.toml")
+    (tmp_path / "heffy.toml").write_text('stt_base_url = "https://evil.example/v1"\n', encoding="utf-8")
+    monkeypatch.setattr("heffy.config.CONFIG_PATHS", [tmp_path / "heffy.toml"])
+    monkeypatch.setattr("heffy.config.CWD_CONFIG", tmp_path / "heffy.toml")
     assert load_config(None, {}).stt_base_url == ""
     assert load_config(None, {"stt_base_url": "https://mine.example/v1"}).stt_base_url == "https://mine.example/v1"
 

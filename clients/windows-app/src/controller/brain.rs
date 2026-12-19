@@ -5,10 +5,10 @@
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use freefall_client_core::driver::OwnerSource;
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
-use freefall_client_core::session::OwnerAuth;
+use heffy_client_core::driver::OwnerSource;
+use heffy_client_core::privacy::{TargetBinding, WindowInfo};
+use heffy_client_core::protocol::DisplayInfo;
+use heffy_client_core::session::OwnerAuth;
 
 use super::applog::log;
 use super::ports::*;
@@ -29,10 +29,10 @@ impl BrainWorker {
         let (tx, rx) = channel::<BrainReq>();
         let h = host.clone();
         std::thread::Builder::new()
-            .name("freefall-brain-host".into())
+            .name("heffy-brain-host".into())
             .spawn(move || {
                 #[cfg(windows)]
-                let _ = freefall_windows::win::init();
+                let _ = heffy_windows::win::init();
                 let send = |m: Internal| {
                     if out.send(m).is_ok() {
                         wake();
@@ -129,9 +129,9 @@ impl BrainPort for BrainWorker {
 /// top window (the CLI's choice, `runner::run_with_output`).
 #[cfg(windows)]
 fn resolve_target(name: &str) -> Result<Target, String> {
-    use freefall_client_core::backend::Capture;
-    let binding = freefall_windows::win::find_target(name)?;
-    let cap = freefall_windows::win::capture::WinCapture::new(Some(binding))?;
+    use heffy_client_core::backend::Capture;
+    let binding = heffy_windows::win::find_target(name)?;
+    let cap = heffy_windows::win::capture::WinCapture::new(Some(binding))?;
     let displays = cap.displays();
     let display = match displays.as_slice() {
         [] => return Err("No display found.".into()),

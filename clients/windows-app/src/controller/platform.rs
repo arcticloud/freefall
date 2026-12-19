@@ -8,9 +8,9 @@ pub use imp::*;
 /// The running Heffy is this very executable (S4e, S11f): its full image
 /// path as Windows compares paths (any case, `\\?\` prefix, either slash),
 /// not its file name, which any program can copy. One rule for both:
-/// [`freefall_windows::winlist::same_program`].
+/// [`heffy_windows::winlist::same_program`].
 pub fn same_image(image: &str, exe: &std::path::Path) -> bool {
-    freefall_windows::winlist::same_program(image, &exe.to_string_lossy())
+    heffy_windows::winlist::same_program(image, &exe.to_string_lossy())
 }
 
 /// The single-instance guard is someone else's: it existed already, or it
@@ -24,7 +24,7 @@ mod imp {
     use std::sync::mpsc::Sender;
     use std::sync::{Mutex, OnceLock};
 
-    use freefall_client_core::protocol::Point;
+    use heffy_client_core::protocol::Point;
     use windows::Win32::Foundation::{
         ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM,
     };
@@ -167,7 +167,7 @@ mod imp {
 
     /// The running Heffy's instance window, when this very program file
     /// owns it, by full path (S4e, S11f: not another heffy.exe, not a
-    /// leftover freefall-app.exe).
+    /// leftover heffy-app.exe).
     fn running_window() -> Option<HWND> {
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -211,7 +211,7 @@ mod imp {
     /// turns a second launch into `OpenPanel`.
     pub fn listen(actions: Sender<UiAction>, wake: Wake) {
         let _ = OPEN.set(Mutex::new(Some((actions, wake))));
-        let _ = std::thread::Builder::new().name("freefall-instance".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("heffy-instance".into()).spawn(|| {
             // SAFETY: class and window live on this thread with its loop.
             unsafe {
                 let module = GetModuleHandleW(None).unwrap_or_default();
@@ -252,7 +252,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod other {
-    use freefall_client_core::protocol::Point;
+    use heffy_client_core::protocol::Point;
     pub fn dpi_aware() {}
     pub fn cursor() -> Option<Point> {
         None

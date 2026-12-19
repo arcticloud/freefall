@@ -5,7 +5,7 @@ import asyncio
 
 from test_instant import NoNetwork, client, send, until
 
-from freefall.server import dispatch
+from heffy.server import dispatch
 
 
 async def routines(ws, *rows):
@@ -51,7 +51,7 @@ def test_G6_a_denied_instant_scroll_does_not_adopt_a_model_scroll(monkeypatch):
 # word for "commands", like the panel's own parse.
 import pytest
 
-from freefall import instant
+from heffy import instant
 
 SAVE_HINT = [
     ("save last as draft", "en", False),
@@ -79,7 +79,7 @@ def test_finding9_save_hint_needs_a_count_or_commands(said, lang, hint):
 import json
 from pathlib import Path
 
-from freefall.server import local_routines
+from heffy.server import local_routines
 
 TEXTS = json.loads((Path(__file__).resolve().parent / "fixtures" / "routine_text.json").read_text(encoding="utf-8"))
 

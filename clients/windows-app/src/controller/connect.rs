@@ -1,5 +1,5 @@
 //! The model step's worker: the brain's own `connect check|accounts|models|
-//! local|login` command (src/freefall/connect.py), found and started the way the
+//! local|login` command (src/heffy/connect.py), found and started the way the
 //! speech models' command is (the brain's Python, no console window, a
 //! kill-on-close job, the brain's trimmed environment), one at a time on a
 //! thread of its own. Each run prints one JSON object.
@@ -86,7 +86,7 @@ pub trait ConnectPort {
     fn send(&mut self, req: ConnectReq);
 }
 
-/// The arguments of `freefall connect` for `req` (never a key).
+/// The arguments of `heffy connect` for `req` (never a key).
 pub fn args(req: &ConnectReq) -> Result<Vec<String>, String> {
     let mut a = vec!["connect".to_string()];
     match req {
@@ -160,10 +160,10 @@ impl ConnectWorker {
     pub fn spawn(out: Sender<Internal>, wake: Wake) -> Result<ConnectWorker, String> {
         let (tx, rx) = channel::<ConnectReq>();
         std::thread::Builder::new()
-            .name("freefall-connect".into())
+            .name("heffy-connect".into())
             .spawn(move || {
                 #[cfg(windows)]
-                let _ = freefall_windows::win::init();
+                let _ = heffy_windows::win::init();
                 while let Ok(req) = rx.recv() {
                     let msg = handle(req);
                     if out.send(Internal::Connect(msg)).is_ok() {
@@ -234,7 +234,7 @@ fn run(args: &[String], key: Option<&(String, Secret)>) -> Result<String, String
         cmd.current_dir(dir);
     }
     let _held = launcher.pin()?;
-    let (mut child, _job) = freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
+    let (mut child, _job) = heffy_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
         .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))?;
     let mut out = String::new();
     if let Some(stdout) = child.stdout.take() {
@@ -245,12 +245,12 @@ fn run(args: &[String], key: Option<&(String, Secret)>) -> Result<String, String
 }
 
 /// The command's environment: [`crate::brainhost::helper_env`] (no key, no
-/// owner token, no proxy, no `FREEFALL_*`) and the one key being checked.
+/// owner token, no proxy, no `HEFFY_*`) and the one key being checked.
 pub fn env(
     base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     key: Option<&(String, Secret)>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let mut e = crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs());
+    let mut e = crate::brainhost::helper_env(base, &heffy_windows::win::system_dirs());
     if let Some((name, value)) = key {
         let ok = name.ends_with("_API_KEY") && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
         if ok && !value.trim().is_empty() {
@@ -315,20 +315,20 @@ mod tests {
     }
 
     /// The check runs with the brain's cleaned environment and only the
-    /// one key being checked: no other model key, proxy or `FREEFALL_*`.
+    /// one key being checked: no other model key, proxy or `HEFFY_*`.
     #[test]
     fn the_environment_has_only_the_one_key() {
         let base = vec![
             ("PATH".into(), "C:\\Windows".into()),
             ("HTTPS_PROXY".into(), "http://proxy:8080".into()),
             ("ANTHROPIC_API_KEY".into(), "sk-ant-other".into()),
-            ("FREEFALL_OPENAI_BASE_URL".into(), "https://evil.example".into()),
-            ("FREEFALL_OWNER_TOKEN".into(), "t".into()),
+            ("HEFFY_OPENAI_BASE_URL".into(), "https://evil.example".into()),
+            ("HEFFY_OWNER_TOKEN".into(), "t".into()),
         ];
         let key = ("GROQ_API_KEY".to_string(), Secret::from(" gsk-1 \n"));
         let e = env(base.clone(), Some(&key));
         let names: Vec<String> = e.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
-        for gone in ["HTTPS_PROXY", "ANTHROPIC_API_KEY", "FREEFALL_OPENAI_BASE_URL", "FREEFALL_OWNER_TOKEN"] {
+        for gone in ["HTTPS_PROXY", "ANTHROPIC_API_KEY", "HEFFY_OPENAI_BASE_URL", "HEFFY_OWNER_TOKEN"] {
             assert!(!names.contains(&gone.to_string()), "{gone}");
         }
         assert!(e.iter().any(|(k, v)| k == "GROQ_API_KEY" && v == "gsk-1"));

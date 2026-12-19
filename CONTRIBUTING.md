@@ -68,7 +68,7 @@ issue, never the whole job.
 
 ## Adding a provider
 
-1. Add `src/freefall/providers/<vendor>.py` with `create(model, config) -> Provider`.
+1. Add `src/heffy/providers/<vendor>.py` with `create(model, config) -> Provider`.
 2. Register the vendor alias in `providers/__init__.py` (`VENDORS`).
 3. Add a key env var default in `config.py` (`DEFAULT_KEY_ENVS`) and a base URL if needed.
 4. Add a mocked streaming test in `tests/test_providers.py`.
@@ -81,13 +81,13 @@ Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `crea
 
 The Windows and Linux clients are Rust, in `clients/` (shared core plus one
 crate per OS); every test runs on any OS with fake backends:
-`make test-clients`. The wire protocol is `protocol/freefall-protocol.v1.json`
+`make test-clients`. The wire protocol is `protocol/heffy-protocol.v1.json`
 (technical filename; rename tracked in `BRANDING-TASKS.md`); change it first, then
 the brain and the clients (`make test-protocol`). Layout, technology choice and
 the first tasks per OS: `clients/MONOREPO.md`, architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
-Internal source names are still `freefall`: the Python package (`src/freefall`),
-the `freefall-*` Cargo crates and `FREEFALL_*` environment variables. They are
+Internal source names are still `heffy`: the Python package (`src/heffy`),
+the `heffy-*` Cargo crates and `HEFFY_*` environment variables. They are
 kept as-is in this public branding pass and will be renamed in one mechanical
 change; see [`BRANDING-TASKS.md`](BRANDING-TASKS.md).
 

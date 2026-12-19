@@ -74,7 +74,7 @@ fn parse_options_in(args: &[String], debug: bool) -> Result<(Options, Vec<(Strin
         }
     }
     if let Some(url) = &o.brain_url {
-        freefall_client_core::transport::loopback_addr(url)?;
+        heffy_client_core::transport::loopback_addr(url)?;
     }
     Ok((o, extra))
 }

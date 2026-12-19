@@ -23,11 +23,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from freefall.audio import wake
-from freefall.config import Config
-from freefall.server import session as session_mod
-from freefall.server import wake_listen
-from freefall.server.session import HEADER, Session
+from heffy.audio import wake
+from heffy.config import Config
+from heffy.server import session as session_mod
+from heffy.server import wake_listen
+from heffy.server.session import HEADER, Session
 
 RATE = 24000
 
@@ -90,7 +90,7 @@ def test_a_name_without_a_vowel_cannot_be_heard(word):
 
 
 def test_heffy_is_spelled_for_both_models(monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))  # no dictionary: letter rules
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))  # no dictionary: letter rules
     s = wake.spell("Heffy")
     assert s.en[0] == "HH EH1 F IY0"
     assert s.shown_en == "HEH-fee"
@@ -99,7 +99,7 @@ def test_heffy_is_spelled_for_both_models(monkeypatch, tmp_path):
 
 
 def test_the_dictionary_comes_first_for_a_real_word(monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))
     folder = wake.model_dir("en")
     folder.mkdir(parents=True)
     (folder / "en.phone").write_text("ALEX AE1 L AH0 K S\nALEXA AH0 L EH1 K S AH0\n", encoding="utf-8")
@@ -447,7 +447,7 @@ def test_esc_twice_drops_a_request_being_said(monkeypatch):
 
 # ------------------------------------------------------------------ installer
 def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     files = {"encoder.onnx": b"enc", "decoder.onnx": b"dec", "joiner.onnx": b"join", "tokens.txt": b"a 0\n"}
 
     def sha(b):
@@ -504,7 +504,7 @@ def test_install_checks_every_file_and_takes_only_listed_archive_members(monkeyp
 def test_the_model_download_takes_its_connection_from_net(monkeypatch, tmp_path):
     """S7a after the merge: the wake model download is a connection like
     the providers' (no proxy or roots from the environment, no key log)."""
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
     made = []
 
@@ -524,7 +524,7 @@ def test_the_model_download_takes_its_connection_from_net(monkeypatch, tmp_path)
 # ------------------------------------------------------------------ S23: models and detector robustness
 def fake_models(monkeypatch, tmp_path, files):
     """Both models as files on disk (no download), pinned to `files`' hashes."""
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     pins = {k: (k, len(v), hashlib.sha256(v).hexdigest()) for k, v in files.items()}
     models = {
         key: wake.WakeModel(f"fake-{key}", dict(pins), "encoder.onnx", "decoder.onnx", "joiner.onnx", repo="r/x", revision="a")

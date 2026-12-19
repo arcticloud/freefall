@@ -69,7 +69,7 @@ def _test_clients_send_one_frame(request: pytest.FixtureRequest, monkeypatch: py
     the tests of that limit, which set their own."""
     if "test_frame_age_limit" in request.node.nodeid:
         return
-    from freefall.server import dispatch
+    from heffy.server import dispatch
 
     monkeypatch.setattr(dispatch, "FRAME_MAX_AGE_S", 1e9)
 
@@ -78,7 +78,7 @@ def _test_clients_send_one_frame(request: pytest.FixtureRequest, monkeypatch: py
 def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """A live brain takes the acting lock (safety/acting.py): each test gets
     its own, never the one in the real home folder."""
-    from freefall.safety import acting
+    from heffy.safety import acting
 
     path = tmp_path_factory.mktemp("acting") / acting.FILE_NAME
     monkeypatch.setattr(acting, "lock_path", lambda: path)
@@ -88,9 +88,9 @@ def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
 @pytest.fixture(autouse=True)
 def _real_home_folder_never_moves(monkeypatch: pytest.MonkeyPatch):
     """A brain the tests start as the app's would move the real
-    ~/.freefall into ~/.heffy (home.py): never in a test. Tests of the move
+    ~/.heffy into ~/.heffy (home.py): never in a test. Tests of the move
     call home._migrate with a folder of their own."""
-    from freefall import home
+    from heffy import home
 
     monkeypatch.setattr(home, "migrate_legacy", lambda home=None: [])
 
@@ -99,8 +99,8 @@ def _real_home_folder_never_moves(monkeypatch: pytest.MonkeyPatch):
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 
-    from freefall.safety import gate
-    from freefall.safety.gate import SafetyGate
+    from heffy.safety import gate
+    from heffy.safety.gate import SafetyGate
 
     gate_test = request.node.nodeid.replace("\\", "/").startswith(GATE_TESTS)
     if gate_test:

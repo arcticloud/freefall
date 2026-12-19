@@ -2,7 +2,7 @@
 //! itself, in one choice (setup's model step and Settings > Models).
 //!
 //! The brain's `offline plan|install|remove` command does the work
-//! (`freefall.cli.cmd_offline`); it runs on the speech-model worker, one
+//! (`heffy.cli.cmd_offline`); it runs on the speech-model worker, one
 //! process at a time, so a speech download and this one never overlap.
 //! Install downloads both models (resumable), then asks the vision model
 //! where the Save button is on a sample picture: only when that passes does

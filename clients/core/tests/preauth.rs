@@ -8,14 +8,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use freefall_client_core::fakes;
-use freefall_client_core::media::{self, MediaKind};
-use freefall_client_core::open::{OpenKind, OpenOutcome};
-use freefall_client_core::protocol::*;
-use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::session::{OwnerAuth, SessionEvent, UNVERIFIED_BRAIN};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
+use heffy_client_core::fakes;
+use heffy_client_core::media::{self, MediaKind};
+use heffy_client_core::open::{OpenKind, OpenOutcome};
+use heffy_client_core::protocol::*;
+use heffy_client_core::safety::ConfirmPolicy;
+use heffy_client_core::session::{OwnerAuth, SessionEvent, UNVERIFIED_BRAIN};
+use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use heffy_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
 fn env(kind: &str, data: Value) -> String {
@@ -23,7 +23,7 @@ fn env(kind: &str, data: Value) -> String {
 }
 
 fn owner_config() -> ClientConfig {
-    let mut cfg = ClientConfig::new("freefall-app/0.2");
+    let mut cfg = ClientConfig::new("heffy-app/0.2");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     cfg.confirm = ConfirmPolicy::Ask;
@@ -73,7 +73,7 @@ fn an_unproven_peer_runs_nothing_and_is_cut_off() {
         ]}),
     ))
     .unwrap();
-    peer.send_text(env("say", json!({"text": "Freefall needs your password"})))
+    peer.send_text(env("say", json!({"text": "Heffy needs your password"})))
         .unwrap();
     peer.send_text(env(
         "confirm.request",
@@ -141,7 +141,7 @@ fn a_proven_brain_runs_commands_as_before() {
     }));
     peer.send_text(env(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64)}),
+        json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64)}),
     ))
     .unwrap();
     let mut c = Client::new(owner_config(), client_end, backends);
@@ -167,7 +167,7 @@ fn without_an_owner_nothing_changes() {
     peer.send_text(env("say", json!({"text": "hello"}))).unwrap();
     peer.send_text(env(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2"}),
+        json!({"session": "s_1", "brain": "heffy/0.2"}),
     ))
     .unwrap();
     let mut cfg = owner_config();

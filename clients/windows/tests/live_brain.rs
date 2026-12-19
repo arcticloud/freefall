@@ -10,10 +10,10 @@
 //! low-level hooks attached (Esc twice stops everything), confirmations
 //! denied as in a headless client.
 //!
-//! Runs only with FREEFALL_WINDOWS_LIVE_BRAIN set to the brain's URL, e.g.
+//! Runs only with HEFFY_WINDOWS_LIVE_BRAIN set to the brain's URL, e.g.
 //! `ws://127.0.0.1:8793/v1/session` (a brain started by hand needs
-//! FREEFALL_DRIVE_ALLOWED=true for drive). One test per process, as CI runs
-//! the e2e tests: `cargo test -p freefall-windows --test live_brain --
+//! HEFFY_DRIVE_ALLOWED=true for drive). One test per process, as CI runs
+//! the e2e tests: `cargo test -p heffy-windows --test live_brain --
 //! --exact NAME --test-threads=1 --nocapture`. Each run prints what the agent
 //! did, step by step.
 #![cfg(windows)]
@@ -27,22 +27,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Focused, Input};
-use freefall_client_core::open::{OpenOutcome, OpenRequest};
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::{AxElement, BrainEvent, Mode};
-use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::transport::WsTransport;
-use freefall_client_core::{Client, ClientConfig};
-use freefall_windows::{CLIENT_NAME, win, winlist};
+use heffy_client_core::backend::{Accessibility, AxAction, Focused, Input};
+use heffy_client_core::open::{OpenOutcome, OpenRequest};
+use heffy_client_core::plan::PlannedEvent;
+use heffy_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use heffy_client_core::protocol::{AxElement, BrainEvent, Mode};
+use heffy_client_core::safety::ConfirmPolicy;
+use heffy_client_core::transport::WsTransport;
+use heffy_client_core::{Client, ClientConfig};
+use heffy_windows::{CLIENT_NAME, win, winlist};
 use windows::Win32::Foundation::HWND;
 
 fn brain_url() -> Option<String> {
-    match std::env::var("FREEFALL_WINDOWS_LIVE_BRAIN") {
+    match std::env::var("HEFFY_WINDOWS_LIVE_BRAIN") {
         Ok(url) if !url.trim().is_empty() => Some(url),
         _ => {
-            eprintln!("skipped: set FREEFALL_WINDOWS_LIVE_BRAIN=ws://127.0.0.1:PORT/v1/session");
+            eprintln!("skipped: set HEFFY_WINDOWS_LIVE_BRAIN=ws://127.0.0.1:PORT/v1/session");
             None
         }
     }
@@ -65,7 +65,7 @@ struct Fixture {
 }
 
 fn fixture(args: &[String]) -> Fixture {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_heffy-fixture"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -246,9 +246,9 @@ impl Accessibility for LoggedAx {
         r
     }
     fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
-        // FREEFALL_LIVE_NO_FOCUS=1: a control run, as a client that does not
+        // HEFFY_LIVE_NO_FOCUS=1: a control run, as a client that does not
         // report focus (the brain then asks before a space or Return).
-        if std::env::var("FREEFALL_LIVE_NO_FOCUS").as_deref() == Ok("1") {
+        if std::env::var("HEFFY_LIVE_NO_FOCUS").as_deref() == Ok("1") {
             return None;
         }
         self.inner.focused(target)
@@ -468,7 +468,7 @@ fn drive_fills_the_fixture() {
     assert!(to_front(top_window(target).unwrap().0), "the fixture is not in front");
     let r = run(
         Mode::Drive,
-        Some((target, "freefall-fixture")),
+        Some((target, "heffy-fixture")),
         FIXTURE_TASK,
         Duration::from_secs(120),
         false,
@@ -534,7 +534,7 @@ fn drive_types_and_presses_return_with_known_focus() {
     let target = binding(fx.pid);
     let (window, _) = top_window(target).unwrap();
     assert!(to_front(window), "the fixture is not in front");
-    let bound = Some((target, "freefall-fixture"));
+    let bound = Some((target, "heffy-fixture"));
 
     focus_control(window, 1);
     eprintln!("fixture before typing: {}", fixture_seen(window, target));
@@ -584,7 +584,7 @@ fn background_fills_the_fixture() {
     let target = binding(fx.pid);
     let r = run(
         Mode::Background,
-        Some((target, "freefall-fixture")),
+        Some((target, "heffy-fixture")),
         FIXTURE_TASK,
         Duration::from_secs(120),
         false,
@@ -615,7 +615,7 @@ fn full_screen_drive_on_another_monitor() {
     // SAFETY: moves the pointer only.
     unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(at.0 + 600, at.1 + 100) }.unwrap();
     eprintln!("fixture on display {} at {at:?}", d.id);
-    let task = "In the Freefall Fixture window, type hello in the Name field and then press the Press me button.";
+    let task = "In the Heffy Fixture window, type hello in the Name field and then press the Press me button.";
     let r = run(Mode::Drive, None, task, Duration::from_secs(120), false);
     std::thread::sleep(Duration::from_millis(300));
     let presses = pressed(&fx);
@@ -749,7 +749,7 @@ fn escape_twice_stops_a_drive_run_mid_line() {
     // SAFETY: moves the pointer only.
     unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(at.0 + 600, at.1 + 100) }.unwrap();
     let line = "Thequickbrownfoxjumpsoverthelazydog".repeat(6);
-    let task = format!("In the Freefall Fixture window, click the Name field and type this exact text into it: {line}");
+    let task = format!("In the Heffy Fixture window, click the Name field and type this exact text into it: {line}");
     let typing = Arc::new(AtomicBool::new(false));
     let user = user_escape_twice_while_typing(typing.clone(), window);
     let r = run_with(Mode::Drive, None, &task, Duration::from_secs(120), false, typing);
@@ -775,10 +775,10 @@ fn escape_twice_stops_a_drive_run_mid_line() {
             &[
                 PlannedEvent::MouseMove { x: bx, y: by },
                 PlannedEvent::MouseDown {
-                    button: freefall_client_core::lines::Button::Left,
+                    button: heffy_client_core::lines::Button::Left,
                 },
                 PlannedEvent::MouseUp {
-                    button: freefall_client_core::lines::Button::Left,
+                    button: heffy_client_core::lines::Button::Left,
                 },
             ],
             Mode::Drive,

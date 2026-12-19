@@ -4,7 +4,7 @@ Heffy (`heffy.exe`, [heffy.dev](https://heffy.dev)) is the Windows desktop
 app: a tray icon, a panel to type a request and see the
 task, hold-to-talk voice, the companion overlay on every monitor, and
 Settings, History and Onboarding windows. It starts its own brain (the
-bundled Python in an install, `freefall` from PATH in a dev checkout) and
+bundled Python in an install, `heffy` from PATH in a dev checkout) and
 talks to it over the loopback WebSocket, the same way the macOS app does.
 WebView2 keeps its data in `%LOCALAPPDATA%\Heffy\WebView2`. The command-line
 client (`clients/windows`, installed as `heffy-cli`) stays for scripts and tests;
@@ -15,14 +15,14 @@ This is a preview. The MSI built by `clients/windows/packaging/build-msi.ps1`
 (`Heffy-<version>-x64.msi`) installs it in `Program Files\Heffy\bin\` with a
 Start menu entry, **Heffy**. Heffy is its own product with its own upgrade
 code, so its MSI never upgrades or removes another product's MSI. The Cargo
-package keeps the name `freefall-app` (`cargo -p freefall-app`); only the
+package keeps the name `heffy-app` (`cargo -p heffy-app`); only the
 binary is called `heffy`.
 
 Commands that need no model. Short requests like "scroll down", "next tab",
 "open Downloads", "screenshot" or "what can I say" run on this PC without
 the AI model, in English, Russian, Spanish, Portuguese, German, French,
 Chinese, Japanese, Korean, Arabic and Hindi (the phrase tables are in
-`src/freefall/instant_phrases`). The whole request has to be the command, so
+`src/heffy/instant_phrases`). The whole request has to be the command, so
 "open the settings and turn on dark mode" still goes to the model. History
 marks these tasks "On this PC", and the answer card says "From Heffy" when
 Heffy wrote the answer itself. "Screenshot" puts the frame Heffy sees on the
@@ -53,10 +53,10 @@ runs each step through the safety gate and the mode like a typed command.
 | Module | What it does |
 |---|---|
 | `contracts.rs` | The types the modules share: `Settings`, `AppView`, `UiAction`, `OverlayCmd`, `MicSource`, `Shortcut`. Each module only meets the others through these, so each builds and tests on its own. |
-| `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `connect.rs` runs the brain's `freefall connect` for the model step (a typed key goes only to that helper's environment) and `model_step.rs` acts on its answers: a key is saved in Credential Manager only after the provider accepted it, then Heffy switches to the checked model, and `view.connect.needed` says why no model can run; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers (the `Local\HeffyApp` mutex; a second start of the same `heffy.exe`, by full path, opens the first one's panel). |
-| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m freefall.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `FREEFALL_BRAIN_CMD` (only with `FREEFALL_DEV=1`), or `freefall.exe` on an absolute PATH entry. No console window, a kill-on-close job object, and an allow-listed environment (`env_clear()`, then only the folder and machine variables in `PASSED_ENVS`; `SystemRoot`, `windir`, `SystemDrive` and `ComSpec` from Windows itself; `PATH` with the system folders first and only local absolute entries after them): no inherited key, token, secret, proxy, certificate or Python option, then the app's keys and a fresh owner token. The `speech-model` helper gets the same list without keys or token. The bundled brain runs only from folders nobody else can change. Output goes to `%LOCALAPPDATA%\Heffy\logs\brain.log` with key values redacted. |
+| `controller/` | The state machine, a port of the macOS `AppState`. `state.rs` turns user actions, brain and session events into `AppView` snapshots and `Effect`s for the windows; `ports.rs` holds the seams (brain, sessions, mic, speech, keys, clipboard) so it runs with fakes in tests; `brain.rs` is the brain worker; `session.rs` runs the shared core driver with the Windows backends; `book.rs` keeps task history and the planner memory; `connect.rs` runs the brain's `heffy connect` for the model step (a typed key goes only to that helper's environment) and `model_step.rs` acts on its answers: a key is saved in Credential Manager only after the provider accepted it, then Heffy switches to the checked model, and `view.connect.needed` says why no model can run; `headless.rs` is `--headless-test`; `platform.rs` has the pointer, clipboard, DPI, console and single-instance helpers (the `Local\HeffyApp` mutex; a second start of the same `heffy.exe`, by full path, opens the first one's panel). |
+| `brainhost.rs` | Finds, starts and keeps the brain: `<install>\brain\python\python.exe -I -B -u -X utf8 -m heffy.cli serve ...` next to `bin\`, or `brain\` beside the exe, or `HEFFY_BRAIN_CMD` (only with `HEFFY_DEV=1`), or `heffy.exe` on an absolute PATH entry. No console window, a kill-on-close job object, and an allow-listed environment (`env_clear()`, then only the folder and machine variables in `PASSED_ENVS`; `SystemRoot`, `windir`, `SystemDrive` and `ComSpec` from Windows itself; `PATH` with the system folders first and only local absolute entries after them): no inherited key, token, secret, proxy, certificate or Python option, then the app's keys and a fresh owner token. The `speech-model` helper gets the same list without keys or token. The bundled brain runs only from folders nobody else can change. Output goes to `%LOCALAPPDATA%\Heffy\logs\brain.log` with key values redacted. |
 | `owner.rs` | The owner token handshake: the app proves to the brain that it started it, and the brain proves the same back, so a program that took the port gets no session and no keys. |
-| `keys.rs` | Provider API keys in Windows Credential Manager (`dev.heffy.app/<ENV_NAME>`; the key of a custom OpenAI-compatible server under `CUSTOM_<hash of its address>_API_KEY`, so a key never goes to an address it was not checked with; this user on this computer; `FREEFALL_KEYCHAIN_SERVICE` overrides the service for tests, in debug builds only), and the protected copy of the safety settings (`dev.heffy.app/SETTINGS_SAFETY`, a DPAPI blob, see `seal.rs`). Values only ever reach the brain's environment. |
+| `keys.rs` | Provider API keys in Windows Credential Manager (`dev.heffy.app/<ENV_NAME>`; the key of a custom OpenAI-compatible server under `CUSTOM_<hash of its address>_API_KEY`, so a key never goes to an address it was not checked with; this user on this computer; `HEFFY_KEYCHAIN_SERVICE` overrides the service for tests, in debug builds only), and the protected copy of the safety settings (`dev.heffy.app/SETTINGS_SAFETY`, a DPAPI blob, see `seal.rs`). Values only ever reach the brain's environment. |
 | `settings.rs`, `history.rs`, `seal.rs` | `%APPDATA%\Heffy\settings.json`; the safety settings (the wake word among them) also have a protected copy in Credential Manager, which wins at start over an edit made outside the app, with a notice; without a readable copy Heffy starts on the safer values and asks. `%LOCALAPPDATA%\Heffy\history.json` and `memory.json` (30 days; typed text only as its length). Written atomically; a file that does not parse is kept aside as `.bad`. |
 | `autostart.rs` | "Open Heffy when I sign in": a value named `Heffy` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The installer never sets it and removes it on uninstall. |
 | `hotkeys.rs` | The talk key (a low-level keyboard hook that sees press and release, default Ctrl+Space, or Ctrl+Shift+Space on first run when a Chinese, Japanese or Korean input method owns Ctrl+Space) and the open-panel key (`RegisterHotKey`, default Alt+Shift+Space). |
@@ -64,7 +64,7 @@ runs each step through the safety gate and the mode like a typed command.
 | `overlay/` | The companion on screen: one click-through, top-most window per monitor, left out of screen capture, drawn with Direct2D and DirectComposition. The companion you picked, the status pill, mic rings, bubbles, drawings and the question pill. The question pill uses the text size and font from Settings > Appearance and shows the whole question on one line with No and Yes, or none of it and "Open the panel": `layout.rs` measures it with DirectWrite at the monitor's DPI. The three extra faces (`fonts/`, see its README) are compiled in and loaded from memory by `fonts.rs` and `render.rs`. |
 | `ui/` | The tray icon, the panel and the Settings, History and Onboarding windows, each a WebView2 page from `ui/` (`index.html`, `style.css`, `app.js`, inlined at build time under a strict CSP). The panel's question card shows, under the question, the whole text a question clipped (`confirm.request.detail`: a long typed text, an address, the line a terminal runs), as text, every hidden character escaped. `icon.rs` draws the Heffy mark (the paper plane of `companions/mark.json`) at the exact pixel size Windows asks for. |
 | `companion/` | The companions you pick from (a paper plane, a paper arrow, or none): `companions/*.json`, embedded at build time (nothing is read from disk at run time), parsed and checked by `mod.rs`, drawn on screen by `overlay/render.rs` and as the tray and exe icon by `raster.rs`. The Settings and Onboarding pages get the same files inlined, so the picker shows exactly what the overlay draws. |
-| `build.rs` | Writes `freefall.ico` from the same drawing code (`companion/raster.rs`) and a version resource, compiles them with the Windows SDK's `rc.exe` and links them into the exe. Without `rc.exe` the exe builds without an icon and Cargo prints a warning; `FREEFALL_REQUIRE_ICON=1` (the MSI build) makes that an error. |
+| `build.rs` | Writes `heffy.ico` from the same drawing code (`companion/raster.rs`) and a version resource, compiles them with the Windows SDK's `rc.exe` and links them into the exe. Without `rc.exe` the exe builds without an icon and Cargo prints a warning; `HEFFY_REQUIRE_ICON=1` (the MSI build) makes that an error. |
 
 ## Threads
 
@@ -90,15 +90,15 @@ hit the 260-character path limit when linking):
 
 ```powershell
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app
 C:\ft\debug\heffy.exe
 ```
 
-In a dev checkout the app starts `freefall serve` from PATH, so install the
+In a dev checkout the app starts `heffy serve` from PATH, so install the
 brain into the active environment first (`pip install -e ".[local-stt]"`), or
-set `FREEFALL_DEV=1` and point `FREEFALL_BRAIN_CMD` at a Python or a `freefall`
-program (without `FREEFALL_DEV=1` it is ignored with a warning). Options:
+set `HEFFY_DEV=1` and point `HEFFY_BRAIN_CMD` at a Python or a `heffy`
+program (without `HEFFY_DEV=1` it is ignored with a warning). Options:
 `--brain ws://127.0.0.1:PORT/v1/session` uses another port and `--no-brain`
 never starts one (debug builds only: a release build refuses both, since a
 shortcut or the sign-in entry could carry them past the sealed settings),
@@ -108,9 +108,9 @@ For one part at a time, without the brain (debug builds only; a release
 build refuses these, so nothing on a person's PC can start them):
 
 - `--ui-demo`: the panel with a canned view that changes every 2 s, logging
-  every action to the console it was started from. `FREEFALL_UI_DEMO_OPEN`
+  every action to the console it was started from. `HEFFY_UI_DEMO_OPEN`
   (`panel`, `settings`, `settings:keys`, `history`, `onboarding:voice`, ...),
-  `FREEFALL_UI_DEMO_PHASE` (0 to 5) and `FREEFALL_UI_DEMO_SECONDS` choose
+  `HEFFY_UI_DEMO_PHASE` (0 to 5) and `HEFFY_UI_DEMO_SECONDS` choose
   what it shows and for how long.
 - `--overlay-demo [--visible-to-capture] [--fast]`: about 30 s through every
   overlay state on every monitor. Esc twice ends it early.
@@ -141,7 +141,7 @@ model, connect, stay up), the fake screen and input, keys in memory, and
 settings, History and logs in a new folder of its own under `%TEMP%` (the
 first trace line names it). It never touches the person's settings, data or
 Credential Manager, so no command line can change what the app does at its
-next start. `FREEFALL_DEVTOOLS=1` and `FREEFALL_UI_DEBUG` also count in
+next start. `HEFFY_DEVTOOLS=1` and `HEFFY_UI_DEBUG` also count in
 debug builds only.
 
 Wake word (Settings > Voice > Wake word). A new install starts with it on in
@@ -151,7 +151,7 @@ finishes onboarding; unchecking the box turns it off first. An existing
 install keeps its own choice. When the brain is
 connected, is the app's own verified brain, says `wake: true` in
 `session.created` and the name detector's
-models (61 MB, `freefall wake-model install`, checked by SHA-256 before each
+models (61 MB, `heffy wake-model install`, checked by SHA-256 before each
 brain run uses them) are on this PC, the app sends `wake.start` and opens the
 microphone only when the brain answers `wake.state {on: true}` for that name
 (no answer in 20 s, an error or a lost brain close it). After a reconnect,
@@ -186,7 +186,7 @@ for the name**; turning it off and on also retries after the microphone
 failed.
 
 The unit tests cover the state machine with fakes, the brain host with a
-stand-in brain (`FREEFALL_PYTHON` names a Python to run it), the hotkey state
-machine, the overlay layout and the page bridge. `FREEFALL_BRAIN_E2E=1` with
+stand-in brain (`HEFFY_PYTHON` names a Python to run it), the hotkey state
+machine, the overlay layout and the page bridge. `HEFFY_BRAIN_E2E=1` with
 `OPENROUTER_API_KEY` set also runs the real brain from the dev venv and checks
 the owner handshake.

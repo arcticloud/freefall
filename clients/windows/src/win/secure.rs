@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::TargetBinding;
+use heffy_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::{
@@ -200,7 +200,7 @@ impl SecureMask {
         let (tx, rx) = channel::<Ask>();
         let shared = cache.clone();
         let scans = std::thread::Builder::new()
-            .name("freefall-password-scan".into())
+            .name("heffy-password-scan".into())
             .spawn(move || scan_loop(rx, shared))
             .ok()
             .map(|_| tx);

@@ -2,7 +2,7 @@
 
 build-msi.ps1 runs this with the brain's own Python while it stages the
 package: the release zip is downloaded from llama.cpp's GitHub page, hashed
-against the pin in src/freefall/local_vision.py, and only the files that pin
+against the pin in src/heffy/local_vision.py, and only the files that pin
 lists are unpacked (each one hashed again) into <stage>\brain\runner. The
 installer then puts them in Program Files, where only administrators can
 change them: the brain checks them at every start (local_vision.hold) but
@@ -21,7 +21,7 @@ from pathlib import Path
 def stage(out: Path, cache: Path, client=None) -> list[str]:
     """Download (or take from `cache`) the pinned archive and unpack the
     pinned files into `out`. Returns the names unpacked."""
-    from freefall import local_vision as lv
+    from heffy import local_vision as lv
 
     cache.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)

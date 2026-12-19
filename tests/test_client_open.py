@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from freefall.brain.prompt import CLIENT_OPEN_COMMAND_LINE, OPEN_COMMAND_LINE, system_prompt
+from heffy.brain.prompt import CLIENT_OPEN_COMMAND_LINE, OPEN_COMMAND_LINE, system_prompt
 from brain_host import as_brain_host
 from test_background_recovery import planner
 from test_server import ack, client, send

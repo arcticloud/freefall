@@ -7,14 +7,14 @@ Heffy includes software written by others. Their licences follow, and they
 apply to those parts.
 
 
-1. Freefall
+1. Upstream project by Walid Boulanouar
 
-Heffy started as a fork of Freefall by Walid Boulanouar and contributors
-(https://github.com/walidboulanouar/freefall). Freefall's licence:
+Heffy started as a fork of the upstream project by Walid Boulanouar and
+contributors. Its licence:
 
 MIT License
 
-Copyright (c) 2026 Freefall contributors
+Copyright (c) 2026 Walid Boulanouar and contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -1,14 +1,14 @@
 //! The owner token: proves to the brain that a session is the app that
 //! started it, and proves to the app that the brain answering on the port is
-//! the one it started. Same scheme as the brain (`src/freefall/server/
+//! the one it started. Same scheme as the brain (`src/heffy/server/
 //! __init__.py`, `owner_proof`) and macOS (`BrainLaunch.ownerProof`):
 //!
 //! - the app makes a fresh token per brain (32 random bytes as hex) and puts
-//!   it in the brain's environment only (`FREEFALL_OWNER_TOKEN`);
+//!   it in the brain's environment only (`HEFFY_OWNER_TOKEN`);
 //! - in `session.create` the app sends `owner_nonce` (fresh, 64 hex chars)
-//!   and `owner_proof` = hex HMAC-SHA256(token, "freefall owner app\n" + nonce);
+//!   and `owner_proof` = hex HMAC-SHA256(token, "heffy owner app\n" + nonce);
 //! - the brain answers `owner_proof` in `session.created` =
-//!   hex HMAC-SHA256(token, "freefall owner brain\n" + nonce), which the app
+//!   hex HMAC-SHA256(token, "heffy owner brain\n" + nonce), which the app
 //!   compares with [`OwnerAuth::expected_brain_proof`] ([`proofs_match`]).
 //!
 //! The token never crosses the socket and is never logged. Windows CNG
@@ -26,8 +26,8 @@ pub enum Role {
 impl Role {
     fn label(self) -> &'static [u8] {
         match self {
-            Role::App => b"freefall owner app\n",
-            Role::Brain => b"freefall owner brain\n",
+            Role::App => b"heffy owner app\n",
+            Role::Brain => b"heffy owner brain\n",
         }
     }
 }
@@ -145,10 +145,10 @@ mod tests {
 
     #[test]
     fn proof_is_hmac_of_role_label_and_nonce() {
-        // Same as Python: hmac.new(b"t"*32, b"freefall owner app\n" + b"n"*32, sha256).hexdigest()
+        // Same as Python: hmac.new(b"t"*32, b"heffy owner app\n" + b"n"*32, sha256).hexdigest()
         let token = "t".repeat(32);
         let nonce = "n".repeat(32);
-        let mut msg = b"freefall owner app\n".to_vec();
+        let mut msg = b"heffy owner app\n".to_vec();
         msg.extend_from_slice(nonce.as_bytes());
         assert_eq!(
             proof(&token, Role::App, &nonce).unwrap(),

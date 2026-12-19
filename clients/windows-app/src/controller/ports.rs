@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use freefall_client_core::driver::{Inbound, OwnerSource};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Point;
-use freefall_client_core::session::{ClientConfig, SessionEvent};
+use heffy_client_core::driver::{Inbound, OwnerSource};
+use heffy_client_core::privacy::TargetBinding;
+use heffy_client_core::protocol::Point;
+use heffy_client_core::session::{ClientConfig, SessionEvent};
 
-use freefall_client_core::session::LineHook;
+use heffy_client_core::session::LineHook;
 
 pub use super::connect::{ConnectMsg, ConnectPort, ConnectReq};
 pub use super::speech::{SpeechMsg, SpeechPort, SpeechReq};
@@ -42,9 +42,9 @@ pub enum Internal {
     Overlay { serial: u64, cmd: OverlayCmd },
     /// From the speech model worker.
     Speech(SpeechMsg),
-    /// From the model step's worker (`freefall connect`).
+    /// From the model step's worker (`heffy connect`).
     Connect(ConnectMsg),
-    /// From the update worker (`freefall update`).
+    /// From the update worker (`heffy update`).
     Update(crate::update::UpdateMsg),
 }
 

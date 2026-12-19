@@ -18,9 +18,9 @@ import pytest
 from brain_host import as_brain_host
 from test_server import ack, client, send
 
-from freefall.commands import parse_line
-from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import confirm_summary, plain
+from heffy.commands import parse_line
+from heffy.providers.fake import FakeProvider
+from heffy.server.dispatch import confirm_summary, plain
 
 
 def line(text):
@@ -73,7 +73,7 @@ def test_plain_keeps_ordinary_text():
 
 
 def test_an_element_line_names_its_element():
-    from freefall.commands import Command
+    from heffy.commands import Command
 
     el = {"role": "AXButton", "title": "Delete account"}
     cmd = Command("el_press", {"el": 4, "table": "t1", "element": el}, "press #4")
@@ -87,8 +87,8 @@ SEND_BUTTON = dict(role="AXButton", title="Send payment")
 
 
 def asking_planner(monkeypatch, text):
-    from freefall.safety.gate import SafetyGate, Verdict
-    from freefall.server import dispatch
+    from heffy.safety.gate import SafetyGate, Verdict
+    from heffy.server import dispatch
 
     as_brain_host(monkeypatch, "macos")
 
@@ -104,7 +104,7 @@ def asking_planner(monkeypatch, text):
         async def stream(self, *a, **kw):
             yield text
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
 
 async def state(ws, focus):
@@ -155,7 +155,7 @@ def test_an_approved_key_line_is_not_sent_when_focus_moved_while_asking(planned,
 @pytest.mark.parametrize("during", ["same", FIELD, None])
 def test_an_approved_key_line_goes_out_when_focus_stayed_or_cannot_be_read(during, monkeypatch):
     """No new report, the same control again, or no readable focus (the
-    person clicked Freefall's own panel to answer) is not a change."""
+    person clicked Heffy's own panel to answer) is not a change."""
     asking_planner(monkeypatch, 'press return\ndone "ok"\n')
 
     async def run():
@@ -168,8 +168,8 @@ def test_an_approved_key_line_goes_out_when_focus_stayed_or_cannot_be_read(durin
 
 
 def test_a_pointer_line_is_not_rechecked_against_keyboard_focus(monkeypatch):
-    from freefall.safety.gate import SafetyGate, Verdict
-    from freefall.server import dispatch
+    from heffy.safety.gate import SafetyGate, Verdict
+    from heffy.server import dispatch
 
     as_brain_host(monkeypatch, "macos")
 
@@ -183,7 +183,7 @@ def test_a_pointer_line_is_not_rechecked_against_keyboard_focus(monkeypatch):
         async def stream(self, *a, **kw):
             yield 'click 4 6\ndone "ok"\n'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         async with client("background", platform="macos") as (ws, s):

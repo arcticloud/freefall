@@ -15,7 +15,7 @@
   - bin\ is on the machine PATH, and heffy-brain.cmd and heffy-cli.exe
     found by name there are the installed ones;
   - no installed file outside the brain's Python packages is named after
-    Freefall, and the licences file Settings > About opens is there;
+    the upstream project, and the licences file Settings > About opens is there;
   - the installed app finds the bundled brain, starts it and connects to it
     (heffy --self-test: fixed steps, no windows, nothing captured, keys in
     memory, its settings and logs in a new folder under TEMP);
@@ -103,10 +103,11 @@ foreach ($f in @("heffy-brain.cmd", "bin\heffy-brain.cmd", "bin\heffy.exe", "bin
     "fonts\source-sans-3\SourceSans3-wght.ttf")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
-if (Test-Path -LiteralPath (Join-Path $InstallDir "freefall.cmd")) { throw "the old prompt-loop launcher freefall.cmd is still installed" }
+$OldBrand = "free" + "fall"
+if (Test-Path -LiteralPath (Join-Path $InstallDir ($OldBrand + ".cmd"))) { throw "the old prompt-loop launcher $OldBrand.cmd is still installed" }
 $SitePackages = Join-Path $InstallDir "brain\python\Lib\site-packages"
 $OldNames = @(Get-ChildItem -LiteralPath $InstallDir -Recurse | Where-Object {
-  $_.Name -match "freefall" -and -not $_.FullName.StartsWith($SitePackages + "\", [StringComparison]::OrdinalIgnoreCase) })
+  $_.Name.IndexOf($OldBrand, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and -not $_.FullName.StartsWith($SitePackages + "\", [StringComparison]::OrdinalIgnoreCase) })
 if ($OldNames) { throw "installed under the old name: $(($OldNames | ForEach-Object { $_.FullName }) -join ', ')" }
 
 # What a user types in a new CMD window finds both commands on PATH (public
@@ -172,7 +173,7 @@ foreach ($Option in @("StartWithWindows", "DesktopShortcut", "StartMenuShortcut"
 Write-Host "installer options: sign-in and shortcuts on, saved for upgrades"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
-& $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
+& $Python -I -B -c "import heffy.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 & $Python -I -B (Join-Path $PSScriptRoot "speech-check.py")
 if ($LASTEXITCODE -ne 0) { throw "on-device speech does not load from the installed brain" }

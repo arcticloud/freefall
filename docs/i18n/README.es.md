@@ -95,7 +95,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app
 C:\ft\debug\heffy.exe
 ```
 
@@ -106,7 +106,7 @@ Las pruebas funcionan sin conexión. Usan un modelo falso y nunca tocan tu mouse
 ```powershell
 pip install -e ".[dev]"
 pytest
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefall-windows
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app -p heffy-windows
 ```
 
 Cómo está montada la aplicación se explica en [`clients/windows-app/README.md`](../../clients/windows-app/README.md), y cómo se compila el instalador, en [`clients/windows/README.md`](../../clients/windows/README.md). Lee [CONTRIBUTING.md](../../CONTRIBUTING.md) antes de enviar un pull request.

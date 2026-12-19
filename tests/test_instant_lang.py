@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from freefall import instant, instant_lang
-from freefall.audio import utterance
+from heffy import instant, instant_lang
+from heffy.audio import utterance
 
 ROOT = Path(__file__).resolve().parent.parent
 CASES = json.loads((ROOT / "tests" / "fixtures" / "instant_lang_cases.json").read_text(encoding="utf-8"))
-PHRASES = ROOT / "src" / "freefall" / "instant_phrases"
+PHRASES = ROOT / "src" / "heffy" / "instant_phrases"
 NOW = 1000.0
 RECENT = (NOW - 1.0, 0, 360)
 
@@ -156,7 +156,7 @@ def test_the_plan_of_a_label_and_a_screenshot():
 def test_the_code_stays_ascii():
     # Phrases live in the UTF-8 data files; code that a pipe or a console
     # could mangle holds none of them.
-    for path in (ROOT / "src" / "freefall" / "instant_lang.py", ROOT / "src" / "freefall" / "server" / "local_routines.py",
+    for path in (ROOT / "src" / "heffy" / "instant_lang.py", ROOT / "src" / "heffy" / "server" / "local_routines.py",
                  Path(__file__)):
         assert path.read_bytes().isascii(), path
 

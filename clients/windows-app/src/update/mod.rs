@@ -1,11 +1,11 @@
-//! Built-in updates on Windows: the app's half (design: `src/freefall/update.py`).
+//! Built-in updates on Windows: the app's half (design: `src/heffy/update.py`).
 //!
 //! The brain proves a release: `update check|download|verify --json` checks
 //! the Ed25519-signed `heffy-update.json` against the key shipped in the
 //! install, refuses anything not newer than the installed Heffy, caps the
 //! size and checks the SHA-256, over HTTPS to GitHub hosts only, with no
 //! proxy from the environment (`http.client`, and
-//! [`crate::brainhost::helper_env`] passes no proxy or `FREEFALL_*`
+//! [`crate::brainhost::helper_env`] passes no proxy or `HEFFY_*`
 //! variable). The app runs it as a helper (no key, no owner token), the way
 //! it runs `speech-model`, and reads one JSON object.
 //!
@@ -529,7 +529,7 @@ impl UpdatePort for UpdateWorker {
         self.elevated
     }
     fn launch(&mut self, local: &Path, s: &Staged, relaunch: bool) -> Result<(), String> {
-        let sys = freefall_windows::win::system_dirs();
+        let sys = heffy_windows::win::system_dirs();
         let me = std::env::current_exe().map_err(|e| format!("Could not find Heffy's own program: {e}"))?;
         launch_in(
             &Launch {
@@ -566,10 +566,10 @@ pub fn read_capped(r: &mut dyn Read, cap: u64) -> Result<String, String> {
 
 /// The brain's `update ...` runs with no console window, in a kill-on-close
 /// job, the helper environment (no key, no owner token, no proxy, no
-/// `FREEFALL_*`); it returns its stdout and each stderr line goes to `each`.
+/// `HEFFY_*`); it returns its stdout and each stderr line goes to `each`.
 ///
 /// The brain to run for the update worker: on an installed copy only its own
-/// bundled brain (`Launcher::installed`), never `freefall.exe` from PATH
+/// bundled brain (`Launcher::installed`), never `heffy.exe` from PATH
 /// (G3); a copy that is not installed searches as `Launcher::find` does.
 fn launcher_for(
     installed: bool,
@@ -590,14 +590,14 @@ fn run_for(
     timeout: Duration,
     each: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    let launcher = launcher_for(installed, exe, &freefall_windows::trust::only_trusted_can_write)?;
+    let launcher = launcher_for(installed, exe, &heffy_windows::trust::only_trusted_can_write)?;
     run_with(launcher, args, timeout, each)
 }
 
 /// For the check that decides an install: only the install's own
 /// brain at `exe` (`Launcher::installed`), never one found on PATH.
 fn run_installed(exe: &Path, args: &[String], timeout: Duration, each: &mut dyn FnMut(&str)) -> Result<String, String> {
-    let launcher = crate::brainhost::Launcher::installed(exe, &freefall_windows::trust::only_trusted_can_write)
+    let launcher = crate::brainhost::Launcher::installed(exe, &heffy_windows::trust::only_trusted_can_write)
         .map_err(|_| NO_BRAIN.to_string())?;
     run_with(launcher, args, timeout, each)
 }
@@ -608,7 +608,7 @@ fn run_with(
     timeout: Duration,
     each: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    let env = crate::brainhost::helper_env(std::env::vars_os(), &freefall_windows::win::system_dirs());
+    let env = crate::brainhost::helper_env(std::env::vars_os(), &heffy_windows::win::system_dirs());
     let mut cmd = Command::new(&launcher.program);
     cmd.args(&launcher.prefix)
         .args(args)
@@ -621,7 +621,7 @@ fn run_with(
         cmd.current_dir(dir);
     }
     let _held = launcher.pin()?;
-    let (mut child, _job): (Child, _) = freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
+    let (mut child, _job): (Child, _) = heffy_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
         .map_err(|e| format!("Could not run the update check ({e})."))?;
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || match stdout.as_mut() {
@@ -698,13 +698,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// The waiter's and `msiexec`'s environment: the system folders, the
 /// profile folders Windows needs, temp, and PATH = System32. No proxy, no
-/// `__COMPAT_LAYER`, no `FREEFALL_*`, no key, nothing else from the app.
+/// `__COMPAT_LAYER`, no `HEFFY_*`, no key, nothing else from the app.
 pub fn minimal_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
-    sys: &freefall_windows::open::SystemDirs,
+    sys: &heffy_windows::open::SystemDirs,
 ) -> Vec<(OsString, OsString)> {
     const FROM_BASE: [&str; 5] = ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP"];
-    let drive = |v: &OsString| freefall_windows::trust::local_path(Path::new(v));
+    let drive = |v: &OsString| heffy_windows::trust::local_path(Path::new(v));
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     for (k, v) in base {
         let upper = k.to_string_lossy().to_uppercase();
@@ -712,8 +712,8 @@ pub fn minimal_env(
             env.push((k, v));
         }
     }
-    if freefall_windows::trust::local_path(Path::new(&sys.windows))
-        && freefall_windows::trust::local_path(Path::new(&sys.system32))
+    if heffy_windows::trust::local_path(Path::new(&sys.windows))
+        && heffy_windows::trust::local_path(Path::new(&sys.system32))
     {
         env.push(("SystemRoot".into(), sys.windows.clone().into()));
         env.push(("windir".into(), sys.windows.clone().into()));
@@ -938,7 +938,7 @@ pub fn finish(args: &[String]) -> Result<(), String> {
     if let Some(pid) = app {
         wait_for_exit(pid, Duration::from_secs(30));
     }
-    let sys = freefall_windows::win::system_dirs();
+    let sys = heffy_windows::win::system_dirs();
     let installed = installed_exe();
     let brain = installed.clone();
     let verify = move |dir: &Path, current: &str| -> Outcome {
@@ -1066,7 +1066,7 @@ fn reopen(relaunch: bool, f: &Finish, log: &dyn Fn(&str)) {
         return;
     }
     let Some(exe) = f.installed.as_deref() else { return };
-    if !freefall_windows::trust::only_trusted_can_write(exe) {
+    if !heffy_windows::trust::only_trusted_can_write(exe) {
         log("Heffy was not opened again: its program is not where only administrators can change it");
         return;
     }

@@ -3,7 +3,7 @@ longer one is a parse error."""
 
 from __future__ import annotations
 
-from freefall.commands import MAX_TASK_CHARS, Command, Rejected, parse_line
+from heffy.commands import MAX_TASK_CHARS, Command, Rejected, parse_line
 
 
 def test_task_add_has_a_size_cap():

@@ -1,19 +1,19 @@
 //! Starts and keeps the brain: the bundled one next to the app, or
-//! `freefall` from PATH in a dev checkout. Keys from Credential Manager go in
+//! `heffy` from PATH in a dev checkout. Keys from Credential Manager go in
 //! its environment only; an owner token proves the brain is ours. Work
 //! package C (with `clients/windows/src/brain.rs`).
 //!
 //! The port of macOS `BrainProcess` + `BrainLaunch`:
 //!
-//! - command: `<python> -I -B -u -X utf8 -m freefall.cli serve --host
+//! - command: `<python> -I -B -u -X utf8 -m heffy.cli serve --host
 //!   127.0.0.1 --port P --provider .. --decider .. [--stt ..]
 //!   [--stt-language ..]` for the bundled Python (`brain\python\python.exe`
-//!   in the install), or `freefall serve ...` / `FREEFALL_BRAIN_CMD` in a dev
+//!   in the install), or `heffy serve ...` / `HEFFY_BRAIN_CMD` in a dev
 //!   checkout;
 //! - environment: the app's own, without inherited model keys (`*_API_KEY`)
-//!   or `FREEFALL_*` settings, plus the keys the app hands it, the key names
-//!   (`FREEFALL_APP_KEYS`, never values), a fresh owner token
-//!   (`FREEFALL_OWNER_TOKEN`), `FREEFALL_EXIT_WITH_APP=1` (the brain exits
+//!   or `HEFFY_*` settings, plus the keys the app hands it, the key names
+//!   (`HEFFY_APP_KEYS`, never values), a fresh owner token
+//!   (`HEFFY_OWNER_TOKEN`), `HEFFY_EXIT_WITH_APP=1` (the brain exits
 //!   when its stdin closes), `PYTHONUNBUFFERED=1`, `PYTHONUTF8=1`;
 //! - no console window; stdout and stderr go to
 //!   `%LOCALAPPDATA%\Heffy\logs\brain.log` (key values scrubbed, rotated
@@ -30,7 +30,7 @@
 use crate::contracts::{BrainState, BrainView, Settings};
 use crate::keys::KeyStore;
 use crate::owner::{OwnerAuth, new_token};
-use freefall_windows::brain::{Job, Listener, listeners, listening, process_name, spawn_contained};
+use heffy_windows::brain::{Job, Listener, listeners, listening, process_name, spawn_contained};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -58,7 +58,7 @@ pub const DEFAULT_SPEECH_MODEL: &str = "parakeet:v3";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launcher {
     pub program: PathBuf,
-    /// Arguments before `serve` (`-I -B -u -X utf8 -m freefall.cli` for a Python).
+    /// Arguments before `serve` (`-I -B -u -X utf8 -m heffy.cli` for a Python).
     pub prefix: Vec<String>,
     /// The brain shipped with the app (its errors say "reinstall").
     pub bundled: bool,
@@ -68,8 +68,8 @@ impl Launcher {
     /// Keep these handles alive through the call that creates the child.
     pub fn pin(&self) -> Result<Vec<File>, String> {
         #[cfg(windows)]
-        if !freefall_windows::brain::dev_run() {
-            return freefall_windows::trust::pin_program(&self.program, self.bundled);
+        if !heffy_windows::brain::dev_run() {
+            return heffy_windows::trust::pin_program(&self.program, self.bundled);
         }
         Ok(Vec::new())
     }
@@ -81,7 +81,7 @@ impl Launcher {
     pub fn bundled(python: PathBuf) -> Self {
         Launcher {
             program: python,
-            prefix: strings(&["-I", "-B", "-u", "-X", "utf8", "-m", "freefall.cli"]),
+            prefix: strings(&["-I", "-B", "-u", "-X", "utf8", "-m", "heffy.cli"]),
             bundled: true,
         }
     }
@@ -91,12 +91,12 @@ impl Launcher {
     pub fn dev_python(python: PathBuf) -> Self {
         Launcher {
             program: python,
-            prefix: strings(&["-B", "-u", "-X", "utf8", "-m", "freefall.cli"]),
+            prefix: strings(&["-B", "-u", "-X", "utf8", "-m", "heffy.cli"]),
             bundled: false,
         }
     }
 
-    /// The `freefall` console script (or any program taking `serve ...`).
+    /// The `heffy` console script (or any program taking `serve ...`).
     pub fn cli(program: PathBuf) -> Self {
         Launcher {
             program,
@@ -105,10 +105,10 @@ impl Launcher {
         }
     }
 
-    /// `FREEFALL_BRAIN_CMD` (a Python or a `freefall` program) when
-    /// `FREEFALL_DEV=1` in a debug build, then the bundled Python next to `exe`
+    /// `HEFFY_BRAIN_CMD` (a Python or a `heffy` program) when
+    /// `HEFFY_DEV=1` in a debug build, then the bundled Python next to `exe`
     /// (`<install>\bin\heffy.exe` -> `<install>\brain\python\python.exe`),
-    /// then `freefall.exe` on PATH (absolute entries only). Only what nobody
+    /// then `heffy.exe` on PATH (absolute entries only). Only what nobody
     /// but this user and the system can change ([`Launcher::search`], S3).
     pub fn find(exe: &Path) -> Option<Launcher> {
         Self::find_checked(exe).ok()
@@ -118,32 +118,32 @@ impl Launcher {
     pub fn find_checked(exe: &Path) -> Result<Launcher, String> {
         if let Some(cmd) = dev_brain_cmd(
             cfg!(debug_assertions),
-            std::env::var_os("FREEFALL_DEV"),
-            std::env::var_os("FREEFALL_BRAIN_CMD"),
+            std::env::var_os("HEFFY_DEV"),
+            std::env::var_os("HEFFY_BRAIN_CMD"),
         ) {
             return Ok(Self::from_path(cmd));
         }
         Self::search(
             exe,
-            freefall_windows::brain::dev_run(),
-            &freefall_windows::trust::only_trusted_can_write,
+            heffy_windows::brain::dev_run(),
+            &heffy_windows::trust::only_trusted_can_write,
             std::env::var_os("PATH").as_deref(),
         )
     }
 
     /// The bundled brain from an install's trusted layout
-    /// ([`freefall_windows::brain::trusted_bundled_python`]): a brain that is
+    /// ([`heffy_windows::brain::trusted_bundled_python`]): a brain that is
     /// there but that others can change is refused, never passed over.
-    /// Then `freefall.exe` in the first absolute PATH folder where both the
+    /// Then `heffy.exe` in the first absolute PATH folder where both the
     /// folder and the file pass `trusted`. `dev` (a debug build with
-    /// `FREEFALL_DEV=1`): no checks, and `brain\` beside the exe counts too.
+    /// `HEFFY_DEV=1`): no checks, and `brain\` beside the exe counts too.
     fn search(
         exe: &Path,
         dev: bool,
         trusted: &dyn Fn(&Path) -> bool,
         path: Option<&OsStr>,
     ) -> Result<Launcher, String> {
-        if let Some(python) = freefall_windows::brain::trusted_bundled_python(exe, dev, trusted)? {
+        if let Some(python) = heffy_windows::brain::trusted_bundled_python(exe, dev, trusted)? {
             return Ok(Self::bundled(python));
         }
         if dev
@@ -153,18 +153,18 @@ impl Launcher {
             return Ok(Self::bundled(python));
         }
         let pass = |p: &Path| dev || trusted(p);
-        path.and_then(|p| find_in(p, "freefall.exe", &pass))
+        path.and_then(|p| find_in(p, "heffy.exe", &pass))
             .map(Self::cli)
             .ok_or_else(|| MISSING_BRAIN.to_string())
     }
 
     /// The brain of the install at `exe` and nothing else: the bundled
     /// Python from the install's own layout, trusted ([`Launcher::search`]'s
-    /// rules), in every build. No `FREEFALL_BRAIN_CMD`, no `brain\` beside a
-    /// developer's exe, no `freefall.exe` from PATH. What decides whether an
+    /// rules), in every build. No `HEFFY_BRAIN_CMD`, no `brain\` beside a
+    /// developer's exe, no `heffy.exe` from PATH. What decides whether an
     /// update may be installed asks only this one (R1-1).
     pub fn installed(exe: &Path, trusted: &dyn Fn(&Path) -> bool) -> Result<Launcher, String> {
-        match freefall_windows::brain::trusted_bundled_python(exe, false, trusted)? {
+        match heffy_windows::brain::trusted_bundled_python(exe, false, trusted)? {
             Some(python) => Ok(Self::bundled(python)),
             None => Err(MISSING_BRAIN.to_string()),
         }
@@ -187,9 +187,9 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// `FREEFALL_BRAIN_CMD` gets the brain's keys, so it counts only in a dev
+/// `HEFFY_BRAIN_CMD` gets the brain's keys, so it counts only in a dev
 /// setup: a debug build (`debug`, `cfg!(debug_assertions)`) with
-/// `FREEFALL_DEV=1`. Any program the user's environment names would
+/// `HEFFY_DEV=1`. Any program the user's environment names would
 /// otherwise run with them, and both variables come from the same
 /// environment (S4a). Ignored otherwise, with a log line.
 fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> Option<PathBuf> {
@@ -198,9 +198,9 @@ fn dev_brain_cmd(debug: bool, dev: Option<OsString>, cmd: Option<OsString>) -> O
         return Some(PathBuf::from(cmd));
     }
     crate::controller::applog::log(if debug {
-        "FREEFALL_BRAIN_CMD is ignored: set FREEFALL_DEV=1 to run a brain of your own"
+        "HEFFY_BRAIN_CMD is ignored: set HEFFY_DEV=1 to run a brain of your own"
     } else {
-        "FREEFALL_BRAIN_CMD is ignored: a release build runs only its own brain"
+        "HEFFY_BRAIN_CMD is ignored: a release build runs only its own brain"
     });
     None
 }
@@ -216,7 +216,7 @@ fn find_in(path: &OsStr, name: &str, trusted: &dyn Fn(&Path) -> bool) -> Option<
     std::env::split_paths(path)
         .filter(|d| {
             #[cfg(windows)]
-            return freefall_windows::trust::local_path(d);
+            return heffy_windows::trust::local_path(d);
             #[cfg(not(windows))]
             d.is_absolute()
         })
@@ -335,7 +335,7 @@ impl BrainHost {
         keys: &[(String, String)],
         progress: &mut dyn FnMut(&BrainView),
     ) -> BrainView {
-        let addr = match freefall_client_core::transport::loopback_addr(s.brain_url.trim()) {
+        let addr = match heffy_client_core::transport::loopback_addr(s.brain_url.trim()) {
             Ok(a) => a,
             Err(e) => {
                 self.stop();
@@ -551,7 +551,7 @@ impl BrainHost {
         cmd.args(&launcher.prefix)
             .args(&args)
             .env_clear()
-            .envs(child_env(base, &keys, &token, &freefall_windows::win::system_dirs()))
+            .envs(child_env(base, &keys, &token, &heffy_windows::win::system_dirs()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -579,7 +579,7 @@ impl BrainHost {
         drop(held);
         // The agent never clicks, types into or opens the brain's windows,
         // wherever its Python lives (H1).
-        freefall_windows::win::probe::protect(child.id());
+        heffy_windows::win::probe::protect(child.id());
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
             readers.push(pump(out, log.clone()));
@@ -695,7 +695,7 @@ impl BrainHost {
     pub fn owner_for(&self, endpoints: Option<(SocketAddr, SocketAddr)>) -> Option<OwnerAuth> {
         let (client, server) = endpoints?;
         let r = self.running.as_ref()?;
-        if server != r.addr || !freefall_windows::brain::connection_is_ours(client, server, &|pid| {
+        if server != r.addr || !heffy_windows::brain::connection_is_ours(client, server, &|pid| {
             pid == r.child.id() || r._job.as_ref().is_some_and(|job| job.contains(pid))
         }) {
             return None;
@@ -1056,7 +1056,7 @@ fn stt_language(v: &str) -> Option<String> {
 // ------------------------------------------------------------------ keys
 
 /// The vendor whose key a model spec needs (None: no key). Same as the
-/// brain's `_key_vendor` (src/freefall/cli.py).
+/// brain's `_key_vendor` (src/heffy/cli.py).
 pub fn key_vendor(spec: &str) -> Option<String> {
     let (vendor, rest) = match spec.split_once(':') {
         Some((v, r)) => (v.trim().to_lowercase(), r.trim()),
@@ -1246,7 +1246,7 @@ fn usable_keys(keys: &[(String, String)]) -> Vec<(String, String)> {
 /// The inherited variables the brain and its helpers get (N7), in any case:
 /// where this user's folders and programs are, and what Windows says about
 /// the machine. Nothing else reaches them: no model key (the app passes only
-/// the keys saved in it, public #1220), no `FREEFALL_*` setting (base URLs,
+/// the keys saved in it, public #1220), no `HEFFY_*` setting (base URLs,
 /// an old owner token, a test service), no proxy, CA bundle or TLS key log
 /// (S7a), no OpenSSL, Python or Node option. SystemRoot, windir,
 /// SystemDrive, ComSpec and PATH are made by [`system_env`].
@@ -1296,7 +1296,7 @@ fn drive_path(p: &str) -> bool {
 /// folders followed by the inherited PATH's local absolute folders (agent
 /// CLIs and node.exe are looked up there; the brain checks who owns each
 /// folder before it runs anything from it).
-fn system_env(base: &[(OsString, OsString)], system: &freefall_windows::open::SystemDirs) -> Vec<(OsString, OsString)> {
+fn system_env(base: &[(OsString, OsString)], system: &heffy_windows::open::SystemDirs) -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
     let mut path: Vec<String> = Vec::new();
     if drive_path(&system.windows) && drive_path(&system.system32) {
@@ -1335,7 +1335,7 @@ fn system_env(base: &[(OsString, OsString)], system: &freefall_windows::open::Sy
 /// unbuffered. No key, no owner token.
 pub fn helper_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
-    system: &freefall_windows::open::SystemDirs,
+    system: &heffy_windows::open::SystemDirs,
 ) -> Vec<(OsString, OsString)> {
     let base: Vec<(OsString, OsString)> = base.into_iter().collect();
     let mut env: Vec<(OsString, OsString)> = Vec::new();
@@ -1357,7 +1357,7 @@ pub fn child_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
     keys: &[(String, String)],
     owner_token: &str,
-    system: &freefall_windows::open::SystemDirs,
+    system: &heffy_windows::open::SystemDirs,
 ) -> Vec<(OsString, OsString)> {
     let mut env = helper_env(base, system);
     let keys = usable_keys(keys);
@@ -1366,9 +1366,9 @@ pub fn child_env(
     for (k, v) in &keys {
         env.push((k.into(), v.into()));
     }
-    env.push(("FREEFALL_APP_KEYS".into(), names.join(",").into()));
-    env.push(("FREEFALL_OWNER_TOKEN".into(), owner_token.into()));
-    env.push(("FREEFALL_EXIT_WITH_APP".into(), "1".into()));
+    env.push(("HEFFY_APP_KEYS".into(), names.join(",").into()));
+    env.push(("HEFFY_OWNER_TOKEN".into(), owner_token.into()));
+    env.push(("HEFFY_EXIT_WITH_APP".into(), "1".into()));
     env
 }
 
@@ -1825,8 +1825,8 @@ mod tests {
             ("SystemRoot", "C:\\Windows"),
             ("OPENROUTER_API_KEY", "inherited-or"),
             ("foo_api_key", "inherited-foo"),
-            ("FREEFALL_OWNER_TOKEN", "old-token"),
-            ("FREEFALL_OPENAI_BASE_URL", "http://evil"),
+            ("HEFFY_OWNER_TOKEN", "old-token"),
+            ("HEFFY_OPENAI_BASE_URL", "http://evil"),
             ("PYTHONUTF8", "0"),
             ("HF_TOKEN", "hf-x"),
             ("GITHUB_TOKEN", "gh-x"),
@@ -1862,10 +1862,10 @@ mod tests {
             assert_eq!(get(name), None, "{name} (N9)");
         }
         assert_eq!(get("GEMINI_API_KEY"), None);
-        assert_eq!(get("FREEFALL_OPENAI_BASE_URL"), None);
-        assert_eq!(get("FREEFALL_OWNER_TOKEN").as_deref(), Some("tok"));
-        assert_eq!(get("FREEFALL_APP_KEYS").as_deref(), Some("OPENROUTER_API_KEY"));
-        assert_eq!(get("FREEFALL_EXIT_WITH_APP").as_deref(), Some("1"));
+        assert_eq!(get("HEFFY_OPENAI_BASE_URL"), None);
+        assert_eq!(get("HEFFY_OWNER_TOKEN").as_deref(), Some("tok"));
+        assert_eq!(get("HEFFY_APP_KEYS").as_deref(), Some("OPENROUTER_API_KEY"));
+        assert_eq!(get("HEFFY_EXIT_WITH_APP").as_deref(), Some("1"));
         assert_eq!(get("PYTHONUNBUFFERED").as_deref(), Some("1"));
         assert_eq!(get("PYTHONUTF8").as_deref(), Some("1"));
     }
@@ -1902,8 +1902,8 @@ mod tests {
         assert!(env.iter().any(|(k, _)| k == "PATH"));
     }
 
-    fn sys() -> freefall_windows::open::SystemDirs {
-        freefall_windows::open::SystemDirs {
+    fn sys() -> heffy_windows::open::SystemDirs {
+        heffy_windows::open::SystemDirs {
             system32: r"C:\Windows\system32".into(),
             windows: r"C:\Windows".into(),
         }
@@ -2024,7 +2024,7 @@ mod tests {
         // The speech-model helper gets the same list, without keys or token.
         let helper = helper_env(base, &sys());
         assert_eq!(get(&helper, "OPENSSL_CONF"), None);
-        assert_eq!(get(&helper, "FREEFALL_OWNER_TOKEN"), None);
+        assert_eq!(get(&helper, "HEFFY_OWNER_TOKEN"), None);
         assert_eq!(get(&helper, "PYTHONUTF8").as_deref(), Some("1"));
         assert_eq!(get(&helper, "ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
     }
@@ -2033,7 +2033,7 @@ mod tests {
     /// table is not "ours", and a listener on every address is named.
     #[test]
     fn who_listens_is_judged_closed() {
-        use freefall_windows::brain::Listener;
+        use heffy_windows::brain::Listener;
         let l = |pid, wildcard| Listener { pid, wildcard };
         let ours = |p: u32| p == 7 || p == 8;
         assert_eq!(judge(Ok(vec![]), &ours), Listen::Nobody);
@@ -2063,9 +2063,9 @@ mod tests {
     #[test]
     fn launchers() {
         let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\python.exe"));
-        assert_eq!(l.prefix, ["-B", "-u", "-X", "utf8", "-m", "freefall.cli"]);
+        assert_eq!(l.prefix, ["-B", "-u", "-X", "utf8", "-m", "heffy.cli"]);
         assert!(!l.bundled);
-        let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\freefall.exe"));
+        let l = Launcher::from_path(PathBuf::from("C:\\venv\\Scripts\\heffy.exe"));
         assert!(l.prefix.is_empty());
         assert_eq!(Launcher::bundled(PathBuf::from("python.exe")).prefix[..2], ["-I", "-B"]);
 
@@ -2081,7 +2081,7 @@ mod tests {
         // for one on PATH.
         let not_brain = |p: &Path| !p.starts_with(root.join("brain"));
         let path = std::env::join_paths([root.join("bin")]).unwrap();
-        std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+        std::fs::write(root.join("bin").join("heffy.exe"), b"").unwrap();
         let refused =
             Launcher::search(&root.join("bin").join("heffy.exe"), false, &not_brain, Some(&path)).unwrap_err();
         assert!(refused.contains("other users can change"), "{refused}");
@@ -2092,11 +2092,11 @@ mod tests {
             Ok(Launcher::bundled(python.clone()))
         );
         assert_eq!(Launcher::search(&beside, false, &all, None).unwrap_err(), MISSING_BRAIN);
-        // PATH: freefall.exe only from a folder nobody else can change.
+        // PATH: heffy.exe only from a folder nobody else can change.
         let no_bundle = root.join("x").join("bin").join("heffy.exe");
         assert_eq!(
             Launcher::search(&no_bundle, false, &all, Some(&path)),
-            Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
+            Ok(Launcher::cli(root.join("bin").join("heffy.exe")))
         );
         let not_bin = |p: &Path| !p.starts_with(root.join("bin"));
         assert_eq!(
@@ -2107,19 +2107,19 @@ mod tests {
     }
 
     /// R1-1: the update check that gates an install runs the install's own
-    /// brain or nothing: never freefall.exe from PATH, never a dev override.
+    /// brain or nothing: never heffy.exe from PATH, never a dev override.
     #[test]
     fn the_install_check_never_falls_back_to_path() {
         let root = crate::settings::temp_dir("strict-brain");
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+        std::fs::write(root.join("bin").join("heffy.exe"), b"").unwrap();
         let exe = root.join("bin").join("heffy.exe");
         let path = std::env::join_paths([root.join("bin")]).unwrap();
         let all = |_: &Path| true;
         // The ordinary search would take the program on PATH ...
         assert_eq!(
             Launcher::search(&exe, false, &all, Some(&path)),
-            Ok(Launcher::cli(root.join("bin").join("freefall.exe")))
+            Ok(Launcher::cli(root.join("bin").join("heffy.exe")))
         );
         // ... the install's own check does not, in any build.
         assert_eq!(Launcher::installed(&exe, &all).unwrap_err(), MISSING_BRAIN);
@@ -2139,7 +2139,7 @@ mod tests {
         let log = Path::new("brain.log");
         assert_eq!(
             explain(
-                "Traceback\nModuleNotFoundError: No module named 'freefall'",
+                "Traceback\nModuleNotFoundError: No module named 'heffy'",
                 8765,
                 true,
                 log
@@ -2286,17 +2286,17 @@ mod tests {
 
 /// Spawns real processes: a stand-in brain (a Python script) for the
 /// environment and lifetime checks, and the real brain when
-/// `FREEFALL_BRAIN_E2E=1`.
+/// `HEFFY_BRAIN_E2E=1`.
 #[cfg(all(test, windows))]
 mod process_tests {
     use super::*;
-    use freefall_client_core::transport::{Incoming, Transport, WsTransport};
+    use heffy_client_core::transport::{Incoming, Transport, WsTransport};
     use serde_json::{Value, json};
 
-    /// A Python to run the stand-in brain: `FREEFALL_PYTHON` (make
+    /// A Python to run the stand-in brain: `HEFFY_PYTHON` (make
     /// test-clients sets it) or the dev venv. None: the test is skipped.
     fn python() -> Option<PathBuf> {
-        std::env::var_os("FREEFALL_PYTHON")
+        std::env::var_os("HEFFY_PYTHON")
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from("C:\\ft\\venv\\Scripts\\python.exe")))
             .filter(|p| p.is_file())
@@ -2327,8 +2327,8 @@ report = {
     "args": args,
     "names": names,
     "store_key": os.environ.get("OPENROUTER_API_KEY") == "store-value-0123456789",
-    "app_keys": os.environ.get("FREEFALL_APP_KEYS"),
-    "token_len": len(os.environ.get("FREEFALL_OWNER_TOKEN", "")),
+    "app_keys": os.environ.get("HEFFY_APP_KEYS"),
+    "token_len": len(os.environ.get("HEFFY_OWNER_TOKEN", "")),
     "pid": os.getpid(),
 }
 out = pathlib.Path(__file__).with_name("report-%d.json" % port)
@@ -2357,7 +2357,7 @@ sys.stdin.buffer.read()
     }
 
     fn port_of(url: &str) -> u16 {
-        freefall_client_core::transport::loopback_addr(url).unwrap().port()
+        heffy_client_core::transport::loopback_addr(url).unwrap().port()
     }
 
     /// The (client, server) ends of a fresh connection to `port`.
@@ -2384,7 +2384,7 @@ sys.stdin.buffer.read()
     #[test]
     fn a_listener_that_is_not_our_brain_is_never_used_and_ours_moves() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("hijack");
@@ -2424,7 +2424,7 @@ sys.stdin.buffer.read()
     #[test]
     fn a_taken_port_moves_the_brain_for_this_run_and_the_other_program_may_come_and_go() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("moved");
@@ -2469,7 +2469,7 @@ sys.stdin.buffer.read()
     #[test]
     fn two_heffys_each_talk_only_to_their_own_brain() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("two-heffys");
@@ -2502,7 +2502,7 @@ sys.stdin.buffer.read()
     #[test]
     fn a_program_that_takes_the_new_port_moves_the_brain_again_but_not_forever() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         for greedy in [false, true] {
@@ -2560,7 +2560,7 @@ sys.stdin.buffer.read()
     #[test]
     fn the_owner_proof_goes_only_to_our_listener() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("proofgate");
@@ -2601,7 +2601,7 @@ sys.stdin.buffer.read()
     #[test]
     fn an_unreadable_tcp_table_never_makes_the_brain_ready() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("notable");
@@ -2640,12 +2640,12 @@ sys.stdin.buffer.read()
     #[test]
     fn path_and_brain_cmd_are_not_taken_from_anywhere() {
         let dir = crate::settings::temp_dir("pathsearch");
-        std::fs::write(dir.join("freefall.exe"), b"").unwrap();
+        std::fs::write(dir.join("heffy.exe"), b"").unwrap();
         let abs = std::env::join_paths([dir.as_os_str()]).unwrap();
         let all = |_: &Path| true;
-        assert_eq!(find_in(&abs, "freefall.exe", &all), Some(dir.join("freefall.exe")));
+        assert_eq!(find_in(&abs, "heffy.exe", &all), Some(dir.join("heffy.exe")));
         assert_eq!(
-            find_in(&abs, "freefall.exe", &|p: &Path| p != dir.as_path()),
+            find_in(&abs, "heffy.exe", &|p: &Path| p != dir.as_path()),
             None,
             "untrusted folder"
         );
@@ -2654,13 +2654,13 @@ sys.stdin.buffer.read()
         let cwd = std::env::current_dir().unwrap();
         if let Ok(rel) = dir.strip_prefix(&cwd) {
             assert_eq!(
-                find_in(&std::env::join_paths([rel]).unwrap(), "freefall.exe", &all),
+                find_in(&std::env::join_paths([rel]).unwrap(), "heffy.exe", &all),
                 None
             );
         }
         assert!(std::env::split_paths(&OsString::from(";.;bin;;")).all(|d| d.as_os_str().is_empty() || !d.is_absolute()));
-        assert_eq!(find_in(&OsString::from(";.;bin;;"), "freefall.exe", &all), None);
-        // FREEFALL_BRAIN_CMD only with FREEFALL_DEV=1, and only in a debug
+        assert_eq!(find_in(&OsString::from(";.;bin;;"), "heffy.exe", &all), None);
+        // HEFFY_BRAIN_CMD only with HEFFY_DEV=1, and only in a debug
         // build: a release build never takes the brain from the environment (S4a).
         let cmd = Some(OsString::from("C:\\evil\\python.exe"));
         assert_eq!(dev_brain_cmd(true, None, cmd.clone()), None);
@@ -2676,7 +2676,7 @@ sys.stdin.buffer.read()
     #[test]
     fn the_stand_in_brain_gets_only_our_env_restarts_on_change_and_dies_with_the_host() {
         let Some(python) = python() else {
-            eprintln!("skipped: no Python (set FREEFALL_PYTHON)");
+            eprintln!("skipped: no Python (set HEFFY_PYTHON)");
             return;
         };
         let dir = crate::settings::temp_dir("standin");
@@ -2690,7 +2690,7 @@ sys.stdin.buffer.read()
         let mut base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         base.push(("FOO_API_KEY".into(), "inherited-dummy".into()));
         base.push(("OPENROUTER_API_KEY".into(), "inherited-dummy-2".into()));
-        base.push(("FREEFALL_SOMETHING".into(), "1".into()));
+        base.push(("HEFFY_SOMETHING".into(), "1".into()));
         let log = dir.join("logs").join("brain.log");
         let mut host = BrainHost::new()
             .with_launcher(launcher)
@@ -2734,12 +2734,12 @@ sys.stdin.buffer.read()
             .map(|n| n.as_str().unwrap())
             .collect();
         assert!(!names.contains(&"FOO_API_KEY"), "inherited key dropped: {names:?}");
-        assert!(!names.contains(&"FREEFALL_SOMETHING"));
+        assert!(!names.contains(&"HEFFY_SOMETHING"));
         assert!(names.contains(&"OPENROUTER_API_KEY"));
         assert_eq!(report["store_key"], true, "the store's key, not the inherited one");
         assert_eq!(report["app_keys"], "OPENROUTER_API_KEY");
         assert_eq!(report["token_len"], 64);
-        for n in ["FREEFALL_EXIT_WITH_APP", "PYTHONUNBUFFERED", "PYTHONUTF8"] {
+        for n in ["HEFFY_EXIT_WITH_APP", "PYTHONUNBUFFERED", "PYTHONUTF8"] {
             assert!(names.contains(&n), "{n}");
         }
         let args: Vec<&str> = report["args"]
@@ -2788,7 +2788,7 @@ sys.stdin.buffer.read()
         let Some(python) = python() else { return };
         let dir = crate::settings::temp_dir("standin-exit");
         let script = dir.join("brain.py");
-        std::fs::write(&script, "import sys\nprint('Traceback', flush=True)\nprint(\"ModuleNotFoundError: No module named 'freefall'\", file=sys.stderr, flush=True)\nsys.exit(1)\n").unwrap();
+        std::fs::write(&script, "import sys\nprint('Traceback', flush=True)\nprint(\"ModuleNotFoundError: No module named 'heffy'\", file=sys.stderr, flush=True)\nsys.exit(1)\n").unwrap();
         let mut host = BrainHost::new()
             .with_launcher(Launcher {
                 program: python,
@@ -2812,7 +2812,7 @@ sys.stdin.buffer.read()
 
     fn session_create(owner: Option<(&str, &str)>) -> String {
         let mut data = json!({
-            "client": "freefall-app/0.2",
+            "client": "heffy-app/0.2",
             "displays": [{"id": 0, "width_pt": 1920.0, "height_pt": 1080.0, "scale": 1.0, "origin": [0.0, 0.0]}],
             "modes": ["dry-run"],
             "mode": "dry-run",
@@ -2824,7 +2824,7 @@ sys.stdin.buffer.read()
             data["owner_nonce"] = json!(nonce);
             data["owner_proof"] = json!(proof);
         }
-        freefall_protocol::encode("session.create", None, 0.0, 1, &data)
+        heffy_protocol::encode("session.create", None, 0.0, 1, &data)
     }
 
     /// The first `session.created` data, or None when the brain closed.
@@ -2846,22 +2846,22 @@ sys.stdin.buffer.read()
     }
 
     /// The real brain from the dev venv, with the OpenRouter key from a
-    /// throwaway Credential Manager service. `FREEFALL_BRAIN_E2E=1`.
+    /// throwaway Credential Manager service. `HEFFY_BRAIN_E2E=1`.
     #[test]
     fn e2e_real_brain_proves_it_is_ours() {
-        if std::env::var("FREEFALL_BRAIN_E2E").as_deref() != Ok("1") {
-            eprintln!("skipped: set FREEFALL_BRAIN_E2E=1");
+        if std::env::var("HEFFY_BRAIN_E2E").as_deref() != Ok("1") {
+            eprintln!("skipped: set HEFFY_BRAIN_E2E=1");
             return;
         }
         let real_key = std::env::var("OPENROUTER_API_KEY").expect("OPENROUTER_API_KEY for the e2e test");
-        let python = std::env::var_os("FREEFALL_E2E_PYTHON")
+        let python = std::env::var_os("HEFFY_E2E_PYTHON")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("C:\\ft\\venv\\Scripts\\python.exe"));
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let store = KeyStore::with_service(&format!("ai.freefall.test-e2e-{nonce}"));
+        let store = KeyStore::with_service(&format!("dev.heffy.test-e2e-{nonce}"));
         store.set("OPENROUTER_API_KEY", &real_key).unwrap();
 
         let dir = crate::settings::temp_dir("e2e");
@@ -2872,7 +2872,7 @@ sys.stdin.buffer.read()
             .with_launcher(Launcher::dev_python(python))
             .with_log_path(log.clone())
             .with_base_env(base);
-        let port: u16 = std::env::var("FREEFALL_E2E_PORT")
+        let port: u16 = std::env::var("HEFFY_E2E_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(8791);
@@ -2924,7 +2924,7 @@ sys.stdin.buffer.read()
             assert!(created(&mut t).is_none(), "refused");
         }
 
-        // The brain saw its key as one from the app (FREEFALL_APP_KEYS), and
+        // The brain saw its key as one from the app (HEFFY_APP_KEYS), and
         // the log never holds a key value.
         let notes = host.notes().join("\n");
         assert!(!notes.contains("OPENROUTER_API_KEY, which is not"), "{notes}");

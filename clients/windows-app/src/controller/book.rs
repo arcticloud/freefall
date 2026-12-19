@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use freefall_client_core::protocol::ClockReport;
+use heffy_client_core::protocol::ClockReport;
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::HistoryItem;
@@ -170,7 +170,7 @@ pub fn timing(c: &ClockReport) -> Option<String> {
 /// key" (a password typed key by key). A line that does not parse keeps
 /// only its first word.
 pub fn words(line: &str, preview: bool, ok: bool, russian: bool) -> String {
-    use freefall_client_core::lines::{self, Line};
+    use heffy_client_core::lines::{self, Line};
     let line = line.trim();
     let verb = |done, planned| if preview { planned } else { done };
     let first: String = line
@@ -249,7 +249,7 @@ pub fn typed_words(n: usize) -> String {
 /// `type ...` lines (any spelling the client runs) are what an Insert
 /// answer runs as.
 pub fn is_type_line(line: &str) -> bool {
-    matches!(freefall_client_core::lines::parse(line), Ok(freefall_client_core::lines::Line::Type { .. }))
+    matches!(heffy_client_core::lines::parse(line), Ok(heffy_client_core::lines::Line::Type { .. }))
 }
 
 // ------------------------------------------------------------------ memory

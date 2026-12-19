@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.decide.local import risky, risky_name
+from heffy.decide.local import risky, risky_name
 
 # Any text: the request, a dialog, a name.
 TEXT = [
@@ -245,8 +245,8 @@ def test_mixed_scripts_do_not_turn_latin_text_cyrillic():
 
 # ----------------------------------------------- the gate floors on a control's name
 def test_the_gate_floors_on_a_name_only_word():
-    from freefall.commands import parse_line
-    from freefall.safety.gate import SafetyGate
+    from heffy.commands import parse_line
+    from heffy.safety.gate import SafetyGate
 
     cmd = parse_line("click 4 6")
     for title in ("Confirm", "Empty Recycle Bin", "Run anyway"):
@@ -255,8 +255,8 @@ def test_the_gate_floors_on_a_name_only_word():
 
 
 def test_an_icon_only_name_is_no_name():
-    from freefall.safety.gate import unnamed_control
-    from freefall.server.dispatch import names_control
+    from heffy.safety.gate import unnamed_control
+    from heffy.server.dispatch import names_control
 
     for title in ("\u27a4", "\u2716", "...", "+", "\U0001f5d1"):
         assert not names_control({"role": "button", "title": title}), title

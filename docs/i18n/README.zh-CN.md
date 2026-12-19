@@ -95,7 +95,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app
 C:\ft\debug\heffy.exe
 ```
 
@@ -106,7 +106,7 @@ C:\ft\debug\heffy.exe
 ```powershell
 pip install -e ".[dev]"
 pytest
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefall-windows
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app -p heffy-windows
 ```
 
 应用的整体结构见 [`clients/windows-app/README.md`](../../clients/windows-app/README.md)，安装包的构建方式见 [`clients/windows/README.md`](../../clients/windows/README.md)。提交 pull request 之前，请先阅读 [CONTRIBUTING.md](../../CONTRIBUTING.md)。

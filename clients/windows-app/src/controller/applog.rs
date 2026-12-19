@@ -41,7 +41,7 @@ pub fn clean(line: &str) -> String {
     let flat: String = line
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || freefall_client_core::session::is_format_char(c) {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || heffy_client_core::session::is_format_char(c) {
                 ' '
             } else {
                 c

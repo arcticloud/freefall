@@ -1,5 +1,5 @@
 """The exact brain commands `heffy-cli mcp` and `heffy-cli doctor --json` run
-(clients/windows/src/agent.rs: python -I -B -m freefall.cli ...), started as
+(clients/windows/src/agent.rs: python -I -B -m heffy.cli ...), started as
 real processes with a home folder of their own: an MCP handshake over stdio,
 and the doctor's JSON when no brain is running."""
 
@@ -15,11 +15,11 @@ import sys
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-BRAIN = [sys.executable, "-I", "-B", "-m", "freefall.cli"]
+BRAIN = [sys.executable, "-I", "-B", "-m", "heffy.cli"]
 
 
 def private_env(home):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FREEFALL_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HEFFY_")}
     env.update(HOME=str(home), USERPROFILE=str(home), PYTHONUTF8="1")
     return env
 

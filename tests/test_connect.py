@@ -1,4 +1,4 @@
-"""`freefall connect`: the app's model step checks a key, lists models and
+"""`heffy connect`: the app's model step checks a key, lists models and
 finds local servers, against fake servers only (no network, no key)."""
 
 from __future__ import annotations
@@ -8,9 +8,9 @@ import json
 import httpx
 import pytest
 
-from freefall import connect
-from freefall.config import Config
-from freefall.providers import ProviderError
+from heffy import connect
+from heffy.config import Config
+from heffy.providers import ProviderError
 
 KEY = "sk-test-0123456789abcdef"
 
@@ -206,7 +206,7 @@ def test_custom_endpoint_url_rules():
 
 
 def test_custom_endpoint_ping_uses_the_checked_address(monkeypatch):
-    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "https://elsewhere.example/v1")
+    monkeypatch.setenv("HEFFY_OPENAI_COMPATIBLE_BASE_URL", "https://elsewhere.example/v1")
     cfg = Config()
     got = []
     t = transport({"https://api.example.com/v1/models": (200, {"data": [{"id": "m1"}]})})
@@ -259,7 +259,7 @@ def test_tested_models_come_first(tmp_path):
 
 
 def test_the_cli_prints_one_json_line_and_never_the_key(monkeypatch, capsys):
-    from freefall.cli import build_parser
+    from heffy.cli import build_parser
 
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     seen = {}
@@ -278,7 +278,7 @@ def test_the_cli_prints_one_json_line_and_never_the_key(monkeypatch, capsys):
 
 
 def test_the_cli_reads_a_custom_key_from_its_own_variable(monkeypatch, capsys):
-    from freefall.cli import build_parser
+    from heffy.cli import build_parser
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", KEY)
@@ -292,7 +292,7 @@ def test_the_cli_reads_a_custom_key_from_its_own_variable(monkeypatch, capsys):
 
 
 def test_groq_is_an_openai_compatible_planner():
-    from freefall.providers import get_provider
+    from heffy.providers import get_provider
 
     import os
 
@@ -303,10 +303,10 @@ def test_groq_is_an_openai_compatible_planner():
 
 
 def test_serve_base_url_is_for_the_custom_provider_only(monkeypatch):
-    from freefall.cli import _serve_base_url
+    from heffy.cli import _serve_base_url
 
     cfg = Config(provider="openai-compatible:m")
-    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HEFFY_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:1/v1")
     assert _serve_base_url(cfg, "https://api.example.com/v1/") is None
     assert cfg.base_url("openai-compatible") == "https://api.example.com/v1"
     assert "http" in _serve_base_url(cfg, "http://api.example.com/v1")
@@ -384,7 +384,7 @@ def test_ready_model_choices_cover_every_provider_and_pick_one_recommended():
     assert out["anthropic"][0]["id"] == "claude-haiku-5-5"
     assert out["gemini"][0]["id"] == "gemini-3.1-flash-lite"
     # A provider's list comes from the one table in providers/__init__.py.
-    from freefall.providers import MODEL_CHOICES
+    from heffy.providers import MODEL_CHOICES
 
     assert set(MODEL_CHOICES) >= set(out)
 
@@ -404,7 +404,7 @@ def test_choices_use_the_signed_in_codex_list_when_given():
 
 
 def test_the_cli_prints_ready_models_for_the_dropdown(monkeypatch, capsys):
-    from freefall.cli import build_parser
+    from heffy.cli import build_parser
 
     monkeypatch.setattr(connect, "choices", lambda cfg: {"openai": [{"id": "gpt-6-luna", "recommended": True}]})
     args = build_parser().parse_args(["connect", "models"])

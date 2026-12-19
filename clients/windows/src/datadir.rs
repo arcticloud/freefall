@@ -1,8 +1,7 @@
 //! Heffy's own data folders (S14c, U3-3): `%APPDATA%\Heffy` (settings.json),
-//! `%LOCALAPPDATA%\Heffy` (history, memory, logs, the WebView2 profile), the
-//! Freefall names an older version used, and the brain's
-//! `%USERPROFILE%\.heffy` and `%USERPROFILE%\.config\heffy` with the
-//! `.freefall` names a brain from before the rename used (`home.py`).
+//! `%LOCALAPPDATA%\Heffy` (history, memory, logs, the WebView2 profile), and
+//! the brain's `%USERPROFILE%\.heffy` and `%USERPROFILE%\.config\heffy`.
+//! The folder names live in `home.py`.
 //!
 //! The agent never opens them, anything inside them, or the folders that
 //! hold them (`%APPDATA%`, `%LOCALAPPDATA%`, `AppData`: from there a rename
@@ -25,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 /// The folder names under `%APPDATA%` and `%LOCALAPPDATA%`.
-pub const NAMES: [&str; 2] = ["Heffy", "Freefall"];
+pub const NAMES: [&str; 1] = ["Heffy"];
 
 /// `open` of one of the folders, or of anything inside one.
 pub const REFUSED: &str = "open_failed: Heffy does not open its own data folder";
@@ -57,8 +56,6 @@ fn dirs_for(appdata: Option<&str>, local: Option<&str>, profile: Option<&str>) -
     if let Some(p) = profile.map(norm).filter(|p| !p.is_empty()) {
         out.push(format!("{p}\\.heffy"));
         out.push(format!("{p}\\.config\\heffy"));
-        out.push(format!("{p}\\.freefall"));
-        out.push(format!("{p}\\.config\\freefall"));
     }
     out
 }
@@ -274,7 +271,7 @@ mod tests {
             r"c:\users\ann\appdata\roaming\heffy\",
             r"C:\Users\Ann\AppData\Roaming\Heffy\settings.json",
             r"\\?\C:\Users\Ann\AppData\Local\Heffy\logs",
-            r"C:/Users/Ann/AppData/Local/Freefall",
+            r"C:/Users/Ann/AppData/Local/Heffy",
         ] {
             assert!(is_within(p, &d), "{p}");
         }
@@ -300,8 +297,6 @@ mod tests {
             r"C:\Users\Ann\.heffy\app-notes.json",
             r"C:\Users\Ann\.heffy\models",
             r"C:\Users\Ann\.config\heffy\config.toml",
-            r"C:\Users\Ann\.freefall\app-notes.json",
-            r"C:\Users\Ann\.config\freefall\config.toml",
             r"C:\Users\Ann\.config",
             r"C:\Users\Ann\AppData\Local\Heffy\memory.json",
         ] {
@@ -367,7 +362,7 @@ mod tests {
         assert!(named(r"~\AppData\Roaming\Heffy\settings.json", None));
         assert!(named(r"Heffy\settings.json", Some(r"C:\Users\Ann\AppData\Roaming")));
         assert!(named(r"settings.json", Some(r"C:\Users\Ann\AppData\Roaming\Heffy")));
-        assert!(named(r#""a.txt" "C:\Users\Ann\.freefall\app-notes.json""#, Some(r"C:\Users\Ann\Documents")));
+        assert!(named(r#""a.txt" "C:\Users\Ann\.heffy\app-notes.json""#, Some(r"C:\Users\Ann\Documents")));
         assert!(!named("report.docx", Some(r"C:\Users\Ann\Documents")));
         assert!(!named(r"%NOPE%\x", None));
         assert_eq!(expand("100% sure %APPDATA%", &env), r"100% sure C:\Users\Ann\AppData\Roaming");

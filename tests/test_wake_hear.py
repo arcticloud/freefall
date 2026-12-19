@@ -3,7 +3,7 @@
 The gate and the diagnostics run on the real WakeDetector with fake spotters
 (no models, no microphone, no audio played or recorded). "Test the name" runs
 on a scripted detector through the session. The keyword lines for Heffy are
-printed from the real models when they are downloaded (FREEFALL_MODELS_DIR),
+printed from the real models when they are downloaded (HEFFY_MODELS_DIR),
 and skipped otherwise.
 """
 
@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall.audio import wake
-from freefall.server import wake_listen
+from heffy.audio import wake
+from heffy.server import wake_listen
 
 from test_wake import Hit, Recorder, mic, new_session, settle
 
@@ -434,8 +434,8 @@ def test_the_test_needs_the_capability_and_a_valid_name(monkeypatch):
 
 
 def test_session_created_says_the_brain_can_test_the_name(monkeypatch):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from heffy.config import Config
+    from heffy.server.session import Session
 
     async def run():
         for caps, want in ((["wake"], True), ([], None)):

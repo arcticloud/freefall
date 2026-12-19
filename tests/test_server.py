@@ -12,14 +12,14 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
-from freefall.config import Config
-from freefall.mcp import build
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.server import Hub
-from freefall.server.session import HEADER, Session
-from freefall.server.dispatch import WireGate, stale
-from freefall.commands import parse_line, wire_line
+from heffy.config import Config
+from heffy.mcp import build
+from heffy.decide.fake import FakeDecider
+from heffy.providers.fake import FakeProvider
+from heffy.server import Hub
+from heffy.server.session import HEADER, Session
+from heffy.server.dispatch import WireGate, stale
+from heffy.commands import parse_line, wire_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 # A Mac delete shortcut the gate always asks about; the tests using it run as a
@@ -69,7 +69,7 @@ async def client(mode="dry-run", **create):
                 modes=create.pop("modes", ["dry-run", "background", "drive"]),
                 **create,
             )
-            await until(ws, "session.created", brain="freefall/0.2")
+            await until(ws, "session.created", brain="heffy/0.2")
             await until(ws, "computer.label.updated", label="Listening")
             await ws.send(frame())
             await send(ws, "media.frame.meta", seq=17, display=7)
@@ -96,7 +96,7 @@ def test_streaming_and_audio(monkeypatch):
             await ready.wait()
             yield 'done "ok"'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         async with client() as (ws, s):
@@ -214,7 +214,7 @@ def test_drive_consent_omitted_from_planner_hints():
 
 def test_stale_replans(monkeypatch):
     planner = FakeProvider(script=["click 2 3\npress space\n", 'done "new"'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client() as (ws, s):
@@ -286,7 +286,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
     from websockets.exceptions import InvalidStatus, ConnectionClosedError
-    from freefall import server
+    from heffy import server
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
@@ -323,11 +323,11 @@ def test_http_auth(monkeypatch):
     import httpx
     import secrets
 
-    monkeypatch.delenv("FREEFALL_MCP_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="FREEFALL_MCP_TOKEN"):
+    monkeypatch.delenv("HEFFY_MCP_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="HEFFY_MCP_TOKEN"):
         build(http=True).streamable_http_app()
     token = secrets.token_hex(32)
-    monkeypatch.setenv("FREEFALL_MCP_TOKEN", token)
+    monkeypatch.setenv("HEFFY_MCP_TOKEN", token)
 
     async def run():
         app = build(http=True).streamable_http_app()
@@ -375,9 +375,9 @@ def test_sdk_tools():
 def test_local_observe_uses_capture_settings(monkeypatch):
     from base64 import b64decode
 
-    from freefall.capture.capturer import Capturer
-    from freefall.capture.gate import downscale
-    from freefall.types import DisplayGeometry
+    from heffy.capture.capturer import Capturer
+    from heffy.capture.gate import downscale
+    from heffy.types import DisplayGeometry
 
     screen = Image.new("RGB", (128, 96), "white")
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
@@ -392,8 +392,8 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         self.capture_once()
         return self
 
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
+    monkeypatch.setattr("heffy.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("heffy.capture.backends.make_backend", lambda *_: Backend())
     monkeypatch.setattr(Capturer, "start", capture_one)
 
     async def run():
@@ -419,16 +419,16 @@ def test_local_observe_uses_capture_settings(monkeypatch):
 
 
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
-    from freefall.mcp import Bridge
-    from freefall.capture.capturer import Capturer
-    from freefall.types import DisplayGeometry, Frame
+    from heffy.mcp import Bridge
+    from heffy.capture.capturer import Capturer
+    from heffy.types import DisplayGeometry, Frame
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
-    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    monkeypatch.setattr("heffy.mcp.socket_path", lambda _: "unused")
+    monkeypatch.setattr("heffy.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+    monkeypatch.setattr("heffy.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("heffy.capture.backends.make_backend", lambda *_: None)
 
     def fake_start(self):
         self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
@@ -454,7 +454,7 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: FakeProvider())
     monkeypatch.setenv(
         "OPENROUTER_API_KEY", "test-key"
     )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
@@ -524,7 +524,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     import logging
     from pathlib import Path
     from websockets.asyncio.server import serve as listen
-    from freefall import server
+    from heffy import server
 
     records: list[logging.LogRecord] = []
 
@@ -610,7 +610,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     used to answer every extra chunk with "Invalid event or busy session".
     Now the rest is dropped quietly, the end says so plainly, and no audio
     leaves the Mac."""
-    from freefall.audio import stt as stt_mod
+    from heffy.audio import stt as stt_mod
 
     sent = []
     monkeypatch.setattr(stt_mod, "client", lambda *_a, **_k: sent.append(1))  # any request would land here
@@ -653,7 +653,7 @@ def test_a_web_page_retrying_does_not_fill_the_log(monkeypatch):
 
     from websockets.exceptions import InvalidOrigin
 
-    from freefall import server
+    from heffy import server
 
     f = server._ProbeFilter()
     now = [1000.0]
@@ -666,7 +666,7 @@ def test_a_web_page_retrying_does_not_fill_the_log(monkeypatch):
             import sys as _sys
 
             return logging.LogRecord(
-                "freefall.server.ws", logging.ERROR, __file__, 1, "opening handshake failed", (), _sys.exc_info()
+                "heffy.server.ws", logging.ERROR, __file__, 1, "opening handshake failed", (), _sys.exc_info()
             )
 
     first = record("https://evil.example/" + "x" * 500)

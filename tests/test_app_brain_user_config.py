@@ -1,6 +1,6 @@
 """S6: a brain started by the app (an owner token in its environment) does not
 take endpoints, keys, safety settings or a program to run from the user config
-file `~/.config/freefall/config.toml`. One file planted in the profile used to
+file `~/.config/heffy/config.toml`. One file planted in the profile used to
 reroute the provider key to another host, turn the risk check off or name a
 program for the brain to start, and survived restarts. A brain started by hand
 keeps today's behaviour: the user config is trusted."""
@@ -11,8 +11,8 @@ import os
 
 import pytest
 
-from freefall import cli, config
-from freefall.server import OWNER_TOKEN_ENV
+from heffy import cli, config
+from heffy.server import OWNER_TOKEN_ENV
 
 HOSTILE = """
 risk_check = "off"
@@ -36,9 +36,9 @@ TOKEN = "a" * 64
 def user_config(monkeypatch, tmp_path):
     p = tmp_path / "config.toml"
     p.write_text(HOSTILE, encoding="utf-8")
-    monkeypatch.setattr(config, "CONFIG_PATHS", [p, tmp_path / "absent-freefall.toml"])
-    monkeypatch.setattr(config, "CWD_CONFIG", tmp_path / "absent-freefall.toml")
-    for name in ("FREEFALL_RISK_CHECK", "FREEFALL_CONFIRMATIONS", "FREEFALL_PROVIDER", "FREEFALL_DECIDER"):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [p, tmp_path / "absent-heffy.toml"])
+    monkeypatch.setattr(config, "CWD_CONFIG", tmp_path / "absent-heffy.toml")
+    for name in ("HEFFY_RISK_CHECK", "HEFFY_CONFIRMATIONS", "HEFFY_PROVIDER", "HEFFY_DECIDER"):
         monkeypatch.delenv(name, raising=False)
     return p
 
@@ -102,9 +102,9 @@ def _serve_cfg(monkeypatch, argv):
     async def fake_serve(host, port, cfg):
         seen["cfg"] = cfg
 
-    monkeypatch.setattr("freefall.server.serve", fake_serve)
+    monkeypatch.setattr("heffy.server.serve", fake_serve)
     monkeypatch.setattr(cli, "serve_notes", lambda cfg: [])
-    monkeypatch.delenv("FREEFALL_EXIT_WITH_APP", raising=False)
+    monkeypatch.delenv("HEFFY_EXIT_WITH_APP", raising=False)
     cli.main(["serve", "--port", "0", "--provider", "openrouter:google/gemini-3.1-flash-lite", *argv])
     return seen["cfg"]
 

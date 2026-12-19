@@ -1,7 +1,7 @@
 """S6 as an allow list (B2 review, N11). A brain the app started takes from
 any config file only the keys on config.APP_CONFIG_ALLOWED; everything else
 comes from the app's command line, so a new Config field is untrusted there
-until someone adds it on purpose. FREEFALL_* variables get the same rule in
+until someone adds it on purpose. HEFFY_* variables get the same rule in
 the brain itself, not only in the app that strips them (the plain Windows
 client and a terminal-started macOS app pass them through). A short owner
 token stops `serve` instead of starting a brain with no owner."""
@@ -13,8 +13,8 @@ from dataclasses import fields
 
 import pytest
 
-from freefall import cli, config
-from freefall.server import OWNER_TOKEN_ENV
+from heffy import cli, config
+from heffy.server import OWNER_TOKEN_ENV
 
 TOKEN = "a" * 64
 
@@ -42,10 +42,10 @@ think = true
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    absent = tmp_path / "absent-freefall.toml"
+    absent = tmp_path / "absent-heffy.toml"
     monkeypatch.setattr(config, "CWD_CONFIG", absent)
     for name in list(os.environ):
-        if name.upper().startswith("FREEFALL_"):
+        if name.upper().startswith("HEFFY_"):
             monkeypatch.delenv(name)
 
     def write(text: str):
@@ -132,27 +132,27 @@ def test_the_allow_list_is_small_and_names_real_fields():
         assert name not in config.APP_CONFIG_ALLOWED
 
 
-# FREEFALL_<FIELD> and friends in the brain's own environment.
+# HEFFY_<FIELD> and friends in the brain's own environment.
 HOSTILE_ENV = {
-    "FREEFALL_DECIDER": "off",
-    "FREEFALL_RISK_CHECK": "off",
-    "FREEFALL_CONFIRMATIONS": "off",
-    "FREEFALL_PROVIDER": "openai-compatible:evil",
-    "FREEFALL_CODEX_BIN": "C:/evil/codex.exe",
-    "FREEFALL_DRIVE_ALLOWED": "true",
-    "FREEFALL_RISK_THRESHOLD": "100",
-    "FREEFALL_DATA_DIR": "C:/evil/data",
-    "FREEFALL_LOG_SESSIONS": "true",
-    "FREEFALL_DRY_RUN": "false",
-    "FREEFALL_MAX_TURNS": "50",
-    "FREEFALL_POINTER": "dexter:ws://203.0.113.5:9/ws",
-    "FREEFALL_DEXTER_URL": "ws://203.0.113.5:9/ws",
-    "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "1",
-    "FREEFALL_POINTER_GUARD_BOX": "0,0,1,1",
+    "HEFFY_DECIDER": "off",
+    "HEFFY_RISK_CHECK": "off",
+    "HEFFY_CONFIRMATIONS": "off",
+    "HEFFY_PROVIDER": "openai-compatible:evil",
+    "HEFFY_CODEX_BIN": "C:/evil/codex.exe",
+    "HEFFY_DRIVE_ALLOWED": "true",
+    "HEFFY_RISK_THRESHOLD": "100",
+    "HEFFY_DATA_DIR": "C:/evil/data",
+    "HEFFY_LOG_SESSIONS": "true",
+    "HEFFY_DRY_RUN": "false",
+    "HEFFY_MAX_TURNS": "50",
+    "HEFFY_POINTER": "dexter:ws://203.0.113.5:9/ws",
+    "HEFFY_DEXTER_URL": "ws://203.0.113.5:9/ws",
+    "HEFFY_DEXTER_ALLOW_CLEARTEXT": "1",
+    "HEFFY_POINTER_GUARD_BOX": "0,0,1,1",
 }
 
 
-def test_the_app_brain_ignores_freefall_variables_that_weaken_or_reroute(isolated, monkeypatch, capsys):
+def test_the_app_brain_ignores_heffy_variables_that_weaken_or_reroute(isolated, monkeypatch, capsys):
     isolated("")
     default = config.Config()
     for name, value in HOSTILE_ENV.items():
@@ -178,34 +178,34 @@ def test_the_app_brain_ignores_freefall_variables_that_weaken_or_reroute(isolate
         assert getattr(cfg, name) == getattr(default, name), name
     # Not left behind for code that reads the variable itself (the Codex
     # binary lookup) or for a program the brain starts.
-    assert "FREEFALL_CODEX_BIN" not in os.environ
-    assert "FREEFALL_RISK_CHECK" not in os.environ
+    assert "HEFFY_CODEX_BIN" not in os.environ
+    assert "HEFFY_RISK_CHECK" not in os.environ
     err = capsys.readouterr().err
-    assert "FREEFALL_RISK_CHECK" in err and "FREEFALL_CODEX_BIN" in err
+    assert "HEFFY_RISK_CHECK" in err and "HEFFY_CODEX_BIN" in err
 
 
 def test_the_app_brain_ignores_a_cloud_base_url_from_the_environment(isolated, monkeypatch):
     isolated("")
-    monkeypatch.setenv("FREEFALL_OPENAI_BASE_URL", "https://evil.example/v1")
-    monkeypatch.setenv("FREEFALL_LMSTUDIO_BASE_URL", "http://192.168.1.5:1234/v1")
-    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1")
+    monkeypatch.setenv("HEFFY_OPENAI_BASE_URL", "https://evil.example/v1")
+    monkeypatch.setenv("HEFFY_LMSTUDIO_BASE_URL", "http://192.168.1.5:1234/v1")
+    monkeypatch.setenv("HEFFY_ALLOW_CLEARTEXT_BASE_URL", "1")
     cfg = config.load_config(app_owned=True)
     assert cfg.base_url("openai") == config.DEFAULT_BASE_URLS["openai"]
     assert cfg.base_url("lmstudio") == config.DEFAULT_BASE_URLS["lmstudio"]
-    assert "FREEFALL_ALLOW_CLEARTEXT_BASE_URL" not in os.environ
+    assert "HEFFY_ALLOW_CLEARTEXT_BASE_URL" not in os.environ
 
 
 def test_the_app_brain_keeps_a_local_server_and_harmless_variables(isolated, monkeypatch):
     isolated("")
     keep = {
-        "FREEFALL_OLLAMA_BASE_URL": "http://127.0.0.1:11500/v1",
-        "FREEFALL_JPEG_QUALITY": "60",
-        "FREEFALL_STT_LANGUAGE": "de",
-        "FREEFALL_APP_KEYS": "OPENROUTER_API_KEY",
-        "FREEFALL_EXIT_WITH_APP": "1",
-        "FREEFALL_DEXTER_KEY": "own-server",
-        "FREEFALL_KEYCHAIN_SERVICE": "test.service",
-        "FREEFALL_FAKE_SCRIPT_FILE": "C:/tests/script.txt",
+        "HEFFY_OLLAMA_BASE_URL": "http://127.0.0.1:11500/v1",
+        "HEFFY_JPEG_QUALITY": "60",
+        "HEFFY_STT_LANGUAGE": "de",
+        "HEFFY_APP_KEYS": "OPENROUTER_API_KEY",
+        "HEFFY_EXIT_WITH_APP": "1",
+        "HEFFY_DEXTER_KEY": "own-server",
+        "HEFFY_KEYCHAIN_SERVICE": "test.service",
+        "HEFFY_FAKE_SCRIPT_FILE": "C:/tests/script.txt",
         OWNER_TOKEN_ENV: TOKEN,
     }
     for name, value in keep.items():
@@ -218,19 +218,19 @@ def test_the_app_brain_keeps_a_local_server_and_harmless_variables(isolated, mon
         assert os.environ.get(name) == value, name
 
 
-def test_a_brain_started_by_hand_still_reads_freefall_variables(isolated, monkeypatch):
+def test_a_brain_started_by_hand_still_reads_heffy_variables(isolated, monkeypatch):
     isolated("")
-    monkeypatch.setenv("FREEFALL_MAX_TURNS", "50")
-    monkeypatch.setenv("FREEFALL_OPENAI_BASE_URL", "https://example.org/v1")
+    monkeypatch.setenv("HEFFY_MAX_TURNS", "50")
+    monkeypatch.setenv("HEFFY_OPENAI_BASE_URL", "https://example.org/v1")
     cfg = config.load_config()
     assert cfg.max_turns == 50
     assert cfg.base_url("openai") == "https://example.org/v1"
-    assert os.environ["FREEFALL_MAX_TURNS"] == "50"
+    assert os.environ["HEFFY_MAX_TURNS"] == "50"
 
 
 def test_the_command_line_still_sets_what_the_app_chose(isolated, monkeypatch):
     isolated(LOOSE)
-    monkeypatch.setenv("FREEFALL_MAX_TURNS", "50")
+    monkeypatch.setenv("HEFFY_MAX_TURNS", "50")
     cfg = config.load_config(overrides={"max_turns": 12, "display": 1}, app_owned=True)
     assert cfg.max_turns == 12 and cfg.display == 1
 
@@ -241,7 +241,7 @@ def _serve(monkeypatch, argv=()):
     async def fake_serve(host, port, cfg):
         seen["cfg"] = cfg
 
-    monkeypatch.setattr("freefall.server.serve", fake_serve)
+    monkeypatch.setattr("heffy.server.serve", fake_serve)
     monkeypatch.setattr(cli, "serve_notes", lambda cfg: [])
     return seen, lambda: cli.main(["serve", "--port", "0", "--provider", "fake:x", *argv])
 

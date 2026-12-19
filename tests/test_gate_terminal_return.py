@@ -15,9 +15,9 @@ import ntpath
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate
 
 LOW = {"risk": 0}
 WT = {"role": "text", "title": "Windows PowerShell", "program": "WindowsTerminal.exe"}
@@ -207,7 +207,7 @@ def test_a_return_chord_typed_under_a_held_control_gets_the_floors():
 def test_a_return_chord_is_planned_with_the_focus(monkeypatch):
     # The brain hands the gate the focused element for Control+M and
     # Control+J too, as for Return (loop._plan); before, they had none.
-    from freefall.brain.loop import Brain
+    from heffy.brain.loop import Brain
 
     class B:
         _plan = Brain._plan

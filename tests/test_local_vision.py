@@ -1,5 +1,5 @@
 """Keep it on this PC: the vision model Heffy runs itself (local_vision.py,
-providers/local_vision.py, `freefall offline`).
+providers/local_vision.py, `heffy offline`).
 
 No real model and no network: downloads come from httpx.MockTransport, the
 runner is tests/fake_llama_server.py started as our own child process.
@@ -20,14 +20,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall import cli, local_vision as lv
-from freefall.brain.prompt import system_prompt
-from freefall.config import Config
-from freefall.providers import get_provider
-from freefall.providers import local_vision as lvp
-from freefall.providers.base import ProviderError
-from freefall.safety import egress
-from freefall.types import Frame, Message
+from heffy import cli, local_vision as lv
+from heffy.brain.prompt import system_prompt
+from heffy.config import Config
+from heffy.providers import get_provider
+from heffy.providers import local_vision as lvp
+from heffy.providers.base import ProviderError
+from heffy.safety import egress
+from heffy.types import Frame, Message
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="the runner and the TCP-table check are Windows only")
 
@@ -163,7 +163,7 @@ def _zip(files: dict[str, bytes]) -> bytes:
 @pytest.fixture
 def catalogue(tmp_path, monkeypatch):
     """A tiny runner zip and model behind a MockTransport, models in tmp."""
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     runner_zip = _zip({"llama-server.exe": b"MZ fake", "ggml-base.dll": b"dll", "llama-cli.exe": b"MZ other"})
     runner = lv.Runner(
         "runner",
@@ -240,7 +240,7 @@ def test_an_installed_brain_finds_the_runner_next_to_its_python_and_nowhere_else
     runner = put_runner(program_files)
     assert lv.bundled_runner() == runner and lv.runner_dir() == runner
     # Not a variable of the environment, and not a brain that runs from a checkout.
-    monkeypatch.setenv("FREEFALL_RUNNER_DIR", str(program_files.parent))
+    monkeypatch.setenv("HEFFY_RUNNER_DIR", str(program_files.parent))
     assert lv.runner_dir() == runner
     monkeypatch.setattr(sys, "executable", str(program_files.parent / "python.exe"))
     assert not lv.installed_brain() and lv.bundled_runner() is None
@@ -378,7 +378,7 @@ def test_the_open_for_writing_checks_the_file_it_opened_not_the_name(tmp_path):
 
 
 def test_device_txt_replaces_a_link_instead_of_writing_through_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     d = lv.model_dir("qwen3-vl-2b")
     d.mkdir(parents=True)
     victim = _hardlink_to_victim(tmp_path, d / "device.txt")
@@ -428,7 +428,7 @@ def test_the_runner_listens_on_loopback_with_a_secret_that_is_not_on_its_command
 
 
 def test_the_real_runner_command_stays_on_loopback_and_offline(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))
     s = lv.Server("qwen3-vl-2b")
     s.port = 5555
     a = s.args()
@@ -615,7 +615,7 @@ def test_the_local_vendor_is_a_provider_that_keeps_everything_here():
 
 
 def test_on_this_pc_even_named_cloud_jobs_stay_here_and_live_is_refused():
-    from freefall.audio.stt import voice_stays_local
+    from heffy.audio.stt import voice_stays_local
 
     cfg = Config(provider="local:qwen3-vl-2b", decider="openai:gpt-x", stt="openai:gpt-4o-mini-transcribe")
     cfg.named = {"decider", "stt"}
@@ -703,7 +703,7 @@ def test_on_this_pc_a_caller_cannot_name_a_server_that_could_forward_the_screen(
 
 
 def test_a_missing_model_is_a_provider_error_that_says_where_to_get_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))
     lv.stop()
     p = lvp.LocalVisionProvider("qwen3-vl-2b")
     with pytest.raises(ProviderError, match="Settings > Models"):
@@ -740,7 +740,7 @@ def test_the_card_is_the_one_llama_cpp_picks_and_fast_only_with_room_for_the_mod
 
 
 def test_speed_says_slow_without_a_card_and_believes_the_setup_test(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))
     big = [lv.GpuDevice(lv.VK_DISCRETE, "RTX 3060\x00\u2122", 12 * 2**30)]
     assert lv.speed("qwen3-vl-2b", devices=lambda: big) == (True, "RTX 3060")
     assert lv.speed("qwen3-vl-2b", devices=lambda: []) == (False, "")
@@ -756,7 +756,7 @@ def test_the_vulkan_probe_reads_this_pc_without_failing():
 
 
 def test_without_a_card_the_setup_test_runs_on_the_cpu_only(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path / "models"))
     lv.model_dir("qwen3-vl-2b").mkdir(parents=True)
     asked = []
     real = lv.Server
@@ -781,7 +781,7 @@ def test_the_speech_model_follows_the_language():
 
 
 def test_offline_plan_names_both_models_and_the_bytes_to_fetch(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(tmp_path))
     assert cli.main(["offline", "plan", "--language", "ru"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[:2] == ["vision qwen3-vl-2b", "speech gigaam:v4"]
@@ -849,15 +849,15 @@ def _brain(provider, jpeg: bytes, monkeypatch):
     from brain_host import as_brain_host
 
     as_brain_host(monkeypatch, "windows")
-    from freefall.act.executor import Executor
-    from freefall.act.quartz import DryRunBackend
-    from freefall.brain import Brain, BrainConfig
-    from freefall.capture.ring import FrameRing
-    from freefall.clock import SessionClock
-    from freefall.decide import get_decider
-    from freefall.safety.gate import SafetyGate
-    from freefall.safety.killswitch import KillSwitch
-    from freefall.types import DisplayGeometry
+    from heffy.act.executor import Executor
+    from heffy.act.quartz import DryRunBackend
+    from heffy.brain import Brain, BrainConfig
+    from heffy.capture.ring import FrameRing
+    from heffy.clock import SessionClock
+    from heffy.decide import get_decider
+    from heffy.safety.gate import SafetyGate
+    from heffy.safety.killswitch import KillSwitch
+    from heffy.types import DisplayGeometry
 
     clock, ring, backend, ks = SessionClock(), FrameRing(), DryRunBackend(), KillSwitch()
     ring.push(Frame(jpeg, 1280, 720, clock.now(), display=DisplayGeometry(1, 0, 0, 1280, 720, 1.0)))
@@ -1122,14 +1122,14 @@ def test_a_whole_task_leaves_no_socket_of_the_runner_or_the_brain_off_this_pc(tm
     assert result.status == "done" and no_network == []
 
 
-REAL = Path(__import__("os").environ.get("FREEFALL_TEST_LOCAL_MODELS", "") or "-")
+REAL = Path(__import__("os").environ.get("HEFFY_TEST_LOCAL_MODELS", "") or "-")
 
 
-@pytest.mark.skipif(not (REAL / lv.RUNNER.folder).is_dir(), reason="set FREEFALL_TEST_LOCAL_MODELS to a folder with the real model")
+@pytest.mark.skipif(not (REAL / lv.RUNNER.folder).is_dir(), reason="set HEFFY_TEST_LOCAL_MODELS to a folder with the real model")
 def test_the_real_model_clicks_save_with_the_network_off(monkeypatch, no_network):
     """With llama-server and Qwen3-VL 2B themselves: the setup test, then a
     whole task through Heffy's planner prompt, offline."""
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(REAL))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(REAL))
     lv.stop()
     import os
 
@@ -1146,7 +1146,7 @@ def test_the_real_model_clicks_save_with_the_network_off(monkeypatch, no_network
             assert runner is not None and runner.running()
             assert runner.pid() in process_tree(os.getpid())
             # And the speech model on this PC really recognises, offline.
-            from freefall.audio import local_speech
+            from heffy.audio import local_speech
 
             if local_speech.installed("gigaam:v4"):
                 local_speech._run("gigaam:v4", bytes(2 * 16000), 16000)
@@ -1187,7 +1187,7 @@ def test_named_lines_keep_only_real_click_options(line, out):
     ],
 )
 def test_numbered_lines_lose_the_copied_template_words(line, out):
-    from freefall.commands import Command, parse_line
+    from heffy.commands import Command, parse_line
 
     assert lvp.tidy(line, guide=False) == out
     assert isinstance(parse_line(out, width=1280, height=720), Command)
@@ -1335,11 +1335,11 @@ def test_a_link_higher_up_the_path_stops_the_runner(installed, tmp_path, monkeyp
     lv.models_root().rename(real / "models")
     link = tmp_path / "link"
     subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(link / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(link / "models"))
     with pytest.raises(lv.LocalVisionError, match="link"):
         lv.hold("test", trusted=trust_all).close()
     # Without the link it is fine, and every folder from the drive down is held.
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(real / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(real / "models"))
     held = lv.hold("test", trusted=trust_all)
     try:
         assert len(held.handles) >= len(Path(real / "models").parts) + 2  # drive, ..., models, runner, model
@@ -1590,7 +1590,7 @@ def test_the_runner_dies_with_the_brain_even_without_the_app(tmp_path):
 
     code = (
         "import sys, time\n"
-        "from freefall import local_vision as lv\n"
+        "from heffy import local_vision as lv\n"
         "s = lv.Server('qwen3-vl-2b', command=[sys.argv[1], sys.argv[2]], cwd=sys.argv[3])\n"
         "s.start(timeout=30)\n"
         "print(s.pid(), flush=True)\n"
@@ -1725,7 +1725,7 @@ def test_f7_the_plan_hashes_what_is_here_so_a_same_size_change_is_not_ready(inst
     """[F7] `installed` looks at sizes only (it runs at every request); the
     plan, and so Settings, hashes: a file of the right size that is not the
     pinned one means Repair, not In use."""
-    from freefall.audio import local_speech
+    from heffy.audio import local_speech
 
     monkeypatch.setattr(lv, "DEFAULT", "test")
     monkeypatch.setattr(local_speech, "installed", lambda spec: True)
@@ -1774,7 +1774,7 @@ def test_g6_the_plan_says_at_once_what_the_download_would_find_out_at_the_end(pr
     assert lv.plan_problem("test") is None
     odd = tmp_path / "\u041f\u0440\u0438\u0432\u0435\u0442"
     odd.mkdir()
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(odd / "models"))  # not made yet: the folder above is looked at
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(odd / "models"))  # not made yet: the folder above is looked at
 
     def no_short_name(path):
         if not str(path).isascii():
@@ -1783,7 +1783,7 @@ def test_g6_the_plan_says_at_once_what_the_download_would_find_out_at_the_end(pr
 
     monkeypatch.setattr(lv, "_ascii_path", no_short_name)
     why = lv.plan_problem("test")
-    assert why and "FREEFALL_MODELS_DIR" not in why, "a variable the app removes is not advice"
+    assert why and "HEFFY_MODELS_DIR" not in why, "a variable the app removes is not advice"
     assert cli.main(["offline", "plan"]) == 0
     assert capsys.readouterr().out.startswith("unavailable ")
     with pytest.raises(lv.LocalVisionError):
@@ -1813,7 +1813,7 @@ def test_g4_a_junction_above_the_models_folder_stops_install_remove_and_the_devi
     keep.write_bytes(b"precious")
     link = tmp_path / "dot-heffy"
     _junction(link, victim)
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(link / "models"))
+    monkeypatch.setenv("HEFFY_MODELS_DIR", str(link / "models"))
     before = sorted(str(p) for p in victim.rglob("*"))
     with pytest.raises(lv.LocalVisionError, match="link"):
         lv.install("test", client=client(catalogue))

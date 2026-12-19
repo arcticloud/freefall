@@ -5,7 +5,7 @@ was the only hint that no model was called."""
 
 import asyncio
 
-from freefall.providers.fake import FakeProvider
+from heffy.providers.fake import FakeProvider
 
 from test_companion import updates_until
 from test_server import client, send
@@ -13,7 +13,7 @@ from test_server import client, send
 
 def test_an_instant_command_says_no_model_and_a_planned_task_names_its_planner(monkeypatch):
     planner = FakeProvider(script=['done "ok"\n'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client() as (ws, s):

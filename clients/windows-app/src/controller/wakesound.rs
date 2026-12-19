@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::protocol::Sound;
+use heffy_client_core::protocol::Sound;
 
 /// A peak at or above this (about -48 dBFS) is sound playing.
 pub const PLAYING_PEAK: f32 = 0.004;

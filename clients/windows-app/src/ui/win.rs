@@ -361,9 +361,9 @@ pub struct Shell {
     open: Shortcut,
     hook: Option<hotkeys::TalkHook>,
     recording: bool,
-    /// The model may see Freefall's windows (`see_freefall`): their
+    /// The model may see Heffy's windows (`see_heffy`): their
     /// display affinity, as the overlay's.
-    see_freefall: bool,
+    see_heffy: bool,
     panel_visible: bool,
     panel_hidden_at: Option<Instant>,
     /// The question the panel last showed while it was open (U3-10).
@@ -571,7 +571,7 @@ fn running_apps() -> Vec<String> {
     let own = unsafe { GetCurrentProcessId() };
     let skip = [
         "applicationframehost", "textinputhost", "shellexperiencehost", "searchhost", "startmenuexperiencehost",
-        "lockapp", "heffy", "freefall-app", "freefall-brain", "systemsettingsbroker",
+        "lockapp", "heffy", "heffy-app", "heffy-brain", "systemsettingsbroker",
     ];
     let mut names: Vec<String> = Vec::new();
     for pid in pids {
@@ -678,9 +678,9 @@ impl Shell {
         set_role(panel, ROLE_PANEL);
         set_capture_affinity(panel, false);
 
-        let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
+        let solid = std::env::var("HEFFY_SOLID").is_ok_and(|v| v == "1");
         let backdrop = style_window(panel, true, !solid);
-        let devtools = page::dev_env("FREEFALL_DEVTOOLS").is_some_and(|v| v == "1");
+        let devtools = page::dev_env("HEFFY_DEVTOOLS").is_some_and(|v| v == "1");
 
         let (talk, talk_note) = hotkeys::platform_default_talk();
         let mut shell = Shell {
@@ -708,7 +708,7 @@ impl Shell {
             open: Shortcut::ALT_SHIFT_SPACE,
             hook: None,
             recording: false,
-            see_freefall: false,
+            see_heffy: false,
             panel_visible: false,
             panel_hidden_at: None,
             confirm_seen: None,
@@ -779,10 +779,10 @@ impl Shell {
             super::clicks::reset();
         }
         self.view = view.clone();
-        if view.settings.see_freefall != self.see_freefall {
-            self.see_freefall = view.settings.see_freefall;
+        if view.settings.see_heffy != self.see_heffy {
+            self.see_heffy = view.settings.see_heffy;
             for h in &self.hosts {
-                set_capture_affinity(h.hwnd, self.see_freefall);
+                set_capture_affinity(h.hwnd, self.see_heffy);
             }
         }
         self.update_tip();
@@ -1200,7 +1200,7 @@ impl Shell {
                             Ok(mut o) => page::first_navigation(&mut o, &uri),
                             Err(_) => false,
                         };
-                        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
+                        if page::dev_env("HEFFY_UI_DEBUG").is_some() {
                             eprintln!("heffy: navigation {} {}", if allow { "allowed" } else { "refused" }, uri.chars().take(40).collect::<String>());
                         }
                         if !allow {
@@ -1254,7 +1254,7 @@ impl Shell {
     }
 
     fn handle(&mut self, ev: Ev) {
-        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
+        if page::dev_env("HEFFY_UI_DEBUG").is_some() {
             eprintln!("heffy: event {}", ev.name());
         }
         match ev {
@@ -1333,7 +1333,7 @@ impl Shell {
 
     fn on_page(&mut self, i: usize, json: &str) {
         let kind = self.hosts[i].kind;
-        if page::dev_env("FREEFALL_UI_DEBUG").is_some() {
+        if page::dev_env("HEFFY_UI_DEBUG").is_some() {
             eprintln!("heffy: {} page -> {}", kind.name(), json.chars().take(160).collect::<String>());
         }
         match page::parse_message(json) {
@@ -1745,9 +1745,9 @@ impl Shell {
         };
         let Ok(hwnd) = hwnd else { return };
         set_role(hwnd, ROLE_WINDOW);
-        set_capture_affinity(hwnd, self.see_freefall);
+        set_capture_affinity(hwnd, self.see_heffy);
         MIN_SIZE.with(|m| m.borrow_mut().push((hwnd.0 as isize, (minw, minh))));
-        let solid = std::env::var("FREEFALL_SOLID").is_ok_and(|v| v == "1");
+        let solid = std::env::var("HEFFY_SOLID").is_ok_and(|v| v == "1");
         style_window(hwnd, false, !solid && self.backdrop);
         let mut host = Host::new(kind, hwnd);
         host.show_when_painted = true;

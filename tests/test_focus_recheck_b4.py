@@ -3,7 +3,7 @@
 A keyboard line the person approved acts on whatever has focus when it goes
 out. Every focus report that arrives while the question is open counts, not
 only the last one: a readable report of another control refuses the line,
-also when a report Freefall cannot read came after it (its own panel, which
+also when a report Heffy cannot read came after it (its own panel, which
 the person clicked to answer, gives exactly that, so an unreadable report
 alone changes nothing). A question asked because the focus was unknown is
 asked again, naming the control, when a report names it during the wait.
@@ -92,7 +92,7 @@ def held(ax=None):
     "during",
     [
         [held(DEL)],
-        [held(DEL), held()],  # another control, then a report Freefall cannot read
+        [held(DEL), held()],  # another control, then a report Heffy cannot read
         [held(DEL), held({"role": "", "title": "x"})],
         [held(DEL), held(MSG)],  # it went back: still not what was approved
         [held({**MSG, "program": "Slack.exe"})],

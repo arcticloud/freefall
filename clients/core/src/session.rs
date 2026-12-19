@@ -36,9 +36,9 @@ use crate::transport::{Incoming, Transport};
 pub struct OwnerAuth {
     /// 32-128 ASCII letters and digits, fresh per connection.
     pub nonce: String,
-    /// hex HMAC-SHA256(token, "freefall owner app\n" + nonce).
+    /// hex HMAC-SHA256(token, "heffy owner app\n" + nonce).
     pub app_proof: String,
-    /// hex HMAC-SHA256(token, "freefall owner brain\n" + nonce).
+    /// hex HMAC-SHA256(token, "heffy owner brain\n" + nonce).
     pub expected_brain_proof: String,
 }
 
@@ -237,7 +237,7 @@ pub const MAX_INSERT_CHARS: usize = 2000;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.2".
+    /// `client` in session.create, e.g. "heffy-windows/0.2".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,

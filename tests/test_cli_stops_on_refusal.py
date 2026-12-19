@@ -13,11 +13,11 @@ import time
 
 import pytest
 
-from freefall.act import windows
-from freefall.brain import loop
-from freefall.brain.loop import RETURN_KEYCODES
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from heffy.act import windows
+from heffy.brain import loop
+from heffy.brain.loop import RETURN_KEYCODES
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
 
 from coarse_clock import as_windows_clock
 from test_brain import make
@@ -27,8 +27,8 @@ def run_with_the_cli_monitor(brain, task, setup=None):
     """brain.run with the CLI's input monitor wiring (cli.watch_user_input):
     monitor events reach brain.interrupt on the loop, and a type line stops
     only on a takeover the brain did not ignore. Fake input only."""
-    from freefall.act.interrupt import UserInputMonitor
-    from freefall.cli import watch_user_input
+    from heffy.act.interrupt import UserInputMonitor
+    from heffy.cli import watch_user_input
 
     monitor = UserInputMonitor(brain.killswitch)
 
@@ -64,7 +64,7 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
 
 
 def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
-    from freefall.act.interrupt import ESC_KEYCODE
+    from heffy.act.interrupt import ESC_KEYCODE
 
     script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)

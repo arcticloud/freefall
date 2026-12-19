@@ -9,8 +9,8 @@
 #
 #   pwsh clients\windows-app\scripts\wake-e2e.ps1 -Heffy C:\ft-w\debug\heffy.exe -Python C:\ft-w\venv\Scripts\python.exe
 #
-# Needs the wake word and Parakeet models (freefall wake-model install;
-# freefall speech-model install parakeet:v3) and a Python with the brain
+# Needs the wake word and Parakeet models (heffy wake-model install;
+# heffy speech-model install parakeet:v3) and a Python with the brain
 # installed with the local-stt extra.
 param(
     [Parameter(Mandatory = $true)][string]$Heffy,
@@ -52,8 +52,8 @@ $trace = Join-Path $work "wake.jsonl"
 # The brain gets no key from this shell.
 Get-ChildItem env: | Where-Object { $_.Name -like "*_API_KEY" } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:APPDATA = Join-Path $work "appdata"
-$env:FREEFALL_DEV = "1"
-$env:FREEFALL_BRAIN_CMD = $Python
+$env:HEFFY_DEV = "1"
+$env:HEFFY_BRAIN_CMD = $Python
 $env:PYTHONUTF8 = "1"
 $p = Start-Process -FilePath $Heffy -PassThru -WindowStyle Hidden -ArgumentList @(
     "--headless-test", "--fake", "--script", "`"$scriptPath`"", "--out", "`"$trace`"", "--timeout", "400")

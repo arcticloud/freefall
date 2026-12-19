@@ -2,8 +2,8 @@ import asyncio
 
 import httpx
 
-from freefall.cli import _local_servers
-from freefall.config import Config
+from heffy.cli import _local_servers
+from heffy.config import Config
 
 
 def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeypatch):
@@ -29,7 +29,7 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
 
 def test_local_servers_never_take_the_environment(monkeypatch):
     """S7a: neither the loopback nor the remote check reads a proxy from the
-    environment; a remote server goes through Freefall's own proxy only."""
+    environment; a remote server goes through Heffy's own proxy only."""
     seen_trust_env = []
     real_client = httpx.AsyncClient
 

@@ -31,5 +31,5 @@ How they are used:
   carries a reserved name.
 
 To update a face, replace the file, put its new SHA-256 into `src/overlay/fonts.rs`, this table and
-`tests/test_overlay_fonts.py`, and run `cargo test -p freefall-app` and `pytest tests/test_overlay_fonts.py`: the fit tests
+`tests/test_overlay_fonts.py`, and run `cargo test -p heffy-app` and `pytest tests/test_overlay_fonts.py`: the fit tests
 of the question pill measure every face again.

@@ -1,7 +1,7 @@
 # Инструкция для Opus в Orca: проверка и сборка Heffy 0.2.4
 
 Ты — проверяющий Opus в Orca. Ветка со всей работой: `arcticloud/heffy-024`, последний HEAD ветки (код и ревью безопасности — на `fcc8e75`; после него только docs-коммиты, поверх интеграции `4e1a758`, версии 0.2.4 и пяти раундов фиксов безопасности).
-Рабочая папка владельца: `C:\Users\User\orca\workspaces\freefall\heffy-024`.
+Рабочая папка владельца: `C:\Users\User\orca\workspaces\heffy\heffy-024`.
 Сборки/таргеты — `E:\ft-build\heffy-024\final\` (`CARGO_TARGET_DIR=E:\ft-build\heffy-024\final\target`).
 Отчёт положить в `C:\ft-app\REPORT-0.2.4-OPUS-REVIEW.md` с вердиктом `PASS / REVISE / BLOCKER`.
 
@@ -26,7 +26,7 @@
 ## Сначала подтяни ветку
 
 ```sh
-cd C:/Users/User/orca/workspaces/freefall/heffy-024
+cd C:/Users/User/orca/workspaces/heffy/heffy-024
 git status --short
 git fetch origin
 git checkout arcticloud/heffy-024
@@ -94,7 +94,7 @@ git pull --rebase origin arcticloud/heffy-024
 - **Секреты**: ключи только в Windows Credential Manager; не читать `%LOCALAPPDATA%\Heffy`, `%APPDATA%\Heffy`,
   `~/.codex`, `~/.pi`, `~/.claude`, `.env`; в UI/логах/списках моделей нет ключей.
 - **Протокол**: новые поля (`voice`, `saved`, `ConfirmView.*`, `CantThink.*`, `Model.*` и др.) обратно совместимы,
-  Python/Rust/Swift/`protocol/freefall-protocol.v1.json` синхронны.
+  Python/Rust/Swift/`protocol/heffy-protocol.v1.json` синхронны.
 - **Установщик/ACL**: `Run\Heffy` пишется/удаляется от пользователя (не SYSTEM/админа), экранирование кавычек
   в `WriteRunValue` проверить в собранном MSI; `WixUnelevatedShellExec` реально не повышает права; upgrade
   не затирает выбор опций; приложение после установки создаёт `~/.heffy` с владельцем-пользователем.
@@ -109,13 +109,13 @@ git pull --rebase origin arcticloud/heffy-024
    `test_home_folder.py`, `test_connect*.py`, `test_firstrun.py`, `test_windows_msi_installer.py`, `test_brand*.py`;
    затем полный `pytest` (учесть Linux-only падения `test_install_ps1.py` / `python -I` — на Windows должны пройти).
 4. Rust на машине владельца (`CARGO_TARGET_DIR=E:\ft-build\heffy-024\final\target`):
-   `cargo test -j2 --locked --no-fail-fast` в `clients/`; отдельно `-p freefall-app`, `-p freefall-windows`,
-   `-p freefall-client-core`, `-p freefall-protocol`.
+   `cargo test -j2 --locked --no-fail-fast` в `clients/`; отдельно `-p heffy-app`, `-p heffy-windows`,
+   `-p heffy-client-core`, `-p heffy-protocol`.
    Известные пре-существующие падения на этой машине (воспроизводятся на базе `20462cb`/`1f5c944`):
    `update::install_tests::finish_verifies_while_holding_then_runs_msiexec_and_opens_heffy_again` (ACL/TEMP),
    `history::tests::saves_are_debounced_and_items_bounded` (тайминг под нагрузкой),
    `win::secure::tests::a_whole_screen_scan_stays_in_budget` (системное окно, тайминг). Новые падения — блокер.
-5. Сборка MSI: версия в `clients/Cargo.toml`, `pyproject.toml`, `src/freefall/__init__.py` уже `0.2.4`
+5. Сборка MSI: версия в `clients/Cargo.toml`, `pyproject.toml`, `src/heffy/__init__.py` уже `0.2.4`
    (`clients/Cargo.lock` обновлён). Собирает ведущий/пользователь с .NET SDK:
    `powershell -File clients\windows\packaging\build-msi.ps1 -Version 0.2.4`
    (на машине владельца .NET SDK нет — проверь, что скрипт и `Heffy.wxs` валидны, при возможности тестовая сборка
@@ -129,8 +129,8 @@ git pull --rebase origin arcticloud/heffy-024
 - Python в облаке на финальной голове: 724 теста безопасности/целевых + ранее 1500+ (полный прогон на Linux
   блокируют `test_install_ps1.py`/`python -I`-особенности и 3 падения `test_brand_texts.py`, проходящие на Windows).
 - Python на Windows владельца: 203 целевых (ACL, branding, wake/B4, open.launch, MSI source, протокол) — passed.
-- Rust на Windows владельца: 591 тест в раунде 5 (и 822 в раунде 3): `freefall-protocol`/`freefall-client-core`,
-  `freefall-windows`, `freefall-app` — passed, кроме известных пре-существующих флейков ниже.
+- Rust на Windows владельца: 591 тест в раунде 5 (и 822 в раунде 3): `heffy-protocol`/`heffy-client-core`,
+  `heffy-windows`, `heffy-app` — passed, кроме известных пре-существующих флейков ниже.
 - Реальная сборка MSI, `/passive` upgrade/uninstall, живой WGC/микрофон/динамики, UAC-починка ACL, WebView2/GUI,
   Credential Manager и старый клиент 0.2.3 на живом профиле **не проверялись** — это задача Opus/владельца.
 - `REPORT-0.2.4-fix-cap.md`, `-fix-voice.md`, `-fix-msi.md`, `-fix-p2.md`, `-security.md` — подробности фиксов.

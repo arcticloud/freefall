@@ -9,13 +9,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::fakes;
-use freefall_client_core::privacy::{CapturePlan, WindowInfo};
-use freefall_client_core::protocol::{DisplayInfo, Mode};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
-use freefall_windows::{CLIENT_NAME, frame, keys, winlist};
+use heffy_client_core::backend::{Capture, Frame};
+use heffy_client_core::fakes;
+use heffy_client_core::privacy::{CapturePlan, WindowInfo};
+use heffy_client_core::protocol::{DisplayInfo, Mode};
+use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use heffy_client_core::{Client, ClientConfig};
+use heffy_windows::{CLIENT_NAME, frame, keys, winlist};
 use serde_json::{Value, json};
 
 const T: Duration = Duration::from_millis(200);

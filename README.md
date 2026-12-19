@@ -125,7 +125,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app   # crate name still freefall-app; binary is heffy.exe
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app   # crate name still heffy-app; binary is heffy.exe
 C:\ft\debug\heffy.exe
 ```
 
@@ -136,7 +136,7 @@ The tests run offline. They use a fake model and never touch your real mouse, ke
 ```powershell
 pip install -e ".[dev]"
 pytest
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefall-windows
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app -p heffy-windows
 ```
 
 How the app is put together is in [`clients/windows-app/README.md`](clients/windows-app/README.md), and how the installer is built is in [`clients/windows/README.md`](clients/windows/README.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) before you send a pull request.

@@ -3,7 +3,7 @@
 An installed Heffy updates only from a release that carries `heffy-update.json`
 and `heffy-update.json.sig`. The `.sig` is an Ed25519 signature made with the
 update key, and every Heffy build carries the public half of that key in
-`src/freefall/update_keys.json`. The manifest names each installer with its
+`src/heffy/update_keys.json`. The manifest names each installer with its
 SHA-256 and size. Heffy refuses a manifest that does not verify, a version
 that is not newer than the installed one, and an installer whose bytes differ
 from the manifest by even one bit. It checks all of that again right before
@@ -59,7 +59,7 @@ minutes.
    in a drawer. If you lose the key, the installed copies cannot take an
    update until each person installs a new MSI by hand.
 4. Paste the printed entry into the `keys` list of
-   `src/freefall/update_keys.json`, commit it and ship that in the next
+   `src/heffy/update_keys.json`, commit it and ship that in the next
    release. From that release on, every build accepts updates signed with
    this key.
 
@@ -82,7 +82,7 @@ entry once nobody runs a build older than that.
 
 The release version lives in three files that must agree: `clients/Cargo.toml`
 (heffy.exe compares updates against it), `pyproject.toml` and
-`src/freefall/__init__.py`. Raise all three together. The release workflow
+`src/heffy/__init__.py`. Raise all three together. The release workflow
 and `build-msi.ps1` refuse a tag that is not that version
 (`scripts/ci/release_version.py`).
 

@@ -116,7 +116,7 @@ impl Folder {
     /// (`trust::hold_trusted`) and it is a plain file.
     pub fn hold(&self, name: &str) -> Result<File, String> {
         let p = self.named(name)?;
-        let f = freefall_windows::trust::hold_trusted(&p).ok_or(REFUSED)?;
+        let f = heffy_windows::trust::hold_trusted(&p).ok_or(REFUSED)?;
         if !f.metadata().is_ok_and(|m| m.is_file()) {
             return Err(REFUSED.into());
         }
@@ -332,7 +332,7 @@ mod win {
 
     pub(super) fn open(local_dir: &Path, create: bool) -> Result<Option<Folder>, String> {
         let path = super::path_in(local_dir);
-        if !freefall_windows::trust::local_path(&path) {
+        if !heffy_windows::trust::local_path(&path) {
             return Err(REFUSED.into());
         }
         let chain: Vec<&Path> = {
@@ -369,9 +369,9 @@ mod win {
             return Err(REFUSED.into());
         }
         let dir = held.last().ok_or(REFUSED)?;
-        if !freefall_windows::trust::handle_trusted(dir) {
+        if !heffy_windows::trust::handle_trusted(dir) {
             protect(dir)?;
-            if !freefall_windows::trust::handle_trusted(dir) {
+            if !heffy_windows::trust::handle_trusted(dir) {
                 return Err(REFUSED.into());
             }
         }
@@ -406,7 +406,7 @@ mod win {
     /// This user, Administrators and SYSTEM, full control, inherited by what
     /// is made inside; nothing inherited from above. Set on the open handle.
     fn protect(dir: &File) -> Result<(), String> {
-        let user = freefall_windows::trust::current_user_sid().ok_or("Could not read this account's id.")?;
+        let user = heffy_windows::trust::current_user_sid().ok_or("Could not read this account's id.")?;
         let sddl = format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
         let wide: Vec<u16> = std::ffi::OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
         let mut sd: *mut c_void = std::ptr::null_mut();
@@ -515,7 +515,7 @@ mod tests {
         );
         assert!(!local.exists());
         let f = Folder::open(&local, true).unwrap().unwrap();
-        assert!(freefall_windows::trust::only_trusted_can_write(f.path()));
+        assert!(heffy_windows::trust::only_trusted_can_write(f.path()));
         // While held, neither the folder nor anything above it can be renamed.
         assert!(std::fs::rename(&local, root.join("moved")).is_err());
         assert!(std::fs::rename(f.path(), local.join("moved")).is_err());
@@ -625,9 +625,9 @@ mod tests {
             .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
             .output()
             .unwrap();
-        assert!(!freefall_windows::trust::only_trusted_can_write(&path_in(&local)));
+        assert!(!heffy_windows::trust::only_trusted_can_write(&path_in(&local)));
         let f = Folder::open(&local, true).unwrap().unwrap();
-        assert!(freefall_windows::trust::only_trusted_can_write(f.path()));
+        assert!(heffy_windows::trust::only_trusted_can_write(f.path()));
         drop(f);
         let _ = std::fs::remove_dir_all(&root);
     }

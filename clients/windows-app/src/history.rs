@@ -86,7 +86,7 @@ pub fn clamp_item(i: &mut HistoryItem) {
 pub fn scrub_step(s: &mut String) {
     // An older version also kept a line it could not name as it was
     // (`TYPE "x"`, `write "x"`): it says what it did now (U3-6).
-    if !s.starts_with("Typed ") && freefall_client_core::lines::parse(s).is_ok() {
+    if !s.starts_with("Typed ") && heffy_client_core::lines::parse(s).is_ok() {
         *s = crate::controller::book::words(s, false, true, false);
         return;
     }
@@ -218,7 +218,7 @@ impl History {
         if self.writer.is_none() {
             let (tx, rx) = channel::<Vec<HistoryItem>>();
             let path = self.path.clone();
-            let join = std::thread::Builder::new().name("freefall-history".into()).spawn(move || {
+            let join = std::thread::Builder::new().name("heffy-history".into()).spawn(move || {
                 while let Ok(mut items) = rx.recv() {
                     // Only the newest snapshot matters.
                     while let Ok(newer) = rx.try_recv() {

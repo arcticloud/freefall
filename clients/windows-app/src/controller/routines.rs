@@ -17,7 +17,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use freefall_client_core::protocol::brain::LocalRoutine;
+use heffy_client_core::protocol::brain::LocalRoutine;
 use serde::{Deserialize, Serialize};
 
 pub const ROUTINES_FILE: &str = "routines.json";

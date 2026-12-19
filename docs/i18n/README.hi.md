@@ -95,7 +95,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app
 C:\ft\debug\heffy.exe
 ```
 
@@ -106,7 +106,7 @@ C:\ft\debug\heffy.exe
 ```powershell
 pip install -e ".[dev]"
 pytest
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefall-windows
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app -p heffy-windows
 ```
 
 ऐप अंदर से कैसे बना है, यह [`clients/windows-app/README.md`](../../clients/windows-app/README.md) में लिखा है, और इंस्टॉलर कैसे बिल्ड होता है, यह [`clients/windows/README.md`](../../clients/windows/README.md) में। Pull request भेजने से पहले [CONTRIBUTING.md](../../CONTRIBUTING.md) पढ़ लें।

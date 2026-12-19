@@ -3,7 +3,7 @@
 //! Dry-run resolution always runs: it reads the Start menu, App Paths and
 //! the known folders, and launches nothing. Everything that shows a window
 //! (the fixture, a Drive launch through a shortcut the test makes in its own
-//! folder) runs only with FREEFALL_WINDOWS_E2E=1, like the other end-to-end
+//! folder) runs only with HEFFY_WINDOWS_E2E=1, like the other end-to-end
 //! tests, and touches only processes the test started.
 #![cfg(windows)]
 
@@ -11,19 +11,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::SECURE_ROLE;
-use freefall_client_core::open::{self as core_open, OpenKind, OpenOutcome, OpenRequest};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
-use freefall_windows::win::open::{self, OpenConfig};
-use freefall_windows::{win, winlist};
+use heffy_client_core::backend::SECURE_ROLE;
+use heffy_client_core::open::{self as core_open, OpenKind, OpenOutcome, OpenRequest};
+use heffy_client_core::privacy::TargetBinding;
+use heffy_client_core::protocol::Mode;
+use heffy_windows::win::open::{self, OpenConfig};
+use heffy_windows::{win, winlist};
 use windows::Win32::Foundation::HWND;
 
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 (shows the fixture window)");
+    if std::env::var("HEFFY_WINDOWS_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set HEFFY_WINDOWS_E2E=1 (shows the fixture window)");
         return false;
     }
     true
@@ -89,7 +89,7 @@ impl Drop for Proc {
 
 fn fixture() -> (Proc, TargetBinding) {
     let mut child = Proc(
-        Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        Command::new(env!("CARGO_BIN_EXE_heffy-fixture"))
             .stdout(Stdio::piped())
             .spawn()
             .expect("start the fixture"),
@@ -180,9 +180,9 @@ fn with_a_target_open_stays_on_it() {
     win::init().unwrap();
     let (_fx, target) = fixture();
     let cfg = OpenConfig::system();
-    let bound = Some((target, "freefall-fixture"));
+    let bound = Some((target, "heffy-fixture"));
     for mode in [Mode::DryRun, Mode::Background] {
-        let r = ask(&cfg, "freefall-fixture", mode, bound).unwrap();
+        let r = ask(&cfg, "heffy-fixture", mode, bound).unwrap();
         assert_eq!((r.kind, r.opened_app), (OpenKind::App, None), "{mode:?}");
         for elsewhere in ["notepad", "Downloads", "https://example.com", "mailto:a@example.com"] {
             let e = ask(&cfg, elsewhere, mode, bound).unwrap_err();
@@ -190,9 +190,9 @@ fn with_a_target_open_stays_on_it() {
         }
     }
     // Drive brings the bound instance forward and names it.
-    let r = ask(&cfg, "freefall-fixture", Mode::Drive, bound).unwrap();
-    assert_eq!(r.opened_app.as_deref(), Some("freefall-fixture"));
-    assert_eq!(pids_of("freefall-fixture"), vec![target.pid], "no second instance");
+    let r = ask(&cfg, "heffy-fixture", Mode::Drive, bound).unwrap();
+    assert_eq!(r.opened_app.as_deref(), Some("heffy-fixture"));
+    assert_eq!(pids_of("heffy-fixture"), vec![target.pid], "no second instance");
 }
 
 /// Writes `<dir>\<name>.lnk` pointing at `exe`.
@@ -223,18 +223,18 @@ fn drive_opens_an_app_from_a_start_menu_folder() {
     std::fs::create_dir_all(dir.join("Tools")).unwrap();
     shortcut(
         &dir.join("Tools"),
-        "Freefall Fixture",
-        Path::new(env!("CARGO_BIN_EXE_freefall-fixture")),
+        "Heffy Fixture",
+        Path::new(env!("CARGO_BIN_EXE_heffy-fixture")),
     );
     let cfg = OpenConfig::only(vec![dir.clone()]);
-    let before = pids_of("freefall-fixture");
+    let before = pids_of("heffy-fixture");
 
-    let dry = ask(&cfg, "Freefall Fixture", Mode::DryRun, None).unwrap();
+    let dry = ask(&cfg, "Heffy Fixture", Mode::DryRun, None).unwrap();
     assert_eq!((dry.kind, dry.opened_app.as_deref()), (OpenKind::App, None));
-    assert_eq!(pids_of("freefall-fixture"), before, "dry-run launches nothing");
+    assert_eq!(pids_of("heffy-fixture"), before, "dry-run launches nothing");
 
-    let r = ask(&cfg, "freefall fixture", Mode::Drive, None);
-    let launched: Vec<u32> = pids_of("freefall-fixture")
+    let r = ask(&cfg, "heffy fixture", Mode::Drive, None);
+    let launched: Vec<u32> = pids_of("heffy-fixture")
         .into_iter()
         .filter(|p| !before.contains(p))
         .collect();
@@ -245,6 +245,6 @@ fn drive_opens_an_app_from_a_start_menu_folder() {
     let r = r.unwrap();
     eprintln!("opened: {r:?}, new pids {launched:?}");
     assert_eq!((r.kind, r.via), (OpenKind::App, "shell"));
-    assert_eq!(r.opened_app.as_deref(), Some("freefall-fixture"));
+    assert_eq!(r.opened_app.as_deref(), Some("heffy-fixture"));
     assert_eq!(launched.len(), 1, "one new instance");
 }

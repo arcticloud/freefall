@@ -1,6 +1,6 @@
 //! Drawings on the overlay: the `x-draw` lines (protocol
-//! `protocol/freefall-protocol.v1.json`, docs/draw.md; mirror of macOS
-//! `FreefallCore/Draw.swift` and `DrawGeometry.swift`), the v1 `ink.draw`
+//! `protocol/heffy-protocol.v1.json`, docs/draw.md; mirror of macOS
+//! `HeffyCore/Draw.swift` and `DrawGeometry.swift`), the v1 `ink.draw`
 //! event, the board with its limits, and the geometry the renderer strokes.
 //! Pure and unit tested.
 //!

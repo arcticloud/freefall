@@ -477,12 +477,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
-name = "freefall-app"
+name = "heffy-app"
 version = "0.2.4"
 dependencies = [
- "freefall-client-core",
- "freefall-protocol",
- "freefall-windows",
+ "heffy-client-core",
+ "heffy-protocol",
+ "heffy-windows",
  "serde",
  "serde_json",
  "webview2-com",
@@ -491,40 +491,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-client-core"
+name = "heffy-client-core"
 version = "0.2.4"
 dependencies = [
- "freefall-protocol",
+ "heffy-protocol",
  "serde",
  "serde_json",
  "tungstenite",
 ]
 
 [[package]]
-name = "freefall-gate"
+name = "heffy-gate"
 version = "0.2.4"
 dependencies = [
  "fancy-regex",
- "freefall-lines",
- "freefall-pycompat",
+ "heffy-lines",
+ "heffy-pycompat",
  "regex",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "freefall-lines"
+name = "heffy-lines"
 version = "0.2.4"
 dependencies = [
- "freefall-pycompat",
+ "heffy-pycompat",
  "serde_json",
 ]
 
 [[package]]
-name = "freefall-linux"
+name = "heffy-linux"
 version = "0.2.4"
 dependencies = [
- "freefall-client-core",
+ "heffy-client-core",
  "jpeg-encoder",
  "pipewire",
  "serde",
@@ -534,7 +534,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-protocol"
+name = "heffy-protocol"
 version = "0.2.4"
 dependencies = [
  "serde",
@@ -542,17 +542,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-pycompat"
+name = "heffy-pycompat"
 version = "0.2.4"
 dependencies = [
  "fancy-regex",
 ]
 
 [[package]]
-name = "freefall-windows"
+name = "heffy-windows"
 version = "0.2.4"
 dependencies = [
- "freefall-client-core",
+ "heffy-client-core",
  "serde_json",
  "windows",
 ]

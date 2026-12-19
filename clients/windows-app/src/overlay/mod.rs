@@ -101,7 +101,7 @@ fn spawn_with(
     let (tx, rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let join = std::thread::Builder::new()
-        .name("freefall-overlay".into())
+        .name("heffy-overlay".into())
         .spawn(move || win::run(rx, actions, opts, ready_tx))
         .map_err(|e| format!("overlay thread: {e}"))?;
     let thread_id = ready_rx

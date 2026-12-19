@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall import _win32
-from freefall.providers import chatgpt
+from heffy import _win32
+from heffy.providers import chatgpt
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
 EVERYONE = "S-1-1-0"
@@ -143,11 +143,11 @@ def test_codex_gets_windows_basics_and_no_keys(home):
         "USERPROFILE": str(home),
         "ComSpec": r"C:\Windows\System32\cmd.exe",
         "OPENAI_API_KEY": "sk-test-not-for-codex-0000",
-        "FREEFALL_APP_KEYS": "OPENAI_API_KEY",
+        "HEFFY_APP_KEYS": "OPENAI_API_KEY",
         "PATH": "",
     }
     child = chatgpt.child_env(str(shim), env, home)
     assert {"SystemRoot", "USERPROFILE", "ComSpec"} <= set(child)
-    assert "OPENAI_API_KEY" not in child and "FREEFALL_APP_KEYS" not in child
+    assert "OPENAI_API_KEY" not in child and "HEFFY_APP_KEYS" not in child
     folders = child["PATH"].split(";")
     assert str(npm) in folders and any(f.lower().endswith("system32") for f in folders)

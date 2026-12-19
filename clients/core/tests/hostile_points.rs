@@ -6,16 +6,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use freefall_client_core::fakes;
-use freefall_client_core::protocol::{encode, ev};
-use freefall_client_core::session::{Client, ClientConfig, SessionEvent};
-use freefall_client_core::transport::{Transport, mem_pair};
+use heffy_client_core::fakes;
+use heffy_client_core::protocol::{encode, ev};
+use heffy_client_core::session::{Client, ClientConfig, SessionEvent};
+use heffy_client_core::transport::{Transport, mem_pair};
 use serde_json::json;
 
 fn safety_at(x: f64, y: f64) -> Option<[f64; 2]> {
     let (transport, mut brain) = mem_pair();
     let (backends, _h) = fakes::backends(None);
-    let mut c = Client::new(ClientConfig::new("freefall-windows/test"), transport, backends);
+    let mut c = Client::new(ClientConfig::new("heffy-windows/test"), transport, backends);
     let seen: Rc<RefCell<Vec<SessionEvent>>> = Rc::default();
     let s2 = seen.clone();
     c.set_event_sink(Box::new(move |e| s2.borrow_mut().push(e)));

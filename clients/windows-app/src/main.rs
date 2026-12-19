@@ -1,6 +1,6 @@
-//! `freefall-app`: Freefall for Windows as a desktop app. A tray icon, a
+//! `heffy-app`: Heffy for Windows as a desktop app. A tray icon, a
 //! panel (WebView2), hold-to-talk voice, the companion overlay and the brain
-//! it starts and keeps. The CLI client `freefall-windows` stays for scripts.
+//! it starts and keeps. The CLI client `heffy-windows` stays for scripts.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod audio;
@@ -34,7 +34,7 @@ fn harden() {
     // DLLs load from System32 only (S4b): WebView2Loader is linked in, so
     // the app's own folder is not needed either.
     #[cfg(windows)]
-    if let Err(e) = freefall_windows::win::harden_process() {
+    if let Err(e) = heffy_windows::win::harden_process() {
         ui::fatal(&e);
         std::process::exit(1);
     }
@@ -117,8 +117,8 @@ mod harden_tests {
     fn the_app_is_built_as_heffy_exe() {
         assert_eq!(env!("CARGO_BIN_NAME"), "heffy");
         let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
-        assert!(freefall_windows::winlist::is_own_image(exe, exe));
-        assert!(freefall_windows::winlist::same_program(exe, exe));
+        assert!(heffy_windows::winlist::is_own_image(exe, exe));
+        assert!(heffy_windows::winlist::same_program(exe, exe));
     }
 
     #[test]
@@ -175,7 +175,7 @@ mod harden_tests {
         ] {
             assert!(super::is_webview2_env(n), "{n}");
         }
-        for n in ["PATH", "LOCALAPPDATA", "FREEFALL_DEVTOOLS", "MY_WEBVIEW2_NOTE"] {
+        for n in ["PATH", "LOCALAPPDATA", "HEFFY_DEVTOOLS", "MY_WEBVIEW2_NOTE"] {
             assert!(!super::is_webview2_env(n), "{n}");
         }
     }

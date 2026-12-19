@@ -16,8 +16,8 @@
 //! person's other devices (`CanIncludeInClipboardHistory` and
 //! `CanUploadToCloudClipboard`, both 0).
 
-use freefall_client_core::protocol::{Mode, WireCommand};
-use freefall_client_core::session::{LineContext, LineHook};
+use heffy_client_core::protocol::{Mode, WireCommand};
+use heffy_client_core::session::{LineContext, LineHook};
 use serde_json::{Value, json};
 
 /// The brain cuts at most a whole frame; this bounds a bad message.
@@ -254,7 +254,7 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::protocol::CopyImage;
+    use heffy_client_core::protocol::CopyImage;
 
     fn ctx(mode: Mode, drive_consent: bool, bound: bool) -> LineContext {
         LineContext { mapping: None, element: None, session_mode: mode, drive_consent, bound }

@@ -5,15 +5,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Focused, Input};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::media;
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig, SessionEvent};
+use heffy_client_core::backend::{AxAction, Focused, Input};
+use heffy_client_core::fakes::{self, FakeHandles};
+use heffy_client_core::media;
+use heffy_client_core::plan::PlannedEvent;
+use heffy_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use heffy_client_core::protocol::*;
+use heffy_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use heffy_client_core::{Client, ClientConfig, SessionEvent};
 use serde_json::{Value, json};
 
 const APP: TargetBinding = TargetBinding {
@@ -56,7 +56,7 @@ impl Brain {
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("heffy-test/0.1");
     cfg.mode = mode;
     if private {
         cfg.scope = CaptureScope::Private {
@@ -66,7 +66,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
         };
     }
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
@@ -190,7 +190,7 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 
 #[test]
 fn a_line_hook_answers_the_lines_the_client_handles_itself() {
-    use freefall_client_core::session::LineContext;
+    use heffy_client_core::session::LineContext;
     use std::sync::{Arc, Mutex};
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     let seen: Arc<Mutex<Vec<(String, Option<LineContext>)>>> = Arc::default();
@@ -446,8 +446,8 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 
 #[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use heffy_client_core::backend::{Capture, Frame};
+    use heffy_client_core::privacy::{CapturePlan, WindowInfo};
 
     struct Screens(fakes::FakeCapture);
 
@@ -488,7 +488,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
         owner: Some(APP),
         ..Default::default()
     }));
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("heffy-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 7,
         binding: APP,
@@ -519,8 +519,8 @@ fn each_capture_cycle_reads_the_live_display_layout() {
     // layout before it reads bounds, so the frame's region follows the
     // monitor instead of the startup coordinates (Private mode found no
     // target window there before).
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use heffy_client_core::backend::{Capture, Frame};
+    use heffy_client_core::privacy::{CapturePlan, WindowInfo};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -572,7 +572,7 @@ fn each_capture_cycle_reads_the_live_display_layout() {
         os: os.clone(),
         live: [0.0, 0.0],
     });
-    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let mut cfg = ClientConfig::new("heffy-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: APP,
@@ -605,9 +605,9 @@ fn each_capture_cycle_reads_the_live_display_layout() {
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(
-        ClientConfig::new("freefall-windows/0.1"),
+        ClientConfig::new("heffy-windows/0.1"),
         client_end,
         fakes::backends(None).0,
     );
@@ -616,9 +616,9 @@ fn session_create_carries_the_platform() {
     let (_, mut brain2) = {
         let (client_end, brain_end) = mem_pair();
         let mut b = Brain(brain_end);
-        b.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+        b.say("session.created", json!({"session": "s_2", "brain": "heffy/0.2"}));
         let mut c = Client::new(
-            ClientConfig::new("freefall-test/0.1"),
+            ClientConfig::new("heffy-test/0.1"),
             client_end,
             fakes::backends(None).0,
         );
@@ -635,11 +635,11 @@ fn session_create_carries_the_platform() {
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(None);
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("heffy-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
@@ -882,7 +882,7 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 
 /// A session whose fake input can open: `open` is advertised in session.create.
 fn opening_session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles, Value) {
-    use freefall_client_core::open::{OpenKind, OpenOutcome};
+    use heffy_client_core::open::{OpenKind, OpenOutcome};
     let (client_end, brain_end) = mem_pair();
     let (backends, h) = fakes::backends(private.then_some(APP));
     *h.opener.borrow_mut() = Some(Box::new(|req| {
@@ -902,7 +902,7 @@ fn opening_session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, F
             exe: None,
         })
     }));
-    let mut cfg = ClientConfig::new("freefall-windows/0.2");
+    let mut cfg = ClientConfig::new("heffy-windows/0.2");
     cfg.mode = mode;
     cfg.drive_consent = mode == Mode::Drive;
     if private {
@@ -913,7 +913,7 @@ fn opening_session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, F
         };
     }
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
@@ -992,8 +992,8 @@ fn session_create_without_open() -> (Client<MemTransport>, Brain, FakeHandles, V
     let (client_end, brain_end) = mem_pair();
     let (backends, h) = fakes::backends(None);
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
-    let mut c = Client::new(ClientConfig::new("freefall-linux/0.2"), client_end, backends);
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
+    let mut c = Client::new(ClientConfig::new("heffy-linux/0.2"), client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
     (c, brain, h, create)
@@ -1001,7 +1001,7 @@ fn session_create_without_open() -> (Client<MemTransport>, Brain, FakeHandles, V
 
 #[test]
 fn client_state_reports_the_focused_element_with_the_last_command() {
-    use freefall_client_core::backend::Focused;
+    use heffy_client_core::backend::Focused;
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     // No pointer from the backend and none from a UI: no state of its own.
     assert!(!c.report_state(None).unwrap());
@@ -1195,7 +1195,7 @@ fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<
         name: "FixtureApp".into(),
     };
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(T).unwrap();
     brain.expect("session.create");
@@ -1206,7 +1206,7 @@ fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<
 
 #[test]
 fn background_off_target_window_refusals_get_distinct_local_hints() {
-    let (mut c, mut brain, h) = off_target_session("freefall-windows/0.1", Mode::Background, "off_target_window");
+    let (mut c, mut brain, h) = off_target_session("heffy-windows/0.1", Mode::Background, "off_target_window");
     let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
     let r = command(
         &mut brain,
@@ -1248,9 +1248,9 @@ fn background_off_target_window_refusals_get_distinct_local_hints() {
 
 #[test]
 fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures() {
-    let windows = "freefall-windows/0.1";
+    let windows = "heffy-windows/0.1";
     for (client, mode, error) in [
-        ("freefall-linux/0.1", Mode::Background, "off_target_window"),
+        ("heffy-linux/0.1", Mode::Background, "off_target_window"),
         (windows, Mode::Drive, "off_target_window"),
         (
             windows,
@@ -1300,8 +1300,8 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
     let (backends, h) = fakes::backends(None);
     *h.points.borrow_mut() = true;
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
-    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
+    let mut c = Client::new(ClientConfig::new("heffy-test/0.1"), client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let caps = brain.expect("session.create")["capabilities"].clone();
     assert!(caps.as_array().unwrap().contains(&json!("ax.at")), "{caps}");
@@ -1359,9 +1359,9 @@ fn a_point_query_names_the_control_under_a_pixel_click() {
 fn a_backend_that_cannot_name_points_does_not_say_ax_at() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     let mut c = Client::new(
-        ClientConfig::new("freefall-test/0.1"),
+        ClientConfig::new("heffy-test/0.1"),
         client_end,
         fakes::backends(None).0,
     );
@@ -1379,7 +1379,7 @@ fn launch_session(open_launch: bool) -> (Client<MemTransport>, Brain, FakeHandle
 }
 
 fn launch_session_with_owner(open_launch: bool, verified: bool) -> (Client<MemTransport>, Brain, FakeHandles, Value, Seen) {
-    use freefall_client_core::open::{OpenKind, OpenOutcome};
+    use heffy_client_core::open::{OpenKind, OpenOutcome};
     let (client_end, brain_end) = mem_pair();
     let (backends, h) = fakes::backends(None);
     *h.opener.borrow_mut() = Some(Box::new(|req| {
@@ -1395,16 +1395,16 @@ fn launch_session_with_owner(open_launch: bool, verified: bool) -> (Client<MemTr
             exe: (req.launch && kind == OpenKind::App).then(|| "msedge".into()),
         })
     }));
-    let mut cfg = ClientConfig::new("freefall-windows/0.2");
+    let mut cfg = ClientConfig::new("heffy-windows/0.2");
     cfg.mode = Mode::DryRun;
     cfg.open_launch = open_launch;
     cfg.extra_capabilities.push(ev::VOICE_ACT_NOW.into());
     cfg.confirm = ConfirmPolicy::Ask;
-    cfg.owner = verified.then(|| freefall_client_core::session::OwnerAuth {
+    cfg.owner = verified.then(|| heffy_client_core::session::OwnerAuth {
         nonce: "a".repeat(32), app_proof: "1".repeat(64), expected_brain_proof: "2".repeat(64),
     });
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "wake": true}));
     let mut c = Client::new(cfg, client_end, backends);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = seen.clone();
@@ -1447,7 +1447,7 @@ fn launch_metadata_cannot_authorize_an_unsolicited_or_different_open() {
 
 #[test]
 fn the_launch_step_opens_the_persons_own_open_for_real_and_says_what() {
-    use freefall_client_core::open::OpenKind;
+    use heffy_client_core::open::OpenKind;
     let (mut c, mut brain, h, create, seen) = launch_session(true);
     let caps = create["capabilities"].as_array().unwrap();
     assert!(caps.contains(&json!("open")) && caps.contains(&json!("open.launch")));
@@ -1517,7 +1517,7 @@ fn a_talk_key_open_needs_actual_audio() {
 
 #[test]
 fn a_wake_launch_during_playback_still_needs_a_physical_yes() {
-    use freefall_client_core::protocol::WakeStart;
+    use heffy_client_core::protocol::WakeStart;
     let (mut c, mut brain, h, _, _) = launch_session(true);
     c.start_wake(&WakeStart { words: vec!["Heffy".into()], sensitivity: None }).unwrap();
     brain.expect(ev::WAKE_START);
@@ -1528,7 +1528,7 @@ fn a_wake_launch_during_playback_still_needs_a_physical_yes() {
     brain.say("wake.ended", json!({"heard":true}));
     c.pump(T).unwrap();
     assert!(c.take_wake_request());
-    c.send_wake_sound(freefall_client_core::protocol::Sound::Playing).unwrap();
+    c.send_wake_sound(heffy_client_core::protocol::Sound::Playing).unwrap();
     brain.expect(ev::WAKE_SOUND);
     task(&mut brain, &mut c, "t1", "active", "wake", "builtin");
     assert_eq!(command(&mut brain, &mut c, launch_cmd("Microsoft Edge"))[0]["ok"], false);
@@ -1544,7 +1544,7 @@ fn a_wake_launch_during_playback_still_needs_a_physical_yes() {
 
 #[test]
 fn a_spoken_yes_to_a_wake_launch_grants_the_same_one_use_launch() {
-    use freefall_client_core::protocol::{Sound, WakeStart};
+    use heffy_client_core::protocol::{Sound, WakeStart};
     let (mut c, mut brain, h, _, _) = launch_session(true);
     c.start_wake(&WakeStart { words: vec!["Хеффи".into()], sensitivity: None }).unwrap();
     brain.expect(ev::WAKE_START);
@@ -1582,7 +1582,7 @@ fn a_spoken_yes_to_a_wake_launch_grants_the_same_one_use_launch() {
 
 #[test]
 fn a_wake_launch_on_a_silent_pc_consumes_its_authority_once() {
-    use freefall_client_core::protocol::{Sound, WakeStart};
+    use heffy_client_core::protocol::{Sound, WakeStart};
     let (mut c, mut brain, h, _, _) = launch_session(true);
     c.start_wake(&WakeStart { words: vec!["Heffy".into()], sensitivity: None }).unwrap();
     brain.expect(ev::WAKE_START);
@@ -1634,7 +1634,7 @@ fn an_unverified_brain_never_gets_launch() {
 
 #[test]
 fn only_the_persons_own_instant_open_may_launch() {
-    let refused = json!(freefall_client_core::open::LAUNCH_REFUSED);
+    let refused = json!(heffy_client_core::open::LAUNCH_REFUSED);
     let (mut c, mut brain, h, _, seen) = launch_session(true);
     // No task of the person's running: nothing launches.
     let r = command(&mut brain, &mut c, launch_cmd("Notepad"));
@@ -1673,7 +1673,7 @@ fn only_the_persons_own_instant_open_may_launch() {
 
 #[test]
 fn launch_needs_the_launch_step() {
-    let refused = json!(freefall_client_core::open::LAUNCH_REFUSED);
+    let refused = json!(heffy_client_core::open::LAUNCH_REFUSED);
     // Not offered: the flag from the brain changes nothing.
     let (mut c, mut brain, h, create, _) = launch_session(false);
     assert!(!create["capabilities"].as_array().unwrap().contains(&json!("open.launch")));

@@ -1,9 +1,9 @@
 """S7a (the Python half): every connection the brain opens to a cloud provider
-is set up in one place (freefall/net.py) with trust_env=False and certifi's
+is set up in one place (heffy/net.py) with trust_env=False and certifi's
 roots. HTTPS_PROXY plus SSL_CERT_FILE in the user environment used to route
 planner traffic through a foreign proxy with a foreign root, key header and
 screenshots readable; SSLKEYLOGFILE wrote the TLS session keys to a file. A
-user who needs a proxy sets `proxy` in Freefall's own trusted config."""
+user who needs a proxy sets `proxy` in Heffy's own trusted config."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall import config, net
-from freefall.providers import _http
+from heffy import config, net
+from heffy.providers import _http
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "freefall"
+SRC = Path(__file__).resolve().parents[1] / "src" / "heffy"
 HOSTILE_ENV = {
     "HTTPS_PROXY": "http://203.0.113.7:8080",
     "HTTP_PROXY": "http://203.0.113.7:8080",
@@ -92,7 +92,7 @@ def test_websockets_get_no_environment_proxy(hostile_env):
     assert opts["proxy"] is None and opts["ssl"] is net.ssl_context()
 
 
-def test_freefalls_own_proxy_is_used_for_remote_hosts_only(hostile_env):
+def test_heffys_own_proxy_is_used_for_remote_hosts_only(hostile_env):
     net.configure("http://127.0.0.1:3128")
     assert not uses_no_proxy(net.sync_client("https://openrouter.ai"))
     assert uses_no_proxy(net.sync_client("http://127.0.0.1:11434/v1"))
@@ -120,7 +120,7 @@ def test_a_client_cannot_be_given_its_own_trust_env_verify_or_proxy():
 
 def _load(monkeypatch, tmp_path, user: str = "", cwd: str = "", **kw):
     u = tmp_path / "config.toml"
-    c = tmp_path / "freefall.toml"
+    c = tmp_path / "heffy.toml"
     u.write_text(user, encoding="utf-8")
     c.write_text(cwd, encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_PATHS", [u, c])
@@ -145,7 +145,7 @@ def test_the_app_brain_does_not_take_the_proxy_from_the_user_config(monkeypatch,
 
 
 def test_the_environment_cannot_set_the_proxy(monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_PROXY", "http://203.0.113.7:8080")
+    monkeypatch.setenv("HEFFY_PROXY", "http://203.0.113.7:8080")
     cfg = _load(monkeypatch, tmp_path)
     assert cfg.proxy == "" and net.configured_proxy() == ""
 
@@ -182,7 +182,7 @@ def test_the_allowed_direct_clients_turn_the_environment_off():
 
 
 def test_the_configured_proxys_password_is_scrubbed(monkeypatch):
-    from freefall.redact import redact
+    from heffy.redact import redact
 
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     net.configure("http://me:s3cret-proxy-pw@127.0.0.1:3128")

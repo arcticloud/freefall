@@ -400,7 +400,7 @@ impl Model {
             OverlayCmd::Confirm { id, summary, seconds, more } => {
                 let seconds = if seconds.is_finite() { seconds.clamp(1.0, 3600.0) } else { 12.0 };
                 let (fx, fy) = self.fixed_place.unwrap_or_else(random_place);
-                let shown = freefall_client_core::safety::shown_text(&summary);
+                let shown = heffy_client_core::safety::shown_text(&summary);
                 // A summary cut to fit the overlay is not the whole question:
                 // the pill hands it to the panel (S14b).
                 let more = more || shown.chars().count() > MAX_SUMMARY_CHARS;

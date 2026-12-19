@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from freefall import __version__, cli, doctor_report
-from freefall.config import Config
+from heffy import __version__, cli, doctor_report
+from heffy.config import Config
 
 CHECKS = ["brain", "app", "screen", "model", "speech", "permissions", "safety"]
 FIELDS = {"ok", "required", "status", "detail", "fix"}
@@ -232,7 +232,7 @@ class Stub:
 
 
 def compatible(monkeypatch, url):
-    monkeypatch.delenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    monkeypatch.delenv("HEFFY_OPENAI_COMPATIBLE_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "sk-compat-" + "5" * 30)
     cfg = Config(provider=SPEC)
     cfg.base_urls["openai-compatible"] = url
@@ -245,7 +245,7 @@ def run_check(cfg, handler):
 
     import httpx
 
-    from freefall import health
+    from heffy import health
 
     session = Stub(cfg)
     run = functools.partial(health._check_now, transport=httpx.MockTransport(handler))
@@ -288,7 +288,7 @@ def test_an_openai_compatible_model_without_an_address_says_so(monkeypatch):
 def test_a_latest_tag_is_matched_only_for_ollama():
     """Ollama adds ":latest" to a name without a tag; another server that
     lists only "my-model:latest" does not offer "my-model" (Sol review 2, 6)."""
-    from freefall import health
+    from heffy import health
 
     rows = [{"id": "my-model:latest"}]
     assert health.listed("my-model", rows, "ollama") is True
@@ -304,9 +304,9 @@ def vllm_check(monkeypatch, handler):
 
     import httpx
 
-    from freefall import health as brain
+    from heffy import health as brain
 
-    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("HEFFY_VLLM_BASE_URL", raising=False)
     session = Stub(Config(provider="vllm:qwen3-vl"))
     run = functools.partial(brain._check_now, transport=httpx.MockTransport(handler))
     result = asyncio.run(brain.check_model(session, run=run))
@@ -348,7 +348,7 @@ def test_a_provider_that_cannot_be_checked_is_not_ready():
 
 
 # ----------------------------------------------------------------- G1 review round
-@pytest.mark.parametrize("error", ["no answer", "malformed answer", "~/.freefall is not private"])
+@pytest.mark.parametrize("error", ["no answer", "malformed answer", "~/.heffy is not private"])
 def test_a_brain_that_cannot_answer_is_not_called_running_and_connected(error):
     """Only an older brain without op "health" says "unknown operation"; any
     other error is not "running" and "connected" (G4)."""
@@ -383,8 +383,8 @@ def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
     def up(request):
         return httpx.Response(200, json={"data": [{"id": "/models/qwen3-vl-image-v2"}]})
 
-    monkeypatch.delenv("FREEFALL_VLLM_BASE_URL", raising=False)
-    from freefall import connect
+    monkeypatch.delenv("HEFFY_VLLM_BASE_URL", raising=False)
+    from heffy import connect
 
     models = connect.list_models("vllm", Config(), transport=httpx.MockTransport(up))
     assert [m.id for m in models] == ["/models/qwen3-vl-image-v2"]
@@ -397,7 +397,7 @@ def test_a_model_that_cannot_see_images_is_not_ready():
 
     import httpx
 
-    from freefall import health as brain
+    from heffy import health as brain
 
     cfg = Config(provider="deepseek:deepseek-chat")
     cfg.keys = getattr(cfg, "keys", {})

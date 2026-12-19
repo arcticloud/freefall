@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
+use heffy_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR, ScreenToClient};
@@ -215,7 +215,7 @@ fn raw_window(h: HWND) -> RawWindow {
 }
 
 /// The window under a global point, as `WindowFromPoint` answers it, but
-/// looking through Freefall's own overlay windows ([`winlist::OVERLAY_CLASS`]),
+/// looking through Heffy's own overlay windows ([`winlist::OVERLAY_CLASS`]),
 /// which sit top-most over every monitor. When the point lands on an overlay
 /// the input would pass through (`all_overlays`: background mode, which
 /// posts messages; otherwise only a click-through one), the first other
@@ -263,11 +263,11 @@ pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
 }
 
-/// Processes that are Freefall although their program file says nothing
+/// Processes that are Heffy although their program file says nothing
 /// (a brain started from a development Python): pid and start time.
 static PROTECTED: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// Count `pid` (a brain this app started) as Freefall's own from now on:
+/// Count `pid` (a brain this app started) as Heffy's own from now on:
 /// the agent never clicks, types into, opens or brings forward its windows.
 pub fn protect(pid: u32) {
     if let Some(t) = start_time(pid) {
@@ -277,8 +277,8 @@ pub fn protect(pid: u32) {
     }
 }
 
-/// Freefall itself: this process, a protected brain, or a process whose
-/// program file is Freefall's ([`winlist::is_own_image`]).
+/// Heffy itself: this process, a protected brain, or a process whose
+/// program file is Heffy's ([`winlist::is_own_image`]).
 pub fn is_own_pid(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -298,9 +298,9 @@ pub fn is_own_pid(pid: u32) -> bool {
     image_path(pid).is_some_and(|image| winlist::is_own_image(&image, &exe))
 }
 
-/// A window of Freefall: its top-level window (GA_ROOT) or the window
+/// A window of Heffy: its top-level window (GA_ROOT) or the window
 /// itself belongs to [`is_own_pid`]. A WebView2 page's child window runs in
-/// msedgewebview2.exe, but its top-level window is Freefall's.
+/// msedgewebview2.exe, but its top-level window is Heffy's.
 pub fn is_own_window(h: HWND) -> bool {
     if h.0.is_null() {
         return false;

@@ -1,5 +1,5 @@
 {
-  "about": "Key names between the Freefall brain and its clients (S13). The brain resolves every alias once and sends each key by its wire name. Generated from src/freefall/act/keys.py; tests/test_key_names.py and clients/windows/src/keys.rs both read it.",
+  "about": "Key names between the Heffy brain and its clients (S13). The brain resolves every alias once and sends each key by its wire name. Generated from src/heffy/act/keys.py; tests/test_key_names.py and clients/windows/src/keys.rs both read it.",
   "keys": {
     "'": "'",
     "+": "=",

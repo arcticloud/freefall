@@ -1,7 +1,7 @@
 //! Heffy for coding agents (skills/heffy/SKILL.md).
 //!
 //! - `heffy-cli mcp`: the MCP server on stdin/stdout (or `--http ADDR` with
-//!   `FREEFALL_MCP_TOKEN`), only through the running app: it never captures
+//!   `HEFFY_MCP_TOKEN`), only through the running app: it never captures
 //!   the screen on its own. It is the bundled brain's `mcp --require-app`, started
 //!   the way the brain itself is: the installed Python only, isolated (`-I`),
 //!   held open while it starts, in a job that ends with this program.
@@ -179,9 +179,9 @@ pub const NOT_INSTALLED: &str = "This heffy-cli has no Heffy brain next to it, s
 /// started as `heffy-brain.cmd` starts the brain: isolated, no owner token.
 pub fn brain_command(python: &Path, args: &[String]) -> Command {
     let mut cmd = Command::new(python);
-    cmd.args(["-I", "-B", "-m", "freefall.cli"])
+    cmd.args(["-I", "-B", "-m", "heffy.cli"])
         .args(args)
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        .env_remove("HEFFY_OWNER_TOKEN");
     cmd
 }
 
@@ -547,9 +547,9 @@ mod tests {
             &s(&["mcp"]),
         );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(args, s(&["-I", "-B", "-m", "freefall.cli", "mcp"]));
+        assert_eq!(args, s(&["-I", "-B", "-m", "heffy.cli", "mcp"]));
         assert!(
-            cmd.get_envs().any(|(k, v)| k == "FREEFALL_OWNER_TOKEN" && v.is_none()),
+            cmd.get_envs().any(|(k, v)| k == "HEFFY_OWNER_TOKEN" && v.is_none()),
             "the owner token is removed"
         );
     }

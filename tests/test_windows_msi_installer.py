@@ -7,7 +7,7 @@ last page that names the install folder; the Start menu entry opens the
 desktop app (heffy.exe), which starts its own brain; and Apps and features
 lists Heffy with its icon. An install, upgrade or uninstall ends a running app,
 and an uninstall removes the app's "Open Heffy when I sign in" value. Heffy is
-the Windows desktop app built on Freefall, shipped as its own product. The
+the Windows desktop app built on Heffy, shipped as its own product. The
 CI and release msi jobs install the built MSI, check all of that, start the
 installed app against the bundled brain and remove it with the app still
 running (check-msi.ps1). These tests read the files; the MSI is built
@@ -37,7 +37,7 @@ def wxs() -> ET.Element:
 def test_the_package_keeps_its_identity():
     pkg = wxs().find(f"{W}Package")
     # Heffy's own upgrade code: a new Heffy MSI upgrades the old one in place,
-    # and never upstream Freefall's MSI (8CE23E8A-...), which it must not remove.
+    # and never upstream Heffy's MSI (8CE23E8A-...), which it must not remove.
     assert pkg.get("UpgradeCode") == "59AA94A3-7C72-4B4E-AF03-707EBF9E72F8"
     assert pkg.get("UpgradeCode") != "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
     assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Heffy"
@@ -227,20 +227,20 @@ def test_the_programs_shipped_are_the_app_and_the_client():
     assert re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin", SCRIPT) == [
         "$Built[$Name]"
     ]
-    # Installed under Heffy's names: the client's cargo target is freefall-windows.
-    assert '$Installed = [ordered]@{ "freefall-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }' in SCRIPT
+    # Installed under Heffy's names: the client's cargo target is heffy-windows.
+    assert '$Installed = [ordered]@{ "heffy-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }' in SCRIPT
     assert '-Destination (Join-Path $Stage "bin\\$($Installed[$Name])")' in SCRIPT
-    assert "-p freefall-windows --bin freefall-windows -p freefall-app --bin heffy" in SCRIPT
+    assert "-p heffy-windows --bin heffy-windows -p heffy-app --bin heffy" in SCRIPT
     assert '$Msi = Join-Path $Out "Heffy-$Version-x64.msi"' in SCRIPT
     assert "--remap-path-prefix=$Root=heffy --remap-path-prefix=$CargoHome=cargo" in SCRIPT
     # The app's icon is compiled in; the build fails rather than ship it without.
-    assert '$env:FREEFALL_REQUIRE_ICON = "1"' in SCRIPT
+    assert '$env:HEFFY_REQUIRE_ICON = "1"' in SCRIPT
     assert "heffy.exe was built without its icon resource" in SCRIPT
     assert 'foreach ($Launcher in @("heffy-brain.cmd", "bin\\heffy-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
     # The old prompt-loop launcher is gone: the app is the Start menu entry.
-    assert not (PKG / "freefall.cmd").exists()
-    assert "freefall.cmd is still installed" in CHECK
+    assert not (PKG / "heffy.cmd").exists()
+    assert "heffy.cmd is still installed" in CHECK
 
 
 def test_heffy_brain_cmd_works_by_name_from_path():
@@ -606,7 +606,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         "-notin @(0, 3010, 1641)",
         "still lists Heffy after uninstall",
         "is still there after uninstall",
-        "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
+        "import heffy.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):
         assert needle in CHECK, needle
 
@@ -658,4 +658,4 @@ def test_the_readme_check_names_the_released_file_and_fails_closed():
     # Windows readers are sent to this repository's releases, not upstream's.
     for line in readme.splitlines():
         if "Windows" in line and "/releases" in line:
-            assert "walidboulanouar/freefall/releases" not in line, line
+            assert "walidboulanouar/heffy/releases" not in line, line

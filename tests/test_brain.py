@@ -1,17 +1,17 @@
 import asyncio
 from unittest.mock import patch
 
-from freefall.act.ax import AXElement
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig, timing_table
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
+from heffy.act.ax import AXElement
+from heffy.act.executor import Executor
+from heffy.act.quartz import DryRunBackend
+from heffy.brain import Brain, BrainConfig, timing_table
+from heffy.capture.ring import FrameRing
+from heffy.clock import SessionClock
+from heffy.decide.fake import FakeDecider
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import SafetyGate
+from heffy.safety.killswitch import KillSwitch
+from heffy.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -276,7 +276,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
 
 
 def test_missing_step_done_probability_is_unverified():
-    from freefall.decide.base import Answer
+    from heffy.decide.base import Answer
 
     class NoProbability(FakeDecider):
         async def decide(self, questions, **kwargs):

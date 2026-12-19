@@ -5,9 +5,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use freefall_client_core::driver::{DriverOptions, Inbound, OwnerSource, SessionHandle, spawn_session};
-use freefall_client_core::fakes;
-use freefall_client_core::session::{SessionEvent, UserMonitor};
+use heffy_client_core::driver::{DriverOptions, Inbound, OwnerSource, SessionHandle, spawn_session};
+use heffy_client_core::fakes;
+use heffy_client_core::session::{SessionEvent, UserMonitor};
 
 use super::applog::log;
 use super::ports::*;
@@ -45,7 +45,7 @@ impl SessionPort for RealSession {
         let handle = self.handle.take();
         let done = self.done.take();
         let _ = std::thread::Builder::new()
-            .name("freefall-session-reaper".into())
+            .name("heffy-session-reaper".into())
             .spawn(move || {
                 if let Some(h) = handle {
                     h.shutdown();
@@ -113,11 +113,11 @@ pub fn factory(fake: bool, wake: Wake, voice: SharedVoice) -> SessionFactory {
 
 #[cfg(windows)]
 fn real_backends(
-    target: Option<freefall_client_core::privacy::TargetBinding>,
+    target: Option<heffy_client_core::privacy::TargetBinding>,
     background: bool,
-) -> Result<freefall_client_core::backend::Backends, String> {
-    freefall_windows::win::init()?;
-    let mut b = freefall_windows::win::backends(target, background)?;
+) -> Result<heffy_client_core::backend::Backends, String> {
+    heffy_windows::win::init()?;
+    let mut b = heffy_windows::win::backends(target, background)?;
     // No frame while one of Heffy's windows shows in capture (S11c).
     b.capture = Box::new(crate::ui::shield::Guarded::new(b.capture, Box::new(crate::ui::shield::held_now)));
     Ok(b)
@@ -125,15 +125,15 @@ fn real_backends(
 
 #[cfg(not(windows))]
 fn real_backends(
-    _: Option<freefall_client_core::privacy::TargetBinding>,
+    _: Option<heffy_client_core::privacy::TargetBinding>,
     _: bool,
-) -> Result<freefall_client_core::backend::Backends, String> {
+) -> Result<heffy_client_core::backend::Backends, String> {
     Err("the Windows backends need Windows; use --fake".into())
 }
 
 #[cfg(windows)]
 fn real_monitor() -> Result<UserMonitor, String> {
-    let m = freefall_windows::win::monitor::Monitor::start()?;
+    let m = heffy_windows::win::monitor::Monitor::start()?;
     Ok(Box::new(move || m.drain()))
 }
 

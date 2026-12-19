@@ -1,12 +1,12 @@
 # The client-brain protocol
 
-`freefall-protocol.v1.json` is the client-brain wire contract as JSON Schema
+`heffy-protocol.v1.json` is the client-brain wire contract as JSON Schema
 (draft 2020-12). One WebSocket per session at `ws://127.0.0.1:8765/v1/session`.
 Each text frame is one JSON envelope `{type, id, session, ts, data}` and
 validates against the schema; binary frames carry media with a 13-byte header
 (`x-media`).
 
-`keys.v1.json` is the key-name table (generated from `src/freefall/act/keys.py`). The brain resolves
+`keys.v1.json` is the key-name table (generated from `src/heffy/act/keys.py`). The brain resolves
 every alias the model may write once and sends each key in `press`, `hold` and `release` lines by its
 wire name: the canonical name, except `backspace` for the Backspace key (canonical `delete`) and `=`
 for `+`, so no line from the brain says `delete`. Clients accept the same aliases;
@@ -189,7 +189,7 @@ detector and nowhere else: no speech-to-text, no early transcription, no
 cloud service, nothing written to disk, and at most 1.5 s kept in memory for
 the words said right after the name. The brain refuses `wake.start` when its
 detector does not run on this computer or its model is not downloaded
-(`freefall wake-model install`, Settings > Voice), or when a model file's
+(`heffy wake-model install`, Settings > Voice), or when a model file's
 SHA-256 does not match its pin (checked on each detector start,
 including retries). The error asks for another download. Any failure of the
 detector, starting or running, ends in `wake.state {on: false, error}`

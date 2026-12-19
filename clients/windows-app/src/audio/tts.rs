@@ -55,7 +55,7 @@ impl Speaker {
         let (tx, rx) = mpsc::channel();
         let (p2, g2, l2) = (player.clone(), generation.clone(), lines.clone());
         let thread = std::thread::Builder::new()
-            .name("freefall-tts".into())
+            .name("heffy-tts".into())
             .spawn(move || worker(rx, p2, g2, l2))
             .map_err(|e| format!("could not start the speech thread: {e}"))?;
         let s = Self {
@@ -369,10 +369,10 @@ mod tests {
         assert!(l.busy());
     }
 
-    /// `FREEFALL_AUDIO_E2E=1`: the default voice renders speech (no playback).
+    /// `HEFFY_AUDIO_E2E=1`: the default voice renders speech (no playback).
     #[test]
     fn e2e_synthesize() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         let voices = Speaker::voices();
@@ -385,11 +385,11 @@ mod tests {
         assert!(!named.is_empty());
     }
 
-    /// `FREEFALL_AUDIO_E2E=1`: speak queues and plays; stop silences at once
+    /// `HEFFY_AUDIO_E2E=1`: speak queues and plays; stop silences at once
     /// and drops the queued lines.
     #[test]
     fn e2e_speak_and_stop() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         let s = Speaker::new(None, 1.0).unwrap();

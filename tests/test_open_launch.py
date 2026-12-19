@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from freefall import instant
-from freefall.server import session as session_mod
+from heffy import instant
+from heffy.server import session as session_mod
 from brain_host import as_brain_host
 from test_background_recovery import planner
 from test_server import ack, client, send

@@ -15,10 +15,10 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate, clip_middle, shown_line
-from freefall.server.dispatch import MAX_SUMMARY_CHARS, confirm_summary
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate, clip_middle, shown_line
+from heffy.server.dispatch import MAX_SUMMARY_CHARS, confirm_summary
 
 LOW = {"risk": 0}
 WT = {"role": "text", "title": "Windows PowerShell", "program": "WindowsTerminal.exe"}

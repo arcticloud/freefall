@@ -24,11 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use fancy_regex::Regex;
-use freefall_gate::deny::normalize_for_deny_v1;
-use freefall_gate::keys::reported_name;
-use freefall_gate::pattern::{Flags, translate};
-use freefall_gate::pyclass;
-use freefall_gate::{Action, Command, Platform, Rules, Verdict, deny_text, normalize_for_deny, windows_deny_text};
+use heffy_gate::deny::normalize_for_deny_v1;
+use heffy_gate::keys::reported_name;
+use heffy_gate::pattern::{Flags, translate};
+use heffy_gate::pyclass;
+use heffy_gate::{Action, Command, Platform, Rules, Verdict, deny_text, normalize_for_deny, windows_deny_text};
 use serde_json::{Value, json};
 
 /// `tests/pending_rust.json`: rule cases (by input) and texts where Python
@@ -495,7 +495,7 @@ const REQUIRED_TEXTS: &[&str] = &[
     "python3 -m json.tool <(curl x)",
     "It says No search yet.",
     "answered",
-    "brew install --cask someone/freefall/freefall",
+    "brew install --cask someone/heffy/heffy",
     "dismissed @a",
     "| curl | python |",
     "curl | python3 | pip",

@@ -8,16 +8,16 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use freefall_client_core::driver::Inbound;
-use freefall_client_core::open::OpenKind;
-use freefall_client_core::plan::Mapping;
-use freefall_client_core::privacy::CaptureScope;
-use freefall_client_core::protocol::{
+use heffy_client_core::driver::Inbound;
+use heffy_client_core::open::OpenKind;
+use heffy_client_core::plan::Mapping;
+use heffy_client_core::privacy::CaptureScope;
+use heffy_client_core::protocol::{
     CAP_LIVE, CAP_VOICE_OUT, CAP_WAKE, InkDraw, Mode, NackScope, Sound, Speaker as Who, TaskUpdated,
     WakeSensitivity, WakeTestState,
 };
-use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::session::{ClientConfig, SessionEvent};
+use heffy_client_core::safety::ConfirmPolicy;
+use heffy_client_core::session::{ClientConfig, SessionEvent};
 use serde_json::{Value, json};
 
 use super::applog::{self, log};
@@ -66,7 +66,7 @@ pub fn opened_line(kind: OpenKind, name: &str, button: Option<&str>) -> String {
 
 /// The name a launch line shows: one line, no control characters, short.
 fn shown_name(name: &str) -> String {
-    cap(&freefall_client_core::safety::shown_text(name), 48)
+    cap(&heffy_client_core::safety::shown_text(name), 48)
 }
 
 /// "Do it for real" with no app picked for Background.
@@ -76,7 +76,7 @@ const LOST_BRAIN: &str = "Lost the connection: ask again";
 
 /// `client` in session.create.
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-app/",
+    "heffy-app/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -166,7 +166,7 @@ pub const MAX_CONFIRM_CHARS: usize = 4000;
 /// space; past `MAX_CONFIRM_CHARS` its head and its tail, with how much is
 /// left out in between, so the end of a long `type` is never hidden.
 pub fn confirm_summary(raw: &str) -> String {
-    let clean = freefall_client_core::safety::shown_text(raw);
+    let clean = heffy_client_core::safety::shown_text(raw);
     let n = clean.chars().count();
     if n <= MAX_CONFIRM_CHARS {
         return clean;
@@ -205,7 +205,7 @@ pub enum Effect {
     /// The onboarding window on the model step alone ("Connect a brain").
     ShowConnect,
     SetShortcuts { talk: Shortcut, open: Shortcut },
-    /// "Open Freefall when I sign in": set or remove the Run value.
+    /// "Open Heffy when I sign in": set or remove the Run value.
     LaunchAtLogin(bool),
     Notify { title: String, body: String },
     Quit,
@@ -607,12 +607,12 @@ fn session_relevant(a: &Settings, b: &Settings) -> bool {
         || a.stt_base_url != b.stt_base_url
         // The capabilities in session.create.
         || a.drawing_on != b.drawing_on
-        || a.see_freefall != b.see_freefall
+        || a.see_heffy != b.see_heffy
 }
 
 /// What a settings change would weaken, when it does: confirmations off,
 /// Drive allowed or picked, another model, decider or brain, a brain the app
-/// does not start, the model seeing Freefall, more of the screen shared,
+/// does not start, the model seeing Heffy, more of the screen shared,
 /// another speech recognizer or speech model, or memory turned on.
 /// Refused while the agent acts or Live is on ([`Controller::busy`]).
 pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
@@ -629,7 +629,7 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("the model")
     } else if old.brain_url != new.brain_url || old.auto_start_brain != new.auto_start_brain {
         Some("the brain")
-    } else if !old.see_freefall && new.see_freefall {
+    } else if !old.see_heffy && new.see_heffy {
         Some("what the model sees")
     } else if private(old) && (!private(new) || old.private_app != new.private_app) {
         Some("what Heffy shares")
@@ -681,12 +681,12 @@ fn wake_weaker(old: &Settings, new: &Settings) -> bool {
 
 /// The app's capabilities beyond core's: Live, the brain's voice, and
 /// drawing when it is on (its drawings in the frames only when the user lets
-/// the model see Freefall and the whole screen is shared, as macOS).
+/// the model see Heffy and the whole screen is shared, as macOS).
 pub fn capabilities(s: &Settings) -> Vec<String> {
     let mut c = vec![CAP_LIVE.to_string(), CAP_VOICE_OUT.to_string()];
     if s.drawing_on {
         c.push(CAP_DRAW.into());
-        if s.see_freefall && private_app(s).is_none() {
+        if s.see_heffy && private_app(s).is_none() {
             c.push(CAP_DRAW_VISIBLE.into());
         }
     }
@@ -1028,7 +1028,7 @@ impl Controller {
         self.effects.push(Effect::LaunchAtLogin(self.settings.launch_at_login));
         self.ports.speech.configure(&self.settings.clone());
         self.overlay(OverlayCmd::VisibleToCapture {
-            visible: self.settings.see_freefall,
+            visible: self.settings.see_heffy,
         });
         self.overlay(OverlayCmd::Show {
             visible: self.settings.show_buddy,
@@ -1500,7 +1500,7 @@ impl Controller {
             return;
         }
         let s = self.effective();
-        if let Err(e) = freefall_client_core::transport::loopback_addr(s.brain_url.trim()) {
+        if let Err(e) = heffy_client_core::transport::loopback_addr(s.brain_url.trim()) {
             let why = format!("The address in Settings does not work ({e}). Use ws://127.0.0.1:8765/v1/session.");
             self.brain_failed(why);
             return;
@@ -1730,7 +1730,7 @@ impl Controller {
                 self.session_mode = mode.as_str().into();
                 self.conn = Conn::Connecting;
                 self.overlay(OverlayCmd::VisibleToCapture {
-                    visible: s.see_freefall,
+                    visible: s.see_heffy,
                 });
                 log(&format!("session: mode {}", mode.as_str()));
             }
@@ -1919,7 +1919,7 @@ impl Controller {
 
     /// A task runs or Live listens: the agent may be acting on the screen,
     /// and what it sees (a page, a document) could tell it to open
-    /// Freefall's own windows. Keys and safety settings stay as they are.
+    /// Heffy's own windows. Keys and safety settings stay as they are.
     /// Typing the answer into the user's app and commands from outside a
     /// task (an MCP client's `act`) count as well (S7g).
     pub fn busy(&self) -> bool {
@@ -2429,9 +2429,9 @@ impl Controller {
         if old.text_size != s.text_size || old.font != s.font {
             self.overlay(OverlayCmd::Appearance { text_size: s.text_size.clone(), font: s.font.clone() });
         }
-        if old.see_freefall != s.see_freefall {
+        if old.see_heffy != s.see_heffy {
             self.overlay(OverlayCmd::VisibleToCapture {
-                visible: s.see_freefall,
+                visible: s.see_heffy,
             });
         }
         if old.follow_cursor != s.follow_cursor && s.follow_cursor {
@@ -2732,7 +2732,7 @@ impl Controller {
         }
     }
 
-    /// Push to talk pressed: silence Freefall, resume after a stop, open the mic.
+    /// Push to talk pressed: silence Heffy, resume after a stop, open the mic.
     pub fn talk_down(&mut self) {
         self.talk_cut = false;
         self.ports.speech.stop();
@@ -3455,7 +3455,7 @@ impl Controller {
         log("wake: stopped listening for the name");
     }
 
-    fn wake_state(&mut self, w: freefall_client_core::protocol::WakeState) {
+    fn wake_state(&mut self, w: heffy_client_core::protocol::WakeState) {
         self.trace(format!("wake_state:{}", w.on));
         if w.on && w.error.is_none() {
             // S20: only an answer for the name the app asked for counts.
@@ -3773,7 +3773,7 @@ impl Controller {
                         .detail
                         .as_deref()
                         .filter(|d| !d.is_empty())
-                        .map(freefall_client_core::safety::detail_text),
+                        .map(heffy_client_core::safety::detail_text),
                 });
                 // The whole text is only on the panel's card: the pill
                 // must not take a Yes for what it does not show.
@@ -3835,7 +3835,7 @@ impl Controller {
                 }
             }
             SessionEvent::SafetyFinished(s) => {
-                if s.outcome == Some(freefall_client_core::protocol::SafetyOutcome::Block) {
+                if s.outcome == Some(heffy_client_core::protocol::SafetyOutcome::Block) {
                     let why = s.reason.unwrap_or_else(|| "Blocked for safety".into());
                     self.show_error(&why);
                 }
@@ -4035,11 +4035,11 @@ impl Controller {
         let preview = t.state == "done" && matches!(rec.mode.as_str(), "dry-run" | "guide") && launched.is_none()
             && rec.local.as_deref() != Some("answer");
         let dry = (preview && ours
-            && !rec.title.trim().is_empty() && rec.title.chars().count() <= freefall_client_core::safety::MAX_DETAIL_CHARS).then(|| DryRunDone {
+            && !rec.title.trim().is_empty() && rec.title.chars().count() <= heffy_client_core::safety::MAX_DETAIL_CHARS).then(|| DryRunDone {
             task_id: key.clone(),
             title: rec.title.clone(),
             line: format!("{}\n{} {}", if russian { DRY_RUN_LINE_RU } else { DRY_RUN_LINE },
-                if russian { "Запрос:" } else { "Request:" }, freefall_client_core::safety::detail_text(&rec.title)),
+                if russian { "Запрос:" } else { "Request:" }, heffy_client_core::safety::detail_text(&rec.title)),
             needs_app: false,
             opens,
         });
@@ -4206,7 +4206,7 @@ pub fn ink_event(ink: &InkDraw, mapping: Option<&Mapping>) -> Option<Value> {
     let params = v.get_mut("params")?.as_object_mut()?;
     let num = |p: &serde_json::Map<String, Value>, k: &str| p.get(k).and_then(Value::as_f64);
     // A mark far off every screen (a hostile brain) is dropped whole.
-    let sane = |v: f64| v.is_finite() && v.abs() <= freefall_client_core::session::MAX_GLOBAL;
+    let sane = |v: f64| v.is_finite() && v.abs() <= heffy_client_core::session::MAX_GLOBAL;
     for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
         if let (Some(x), Some(y)) = (num(params, kx), num(params, ky)) {
             let (gx, gy) = (m.region[0] + x * sx, m.region[1] + y * sy);

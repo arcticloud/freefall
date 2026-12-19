@@ -95,7 +95,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p heffy-app
 C:\ft\debug\heffy.exe
 ```
 
@@ -106,7 +106,7 @@ C:\ft\debug\heffy.exe
 ```powershell
 pip install -e ".[dev]"
 pytest
-cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app -p freefall-windows
+cargo test --locked --manifest-path clients/Cargo.toml -p heffy-app -p heffy-windows
 ```
 
 앱의 구조는 [`clients/windows-app/README.md`](../../clients/windows-app/README.md)에, 설치 프로그램을 빌드하는 방법은 [`clients/windows/README.md`](../../clients/windows/README.md)에 설명되어 있습니다. 풀 리퀘스트를 보내기 전에 [CONTRIBUTING.md](../../CONTRIBUTING.md)를 읽어 주세요.

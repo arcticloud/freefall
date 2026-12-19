@@ -1,5 +1,5 @@
 //! Drawing on the user's screen: the `x-draw` lines (protocol
-//! `protocol/freefall-protocol.v1.json`). The app advertises `draw` when
+//! `protocol/heffy-protocol.v1.json`). The app advertises `draw` when
 //! drawing is on; the brain then sends shapes, ink and the answer card as
 //! ordinary `computer.commands` lines. The session hands each one to the
 //! hook below (core's `LineHook`, on the session thread): it is checked the
@@ -10,9 +10,9 @@
 
 use std::sync::mpsc::Sender;
 
-use freefall_client_core::plan::Mapping;
-use freefall_client_core::protocol::WireCommand;
-use freefall_client_core::session::{LineContext, LineHook};
+use heffy_client_core::plan::Mapping;
+use heffy_client_core::protocol::WireCommand;
+use heffy_client_core::session::{LineContext, LineHook};
 use serde_json::{Value, json};
 
 use super::ports::{Internal, Wake};
@@ -85,7 +85,7 @@ pub fn hook(out: Sender<Internal>, wake: Wake, serial: u64) -> LineHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::protocol::{ElementRef, Mode};
+    use heffy_client_core::protocol::{ElementRef, Mode};
 
     fn cmd(line: &str) -> WireCommand {
         WireCommand {

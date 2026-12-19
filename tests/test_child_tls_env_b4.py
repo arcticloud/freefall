@@ -13,9 +13,9 @@ import ssl
 
 import pytest
 
-from freefall import config
-from freefall.point import dexter
-from freefall.providers import chatgpt
+from heffy import config
+from heffy.point import dexter
+from heffy.providers import chatgpt
 
 TLS_VARS = {
     "SSL_CERT_FILE": "C:/planted/root.pem",

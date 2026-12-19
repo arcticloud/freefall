@@ -7,7 +7,7 @@
 `keygen` runs once. It writes the private key, encrypted with a passphrase
 (scrypt, then AES-256-GCM), to a file outside this repository that only this
 account can open, in a folder nobody else can change, and prints the public
-key entry for src/freefall/update_keys.json. `rekey` re-encrypts a key made
+key entry for src/heffy/update_keys.json. `rekey` re-encrypts a key made
 by an older version of this script the same way, keeping the key itself.
 
 `sign` refuses a Windows installer whose own ProductVersion is not --version,
@@ -20,7 +20,7 @@ built on this PC from the tagged source and never one taken from the draft
 release. It works on one private copy of each installer that nobody can
 change while it is checked. It hashes the installers of
 one release, writes heffy-update.json and heffy-update.json.sig into --out,
-and reads both back through freefall.update exactly as an installed Heffy
+and reads both back through heffy.update exactly as an installed Heffy
 would before it says done. It refuses a key that update_keys.json does not
 list, unless --allow-unlisted-key is given (a test release).
 
@@ -50,7 +50,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from freefall import update  # noqa: E402
+from heffy import update  # noqa: E402
 
 PASSPHRASE_ENV = "HEFFY_UPDATE_KEY_PASSPHRASE"
 # `rekey` asks for two: this one is the new passphrase; the first is the old key's.
@@ -58,8 +58,8 @@ NEW_PASSPHRASE_ENV = "HEFFY_UPDATE_KEY_NEW_PASSPHRASE"
 # The installer names a release carries (scripts/ci/release_files.py), by platform.
 NAMES = {
     "windows-x64": "Heffy-windows-x64.msi",
-    "macos-arm64": "Freefall-macOS.dmg",
-    "linux-x86_64": "Freefall-linux-x86_64.AppImage",
+    "macos-arm64": "Heffy-macOS.dmg",
+    "linux-x86_64": "Heffy-linux-x86_64.AppImage",
 }
 MIN_PASSPHRASE = 16
 THUMBPRINT = re.compile(r"[0-9a-f]{40}")
@@ -197,7 +197,7 @@ def _owner_only(folder: bool):
     import ctypes
     from ctypes import wintypes
 
-    from freefall import _win32
+    from heffy import _win32
 
     me = _win32.current_user_sid()
     if not me:
@@ -245,7 +245,7 @@ def private_folder(path: Path) -> None:
     import ctypes
     from ctypes import wintypes
 
-    from freefall import _win32
+    from heffy import _win32
 
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -729,8 +729,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sign", help="write and sign heffy-update.json for one release")
     s.add_argument("--version", required=True)
     s.add_argument("--windows", help="Heffy-windows-x64.msi of this release")
-    s.add_argument("--macos", help="Freefall-macOS.dmg of this release")
-    s.add_argument("--linux", help="Freefall-linux-x86_64.AppImage of this release")
+    s.add_argument("--macos", help="Heffy-macOS.dmg of this release")
+    s.add_argument("--linux", help="Heffy-linux-x86_64.AppImage of this release")
     s.add_argument("--publisher", help="the thumbprint of the certificate that signed the MSI (Authenticode), 40 hex characters")
     s.add_argument(
         "--allow-unsigned", action="store_true", help="the MSI has no Authenticode signature (no certificate yet)"
@@ -742,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     s.add_argument("--team-id", help="the Apple Team ID the DMG is signed with")
     s.add_argument("--key", required=True, help="the encrypted private key from keygen")
-    s.add_argument("--keys", help="the key list to check against (default: src/freefall/update_keys.json)")
+    s.add_argument("--keys", help="the key list to check against (default: src/heffy/update_keys.json)")
     s.add_argument("--allow-unlisted-key", action="store_true", help="sign with a key the key list lacks (tests)")
     s.add_argument("--published", help="the release time, UTC, like 2026-12-20T10:00:00Z (default: now)")
     s.add_argument("--out", required=True, help="the folder for heffy-update.json and its .sig")
@@ -751,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "keygen":
             entry = keygen(Path(args.private), args.id)
             print(f"Wrote the encrypted private key to {Path(args.private).expanduser().resolve()}.")
-            print("Add this entry to the keys list in src/freefall/update_keys.json:")
+            print("Add this entry to the keys list in src/heffy/update_keys.json:")
             print(json.dumps(entry, indent=2))
         elif args.cmd == "rekey":
             entry = rekey(Path(args.private))

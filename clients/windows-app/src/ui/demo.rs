@@ -4,10 +4,10 @@
 //! an answer), and quits by itself after 60 s.
 //!
 //! For screenshots and tests:
-//! - `FREEFALL_UI_DEMO_OPEN` = `panel` (default), `settings`, `settings:keys`,
+//! - `HEFFY_UI_DEMO_OPEN` = `panel` (default), `settings`, `settings:keys`,
 //!   `history`, `onboarding:voice`... (comma-separated for several);
-//! - `FREEFALL_UI_DEMO_PHASE` = 0..5 holds one view instead of cycling;
-//! - `FREEFALL_UI_DEMO_SECONDS` = how long it runs (default 60).
+//! - `HEFFY_UI_DEMO_PHASE` = 0..5 holds one view instead of cycling;
+//! - `HEFFY_UI_DEMO_SECONDS` = how long it runs (default 60).
 //!
 //! `--ui-demo --visible-to-capture` turns on "Let the model see Heffy" in
 //! the canned settings, so screenshots and recordings see the windows.
@@ -246,14 +246,14 @@ fn apply(v: &mut AppView, a: &UiAction) {
 
 pub fn demo() -> Result<(), String> {
     attach_console();
-    let seconds: u64 = std::env::var("FREEFALL_UI_DEMO_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
-    let fixed: Option<usize> = std::env::var("FREEFALL_UI_DEMO_PHASE").ok().and_then(|s| s.parse().ok());
-    let open = std::env::var("FREEFALL_UI_DEMO_OPEN").unwrap_or_else(|_| "panel".into());
+    let seconds: u64 = std::env::var("HEFFY_UI_DEMO_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let fixed: Option<usize> = std::env::var("HEFFY_UI_DEMO_PHASE").ok().and_then(|s| s.parse().ok());
+    let open = std::env::var("HEFFY_UI_DEMO_OPEN").unwrap_or_else(|_| "panel".into());
 
     let (tx, rx) = mpsc::channel::<UiAction>();
     let mut shell = Shell::new(tx)?;
     let mut base = base_view();
-    base.settings.see_freefall = std::env::args().any(|a| a == "--visible-to-capture");
+    base.settings.see_heffy = std::env::args().any(|a| a == "--visible-to-capture");
     let (talk, note) = crate::hotkeys::platform_default_talk();
     base.settings.talk_shortcut = talk;
     if let Some(n) = note {

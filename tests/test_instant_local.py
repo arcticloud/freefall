@@ -8,8 +8,8 @@ import pytest
 
 from test_instant import NoNetwork, ack, client, send, until
 
-from freefall import instant_lang
-from freefall.server import local_routines
+from heffy import instant_lang
+from heffy.server import local_routines
 
 RU_HELP = "\u0447\u0442\u043e \u044f \u043c\u043e\u0433\u0443 \u0441\u043a\u0430\u0437\u0430\u0442\u044c"  # "what can I say"
 RU_RUN = "\u0432\u044b\u043f\u043e\u043b\u043d\u0438 "  # "run "
@@ -237,7 +237,7 @@ class FocusBrain:
     ],
 )
 def test_typing_into_an_unknown_or_password_field_is_secret(focus, secret):
-    from freefall.server.session import Session
+    from heffy.server.session import Session
 
     assert Session.typing_secret(FocusBrain(focus)) is secret
 
@@ -309,7 +309,7 @@ def test_resolve_finds_the_longest_name_and_the_words_after_with():
 
 def test_the_brain_never_writes_a_routine():
     # No code path of the brain sends local routines anywhere: the app owns them.
-    import freefall.server.session as session_module
+    import heffy.server.session as session_module
     from pathlib import Path
 
     source = Path(session_module.__file__).read_text(encoding="utf-8")

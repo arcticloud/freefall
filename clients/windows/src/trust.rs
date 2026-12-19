@@ -1,5 +1,5 @@
 //! Who may change a program Heffy runs (S3): the port of
-//! `only_trusted_can_write` in `src/freefall/_win32.py`.
+//! `only_trusted_can_write` in `src/heffy/_win32.py`.
 //!
 //! A file or folder is trusted when it is owned by this user or by an
 //! account that can already act as the system (SYSTEM, Administrators,

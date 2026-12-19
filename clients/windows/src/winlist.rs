@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use heffy_client_core::privacy::{TargetBinding, WindowInfo};
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -56,7 +56,7 @@ pub fn display_at(point: (i32, i32), rects: &[[i32; 4]]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The window class of Freefall's own overlay windows (the companion, ink,
+/// The window class of Heffy's own overlay windows (the companion, ink,
 /// the confirmation pill): click-through, top-most, drawn by the app on
 /// every monitor. They are never content: window lists leave them out, and
 /// the hit test that checks a point is on the target looks through them.
@@ -65,7 +65,7 @@ pub const OVERLAY_CLASS: &str = "HeffyOverlay";
 /// A window of `pid` with class `class` is one of our overlays: the class
 /// matches exactly (as GetClassNameW reports it) and the window is this
 /// process's, which draws them. Any program can register the class name, and
-/// a Freefall left running from before the rename uses it too: in another
+/// a Heffy left running from before the rename uses it too: in another
 /// process it is an ordinary window, listed, hit and masked (S11f).
 pub fn is_overlay(class: &str, pid: u32) -> bool {
     class == OVERLAY_CLASS && pid == std::process::id()
@@ -86,7 +86,7 @@ pub fn same_program(image: &str, exe: &str) -> bool {
 /// The top-level window a point hits, topmost first, looking through any
 /// click-through window (WS_EX_LAYERED plus WS_EX_TRANSPARENT, which mouse
 /// input passes through too) and, with `all_overlays`, through every
-/// Freefall overlay window, also one that takes clicks (the confirmation
+/// Heffy overlay window, also one that takes clicks (the confirmation
 /// pill). Background mode posts messages to the window it finds, so it looks
 /// through all of them; drive mode sends real input, which a pill would
 /// catch, so it looks through click-through ones only. Both check the result
@@ -211,7 +211,7 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding), and so are Freefall's own overlay
+/// (they can never match a binding), and so are Heffy's own overlay
 /// windows ([`OVERLAY_CLASS`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
@@ -316,12 +316,12 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
-/// The error for a point, key or `open` that lands on Freefall itself.
+/// The error for a point, key or `open` that lands on Heffy itself.
 pub const OWN_WINDOW: &str = "off_target_window: Heffy's own window";
 
-/// Program files that are Freefall: `exe` (this process's own file), any
-/// heffy (the Windows app), freefall-app or freefall-brain, and anything under the install's brain
-/// folder (`<install>\bin\freefall-app.exe` next to
+/// Program files that are Heffy: `exe` (this process's own file), any
+/// heffy (the Windows app), heffy-app or heffy-brain, and anything under the install's brain
+/// folder (`<install>\bin\heffy-app.exe` next to
 /// `<install>\brain\python\python.exe`, the bundled brain). The agent never
 /// clicks, types into, opens or brings forward any of them.
 pub fn is_own_image(image: &str, exe: &str) -> bool {
@@ -332,8 +332,8 @@ pub fn is_own_image(image: &str, exe: &str) -> bool {
     }
     if image == exe
         || exe_matches(&image, "heffy")
-        || exe_matches(&image, "freefall-app")
-        || exe_matches(&image, "freefall-brain")
+        || exe_matches(&image, "heffy-app")
+        || exe_matches(&image, "heffy-brain")
     {
         return true;
     }
@@ -361,7 +361,7 @@ mod tests {
     }
 
     /// S11f: a second launch hands over only to a running copy of this very
-    /// program file, never to another heffy.exe or a leftover freefall-app.exe.
+    /// program file, never to another heffy.exe or a heffy-app.exe.
     #[test]
     fn the_running_instance_is_this_very_program() {
         let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
@@ -369,8 +369,7 @@ mod tests {
         assert!(same_program(r"\\?\c:/program files/heffy/bin/HEFFY.EXE", exe));
         for other in [
             r"C:\Users\x\AppData\Local\Temp\heffy.exe",
-            r"C:\Program Files\Heffy\bin\freefall-app.exe",
-            r"C:\Program Files\Freefall\bin\freefall-app.exe",
+            r"C:\Program Files\Heffy\bin\heffy-app.exe",
             r"C:\Program Files\Heffy\bin\heffy.exe.bak",
             "",
         ] {
@@ -380,15 +379,15 @@ mod tests {
     }
 
     #[test]
-    fn freefall_and_its_bundled_brain_are_own_images() {
-        let exe = r"C:\Program Files\Freefall\bin\freefall-app.exe";
+    fn heffy_and_its_bundled_brain_are_own_images() {
+        let exe = r"C:\Program Files\Heffy\bin\heffy-app.exe";
         for own in [
             exe,
-            r"c:\program files\freefall\bin\FREEFALL-APP.EXE",
-            r"C:\Program Files\Freefall\brain\python\python.exe",
-            r"C:\Program Files\Freefall\brain\python\pythonw.exe",
-            r"D:\elsewhere\freefall-app.exe",
-            r"D:\dev\freefall-brain.exe",
+            r"c:\program files\heffy\bin\HEFFY-APP.EXE",
+            r"C:\Program Files\Heffy\brain\python\python.exe",
+            r"C:\Program Files\Heffy\brain\python\pythonw.exe",
+            r"D:\elsewhere\heffy-app.exe",
+            r"D:\dev\heffy-brain.exe",
             r"D:\elsewhere\heffy.exe",
         ] {
             assert!(is_own_image(own, exe), "{own}");
@@ -398,23 +397,23 @@ mod tests {
             heffy,
             r"c:\program files\heffy\bin\HEFFY.EXE",
             r"C:\Program Files\Heffy\brain\python\python.exe",
-            r"C:\Program Files\Freefall\bin\freefall-app.exe",
+            r"C:\Program Files\Heffy\bin\heffy-app.exe",
         ] {
             assert!(is_own_image(own, heffy), "{own}");
         }
         assert!(!is_own_image(r"C:\Program Files\Heffy\brainy\x.exe", heffy));
         for other in [
-            r"C:\Program Files\Freefall\bin\..\..\notepad.exe",
+            r"C:\Program Files\Heffy\bin\..\..\notepad.exe",
             r"C:\Windows\System32\notepad.exe",
             r"C:\Python312\python.exe",
-            r"C:\Program Files\Freefall\brainy\x.exe",
+            r"C:\Program Files\Heffy\brainy\x.exe",
             "",
         ] {
             assert!(!is_own_image(other, exe), "{other}");
         }
         // A dev build (no install layout) is still its own file.
-        assert!(is_own_image(r"C:\ft-fix\debug\freefall-app.exe", r"C:\ft-fix\debug\freefall-app.exe"));
-        assert!(!is_own_image(r"C:\x.exe", "freefall-app.exe"));
+        assert!(is_own_image(r"C:\ft-fix\debug\heffy-app.exe", r"C:\ft-fix\debug\heffy-app.exe"));
+        assert!(!is_own_image(r"C:\x.exe", "heffy-app.exe"));
     }
 
     #[test]
@@ -564,7 +563,7 @@ mod tests {
     #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
-        assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
+        assert!(exe_matches(r"C:\x\heffy-fixture.exe", "heffy-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));
         assert!(!exe_matches(r"C:\x\a.exe", ""));
         let a = TargetBinding { pid: 1, start_time: 5 };
@@ -698,11 +697,11 @@ mod overlay_tests {
         let me = std::process::id();
         assert!(!is_overlay("HeffyOverlayX", me) && !is_overlay("heffyoverlay", me));
         // The class of builds before the rename is not ours any more.
-        assert!(!is_overlay("FreefallOverlay", me));
+        assert!(!is_overlay("HeffyOverlay", me));
     }
 
     /// S11f: an overlay is a window of this very process with the overlay
-    /// class. The same class in another process (a Freefall left running
+    /// class. The same class in another process (a Heffy left running
     /// from before the rename, or any program that registers the name) is an
     /// ordinary window: listed, hit, masked.
     #[test]

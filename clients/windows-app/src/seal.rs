@@ -50,8 +50,8 @@ pub struct Safety {
     pub live_provider: String,
     pub brain_url: String,
     pub auto_start_brain: bool,
-    #[serde(rename = "see_heffy", alias = "see_freefall")]
-    pub see_freefall: bool,
+    #[serde(rename = "see_heffy")]
+    pub see_heffy: bool,
     pub capture_mode: String,
     pub private_app: Option<String>,
     pub disclosure_accepted: bool,
@@ -121,7 +121,7 @@ impl Safety {
             live_provider: s.live_provider.clone(),
             brain_url: s.brain_url.clone(),
             auto_start_brain: s.auto_start_brain,
-            see_freefall: s.see_freefall,
+            see_heffy: s.see_heffy,
             capture_mode: s.capture_mode.clone(),
             private_app: s.private_app.clone(),
             disclosure_accepted: s.disclosure_accepted,
@@ -160,7 +160,7 @@ impl Safety {
             live_provider: c.live_provider,
             brain_url: c.brain_url,
             auto_start_brain: c.auto_start_brain,
-            see_freefall: c.see_freefall,
+            see_heffy: c.see_heffy,
             capture_mode: c.capture_mode,
             private_app: c.private_app,
             disclosure_accepted: c.disclosure_accepted,
@@ -221,7 +221,7 @@ pub fn restrictive(s: &Settings) -> Settings {
         live_provider: String::new(),
         brain_url: d.brain_url.clone(),
         auto_start_brain: true,
-        see_freefall: false,
+        see_heffy: false,
         // Private with no app chosen: nothing is shared until the person
         // picks one (connect refuses Private without an app).
         capture_mode: "private".into(),
@@ -399,7 +399,7 @@ fn shown(s: &Settings) -> Vec<(&'static str, String)> {
         ("Decision model", s.decider.clone()),
         ("Live model", or_none(&s.live_provider, "off")),
         ("Brain", format!("{}{}", s.brain_url, if s.auto_start_brain { "" } else { " (not started by Heffy)" })),
-        ("The model sees Heffy", on_off(s.see_freefall)),
+        ("The model sees Heffy", on_off(s.see_heffy)),
         ("What Heffy shares", shares),
         ("Screen sharing agreed", on_off(s.disclosure_accepted)),
         ("Speech recognition", speech),
@@ -670,20 +670,16 @@ mod tests {
         assert_eq!(Safety::of(&s).apply(&Settings::default()).launch_at_login, s.launch_at_login);
     }
 
-    /// The protected copy an older build wrote names the overlay switch
-    /// `see_freefall`: it still loads (no "Keep the values?" question after
-    /// an upgrade), and the copy written now says `see_heffy`.
+    /// The protected copy names the overlay switch `see_heffy`.
     #[test]
-    fn a_protected_copy_from_before_the_rename_still_loads() {
-        let s = Settings { see_freefall: true, ..mine() };
-        let mut old = serde_json::to_value(Safety::of(&s)).unwrap();
-        let o = old.as_object_mut().unwrap();
-        let v = o.remove("see_heffy").expect("the copy names it see_heffy");
-        o.insert("see_freefall".into(), v);
-        let Start::Use { settings, notice, .. } = start(&s, true, Stored::Found(old.to_string())) else {
-            panic!("the older protected copy must still load")
+    fn the_protected_copy_names_the_overlay_switch() {
+        let s = Settings { see_heffy: true, ..mine() };
+        let copy = serde_json::to_value(Safety::of(&s)).unwrap();
+        assert_eq!(copy.get("see_heffy"), Some(&serde_json::Value::Bool(true)));
+        let Start::Use { settings, notice, .. } = start(&s, true, Stored::Found(copy.to_string())) else {
+            panic!("the protected copy must still load")
         };
-        assert!(settings.see_freefall);
+        assert!(settings.see_heffy);
         assert_eq!(notice, None);
     }
 
@@ -759,7 +755,7 @@ mod tests {
         assert_eq!(start(&cosmetic, true, found(&s)), Start::Use { settings: cosmetic.clone(), write: false, notice: None });
         for edit in [
             |s: &mut Settings| s.confirm_risky = false,
-            |s: &mut Settings| s.see_freefall = true,
+            |s: &mut Settings| s.see_heffy = true,
             |s: &mut Settings| s.decider = "openai:x".into(),
             |s: &mut Settings| s.stt = "evil:stt".into(),
             |s: &mut Settings| s.memory_enabled = true,
@@ -837,7 +833,7 @@ mod tests {
         assert_eq!(r.live_provider, "");
         assert_eq!(r.decider, "local");
         assert_eq!((r.capture_mode.as_str(), r.private_app.as_deref()), ("private", None), "nothing shared until an app is picked");
-        assert!(!r.see_freefall && !r.disclosure_accepted && !r.voice_on && !r.drawing_on);
+        assert!(!r.see_heffy && !r.disclosure_accepted && !r.voice_on && !r.drawing_on);
         assert!(r.show_buddy && r.confirm_risky);
         assert_eq!(r.voice_engine, "system");
         let w = restrictive(&Settings { wake_on: true, wake_word: "Jarvis".into(), wake_sensitivity: "high".into(), wake_chime: false, ..d.clone() });
@@ -966,7 +962,7 @@ mod tests {
     #[test]
     fn credential_manager_tells_missing_from_unreadable() {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let service = format!("ai.freefall.test-safety-{}-{nonce}", std::process::id());
+        let service = format!("dev.heffy.test-safety-{}-{nonce}", std::process::id());
         assert_eq!(vault::read(&service), Stored::Missing);
         vault::imp::write(&format!("{service}/{LEGACY_TARGET}"), LEGACY_TARGET, b"old key").unwrap();
         let s = mine();

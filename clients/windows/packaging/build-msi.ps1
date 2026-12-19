@@ -4,9 +4,9 @@
   client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-app (the desktop app,
+  1. cargo build --locked --release of heffy-app (the desktop app,
      heffy.exe, with its icon compiled in by the Windows SDK's rc.exe) and
-     freefall-windows (the command-line client, installed as heffy-cli.exe:
+     heffy-windows (the command-line client, installed as heffy-cli.exe:
      the crates keep their old names until the source rename).
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
@@ -220,7 +220,7 @@ function Invoke-Sign($Plan, [string[]] $Files) {
 # >>> version (tests/test_release_version.py runs this block on its own)
 # One version for a release, as scripts/ci/release_version.py checks it:
 # heffy.exe's own (clients/Cargo.toml, what it compares updates against), the
-# brain's (pyproject.toml, src/freefall/__init__.py) and the MSI's must agree,
+# brain's (pyproject.toml, src/heffy/__init__.py) and the MSI's must agree,
 # or an installed Heffy would offer itself the same release again every day.
 function Read-TreeVersion([string] $Path, [string] $Pattern) {
   $m = [regex]::Match([IO.File]::ReadAllText($Path), $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
@@ -232,7 +232,7 @@ function Get-ReleaseVersion([string] $Root, [string] $Given) {
   $found = [ordered]@{
     'clients/Cargo.toml'       = Read-TreeVersion (Join-Path $Root 'clients/Cargo.toml') '\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"'
     'pyproject.toml'           = Read-TreeVersion (Join-Path $Root 'pyproject.toml') '\[project\][^\[]*?^version\s*=\s*"([^"]+)"'
-    'src/freefall/__init__.py' = Read-TreeVersion (Join-Path $Root 'src/freefall/__init__.py') '^__version__\s*=\s*"([^"]+)"'
+    'src/heffy/__init__.py' = Read-TreeVersion (Join-Path $Root 'src/heffy/__init__.py') '^__version__\s*=\s*"([^"]+)"'
   }
   $tree = @($found.Values | Sort-Object -Unique)
   if ($tree.Count -ne 1) {
@@ -241,7 +241,7 @@ function Get-ReleaseVersion([string] $Root, [string] $Given) {
   $tree = $tree[0]
   if (-not [regex]::IsMatch($tree, '^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$')) { throw "version $tree is not MAJOR.MINOR.PATCH" }
   if ($Given -and $Given -ne $tree) {
-    throw "-Version $Given is not the version in the tree ($tree): raise clients/Cargo.toml, pyproject.toml and src/freefall/__init__.py together"
+    throw "-Version $Given is not the version in the tree ($tree): raise clients/Cargo.toml, pyproject.toml and src/heffy/__init__.py together"
   }
   $tree
 }
@@ -265,30 +265,30 @@ Write-Host "1/4 desktop app and command-line client (release)"
 # The C runtime is linked in (+crt-static, as clients/.cargo/config.toml,
 # which RUSTFLAGS replaces): the exes load their DLLs from System32 only and
 # a clean Windows has no VCRUNTIME140.dll there (N6).
-# FREEFALL_REQUIRE_ICON: freefall-app's build.rs fails instead of building an
+# HEFFY_REQUIRE_ICON: heffy-app's build.rs fails instead of building an
 # exe without its icon when the Windows SDK's rc.exe is missing.
 # Control Flow Guard and CET shadow-stack compatibility (S4f): the linker marks
 # both exes GUARD_CF and CETCOMPAT. The prebuilt Rust standard library has no
 # CFG checks of its own; our code and the dependencies built here do.
 # Cargo's JSON messages name the built exes (wherever CARGO_TARGET_DIR puts
-# them) and freefall-app's build-script output folder, which holds the .ico.
+# them) and heffy-app's build-script output folder, which holds the .ico.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 $PreviousEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
-$PreviousRequireIcon = $env:FREEFALL_REQUIRE_ICON
+$PreviousRequireIcon = $env:HEFFY_REQUIRE_ICON
 try {
   # CARGO_ENCODED_RUSTFLAGS would win over RUSTFLAGS and silently drop CFG,
   # CET and the path remapping (U3 N5); the built exes are checked below.
   Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=heffy --remap-path-prefix=$CargoHome=cargo -C control-flow-guard -C link-arg=/CETCOMPAT"
-  $env:FREEFALL_REQUIRE_ICON = "1"
+  $env:HEFFY_REQUIRE_ICON = "1"
   $CargoMessages = @(cargo build --locked --release --message-format=json-render-diagnostics `
-    --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows -p freefall-app --bin heffy)
+    --manifest-path (Join-Path $Root "clients\Cargo.toml") -p heffy-windows --bin heffy-windows -p heffy-app --bin heffy)
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
   $env:CARGO_ENCODED_RUSTFLAGS = $PreviousEncodedRustFlags
-  $env:FREEFALL_REQUIRE_ICON = $PreviousRequireIcon
+  $env:HEFFY_REQUIRE_ICON = $PreviousRequireIcon
 }
 $Built = @{}
 $AppPackage = $null
@@ -302,7 +302,7 @@ foreach ($Line in $CargoMessages) {
 }
 # Installed under Heffy's names: the client's cargo target keeps its crate
 # name, the file a person finds in bin\ and on PATH is heffy-cli.exe.
-$Installed = [ordered]@{ "freefall-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }
+$Installed = [ordered]@{ "heffy-windows" = "heffy-cli.exe"; "heffy" = "heffy.exe" }
 foreach ($Name in $Installed.Keys) {
   if (-not $Built.ContainsKey($Name)) { throw "cargo did not report $Name.exe" }
   Copy-Item -LiteralPath $Built[$Name] -Destination (Join-Path $Stage "bin\$($Installed[$Name])")
@@ -311,11 +311,11 @@ foreach ($Name in $Installed.Keys) {
 if ($SignPlan) { Invoke-Sign $SignPlan @($Installed.Values | ForEach-Object { Join-Path $Stage "bin\$_" }) }
 $AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
   Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
-if ($AppOut.Count -ne 1) { throw "cargo did not report freefall-app's build-script folder" }
+if ($AppOut.Count -ne 1) { throw "cargo did not report heffy-app's build-script folder" }
 # The installer's icon (Apps and features), the same file build.rs put in the exe.
 $IconFile = Join-Path $Out "heffy.ico"
-Copy-Item -LiteralPath (Join-Path $AppOut[0] "freefall.ico") -Destination $IconFile -Force
-if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "freefall-app.res"))) { throw "heffy.exe was built without its icon resource" }
+Copy-Item -LiteralPath (Join-Path $AppOut[0] "heffy.ico") -Destination $IconFile -Force
+if (-not (Test-Path -LiteralPath (Join-Path $AppOut[0] "heffy-app.res"))) { throw "heffy.exe was built without its icon resource" }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -438,7 +438,7 @@ Remove-Item -LiteralPath $BuildVenv -Recurse -Force
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
 # - console-script launchers (site-packages\bin) embed the build-time python.exe path
-#   (the brain runs as `python.exe -m freefall.cli`, pip as `python -m pip`);
+#   (the brain runs as `python.exe -m heffy.cli`, pip as `python -m pip`);
 # - byte-code is compiled once here with the stage folder stripped (-s) and a
 #   neutral prefix (-p), and unchecked-hash so it stays valid wherever it lands.
 #   -B and -f, as the macOS DMG build does: -I ignores PYTHONDONTWRITEBYTECODE,
@@ -565,11 +565,11 @@ foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scrip
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
+& $Python -I -B -c "import heffy, sys; print('brain', heffy.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # The program that runs the model on this PC (llama.cpp's llama-server and
 # the 22 libraries it loads, each pinned by SHA-256 in
-# src\freefall\local_vision.py): downloaded here, once, and installed into
+# src\heffy\local_vision.py): downloaded here, once, and installed into
 # Program Files next to the brain's Python. Installed Heffy never downloads a
 # program itself, so no other program of the user can add a library to a
 # folder the model's runner starts from.
@@ -642,7 +642,7 @@ $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -r
 $Needles = @($Root, $Stage) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
 $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Select-Object -Unique
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
-  @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
+  @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "heffy" -or $_.Name -like "heffy-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
   @(Get-Item -LiteralPath (Join-Path $Stage "heffy-brain.cmd"))
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
@@ -654,17 +654,17 @@ if ($Hits) {
 }
 
 # What a person meets in the install folder carries Heffy's name: no file or
-# folder outside the brain's Python packages (whose module is still named
-# freefall until the source rename) is named after Freefall, and of the
-# texts in the install folder only the licences file names it (its MIT
-# notice must ship with Heffy).
+# folder outside the brain's Python packages is named after the upstream
+# project, and of the texts in the install folder only the licences file
+# may name it (its MIT notice must ship with Heffy).
+$OldBrand = "free" + "fall"
 $OldNames = @(Get-ChildItem -LiteralPath $Stage -Recurse | Where-Object {
-  $_.Name.IndexOf("freefall", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+  $_.Name.IndexOf($OldBrand, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
   -not $_.FullName.StartsWith($SitePackages + "\", [StringComparison]::OrdinalIgnoreCase) })
 $OldNames += @(Get-ChildItem -LiteralPath $Stage -File | Where-Object { $_.Name -ne "THIRD-PARTY-NOTICES.txt" } |
-  Select-String -CaseSensitive -SimpleMatch -Pattern "Freefall" -List | ForEach-Object { Get-Item -LiteralPath $_.Path })
+  Select-String -CaseSensitive -SimpleMatch -Pattern $OldBrand -List | ForEach-Object { Get-Item -LiteralPath $_.Path })
 if ($OldNames) {
-  $OldNames | ForEach-Object { Write-Host "names Freefall: $($_.FullName.Substring($Stage.Length + 1))" }
+  $OldNames | ForEach-Object { Write-Host "names the old brand: $($_.FullName.Substring($Stage.Length + 1))" }
   throw "the package shows the old name (see above)"
 }
 

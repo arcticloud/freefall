@@ -48,8 +48,8 @@ flowchart TB
 Key pieces:
 
 - **Heffy app (`clients/windows-app`)** — Windows UI, overlay, hotkeys, Credential Manager, brain host, update helper. Keys live in Credential Manager under `dev.heffy.app/`; the brain is started with an allow-listed environment and a kill-on-close job.
-- **Local brain (`src/freefall`, Python 3.13)** — WebSocket session server, planner loop, safety gate, local speech and wake word, simple commands without a model, routines, MCP server and `heffy-cli`. Python package name is still `freefall` pending the internal rename tracked in [BRANDING-TASKS.md](BRANDING-TASKS.md).
-- **Rust clients (`clients/core`, `clients/windows`, `clients/windows-app`)** — capture, UI Automation, privacy masking, input backends and mode enforcement (`dry-run`, `background`, `drive`, `guide`). Crate/bin names are still `freefall-*` pending the internal rename.
+- **Local brain (`src/heffy`, Python 3.13)** — WebSocket session server, planner loop, safety gate, local speech and wake word, simple commands without a model, routines, MCP server and `heffy-cli`. Python package name is still `heffy` pending the internal rename tracked in [BRANDING-TASKS.md](BRANDING-TASKS.md).
+- **Rust clients (`clients/core`, `clients/windows`, `clients/windows-app`)** — capture, UI Automation, privacy masking, input backends and mode enforcement (`dry-run`, `background`, `drive`, `guide`). Crate/bin names are still `heffy-*` pending the internal rename.
 - **Providers** — cloud APIs or local Ollama/LM Studio; when a local model and local speech are chosen, nothing leaves the PC.
 - **Data** — settings in `%APPDATA%\Heffy`, history/logs/updates in `%LOCALAPPDATA%\Heffy`, brain data and models in `%USERPROFILE%\.heffy`.
 
@@ -117,7 +117,7 @@ flowchart TD
 
 Trust rules, matching [`docs/releasing-updates.md`](docs/releasing-updates.md) and `clients/windows-app/src/update/`:
 
-- Updates require `heffy-update.json` plus `heffy-update.json.sig`, signed with an offline Ed25519 key. The public key is shipped in `src/freefall/update_keys.json`; no key in the build means no verified updates (fail closed).
+- Updates require `heffy-update.json` plus `heffy-update.json.sig`, signed with an offline Ed25519 key. The public key is shipped in `src/heffy/update_keys.json`; no key in the build means no verified updates (fail closed).
 - The manifest version must be strictly newer, and the installer's size and SHA-256 must match the manifest before it is kept, and again right before install.
 - Staging is a held folder under `%LOCALAPPDATA%\Heffy\updates` (ACL: user, Administrators, SYSTEM; no links). The waiter copy of `heffy.exe` holds the files open while `System32\msiexec.exe` runs.
 - The app never restarts itself: an update installs when the person quits Heffy or presses **Restart**.

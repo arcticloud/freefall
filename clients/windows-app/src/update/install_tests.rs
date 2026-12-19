@@ -46,7 +46,7 @@ fn fake() -> &'static Path {
         let dir = std::env::temp_dir().join(format!("heffy-fake-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fake.cs"), FAKE).unwrap();
-        let sys = freefall_windows::win::system_dirs();
+        let sys = heffy_windows::win::system_dirs();
         let csc = Path::new(&sys.windows).join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
         let out = Command::new(&csc)
             .current_dir(&dir)
@@ -118,7 +118,7 @@ fn setup(tag: &str, pkg: &str) -> Setup {
 }
 
 fn env() -> Vec<(OsString, OsString)> {
-    minimal_env(std::env::vars_os(), &freefall_windows::win::system_dirs())
+    minimal_env(std::env::vars_os(), &heffy_windows::win::system_dirs())
 }
 
 fn env_names(e: &[(OsString, OsString)]) -> Vec<String> {
@@ -156,7 +156,7 @@ fn launch_starts_a_checked_copy_with_the_minimal_environment() {
     let l = Launch {
         local: s.local.clone(),
         me: fake().to_path_buf(),
-        system32: PathBuf::from(freefall_windows::win::system_dirs().system32),
+        system32: PathBuf::from(heffy_windows::win::system_dirs().system32),
         env: env(),
         elevated: false,
     };
@@ -168,7 +168,7 @@ fn launch_starts_a_checked_copy_with_the_minimal_environment() {
     assert!(
         !values(&rec, "env")
             .iter()
-            .any(|n| n.contains("PROXY") || n.starts_with("FREEFALL") || n == "__COMPAT_LAYER")
+            .any(|n| n.contains("PROXY") || n.starts_with("HEFFY") || n == "__COMPAT_LAYER")
     );
     assert_eq!(
         std::fs::read(&waiter).unwrap(),
@@ -184,7 +184,7 @@ fn launch_refuses_a_changed_installer_and_never_runs_as_administrator() {
     let l = |elevated| Launch {
         local: s.local.clone(),
         me: me.clone(),
-        system32: PathBuf::from(freefall_windows::win::system_dirs().system32),
+        system32: PathBuf::from(heffy_windows::win::system_dirs().system32),
         env: env(),
         elevated,
     };

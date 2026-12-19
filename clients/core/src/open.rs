@@ -1,7 +1,7 @@
 //! `open "..."`: an app, a folder, a web link or a mail draft.
 //!
 //! Links are checked here, OS-neutral, with the brain's rules
-//! (`freefall/open_links.py`) and the macOS client's (`OpenTarget.linkURL`):
+//! (`heffy/open_links.py`) and the macOS client's (`OpenTarget.linkURL`):
 //! only http, https and mailto, never a user name or password in a link, a
 //! mail draft with only a subject and a body. Everything else with a
 //! `scheme:` (file:, javascript:, ms-settings:, shell:) is refused before a
@@ -114,7 +114,7 @@ pub fn launch_name(text: &str) -> bool {
     !SUFFIXES.iter().any(|s| lower.ends_with(&format!(".{s}")))
 }
 
-/// Same root-zone list and bare-domain exclusions as freefall/open_links.py.
+/// Same root-zone list and bare-domain exclusions as heffy/open_links.py.
 /// An app name must not be turned into an address by the brain.
 fn bare_web_name(name: &str) -> bool {
     let host = name.split(['/', '?', '#']).next().unwrap_or_default();
@@ -126,7 +126,7 @@ fn bare_web_name(name: &str) -> bool {
         || !port.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let tlds = include_str!("../../../src/freefall/tlds.py").split("\"\"\"").nth(3).unwrap_or_default();
+    let tlds = include_str!("../../../src/heffy/tlds.py").split("\"\"\"").nth(3).unwrap_or_default();
     tld.bytes().all(|b| b.is_ascii_alphabetic()) && tlds.split_ascii_whitespace().any(|t| t == tld)
         && domain.split('.').all(|label| !label.is_empty() && label.len() <= 63
             && !label.starts_with('-') && !label.ends_with('-')
@@ -140,8 +140,8 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
     let mut request = request.trim();
     loop {
         let lower = request.to_lowercase();
-        let prefix = ["please ", "can you ", "could you ", "hey heffy ", "hey freefall ", "heffy ", "freefall ",
-            "hey heffy,", "hey freefall,", "heffy,", "freefall,", "пожалуйста ", "пожалуйста, ",
+        let prefix = ["please ", "can you ", "could you ", "hey heffy ", "heffy ",
+            "hey heffy,", "heffy,", "пожалуйста ", "пожалуйста, ",
             "хеффи ", "хэффи ", "хеффи,", "хэффи,"]
             .iter().find(|p| lower.starts_with(**p));
         match prefix {
@@ -197,7 +197,7 @@ pub fn launch_matches(request: &str, target: &str) -> bool {
 fn russian_open_name(name: &str, target: &str) -> bool {
     static PHRASES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let phrases = PHRASES.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../src/freefall/instant_phrases/ru.json"))
+        serde_json::from_str(include_str!("../../../src/heffy/instant_phrases/ru.json"))
             .expect("bundled Russian instant phrases")
     });
     let mut name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().replace('ё', "е");

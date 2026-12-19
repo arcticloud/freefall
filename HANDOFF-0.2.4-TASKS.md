@@ -23,9 +23,9 @@ Heffy сам подсказывает, как убрать вопросы: по�
   он доводится в `alt-handsoff`).
 - MSI не собирать, не ставить, `C:\Program Files\Heffy` не трогать, `install.ps1` и обновлятор по-настоящему не
   запускать, в систему ничего не ставить. Сборка WiX без установки — можно, если не требует прав.
-- Не слать ввод на живой рабочий стол, GUI и демо не запускать (только headless), `FREEFALL_WINDOWS_E2E` не ставить,
+- Не слать ввод на живой рабочий стол, GUI и демо не запускать (только headless), `HEFFY_WINDOWS_E2E` не ставить,
   микрофон/звук не открывать.
-- Не читать `%LOCALAPPDATA%\Heffy`, `%APPDATA%\Heffy`, `%LOCALAPPDATA%\Freefall`, `%APPDATA%\Freefall`, `~/.codex`,
+- Не читать `%LOCALAPPDATA%\Heffy`, `%APPDATA%\Heffy`, `%LOCALAPPDATA%\Heffy`, `%APPDATA%\Heffy`, `~/.codex`,
   `~/.pi`, `~/.claude`, `.env` и ключи. Ключи — только Windows Credential Manager.
 - Процессы убивать только свои, по точному PID, не по имени.
 - Сеть: только 127.0.0.1 на своих портах, плюс uv/cargo и закреплённые загрузки. Модели в тестах — только `fake:`.
@@ -34,14 +34,14 @@ Heffy сам подсказывает, как убрать вопросы: по�
   не спрятать), S17/S20/S22 wake. Тексты интерфейса — по-человечески, полными предложениями. Дизайн — графит, не фиолетовый.
 - Сборки/venv/cargo target/черновики — на диск E:, свой подкаталог на задачу: `E:\ft-build\heffy-024\<task>\`
   (`CARGO_TARGET_DIR=E:\ft-build\heffy-024\<task>\target`). Отчёты — `C:\ft-app\REPORT-0.2.4-<task>.md`.
-- Python-мозг: `src\freefall`. Rust: `clients\windows-app` (`heffy.exe`, WebView2 `ui\app.js`, `index.html`, `style.css`,
+- Python-мозг: `src\heffy`. Rust: `clients\windows-app` (`heffy.exe`, WebView2 `ui\app.js`, `index.html`, `style.css`,
   контроллер `src\controller\`), `clients\windows` (клиент и win-бэкенды), `clients\core`. Установщик:
   `clients\windows\packaging\Heffy.wxs`, `build-msi.ps1`.
 - Тесты: `pytest` (PYTHONUTF8=1) и `cargo test` в `clients`. Коммиты атомарные, ветку пушить в `origin`.
 
-## Среда (облако /code/freefall)
+## Среда (облако /code/heffy)
 
-- Python 3.11.2 как `python3`, pytest 9.2.0, numpy, editable-пакет `freefall` уже стоят. `python` и `cargo` в облаке НЕТ.
+- Python 3.11.2 как `python3`, pytest 9.2.0, numpy, editable-пакет `heffy` уже стоят. `python` и `cargo` в облаке НЕТ.
 - Rust-сборка и тесты — только через `room-cli mac run` на машине владельца (Git Bash, Windows). Ветку агента нужно
   сначала запушить, потом на машине `git fetch && git checkout`, либо работать в её worktree.
 
@@ -52,13 +52,13 @@ Heffy сам подсказывает, как убрать вопросы: по�
 ### A. Пункт 1 (ГЛАВНЫЙ): `~/.heffy` с чужим ACL ломает мозг
 
 Проблема: `PermissionError: [Errno 13] Permission denied: 'C:\Users\User\.heffy\control-<port>.json.<rnd>.tmp'`
-(`src\freefall\server\__init__.py:260`). Папка была с защищённым ACL без наследования: владелец
+(`src\heffy\server\__init__.py:260`). Папка была с защищённым ACL без наследования: владелец
 `BUILTIN\Administrators`, доступ только `S-1-3-4` (OWNER RIGHTS), SYSTEM, Administrators. Обычный пользователь писать
 не мог. Создана процессом с правами админа. Ведущий починил руками, но код должен не повторять и уметь лечить.
 
 Что сделать:
-1. Найти, кто создаёт `~/.heffy` с таким ACL (запуск из повышенного установщика/обновлятора; `src\freefall\_win32.py`,
-   `src\freefall\home.py`, `clients\windows-app\src\update\folder.rs:428`, `clients\windows\src\trust.rs`,
+1. Найти, кто создаёт `~/.heffy` с таким ACL (запуск из повышенного установщика/обновлятора; `src\heffy\_win32.py`,
+   `src\heffy\home.py`, `clients\windows-app\src\update\folder.rs:428`, `clients\windows\src\trust.rs`,
    `clients\windows-app\src\autostart.rs`, `clients\windows-app\src\ui\shield.rs` не трогать). Ни один повышенный процесс
    не должен создавать пользовательские папки Heffy; приватный ACL обязан давать доступ SID текущего пользователя, а не
    только OWNER RIGHTS. Учесть, что из elevated-процесса «текущий пользователь» — это владелец токена, а не админ.
@@ -69,7 +69,7 @@ Heffy сам подсказывает, как убрать вопросы: по�
    повышенный процесс не создаёт пользовательскую папку (тест на логику).
 
 Готовый промпт агенту:
-> Ты работаешь над Heffy 0.2.3→0.2.4 в репозитории `/code/freefall` (облако; Python 3.11, pytest стоят, cargo нет).
+> Ты работаешь над Heffy 0.2.3→0.2.4 в репозитории `/code/heffy` (облако; Python 3.11, pytest стоят, cargo нет).
 > Сначала прочитай `HANDOFF-0.2.4-TASKS.md` (правила, среда, главный принцип) и `HANDOFF-0.2.3-UX.md` (пункт 1).
 > Задача A: `C:\Users\User\.heffy` создаётся с защищённым ACL (владелец Administrators, только OWNER RIGHTS/SYSTEM/
 > Administrators), мозг падает с `PermissionError ...control-<port>.json.<rnd>.tmp`. Найди виновника (elevated installer/
@@ -118,7 +118,7 @@ Heffy сам подсказывает, как убрать вопросы: по�
   честный. Оформить как тест/сценарий в репо, прогнать после B1–B3, написать отчёт.
 
 Готовый промпт B1:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0 и «Главный принцип»).
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0 и «Главный принцип»).
 > Задача B1: в dry-run/guide Heffy пишет «Opened…/Открыл…», хотя ничего не делает — сделай честные формулировки
 > («Открою…»/«Would open…», итог «Я только показал, ничего не делал», `DRY_RUN_LINE`, `DRY_RUN_PILL`). Простые
 > безопасные действия (открыть приложение/папку/ссылку через `open.launch` и команды без модели) должны выполняться
@@ -127,28 +127,28 @@ Heffy сам подсказывает, как убрать вопросы: по�
 > открывал приложения и ссылки без вопроса? [Включить]», «Сейчас режим показа: я ничего не делаю сам. [Делать
 > по-настоящему]»), переключение голосом «Heffy, делай сразу», показ до выбора, не повторять после «Не надо», опасные
 > шаги не отключает. Ключевые файлы: `clients/windows-app/src/controller/state.rs`, `book.rs`, `contracts.rs`,
-> `ui/app.js`, `src/freefall/brand.py`, `server/session.py`; тесты в `controller/tests.rs`, `tests/`. Тексты — полными
+> `ui/app.js`, `src/heffy/brand.py`, `server/session.py`; тесты в `controller/tests.rs`, `tests/`. Тексты — полными
 > предложениями, дизайн графит. Ветка `arcticloud/024-b1-honest` от `arcticloud/heffy-024`, пушить в origin. Python-
 > тесты в облаке, Rust — через `room-cli mac run` (CARGO_TARGET_DIR=E:/ft-build/heffy-024/b1/target). Отчёт
 > `C:\ft-app\REPORT-0.2.4-b1.md`.
 
 Готовый промпт B2:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B2: голосовое «да/нет»
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B2: голосовое «да/нет»
 > на подтверждение Heffy. Сейчас окно «Heard: …» ждёт только физического Yes. Нужно: Heffy спрашивает голосом и на
 > панели, человек отвечает «да / давай / yes» или «нет / отмена» голосом; «да» принимается только в течение
 > нескольких секунд после вопроса и не одновременно со звуком из динамиков (проверка по уровню); самые опасные
 > (`confirm_risky`: пароль, оплата, отправка, удаление) — только физическое нажатие. Проверь детектор «Sound was
 > playing»: он должен смотреть на реальный уровень звука, а не на открытый поток (тихий поток браузера, голос Heffy,
-> уведомления); без звука безопасная команда после имени выполняется сразу. Ключевые файлы: `src/freefall/server/
+> уведомления); без звука безопасная команда после имени выполняется сразу. Ключевые файлы: `src/heffy/server/
 > wake_listen.py`, `session.py`, `clients/windows-app/src/controller/wakesound.rs`, `audio/meter.rs`,
 > `controller/state.rs`, `ui/app.js`, тесты `test_wake*.py`, `controller/tests.rs`. Не ослабляй S17/S20/S22. Ветка
 > `arcticloud/024-b2-voice` от `arcticloud/heffy-024`. Python-тесты в облаке (PYTHONUTF8=1), Rust — через
 > `room-cli mac run` (CARGO_TARGET_DIR=E:/ft-build/heffy-024/b2/target). Отчёт `C:\ft-app\REPORT-0.2.4-b2.md`.
 
 Готовый промпт B3:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B3, три бага:
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B3, три бага:
 > (1) «Открой Эдж, Майкрософт» открывает Edge и ещё microsoft.com — это один Edge, «Майкрософт» часть названия
-> приложения (планировщик делает ровно просимое; `src/freefall/instant_lang.py`, `instant_phrases/ru.json`; не
+> приложения (планировщик делает ровно просимое; `src/heffy/instant_lang.py`, `instant_phrases/ru.json`; не
 > сломай `tests/test_launch_every_language.py`); (2) «Хэффи это тут» не попадает в заголовок задачи — должно;
 > (3) сразу после Yes дважды `frame held: windows changed during the password check` — похоже, закрывающееся окно
 > подтверждения Heffy сбивает `check_capture_windows(&initial, &shown)` (`clients/windows/src/win/capture.rs:440`,
@@ -158,7 +158,7 @@ Heffy сам подсказывает, как убрать вопросы: по�
 > (CARGO_TARGET_DIR=E:/ft-build/heffy-024/b3/target). Отчёт `C:\ft-app\REPORT-0.2.4-b3.md`.
 
 Готовый промпт B4:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B4: тест «как у
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (раздел 0). Задача B4: тест «как у
 > человека» (headless, фейковые аудио и модель): имя → «открой Edge» без звука выполняется сразу; со звуком → вопрос
 > → голосовое «да» → выполняется по-настоящему (фейковый запуск), итог честный. Сначала дождись/подтяни ветки
 > `arcticloud/024-b1-honest`, `arcticloud/024-b2-voice`, `arcticloud/024-b3-frames` (или забери их изменения), собери
@@ -174,7 +174,7 @@ Snipping Tool видят пустоту. Сделать: прятать окна
 S8/S11c (кадры держатся, если окно спрятать не удалось) не ослаблять.
 
 Промпт:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 2). Задача C: окна Heffy прячутся
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 2). Задача C: окна Heffy прячутся
 > от захвата (`WDA_EXCLUDEFROMCAPTURE` в `clients/windows-app/src/ui/shield.rs`), поэтому обычные скриншоты (Win+Shift+S,
 > OBS, Snipping Tool) пустые. Прячь окна только когда агент снимает кадр для модели; иначе окна видны. Если безопасно
 > нельзя — настройка «Можно делать скриншоты Heffy» с понятной подсказкой в Настройках. Защиту S8/S11c (кадры держатся,
@@ -184,18 +184,18 @@ S8/S11c (кадры держатся, если окно спрятать не у
 ### D. Пункт 3: выпадающий список моделей
 
 Первый запуск → вход в ChatGPT → поле Model пустое («Codex's default model»), то же для Anthropic/Gemini. Нужно:
-список готовых моделей у каждого провайдера (из `src\freefall\providers\__init__.py`; у Codex — что реально доступно
+список готовых моделей у каждого провайдера (из `src\heffy\providers\__init__.py`; у Codex — что реально доступно
 по подписке), рекомендуемая выбрана сразу, последний пункт «Другая…» открывает поле. То же в Настройки → Модели.
 `clients\windows-app\ui\app.js`, тексты `brand.py`; возможно JSON-RPC вызов в `CodexClient` (`initialize`,
 `account/read`, `mcpServerStatus/list`, `thread/start`, `turn/start`). `connect.py` `ranked()`/`TESTED_FILE` уже есть.
 
 Промпт:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 3). Задача D: вместо голого поля
-> «Model» — выпадающий список готовых моделей у каждого провайдера (источник — `src/freefall/providers/__init__.py`,
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 3). Задача D: вместо голого поля
+> «Model» — выпадающий список готовых моделей у каждого провайдера (источник — `src/heffy/providers/__init__.py`,
 > у Codex — реально доступные по подписке, при необходимости добавь JSON-RPC запрос в `CodexClient`), рекомендуемая
 > выбрана сразу, последний пункт «Другая…» открывает текстовое поле. То же в Настройки → Модели. Файлы:
 > `clients/windows-app/ui/app.js`, `ui/index.html`, `ui/style.css`, `clients/windows-app/src/contracts.rs`,
-> `controller/connect.rs`, `src/freefall/providers/`, `src/freefall/brand.py`, `src/freefall/connect.py`, тесты
+> `controller/connect.rs`, `src/heffy/providers/`, `src/heffy/brand.py`, `src/heffy/connect.py`, тесты
 > (`controller/tests.rs`, page-тесты, `tests/test_connect*.py`). Тексты — по-человечески, полными предложениями.
 > Ветка `arcticloud/024-models` от `arcticloud/heffy-024`, пушить. Python-тесты в облаке, Rust — через
 > `room-cli mac run` (CARGO_TARGET_DIR=E:/ft-build/heffy-024/d/target). Отчёт `C:\ft-app\REPORT-0.2.4-models.md`.
@@ -209,7 +209,7 @@ explorer). Автозапуск в `HKCU` пишется от имени чел�
 Обновление поверх сохраняет выбор. MSI не собирать; можно сборку WiX без установки, если не нужны права.
 
 Промпт:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 4). Задача E: доработать
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 4). Задача E: доработать
 > `clients/windows/packaging/Heffy.wxs` (+ `build-msi.ps1`, `autostart.rs`, при необходимости `controller/`): страница
 > опций с галочками «Запускать Heffy вместе с Windows» (по умолчанию вкл.), «Ярлык на рабочем столе» (вкл.),
 > «Открыть Heffy после установки» (вкл.), при смысле ярлык в Пуске; запуск приложения после установки НЕ от админа
@@ -220,7 +220,7 @@ explorer). Автозапуск в `HKCU` пишется от имени чел�
 
 ### F. Пункт 5: alt-handsoff (G2 High) + ревью дельты alt-instant + Medium
 
-- **alt-handsoff**: worktree `C:\Users\User\orca\workspaces\freefall\alt-handsoff`, ветка `arcticloud/alt-handsoff`,
+- **alt-handsoff**: worktree `C:\Users\User\orca\workspaces\heffy\alt-handsoff`, ветка `arcticloud/alt-handsoff`,
   голова `273a69c`. Ревью: `C:\ft-app\REVIEW-ALT7-HANDSOFF-G1.md`, `-G2.md` (в G2 четыре High). Агент на Sonnet чинил
   (`[G2-2]`…`[G2-4]`), третьего ревью не было. Проверить, что все четыре High закрыты, прогнать полное ревью, отчёт
   ведущему. Работать в alt-handsoff (можно отдельный агент).
@@ -228,8 +228,8 @@ explorer). Автозапуск в `HKCU` пишется от имени чел�
 - Medium: update G3 (ключ подтверждения в трее), instant G2 пункты G1–G3, agent — Low. Файлы `C:\ft-app\REVIEW-ALT7-*-G*.md`.
 
 Промпт:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 5). Задача F1: в worktree
-> `C:\Users\User\orca\workspaces\freefall\alt-handsoff` (ветка `arcticloud/alt-handsoff`, голова `273a69c`) проверить
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 5). Задача F1: в worktree
+> `C:\Users\User\orca\workspaces\heffy\alt-handsoff` (ветка `arcticloud/alt-handsoff`, голова `273a69c`) проверить
 > ревью `C:\ft-app\REVIEW-ALT7-HANDSOFF-G2.md`: все четыре High должны быть закрыты коммитами `[G2-2]`…`[G2-4]`. Прогнать
 > полное ревью изменений (сначала прочитай G1/G2), исправить остатки, отчитаться `C:\ft-app\REPORT-0.2.4-handsoff.md`.
 > Правила машины владельца из `HANDOFF-0.2.4-TASKS.md` соблюдать. Задача F2 (отдельный агент, можно в облаке): ревью
@@ -248,7 +248,7 @@ desktop, Claude desktop). Для каждого: первый запуск, вы
 `ui\index.html` с фейковым состоянием, живое приложение не запускать.
 
 Промпт:
-> Прочитай `/code/freefall/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 6). Задача G: UX/UI-исследование по
+> Прочитай `/code/heffy/HANDOFF-0.2.4-TASKS.md` и `HANDOFF-0.2.3-UX.md` (пункт 6). Задача G: UX/UI-исследование по
 > конкурентам — Opensky и DeskDive (`E:\ft-build\ref\opensky\`, `E:\ft-build\ref\DeskDive\`), плюс 3–5 похожих
 > приложений (голосовые/экранные агенты, Raycast, ChatGPT desktop, Claude desktop). Материалы только открытые, живое
 > приложение Heffy не запускать (headless-рендер `clients/windows-app/ui/index.html` с фейковым состоянием можно).

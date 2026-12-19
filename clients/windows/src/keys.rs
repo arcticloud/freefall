@@ -2,18 +2,18 @@
 //! records. Pure: no Win32 calls, so it is tested on any OS.
 //!
 //! Ported from the Windows port in the aievolutionpl/Voice-control-agent fork
-//! of Freefall, file `src/freefall/act/windows.py`, MIT licensed
+//! of Heffy, file `src/heffy/act/windows.py`, MIT licensed
 //! (<https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE>):
 //! the virtual-key table, extended keys,
 //! the 65536-unit absolute pointer mapping, Unicode typing as UTF-16 units and
 //! the wheel range check.
 //!
 //! SendInput posts system input: it moves the user's pointer and goes to the
-//! foreground window. Freefall uses it only in drive mode. Background mode
+//! foreground window. Heffy uses it only in drive mode. Background mode
 //! acts through UI Automation patterns on the bound target instead.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::{Held, PlannedEvent};
+use heffy_client_core::lines::Button;
+use heffy_client_core::plan::{Held, PlannedEvent};
 
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -351,7 +351,7 @@ fn buttons(b: Button) -> (u32, u32) {
 
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
-pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
+pub const EXTRA_INFO: usize = heffy_client_core::safety::EVENT_TAG as usize;
 
 /// Drive mode never starts while the user holds Shift, Ctrl, Alt or Win:
 /// plain agent input would combine with it into another shortcut.
@@ -479,10 +479,10 @@ pub fn require_no_system_keys(
 }
 
 /// Drive mode in every capture mode: no point the pointer moves to, presses
-/// or scrolls at is on Freefall's own window (`own_at`: the top-level window
-/// under the point is Freefall's, or its bundled brain's), and no key goes
-/// out while Freefall is in front (`own_front`). A page can tell the agent
-/// to open Freefall's panel and change its settings; this is what stops it.
+/// or scrolls at is on Heffy's own window (`own_at`: the top-level window
+/// under the point is Heffy's, or its bundled brain's), and no key goes
+/// out while Heffy is in front (`own_front`). A page can tell the agent
+/// to open Heffy's panel and change its settings; this is what stops it.
 /// Checked for the whole batch before anything is sent. Releasing is always
 /// allowed.
 pub fn require_not_own(
@@ -945,7 +945,7 @@ mod tests {
             modifier_guard(&|vk| vk == 0x41, &[]).is_ok(),
             "a letter is not a modifier"
         );
-        assert_eq!(EXTRA_INFO as i64, freefall_client_core::safety::EVENT_TAG);
+        assert_eq!(EXTRA_INFO as i64, heffy_client_core::safety::EVENT_TAG);
     }
 
     #[test]
@@ -1241,7 +1241,7 @@ mod tests {
         // Notepad (1/3 at 2,000 chars). Every length up to MAX_TYPE_CHARS
         // keeps the full TYPE_GAP_MS pause. The brain sends Windows Drive at
         // most 1,000 characters in one line (dispatch.py), ~15 s of pauses.
-        use freefall_client_core::lines::MAX_TYPE_CHARS;
+        use heffy_client_core::lines::MAX_TYPE_CHARS;
         let pause_list = |text: String| -> Vec<u64> {
             let (paced, gaps) = pace_typing(&[PlannedEvent::Unicode { text }]);
             paced
@@ -1561,8 +1561,8 @@ mod tests {
     }
 
     #[test]
-    fn drive_never_touches_freefall_itself() {
-        let own = |x: f64, _y: f64| x >= 1500.0; // Freefall's panel covers x >= 1500
+    fn drive_never_touches_heffy_itself() {
+        let own = |x: f64, _y: f64| x >= 1500.0; // Heffy's panel covers x >= 1500
         let own_err = Err(crate::winlist::OWN_WINDOW.to_string());
         let click = |x| {
             [
@@ -1588,7 +1588,7 @@ mod tests {
             PlannedEvent::MouseUp { button: Button::Left },
         ];
         assert_eq!(require_not_own(&drag, (0.0, 0.0), &own, false), own_err);
-        // No key while Freefall is in front (its shortcut, a pasted key, a
+        // No key while Heffy is in front (its shortcut, a pasted key, a
         // Tab to the next setting); letting go always works.
         for e in [
             PlannedEvent::Unicode { text: "sk-or-".into() },

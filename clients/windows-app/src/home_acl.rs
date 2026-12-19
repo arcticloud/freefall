@@ -28,7 +28,7 @@ mod win {
     use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Path, PathBuf};
 
-    use freefall_windows::trust::{self, SYSTEM_SIDS, Security};
+    use heffy_windows::trust::{self, SYSTEM_SIDS, Security};
     use windows::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WAIT_OBJECT_0};
     use windows::Win32::Security::{
         AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
@@ -332,7 +332,7 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use freefall_windows::trust::Ace;
+        use heffy_windows::trust::Ace;
 
         #[test]
         fn recognizes_only_the_protected_python_acl_owned_by_administrators() {
@@ -387,7 +387,7 @@ mod win {
             std::fs::create_dir(&folder).unwrap();
             let user = trust::current_user_sid().unwrap();
             let mine = format!("*{user}:(OI)(CI)F");
-            let icacls = Path::new(&freefall_windows::win::system_dirs().system32).join("icacls.exe");
+            let icacls = Path::new(&heffy_windows::win::system_dirs().system32).join("icacls.exe");
             // A marker ACE that must come back through inheritance from the
             // parent once the protected DACL is replaced with an unprotected one.
             let marker = "S-1-5-11";

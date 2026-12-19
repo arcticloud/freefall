@@ -5,7 +5,7 @@
 //! resampler. Arrays with more than two channels skip that and open in the
 //! mix format, so we take channel 0 ourselves (see `convert::mono_rule`);
 //! a device that refuses the conversion gets the same treatment. Setting
-//! `FREEFALL_AUDIO_NO_AUTOCONVERT=1` forces our own path (for testing it).
+//! `HEFFY_AUDIO_NO_AUTOCONVERT=1` forces our own path (for testing it).
 //!
 //! Failures never hang or panic: `start` returns the first open error as a
 //! sentence for the user (blocked by privacy settings, no mic, in use), and
@@ -134,7 +134,7 @@ impl MicSource for WasapiMic {
             on_level,
         };
         let thread = std::thread::Builder::new()
-            .name("freefall-mic".into())
+            .name("heffy-mic".into())
             .spawn(move || capture_thread(ctx, tx))
             .map_err(|e| format!("could not start the microphone thread: {e}"))?;
         match rx.recv_timeout(OPEN_TIMEOUT) {
@@ -516,7 +516,7 @@ fn activate(dev: &IMMDevice) -> windows::core::Result<IAudioClient> {
 fn open_session(dev: &IMMDevice) -> Result<Session, String> {
     let client = activate(dev).map_err(|e| mic_err(&e))?;
     let (mix, mix_raw) = mix_format(&client).map_err(|e| mic_err(&e))?;
-    let force_own = std::env::var("FREEFALL_AUDIO_NO_AUTOCONVERT").is_ok_and(|v| v == "1");
+    let force_own = std::env::var("HEFFY_AUDIO_NO_AUTOCONVERT").is_ok_and(|v| v == "1");
     let base = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
 
     let mut chosen: Option<(IAudioClient, Format, String)> = None;
@@ -853,10 +853,10 @@ mod tests {
         assert!(!c.reliable);
     }
 
-    /// Real microphone: `FREEFALL_AUDIO_E2E=1 cargo test -p freefall-app e2e`.
+    /// Real microphone: `HEFFY_AUDIO_E2E=1 cargo test -p heffy-app e2e`.
     #[test]
     fn e2e_three_seconds_from_default_mic() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         let sizes = Arc::new(Mutex::new(Vec::<usize>::new()));
@@ -883,7 +883,7 @@ mod tests {
     /// A saved microphone that no longer exists falls back to the default.
     #[test]
     fn e2e_missing_device_uses_default() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -908,13 +908,13 @@ mod tests {
 
     #[test]
     fn e2e_own_conversion_path() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         // Same as above through our converter (mix format, channel rule,
         // resampler). Env is process-wide; run with --test-threads=1 if
         // other audio tests run alongside.
-        unsafe { std::env::set_var("FREEFALL_AUDIO_NO_AUTOCONVERT", "1") };
+        unsafe { std::env::set_var("HEFFY_AUDIO_NO_AUTOCONVERT", "1") };
         let count = Arc::new(Mutex::new(0usize));
         let c2 = count.clone();
         let mut mic = WasapiMic::new();
@@ -927,7 +927,7 @@ mod tests {
             }),
             Box::new(|_| {}),
         );
-        unsafe { std::env::remove_var("FREEFALL_AUDIO_NO_AUTOCONVERT") };
+        unsafe { std::env::remove_var("HEFFY_AUDIO_NO_AUTOCONVERT") };
         r.expect("default microphone opens");
         std::thread::sleep(Duration::from_secs(3));
         mic.stop().unwrap();

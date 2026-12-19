@@ -1,7 +1,7 @@
-//! Freefall client for Windows.
+//! Heffy client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `heffy-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
 //!   monitor item, the monitor under the pointer. Private mode (opt-in): one item per top-level window of
@@ -37,10 +37,10 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::fakes;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use heffy_client_core::fakes;
+use heffy_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
-/// The window class of Freefall's own overlay windows (click-through,
+/// The window class of Heffy's own overlay windows (click-through,
 /// top-most, one per monitor, drawn by the app). The backends never treat
 /// them as content: window lists leave them out and the background and drive
 /// hit tests look through them, so an overlay over the target never turns
@@ -48,7 +48,7 @@ use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 pub use winlist::OVERLAY_CLASS;
 
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-windows/",
+    "heffy-windows/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -148,7 +148,7 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == heffy_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn client_name_reports_the_package_release() {
-        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        let release = CLIENT_NAME.strip_prefix("heffy-windows/").unwrap();
         assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
     }
 

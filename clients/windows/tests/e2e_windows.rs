@@ -6,8 +6,8 @@
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
 //! These inject input and capture the screen, so they only run when
-//! FREEFALL_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
-//! it set, the Private-mode test needs FREEFALL_PYTHON pointing at a Python
+//! HEFFY_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
+//! it set, the Private-mode test needs HEFFY_PYTHON pointing at a Python
 //! with the brain installed, and fails without it rather than skipping.
 #![cfg(windows)]
 
@@ -19,23 +19,23 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Backends, Capture, Frame};
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
-use freefall_client_core::safety::{Decision, InputArbiter};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, WsTransport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
-use freefall_windows::{CLIENT_NAME, win};
+use heffy_client_core::backend::{Accessibility, AxAction, Backends, Capture, Frame};
+use heffy_client_core::lines::Button;
+use heffy_client_core::plan::PlannedEvent;
+use heffy_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
+use heffy_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
+use heffy_client_core::safety::{Decision, InputArbiter};
+use heffy_client_core::transport::{Incoming, MemTransport, Transport, WsTransport, mem_pair};
+use heffy_client_core::{Client, ClientConfig};
+use heffy_windows::{CLIENT_NAME, win};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::HWND;
 
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
+    if std::env::var("HEFFY_WINDOWS_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set HEFFY_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
         return false;
     }
     true
@@ -69,12 +69,12 @@ fn lines(child: &mut Child) -> Receiver<String> {
 }
 
 /// The real brain with the scripted fake model, reading its replies from `script`.
-/// Only called once `enabled()`: with FREEFALL_WINDOWS_E2E=1 a missing
-/// FREEFALL_PYTHON fails the test, so a CI step without it cannot pass by
+/// Only called once `enabled()`: with HEFFY_WINDOWS_E2E=1 a missing
+/// HEFFY_PYTHON fails the test, so a CI step without it cannot pass by
 /// skipping.
 fn brain(script: &PathBuf) -> (Proc, String) {
-    let python = std::env::var("FREEFALL_PYTHON")
-        .expect("FREEFALL_WINDOWS_E2E=1 needs FREEFALL_PYTHON: a Python with the brain installed");
+    let python = std::env::var("HEFFY_PYTHON")
+        .expect("HEFFY_WINDOWS_E2E=1 needs HEFFY_PYTHON: a Python with the brain installed");
     let root = repo();
     let data = root.join(".scratch").join("fake-brain-windows");
     std::fs::create_dir_all(&data).unwrap();
@@ -83,7 +83,7 @@ fn brain(script: &PathBuf) -> (Proc, String) {
         .args(["--provider", "fake:scripted", "--data-dir"])
         .arg(&data)
         .current_dir(&root)
-        .env("FREEFALL_FAKE_SCRIPT_FILE", script)
+        .env("HEFFY_FAKE_SCRIPT_FILE", script)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -117,7 +117,7 @@ fn fixture() -> Fixture {
 
 /// The fixture with arguments (`--at X Y`, `--topmost`).
 fn fixture_with(args: &[String]) -> Fixture {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_heffy-fixture"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -157,7 +157,7 @@ fn bound(fx: &Fixture) -> TargetBinding {
 
 /// The target's topmost on-screen window and its rect `[x, y, w, h]`.
 fn top_window(target: TargetBinding) -> Option<(HWND, [f64; 4])> {
-    freefall_windows::winlist::paint_order(&win::probe::windows(), target)
+    heffy_windows::winlist::paint_order(&win::probe::windows(), target)
         .last()
         .map(|(h, r)| (win::probe::hwnd(*h), *r))
 }
@@ -361,9 +361,9 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     let fx = fixture();
 
     // By pid: another fixture on this desktop is never bound. By name
-    // (`--private freefall-fixture`) finds one of them.
+    // (`--private heffy-fixture`) finds one of them.
     let target = bound(&fx);
-    assert!(win::find_target("freefall-fixture").is_ok());
+    assert!(win::find_target("heffy-fixture").is_ok());
 
     // A Background session: focus-stealing UIA actions are refused (#747);
     // typing (SetValue) and pressing (Invoke) still run.
@@ -386,7 +386,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: target,
-        name: "freefall-fixture".into(),
+        name: "heffy-fixture".into(),
     };
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
     let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
@@ -415,7 +415,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     std::fs::write(
         &script,
         format!(
-            "type #{} \"hello from freefall\"\npress #{}\ndone \"typed and pressed\"\n",
+            "type #{} \"hello from heffy\"\npress #{}\ndone \"typed and pressed\"\n",
             field.n.unwrap(),
             button.n.unwrap()
         ),
@@ -454,7 +454,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .out
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
-    assert_eq!(pressed, "pressed name=hello from freefall");
+    assert_eq!(pressed, "pressed name=hello from heffy");
 
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
@@ -528,8 +528,8 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
         std::thread::sleep(Duration::from_millis(50));
     };
     // The agent's own Esc (tagged) twice: ignored.
-    esc(freefall_windows::keys::EXTRA_INFO);
-    esc(freefall_windows::keys::EXTRA_INFO);
+    esc(heffy_windows::keys::EXTRA_INFO);
+    esc(heffy_windows::keys::EXTRA_INFO);
     std::thread::sleep(Duration::from_millis(200));
     let mut a = InputArbiter::new();
     let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
@@ -550,7 +550,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     if !enabled() {
         return;
     }
-    use freefall_client_core::plan::PlannedEvent;
+    use heffy_client_core::plan::PlannedEvent;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     win::init().unwrap();
     let fx = fixture();
@@ -587,7 +587,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     let away = [
         PlannedEvent::MouseMove { x: 5.0, y: 5.0 },
         PlannedEvent::MouseDown {
-            button: freefall_client_core::lines::Button::Left,
+            button: heffy_client_core::lines::Button::Left,
         },
     ];
     assert!(
@@ -599,9 +599,9 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(b.input.held().is_empty(), "nothing went down");
 }
 
-/// Freefall's overlay windows for a test, on a thread of their own with a
+/// Heffy's overlay windows for a test, on a thread of their own with a
 /// message loop: `(rect [x, y, w, h], click_through)` each, top-most, class
-/// [`freefall_windows::OVERLAY_CLASS`]. Dropped: the thread ends and
+/// [`heffy_windows::OVERLAY_CLASS`]. Dropped: the thread ends and
 /// Windows destroys them.
 struct Overlays {
     thread: u32,
@@ -628,7 +628,7 @@ impl Overlays {
         let join = std::thread::spawn(move || {
             // SAFETY: windows of this thread, pumped by its own loop.
             unsafe {
-                let class: Vec<u16> = freefall_windows::OVERLAY_CLASS.encode_utf16().chain(Some(0)).collect();
+                let class: Vec<u16> = heffy_windows::OVERLAY_CLASS.encode_utf16().chain(Some(0)).collect();
                 let instance = GetModuleHandleW(None).unwrap();
                 let wc = WNDCLASSW {
                     lpfnWndProc: Some(proc_),
@@ -767,7 +767,7 @@ fn a_fixture_on_another_monitor_is_clicked_where_the_frame_shows_it() {
         cfg.scope = CaptureScope::Private {
             display: d.id,
             binding: target,
-            name: "freefall-fixture".into(),
+            name: "heffy-fixture".into(),
         };
         cfg
     };
@@ -820,7 +820,7 @@ fn a_fixture_on_another_monitor_is_clicked_where_the_frame_shows_it() {
     }
 }
 
-/// Freefall's own overlay over the target: a click-through one over the
+/// Heffy's own overlay over the target: a click-through one over the
 /// whole fixture and a pill that takes clicks over its button. Window lists
 /// leave them out; background mode acts through both; drive acts through the
 /// click-through one and refuses under the pill, where a real click would
@@ -878,7 +878,7 @@ fn overlays_never_put_the_target_off_window() {
     cfg.scope = CaptureScope::Private {
         display: 1,
         binding: target,
-        name: "freefall-fixture".into(),
+        name: "heffy-fixture".into(),
     };
     let (mut c, mut brain) = mem_session(cfg, b);
     assert!(c.capture_once().unwrap(), "{:?}", c.log);
@@ -951,7 +951,7 @@ fn drive_types_unicode_and_layout_keys_and_stops_on_the_users_escape() {
             PlannedEvent::MouseUp { button: Button::Left },
         ]
     };
-    let press_button = |input: &mut Box<dyn freefall_client_core::backend::Input>| -> String {
+    let press_button = |input: &mut Box<dyn heffy_client_core::backend::Input>| -> String {
         let (bx, by) = button_centre(rect);
         input.post(&click(bx, by), Mode::Drive, Some(target)).unwrap();
         fx.out.recv_timeout(Duration::from_secs(5)).expect("no press")

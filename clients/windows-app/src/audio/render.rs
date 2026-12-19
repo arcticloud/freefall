@@ -85,7 +85,7 @@ impl VoicePlayer {
         }
         let shared = self.shared.clone();
         match std::thread::Builder::new()
-            .name("freefall-voice".into())
+            .name("heffy-voice".into())
             .spawn(move || render_thread(shared))
         {
             Ok(t) => self.thread = Some(t),
@@ -448,11 +448,11 @@ mod tests {
     use super::*;
     use crate::audio::pcm::tone;
 
-    /// `FREEFALL_AUDIO_E2E=1`: a quiet 0.3 s beep on the default speakers,
+    /// `HEFFY_AUDIO_E2E=1`: a quiet 0.3 s beep on the default speakers,
     /// then flush mid-way leaves the player idle at once.
     #[test]
     fn e2e_play_and_flush() {
-        if std::env::var("FREEFALL_AUDIO_E2E").as_deref() != Ok("1") {
+        if std::env::var("HEFFY_AUDIO_E2E").as_deref() != Ok("1") {
             return;
         }
         let mut p = VoicePlayer::new().unwrap();

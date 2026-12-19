@@ -1,4 +1,4 @@
-//! freefall-windows.exe (and the test fixture) load the DLLs they import
+//! heffy-windows.exe (and the test fixture) load the DLLs they import
 //! from System32 only, never from the folder they run in (a copy in
 //! Downloads next to a planted version.dll or dwmapi.dll):
 //! LOAD_LIBRARY_SEARCH_SYSTEM32 (S4b), as heffy.exe does. `main` sets the

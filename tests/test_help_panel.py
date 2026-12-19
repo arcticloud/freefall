@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from freefall import instant_lang
+from heffy import instant_lang
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_JS = ROOT / "clients" / "windows-app" / "ui" / "app.js"

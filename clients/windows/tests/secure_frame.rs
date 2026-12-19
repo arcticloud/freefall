@@ -1,16 +1,16 @@
 //! Password fields are black in the frames that leave the client (M3): the
 //! fixture's password field is focused, a full-screen and a Private-mode
 //! frame are captured, decoded, and the field's pixels checked. Shows the
-//! fixture window, so it runs only with FREEFALL_WINDOWS_E2E=1.
+//! fixture window, so it runs only with HEFFY_WINDOWS_E2E=1.
 #![cfg(windows)]
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
-use freefall_windows::win::capture::WinCapture;
-use freefall_windows::{win, winlist};
+use heffy_client_core::backend::{Capture, Frame};
+use heffy_client_core::privacy::{self, CaptureScope, TargetBinding};
+use heffy_windows::win::capture::WinCapture;
+use heffy_windows::{win, winlist};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
@@ -33,7 +33,7 @@ impl Drop for Proc {
 
 fn fixture() -> (Proc, TargetBinding, HWND) {
     let mut child = Proc(
-        Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        Command::new(env!("CARGO_BIN_EXE_heffy-fixture"))
             .arg("--topmost")
             .stdout(Stdio::piped())
             .spawn()
@@ -85,7 +85,7 @@ fn focus_control(window: HWND, id: i32) {
 
 /// The JPEG back to BGRA pixels, with WIC.
 fn decode(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
-    let path = std::env::temp_dir().join(format!("freefall-secure-{}.jpg", std::process::id()));
+    let path = std::env::temp_dir().join(format!("heffy-secure-{}.jpg", std::process::id()));
     std::fs::write(&path, jpeg).unwrap();
     let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
     // SAFETY: WIC calls on this thread (COM initialized by win::init).
@@ -144,8 +144,8 @@ fn mean_inside(frame: &Frame, region: [f64; 4], rect: [f64; 4]) -> f64 {
 
 #[test]
 fn the_focused_password_field_is_black_in_every_frame() {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 (shows the fixture window)");
+    if std::env::var("HEFFY_WINDOWS_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set HEFFY_WINDOWS_E2E=1 (shows the fixture window)");
         return;
     }
     win::init().unwrap();
@@ -193,7 +193,7 @@ fn the_focused_password_field_is_black_in_every_frame() {
     let scope = CaptureScope::Private {
         display,
         binding: target,
-        name: "freefall-fixture".into(),
+        name: "heffy-fixture".into(),
     };
     let plan = privacy::plan_capture(&scope, bounds, &cap.windows()).unwrap();
     let mut frame = cap.grab(display, &plan);

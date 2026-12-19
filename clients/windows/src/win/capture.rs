@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
+use heffy_client_core::backend::{Capture, Frame};
+use heffy_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use heffy_client_core::protocol::DisplayInfo;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };

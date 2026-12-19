@@ -22,9 +22,9 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from test_server import frame, send, until
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
-from freefall import mcp, server
-from freefall.config import Config
-from freefall.server import Hub
+from heffy import mcp, server
+from heffy.config import Config
+from heffy.server import Hub
 
 TOOLS = {
     "heffy_observe",
@@ -172,7 +172,7 @@ def test_health_reports_the_apps_safety_settings_and_never_a_key(monkeypatch):
 
 
 def test_doctor_json_reads_the_running_apps_brain(monkeypatch):
-    from freefall import doctor_report
+    from heffy import doctor_report
 
     async def run():
         async with app_with_control(monkeypatch) as (ws, s, endpoint):
@@ -195,7 +195,7 @@ NO_APP = "Heffy is not running"
 
 
 def test_the_installed_mcp_never_captures_the_screen_without_the_app(monkeypatch, tmp_path):
-    """`heffy-cli mcp` runs `freefall mcp --require-app`: with no brain, or a
+    """`heffy-cli mcp` runs `heffy mcp --require-app`: with no brain, or a
     brain no app is connected to, every tool fails and no local session (which
     would capture the whole monitor itself) is ever made."""
 
@@ -246,7 +246,7 @@ def test_the_installed_mcp_stops_when_the_app_disconnects(monkeypatch):
 
 
 def test_mcp_require_app_flag_reaches_the_bridge(monkeypatch):
-    from freefall import cli
+    from heffy import cli
 
     seen = {}
     monkeypatch.setattr(mcp, "run", lambda http, require_app=False: seen.update(http=http, require_app=require_app))
@@ -259,7 +259,7 @@ def test_mcp_require_app_flag_reaches_the_bridge(monkeypatch):
 def test_doctor_says_not_ready_while_the_app_holds_the_screen(monkeypatch):
     """heffy_observe fails while the app holds frames, so doctor does too
     (Sol review 4)."""
-    from freefall import doctor_report
+    from heffy import doctor_report
 
     async def run():
         async with app_with_control(monkeypatch) as (ws, s, endpoint):
@@ -285,7 +285,7 @@ def test_doctor_waits_for_a_fresh_frame_after_stop_like_observe_does(monkeypatch
     (Sol review 2, 5)."""
     from test_server import frame as make_frame
 
-    from freefall import doctor_report
+    from heffy import doctor_report
 
     def screen(s):
         report = doctor_report.report(s.cfg, 8765, microphone=lambda: "allowed", elevated=lambda: False)
@@ -318,7 +318,7 @@ def test_check_model_asks_the_provider_for_its_free_list_and_keeps_the_answer(mo
     """Op "check_model" lists the provider's models with the app's key (no
     ping, no tokens) and keeps the answer for health; a model the provider
     does not list is not ready (Sol review 5). No real provider is called."""
-    from freefall import connect, doctor_report
+    from heffy import connect, doctor_report
 
     secret = "sk-or-v1-" + "8" * 40
     monkeypatch.setenv("OPENROUTER_API_KEY", secret)

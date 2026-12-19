@@ -8,13 +8,13 @@ import json
 import httpx
 import pytest
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.providers import _http, get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.redact import error_text
-from freefall.server.session import failure_message
-from freefall.types import Frame
+from heffy.brain import RunResult
+from heffy.config import Config
+from heffy.providers import _http, get_provider
+from heffy.providers.base import Message, ProviderError
+from heffy.redact import error_text
+from heffy.server.session import failure_message
+from heffy.types import Frame
 
 import test_brain
 

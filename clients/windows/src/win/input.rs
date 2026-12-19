@@ -8,11 +8,11 @@
 
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::open::{OpenOutcome, OpenRequest};
-use freefall_client_core::plan::{Held, PlannedEvent};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use heffy_client_core::backend::Input;
+use heffy_client_core::open::{OpenOutcome, OpenRequest};
+use heffy_client_core::plan::{Held, PlannedEvent};
+use heffy_client_core::privacy::TargetBinding;
+use heffy_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -104,7 +104,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // Through Freefall's own overlay; checked before use.
+                // Through Heffy's own overlay; checked before use.
                 let h = probe::window_at(screen.x, screen.y, true);
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
@@ -233,10 +233,10 @@ impl WinInput {
             (cursor, GetForegroundWindow())
         };
         let cursor = (cursor.x as f64, cursor.y as f64);
-        // The window under each point, through Freefall's click-through
+        // The window under each point, through Heffy's click-through
         // overlay (a real click passes through it; its confirm pill does not).
         let at = |x: f64, y: f64| probe::window_at(x.floor() as i32, y.floor() as i32, false);
-        // Every mode: never Freefall's own windows or its brain's (H1), nor
+        // Every mode: never Heffy's own windows or its brain's (H1), nor
         // on or near a waiting confirmation pill, click-through or not (U3-4).
         let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y)) || crate::pillguard::covers(x, y);
         keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
@@ -259,7 +259,7 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        // Typing stops the moment Freefall itself comes to the front.
+        // Typing stops the moment Heffy itself comes to the front.
         let on_target = |w: isize| {
             let h = HWND(w as *mut _);
             !probe::is_own_window(h) && target.is_none_or(|t| owned_by(h, t))
@@ -318,7 +318,7 @@ impl Input for WinInput {
     fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
         match &self.opener {
             Some(cfg) => super::open::open(cfg, req),
-            None => Err(freefall_client_core::open::UNSUPPORTED.into()),
+            None => Err(heffy_client_core::open::UNSUPPORTED.into()),
         }
     }
 }

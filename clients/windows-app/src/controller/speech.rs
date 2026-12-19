@@ -3,7 +3,7 @@
 //! the way the brain host finds the brain), one at a time on a worker
 //! thread, its output lines turned into [`SpeechMsg`]s for the UI thread.
 //!
-//! Output (`freefall.cli.cmd_speech_model`): status prints `unavailable`
+//! Output (`heffy.cli.cmd_speech_model`): status prints `unavailable`
 //! (wrong Python) or `needs-runtime` (no local-stt extra), then
 //! `<spec> ready|missing` per model; install prints `progress 0.42` lines,
 //! then `ready` or `error <why>`; remove prints `missing` or `error <why>`.
@@ -44,7 +44,7 @@ pub struct ModelInfo {
     pub best_for: &'static [&'static str],
 }
 
-/// The brain's catalog (`src/freefall/audio/local_speech.py`), sizes summed
+/// The brain's catalog (`src/heffy/audio/local_speech.py`), sizes summed
 /// from its file list.
 pub const CATALOG: [ModelInfo; 5] = [
     ModelInfo {
@@ -233,12 +233,9 @@ pub fn parse_line(line: &str) -> Option<Line> {
     }
 }
 
-/// `~\.heffy\models`: where the brain and the `speech-model` process
-/// keep the models (`local_speech.models_root`, `home.py`; the app's brain
-/// moves an older `~\.freefall` there when it starts). Until `.heffy\models`
-/// exists, an older build's `~\.freefall\models` (a real folder, not a link)
-/// is the one, as for them. Both get no `FREEFALL_*`
-/// variable (brainhost's allow list), so `FREEFALL_MODELS_DIR` is not followed
+/// `~\.heffy\models`: where the brain and the `speech-model` process keep
+/// the models (`local_speech.models_root`, `home.py`). Both get no `HEFFY_*`
+/// variable (brainhost's allow list), so `HEFFY_MODELS_DIR` is not followed
 /// here either: the app cleans the folder they use (S24).
 pub fn models_root() -> PathBuf {
     models_root_with(|k| std::env::var_os(k))
@@ -246,14 +243,7 @@ pub fn models_root() -> PathBuf {
 
 fn models_root_with(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let home = env("USERPROFILE").or_else(|| env("HOME")).map(PathBuf::from).unwrap_or_default();
-    let root = home.join(".heffy").join("models");
-    let old = home.join(".freefall");
-    // symlink_metadata: a link or junction is not a directory here.
-    let real_dir = std::fs::symlink_metadata(&old).map(|m| m.is_dir()).unwrap_or(false);
-    if !root.exists() && real_dir && old.join("models").is_dir() {
-        return old.join("models");
-    }
-    root
+    home.join(".heffy").join("models")
 }
 
 /// Deletes what a stopped download left (`<file>.<random>.part`).
@@ -286,7 +276,7 @@ impl SpeechWorker {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (run, cancel) = (running.clone(), cancelled.clone());
         std::thread::Builder::new()
-            .name("freefall-speech-models".into())
+            .name("heffy-speech-models".into())
             .spawn(move || {
                 let send = |m: SpeechMsg| {
                     if out.send(Internal::Speech(m)).is_ok() {
@@ -314,7 +304,7 @@ impl SpeechWorker {
                         SpeechReq::Check { spec, base_url, key } => {
                             // Beside a download, on its own thread.
                             let (out, wake) = (out.clone(), wake.clone());
-                            let _ = std::thread::Builder::new().name("freefall-stt-check".into()).spawn(move || {
+                            let _ = std::thread::Builder::new().name("heffy-stt-check".into()).spawn(move || {
                                 let m = check(&spec, &base_url, key);
                                 if out.send(Internal::Speech(m)).is_ok() {
                                     wake();
@@ -350,14 +340,14 @@ impl SpeechPort for SpeechWorker {
 /// The brain's `speech-model <args>` with no console window, inside a
 /// kill-on-close job, its stdout piped. Its environment is the brain's
 /// allow list without keys (N7).
-fn start(args: &[String]) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
+fn start(args: &[String]) -> Result<(Child, Option<heffy_windows::brain::Job>), String> {
     start_with(args, speech_env(std::env::vars_os()))
 }
 
 fn start_with(
     args: &[String],
     env: Vec<(OsString, OsString)>,
-) -> Result<(Child, Option<freefall_windows::brain::Job>), String> {
+) -> Result<(Child, Option<heffy_windows::brain::Job>), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let launcher = Launcher::find(&exe).ok_or(
         "The brain is missing, so speech models cannot be checked. Reinstall Heffy.",
@@ -374,15 +364,15 @@ fn start_with(
         cmd.current_dir(dir);
     }
     let _held = launcher.pin()?;
-    freefall_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
+    heffy_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
         .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
 }
 
 /// The speech process's environment: the brain's allow list without keys
-/// or the owner token (N7), so no model key, proxy or `FREEFALL_*` setting
+/// or the owner token (N7), so no model key, proxy or `HEFFY_*` setting
 /// from outside reaches it (S7h), and Python in UTF-8.
 fn speech_env(base: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs())
+    crate::brainhost::helper_env(base, &heffy_windows::win::system_dirs())
 }
 
 /// Runs `args`, calling `each` per output line. Returns whether it exited 0.
@@ -512,7 +502,7 @@ pub fn check_env(
     let mut env = speech_env(base);
     if let Some((name, value)) = key.filter(|(n, v)| crate::contracts::KEY_ENVS.contains(&n.as_str()) && !v.trim().is_empty()) {
         env.push((name.into(), value.trim().into()));
-        env.push(("FREEFALL_APP_KEYS".into(), name.into()));
+        env.push(("HEFFY_APP_KEYS".into(), name.into()));
     }
     env
 }
@@ -541,7 +531,7 @@ fn check(spec: &str, base_url: &str, key: Option<(String, crate::contracts::Secr
     let child = Arc::new(Mutex::new(Some(child)));
     let finished = Arc::new(AtomicBool::new(false));
     let (c2, f2) = (child.clone(), finished.clone());
-    let _ = std::thread::Builder::new().name("freefall-stt-check-wait".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("heffy-stt-check-wait".into()).spawn(move || {
         let start = std::time::Instant::now();
         while start.elapsed() < CHECK_WAIT {
             if f2.load(Ordering::SeqCst) {
@@ -601,7 +591,7 @@ mod tests {
     use super::*;
 
     /// S7h: the speech process gets the brain's cleaned environment: no
-    /// model key and no `FREEFALL_*` setting from outside.
+    /// model key and no `HEFFY_*` setting from outside.
     #[test]
     fn the_speech_process_gets_a_cleaned_environment() {
         let base = vec![
@@ -611,54 +601,40 @@ mod tests {
             ("All_Proxy".into(), "http://proxy:8080".into()),
             ("NO_PROXY".into(), "*".into()),
             ("OPENAI_API_KEY".into(), "sk-x".into()),
-            ("freefall_brain_url".into(), "ws://evil".into()),
-            ("FREEFALL_OWNER_TOKEN".into(), "t".into()),
+            ("heffy_brain_url".into(), "ws://evil".into()),
+            ("HEFFY_OWNER_TOKEN".into(), "t".into()),
             ("PYTHONUTF8".into(), "0".into()),
         ];
         let env = speech_env(base.clone());
         let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
-        for gone in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "OPENAI_API_KEY", "FREEFALL_BRAIN_URL", "FREEFALL_OWNER_TOKEN"] {
+        for gone in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "OPENAI_API_KEY", "HEFFY_BRAIN_URL", "HEFFY_OWNER_TOKEN"] {
             assert!(!names.iter().any(|n| n == gone), "{gone} in {names:?}");
         }
         assert!(env.iter().any(|(k, v)| k == "PYTHONUTF8" && v == "1"));
         assert!(names.iter().any(|n| n == "PATH"));
         // N7: it is the brain's allow list without keys, nothing of its own.
-        assert_eq!(env, crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs()));
+        assert_eq!(env, crate::brainhost::helper_env(base, &heffy_windows::win::system_dirs()));
     }
 
     /// S24: the app, the model-install process and the brain agree on the
-    /// models folder. Both children get no `FREEFALL_*` variable, so the
-    /// app's own cleanup must not follow `FREEFALL_MODELS_DIR` either: it is
+    /// models folder. Both children get no `HEFFY_*` variable, so the
+    /// app's own cleanup must not follow `HEFFY_MODELS_DIR` either: it is
     /// always the profile's `.heffy\models`, as for them.
     #[test]
     fn the_models_folder_is_the_one_the_children_use() {
         let env = |k: &str| match k {
-            "FREEFALL_MODELS_DIR" => Some(OsString::from("C:\\elsewhere")),
+            "HEFFY_MODELS_DIR" => Some(OsString::from("C:\\elsewhere")),
             "USERPROFILE" => Some(OsString::from("C:\\Users\\me")),
             _ => None,
         };
         assert_eq!(models_root_with(env), PathBuf::from("C:\\Users\\me").join(".heffy").join("models"));
-        let child = speech_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
-        assert!(!child.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
+        let child = speech_env(vec![("HEFFY_MODELS_DIR".into(), "C:\\elsewhere".into()), ("USERPROFILE".into(), "C:\\Users\\me".into())]);
+        assert!(!child.iter().any(|(k, _)| k == "HEFFY_MODELS_DIR"));
         assert!(child.iter().any(|(k, v)| k == "USERPROFILE" && v == "C:\\Users\\me"));
-        let brain = crate::brainhost::child_env(vec![("FREEFALL_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t", &freefall_windows::win::system_dirs());
-        assert!(!brain.iter().any(|(k, _)| k == "FREEFALL_MODELS_DIR"));
+        let brain = crate::brainhost::child_env(vec![("HEFFY_MODELS_DIR".into(), "C:\\elsewhere".into())], &[], "t", &heffy_windows::win::system_dirs());
+        assert!(!brain.iter().any(|(k, _)| k == "HEFFY_MODELS_DIR"));
     }
 
-    /// A brain started by hand never moves an older `.freefall`, and its
-    /// models are still found there (`local_speech.models_root`), so the
-    /// app cleans that folder too until `.heffy\models` exists.
-    #[test]
-    fn an_older_builds_models_folder_counts_until_the_new_one_exists() {
-        let home = std::env::temp_dir().join(format!("heffy-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join(".freefall").join("models")).unwrap();
-        let env = |k: &str| (k == "USERPROFILE").then(|| home.clone().into_os_string());
-        assert_eq!(models_root_with(env), home.join(".freefall").join("models"));
-        std::fs::create_dir_all(home.join(".heffy").join("models")).unwrap();
-        assert_eq!(models_root_with(env), home.join(".heffy").join("models"));
-        std::fs::remove_dir_all(&home).unwrap();
-    }
 
     #[test]
     fn output_lines_are_read_like_macos() {

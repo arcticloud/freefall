@@ -292,8 +292,8 @@ fn the_waiter_and_msiexec_get_a_minimal_environment() {
     let base: Vec<(OsString, OsString)> = [
         ("HTTPS_PROXY", "http://proxy.example:8080"),
         ("__COMPAT_LAYER", "RunAsAdmin"),
-        ("FREEFALL_DEV", "1"),
-        ("FREEFALL_BRAIN_CMD", r"C:\evil.exe"),
+        ("HEFFY_DEV", "1"),
+        ("HEFFY_BRAIN_CMD", r"C:\evil.exe"),
         ("OPENAI_API_KEY", "sk-secret"),
         ("PATH", r"C:\Users\a\bin;C:\Windows\system32"),
         ("PATHEXT", ".EXE"),
@@ -304,7 +304,7 @@ fn the_waiter_and_msiexec_get_a_minimal_environment() {
     .iter()
     .map(|(k, v)| (OsString::from(k), OsString::from(v)))
     .collect();
-    let sys = freefall_windows::open::SystemDirs {
+    let sys = heffy_windows::open::SystemDirs {
         system32: r"C:\Windows\system32".into(),
         windows: r"C:\Windows".into(),
     };
@@ -384,27 +384,27 @@ fn the_update_command_gets_no_proxy_key_or_test_feed() {
         ("http_proxy", "http://proxy.example:8080"),
         ("ALL_PROXY", "socks5://proxy.example:1080"),
         ("NO_PROXY", "*"),
-        ("FREEFALL_UPDATE_TEST_FEED", "http://127.0.0.1:1"),
-        ("FREEFALL_UPDATE_TEST_KEYS", r"C:\keys.json"),
+        ("HEFFY_UPDATE_TEST_FEED", "http://127.0.0.1:1"),
+        ("HEFFY_UPDATE_TEST_KEYS", r"C:\keys.json"),
         ("OPENAI_API_KEY", "sk-secret"),
-        ("FREEFALL_OWNER_TOKEN", "t"),
+        ("HEFFY_OWNER_TOKEN", "t"),
         ("SSLKEYLOGFILE", r"C:\keys.log"),
         ("LOCALAPPDATA", r"C:\Users\a\AppData\Local"),
     ]
     .iter()
     .map(|(k, v)| (OsString::from(k), OsString::from(v)))
     .collect();
-    let env = crate::brainhost::helper_env(base, &freefall_windows::win::system_dirs());
+    let env = crate::brainhost::helper_env(base, &heffy_windows::win::system_dirs());
     let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
     for gone in [
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "ALL_PROXY",
         "NO_PROXY",
-        "FREEFALL_UPDATE_TEST_FEED",
-        "FREEFALL_UPDATE_TEST_KEYS",
+        "HEFFY_UPDATE_TEST_FEED",
+        "HEFFY_UPDATE_TEST_KEYS",
         "OPENAI_API_KEY",
-        "FREEFALL_OWNER_TOKEN",
+        "HEFFY_OWNER_TOKEN",
         "SSLKEYLOGFILE",
     ] {
         assert!(!names.iter().any(|n| n == gone), "{gone} reached the update command");
@@ -561,7 +561,7 @@ fn an_install_without_its_brain_has_no_launcher_and_never_searches_path() {
     let root = std::env::temp_dir().join(format!("heffy-upd-brain-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::write(root.join("bin").join("freefall.exe"), b"").unwrap();
+    std::fs::write(root.join("bin").join("heffy.exe"), b"").unwrap();
     let exe = root.join("bin").join("heffy.exe");
     let all = |_: &Path| true;
     assert_eq!(launcher_for(true, &exe, &all).unwrap_err(), NO_BRAIN);

@@ -15,8 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from brain_host import as_brain_host
-from freefall.providers.fake import FakeProvider
-from freefall.server import session as session_mod
+from heffy.providers.fake import FakeProvider
+from heffy.server import session as session_mod
 from test_server import ack, client, frame, send
 from test_wake import QUIET, SPEECH, ScriptedDetector, mic
 

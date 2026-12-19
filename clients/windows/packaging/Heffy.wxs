@@ -11,10 +11,8 @@
   last page that says where Heffy went and how to start it. Apps and features
   lists it with the Drop icon.
 
-  Heffy is its own product: its UpgradeCode and component GUIDs are not
-  those of the project it started from (Freefall), so this MSI never upgrades
-  or removes that project's MSI, and the two can sit side by side. Nothing
-  this MSI installs is named after it: the license page shows LICENSE.txt
+  Heffy is its own product: its UpgradeCode and component GUIDs are its own,
+  so this MSI upgrades Heffy in place. The license page shows LICENSE.txt
   (Heffy's), and THIRD-PARTY-NOTICES.txt next to it carries the notices of
   what Heffy includes.
 
@@ -107,9 +105,7 @@
 
     <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe, heffy-cli.exe,
          heffy-brain.cmd), brain\, heffy-brain.cmd, LICENSE.txt,
-         THIRD-PARTY-NOTICES.txt, fonts\ (three OFL faces with their licences). An upgrade from a build that installed
-         freefall-windows.exe and freefall-brain.cmd removes them with the
-         old version (MajorUpgrade). -->
+         THIRD-PARTY-NOTICES.txt, fonts\ (three OFL faces with their licences). -->
     <ComponentGroup Id="Staged" Directory="InstallDir">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>

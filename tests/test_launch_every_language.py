@@ -21,8 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall import instant, instant_lang
-from freefall.server import session as session_mod
+from heffy import instant, instant_lang
+from heffy.server import session as session_mod
 from test_open_launch import DIRECT, LAUNCH, run_typed
 from test_wake import SPEECH, new_session, settle
 

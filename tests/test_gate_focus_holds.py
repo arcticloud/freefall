@@ -19,12 +19,12 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.decide.local import risky
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.decide.local import risky
+from heffy.elements import parse_table
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -65,7 +65,7 @@ async def replay(
     `fail_after_refusal`, every line after a refused confirmation comes back
     ok=false. Returns (lines run, confirmations,
     planner); every confirmation is refused."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("HEFFY_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     if decider_fails:
 
         async def broken(self, questions, **kw):
@@ -76,7 +76,7 @@ async def replay(
         original = FakeDecider.decide
         monkeypatch.setattr(FakeDecider, "decide", broken)
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
     as_brain_host(monkeypatch, platform)
@@ -163,7 +163,7 @@ def test_held_modifiers_count_for_the_send_shortcuts(monkeypatch, platform, scri
     ran, asked, _ = run(
         monkeypatch, [COMPOSE], script, focus=dict(role="AXTextArea", title="Message"), platform=platform
     )
-    from freefall.commands import parse_line, wire_line
+    from heffy.commands import parse_line, wire_line
 
     # The modifier, held first, as the client gets it: canonical names (S13).
     held = wire_line(parse_line(script.split("\n")[0]))

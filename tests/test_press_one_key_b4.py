@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.commands import Command, Rejected, parse_line
+from heffy.commands import Command, Rejected, parse_line
 
 
 @pytest.mark.parametrize(

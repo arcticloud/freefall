@@ -14,9 +14,9 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate
 
 LOW = {"risk": 0}
 WT = {"role": "text", "title": "Windows PowerShell", "program": "WindowsTerminal.exe"}
@@ -130,7 +130,7 @@ def test_typing_into_a_reported_terminal_is_remembered():
 # ----------------------------------------------- the brain, one turn
 class Stub:
     def __init__(self, g, focus):
-        from freefall.brain.loop import Brain
+        from heffy.brain.loop import Brain
 
         self.gate, self.table, self.report = g, None, focus
         self._planned_held, self._focus, self._client_stale = set(), None, False
@@ -169,9 +169,9 @@ def test_one_turn_keeps_the_terminal_across_a_key(between, confirmations):
 
 # ----------------------------------------------- MCP act and Live act: a new gate per call
 def test_a_new_gate_of_the_same_session_keeps_the_terminal(monkeypatch):
-    from freefall.config import Config
-    from freefall.server.dispatch import WireGate
-    from freefall.server.session import Session
+    from heffy.config import Config
+    from heffy.server.dispatch import WireGate
+    from heffy.server.session import Session
 
     async def go():
         s = Session(Config(decider="fake"))

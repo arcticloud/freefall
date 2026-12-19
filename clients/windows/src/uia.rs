@@ -3,11 +3,11 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::{
+use heffy_client_core::backend::{
     AxAction, FOCUS_CONTEXT_CHARS, FOCUS_NAME_CHARS, FOCUS_PROGRAM_CHARS, Focused, SECURE_ROLE,
 };
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use heffy_client_core::privacy::{AxNode, TargetBinding};
+use heffy_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -413,7 +413,7 @@ pub fn program_name(image_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use heffy_client_core::privacy::element_table;
 
     #[test]
     fn a_bound_report_never_looks_up_another_windows_program() {

@@ -19,7 +19,7 @@ A detection counts for the clip it falls in (or within a second after it);
 anything else is a false wake.
 
 Needs the `local-stt` extra, piper-tts and scipy (bench only), and the wake
-models (FREEFALL_MODELS_DIR may point at a scratch folder).
+models (HEFFY_MODELS_DIR may point at a scratch folder).
 """
 
 from __future__ import annotations
@@ -318,7 +318,7 @@ def stream(clips: list[np.ndarray], cond: str, seed: int, gap_s: float = 3.5):
 
 
 def _feed(pcm: np.ndarray, sens: str, word: str) -> tuple[list[tuple[float, str]], dict]:
-    from freefall.audio import wake
+    from heffy.audio import wake
 
     if os.environ.get("WAKE_BENCH_LINES"):
         # Experiments: the keyword lines (and thresholds) come from a file

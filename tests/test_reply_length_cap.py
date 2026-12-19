@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.commands import CUT_MARK, MAX_REPLY_CHARS, Command, parse_line
+from heffy.commands import CUT_MARK, MAX_REPLY_CHARS, Command, parse_line
 
 
 def parsed(line: str) -> Command:

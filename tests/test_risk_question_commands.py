@@ -5,8 +5,8 @@ It said opening and everything else was low, so a decider that followed it
 scored a shell line typed into a terminal 0. The offline decider reads the
 action and the task, not the question, so its scores do not move."""
 
-from freefall.decide import base as q
-from freefall.decide.local import risk_level
+from heffy.decide import base as q
+from heffy.decide.local import risk_level
 
 
 def test_the_risk_question_names_commands_installs_and_settings_as_high():

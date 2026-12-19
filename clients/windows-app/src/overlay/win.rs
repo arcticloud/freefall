@@ -563,7 +563,7 @@ impl Overlay {
         self.pill_px = scene.confirm_px();
         self.top_px = scene.top_px();
         // U3-4: the engine keeps the pointer this far from a waiting pill.
-        freefall_windows::pillguard::set(self.pill_px.map(|(r, _, _)| {
+        heffy_windows::pillguard::set(self.pill_px.map(|(r, _, _)| {
             let m = super::model::PILL_GUARD_PT * self.scale_at(Vec2::new(r.x, r.y));
             [r.x - m, r.y - m, r.x + r.w + m, r.y + r.h + m]
         }));
@@ -763,7 +763,7 @@ pub(super) fn run(rx: Receiver<Msg>, actions: Sender<UiAction>, opts: Options, r
 
 impl Overlay {
     fn finish(&mut self, started: Instant) {
-        freefall_windows::pillguard::set(None);
+        heffy_windows::pillguard::set(None);
         let secs = started.elapsed().as_secs_f64();
         self.log(&format!("{} frames in {:.1} s", self.frames, secs));
         for s in self.surfaces.drain(..) {
@@ -788,7 +788,7 @@ mod tests {
     /// look for (and they also want this process's id).
     #[test]
     fn the_overlay_class_is_the_one_the_checks_know() {
-        assert_eq!(unsafe { CLASS.to_string() }.unwrap(), freefall_windows::OVERLAY_CLASS);
+        assert_eq!(unsafe { CLASS.to_string() }.unwrap(), heffy_windows::OVERLAY_CLASS);
     }
 
     #[test]

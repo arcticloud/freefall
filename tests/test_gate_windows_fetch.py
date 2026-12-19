@@ -11,10 +11,10 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety import gate as g
-from freefall.safety.gate import SafetyGate
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety import gate as g
+from heffy.safety.gate import SafetyGate
 
 
 def gate(platform="windows") -> SafetyGate:

@@ -25,7 +25,7 @@ pub const START_WAIT: Duration = Duration::from_secs(60);
 const KEEP_LINES: usize = 200;
 
 /// The bundled brain's Python for the client at `exe`:
-/// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
+/// `<install>\bin\heffy-windows.exe` -> `<install>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     let python = bundled_python_path(exe)?;
@@ -38,11 +38,11 @@ pub fn bundled_python_path(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("brain").join("python").join("python.exe"))
 }
 
-/// A developer's run: a debug build with `FREEFALL_DEV=1`. It keeps the
+/// A developer's run: a debug build with `HEFFY_DEV=1`. It keeps the
 /// old behaviour (no layout or owner checks); a release build never is one
 /// (S3, S4a).
 pub fn dev_run() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("FREEFALL_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
+    cfg!(debug_assertions) && std::env::var_os("HEFFY_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
 /// The bundled brain's Python for the client at `exe`, accepted only from an
@@ -135,15 +135,15 @@ pub fn command(python: &Path, addr: SocketAddr) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
     // cannot load code into the brain (as heffy-brain.cmd).
-    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+    cmd.args(["-I", "-B", "-m", "heffy.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
         // The brain exits when its stdin closes: when this client exits,
         // even if it crashes, so no brain outlives the run.
-        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .env("HEFFY_EXIT_WITH_APP", "1")
         // A brain given an owner token serves only the app holding it.
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        .env_remove("HEFFY_OWNER_TOKEN");
     cmd
 }
 
@@ -770,7 +770,7 @@ fn describe(status: ExitStatus) -> String {
 /// else) already listens, or there is no bundled brain: the run then
 /// connects, or says it cannot reach the brain, as before.
 pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBrain>, String> {
-    let addr = freefall_client_core::transport::loopback_addr(url)?;
+    let addr = heffy_client_core::transport::loopback_addr(url)?;
     if listening(addr) {
         return Ok(None);
     }
@@ -800,15 +800,15 @@ mod tests {
 
     #[test]
     fn the_bundled_python_is_one_folder_above_bin() {
-        let root = std::env::temp_dir().join(format!("freefall-brain-layout-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("heffy-brain-layout-{}", std::process::id()));
         let python = root.join("brain").join("python");
         std::fs::create_dir_all(&python).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        let exe = root.join("bin").join("freefall-windows.exe");
+        let exe = root.join("bin").join("heffy-windows.exe");
         assert_eq!(bundled_python(&exe), None, "no python.exe yet");
         std::fs::write(python.join("python.exe"), b"").unwrap();
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
-        assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
+        assert_eq!(bundled_python(Path::new("heffy-windows.exe")), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -841,7 +841,7 @@ mod tests {
     /// change it.
     #[test]
     fn the_bundled_brain_comes_only_from_a_trusted_bin_layout() {
-        let root = std::env::temp_dir().join(format!("freefall-brain-trust-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("heffy-brain-trust-{}", std::process::id()));
         let python = root.join("brain").join("python").join("python.exe");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
@@ -925,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_is_freefall_brain_cmd_on_the_clients_port() {
+    fn the_command_is_heffy_brain_cmd_on_the_clients_port() {
         let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
         let cmd = command(Path::new("python.exe"), addr);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -935,7 +935,7 @@ mod tests {
                 "-I",
                 "-B",
                 "-m",
-                "freefall.cli",
+                "heffy.cli",
                 "serve",
                 "--host",
                 "127.0.0.1",
@@ -944,13 +944,13 @@ mod tests {
             ]
         );
         let envs: Vec<_> = cmd.get_envs().collect();
-        assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
-        assert!(envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)));
+        assert!(envs.contains(&("HEFFY_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
+        assert!(envs.contains(&("HEFFY_OWNER_TOKEN".as_ref(), None)));
     }
 
     #[test]
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
-        let exe = Path::new("freefall-windows.exe");
+        let exe = Path::new("heffy-windows.exe");
         let addr = free_addr();
         assert!(
             ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT)
@@ -965,11 +965,11 @@ mod tests {
 
     #[test]
     fn a_missing_brain_program_says_so() {
-        let err = StartedBrain::start(Command::new("freefall-no-such-python"), free_addr(), START_WAIT)
+        let err = StartedBrain::start(Command::new("heffy-no-such-python"), free_addr(), START_WAIT)
             .err()
             .unwrap();
         assert!(
-            err.starts_with("cannot start the bundled brain (freefall-no-such-python):"),
+            err.starts_with("cannot start the bundled brain (heffy-no-such-python):"),
             "{err}"
         );
     }
@@ -984,7 +984,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_brain_that_exits_at_once_reports_its_own_output() {
-        let cmd = sh("echo 'brain python: test'; echo 'ModuleNotFoundError: No module named freefall' >&2; exit 3");
+        let cmd = sh("echo 'brain python: test'; echo 'ModuleNotFoundError: No module named heffy' >&2; exit 3");
         let addr = free_addr();
         let err = StartedBrain::start(cmd, addr, START_WAIT).err().unwrap();
         assert!(
@@ -992,7 +992,7 @@ mod tests {
             "{err}"
         );
         assert!(
-            err.contains("\nbrain: ModuleNotFoundError: No module named freefall"),
+            err.contains("\nbrain: ModuleNotFoundError: No module named heffy"),
             "{err}"
         );
         assert!(err.contains("\nbrain: brain python: test"), "{err}");

@@ -10,8 +10,8 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from freefall import net
-from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
+from heffy import net
+from heffy.providers._http import _origin, aclose_all, client, post_json, sse_json
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -32,7 +32,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def test_no_client_takes_the_environment():
     """S7a: not only loopback clients: a remote provider's client ignores
-    HTTPS_PROXY and SSL_CERT_FILE too (net.py); Freefall's own proxy setting
+    HTTPS_PROXY and SSL_CERT_FILE too (net.py); Heffy's own proxy setting
     is the only way to a proxy."""
 
     async def check():
@@ -48,7 +48,7 @@ def test_no_client_takes_the_environment():
     asyncio.run(check())
 
 
-def test_loopback_skips_the_proxy_and_remote_uses_freefalls_own(monkeypatch):
+def test_loopback_skips_the_proxy_and_remote_uses_heffys_own(monkeypatch):
     class Handler(_Handler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("content-length", 0)))
@@ -66,7 +66,7 @@ def test_loopback_skips_the_proxy_and_remote_uses_freefalls_own(monkeypatch):
         local = f"http://127.0.0.1:{server.server_port}"
         for key in ("NO_PROXY", "no_proxy"):
             monkeypatch.delenv(key, raising=False)
-        # The environment's proxy is a dead end; Freefall's own is the server.
+        # The environment's proxy is a dead end; Heffy's own is the server.
         monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
         monkeypatch.setattr(net, "_proxy", local)
 
@@ -106,7 +106,7 @@ def test_pooled_client_is_not_reused_across_event_loops():
 
 
 def test_loopback_forms_that_skip_the_proxy():
-    from freefall.config import _is_loopback, ws_proxy
+    from heffy.config import _is_loopback, ws_proxy
 
     # IPv4-mapped IPv6 and a fully qualified "localhost." are this Mac too.
     for host in (

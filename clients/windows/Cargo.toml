@@ -1,6 +1,6 @@
 [package]
-name = "freefall-windows"
-description = "Freefall client for Windows"
+name = "heffy-windows"
+description = "Heffy client for Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,19 +9,19 @@ publish.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "freefall-windows"
+name = "heffy-windows"
 path = "src/main.rs"
 
 # Win32 test target for the end-to-end test on windows-latest: a window with
 # a text field, a password field and a button. On other OSes it only says so.
 [[bin]]
-name = "freefall-fixture"
+name = "heffy-fixture"
 path = "src/bin/fixture.rs"
 
 [dependencies]
-freefall-client-core.workspace = true
+heffy-client-core.workspace = true
 # `heffy-cli mcp --print-config` and `doctor --json` (agent.rs); already in
-# the lock as a dev-dependency and through freefall-client-core.
+# the lock as a dev-dependency and through heffy-client-core.
 serde_json.workspace = true
 
 # Microsoft's own projection of the Windows API, pinned exactly (Cargo.lock

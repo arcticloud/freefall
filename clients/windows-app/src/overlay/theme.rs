@@ -1,5 +1,5 @@
 //! Design tokens of the companion, ported from macOS
-//! `app/Sources/FreefallClient/UI/Theme.swift`. Sizes are points (DIPs):
+//! `app/Sources/HeffyClient/UI/Theme.swift`. Sizes are points (DIPs):
 //! the renderer draws in DIPs at each monitor's own DPI.
 
 use crate::contracts::BuddyState;

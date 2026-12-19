@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.commands import Command, Rejected, parse_line
-from freefall.server.dispatch import confirm_summary, plain, summary_action
+from heffy.commands import Command, Rejected, parse_line
+from heffy.server.dispatch import confirm_summary, plain, summary_action
 
 
 @pytest.mark.parametrize(

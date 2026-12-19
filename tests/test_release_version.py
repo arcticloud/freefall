@@ -26,16 +26,16 @@ PS = shutil.which("pwsh") or shutil.which("powershell.exe")
 
 def tree(tmp_path: Path, cargo: str, py: str, init: str) -> Path:
     (tmp_path / "clients").mkdir(parents=True)
-    (tmp_path / "src" / "freefall").mkdir(parents=True)
+    (tmp_path / "src" / "heffy").mkdir(parents=True)
     (tmp_path / "clients" / "Cargo.toml").write_text(
         f'[workspace]\nmembers = ["a"]\n\n[workspace.package]\nedition = "2024"\nversion = "{cargo}"\n\n'
         '[workspace.dependencies]\nserde = { version = "1.0.0" }\n'
     )
     (tmp_path / "pyproject.toml").write_text(
-        f'[build-system]\nrequires = ["x"]\n\n[project]\nname = "freefall"\nversion = "{py}"\n'
+        f'[build-system]\nrequires = ["x"]\n\n[project]\nname = "heffy"\nversion = "{py}"\n'
         'dependencies = ["cryptography==51.0.1"]\n'
     )
-    (tmp_path / "src" / "freefall" / "__init__.py").write_text(f'"""x"""\n\n__version__ = "{init}"\n')
+    (tmp_path / "src" / "heffy" / "__init__.py").write_text(f'"""x"""\n\n__version__ = "{init}"\n')
     return tmp_path
 
 
@@ -51,14 +51,14 @@ def test_a_tag_that_is_not_the_tree_version_is_refused():
     v = next(iter(rv.tree_versions().values()))
     major, minor, patch = v.split(".")
     bad = rv.problems(f"v{major}.{minor}.{int(patch) + 1}")
-    assert bad and "raise clients/Cargo.toml, pyproject.toml and src/freefall/__init__.py together" in bad[0]
+    assert bad and "raise clients/Cargo.toml, pyproject.toml and src/heffy/__init__.py together" in bad[0]
 
 
 def test_versions_that_differ_are_refused(tmp_path):
     root = tree(tmp_path, "0.3.0", "0.3.0", "0.2.0")
     bad = rv.problems("v0.3.0", root)
     assert bad == [
-        "the versions differ: clients/Cargo.toml 0.3.0, pyproject.toml 0.3.0, src/freefall/__init__.py 0.2.0"
+        "the versions differ: clients/Cargo.toml 0.3.0, pyproject.toml 0.3.0, src/heffy/__init__.py 0.2.0"
     ]
     assert rv.problems(None, tree(tmp_path / "b", "0.3", "0.3", "0.3"))[0] == "'0.3' is not MAJOR.MINOR.PATCH"
 

@@ -16,10 +16,10 @@ import json
 import pytest
 from test_server import ack, client, frame, send
 
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server import dispatch
-from freefall.server.dispatch import FRAME_MAX_AGE_S, FRAME_WAIT_S, SCREEN_DEPENDENT
+from heffy.config import Config
+from heffy.providers.fake import FakeProvider
+from heffy.server import dispatch
+from heffy.server.dispatch import FRAME_MAX_AGE_S, FRAME_WAIT_S, SCREEN_DEPENDENT
 
 
 def test_the_limit_fits_how_clients_pace_frames():
@@ -51,7 +51,7 @@ def short_limits(monkeypatch):
 def slow_planner(monkeypatch, line: str):
     """Answers `line` after the client's only frame is older than the limit."""
     planner = FakeProvider(script=[f"{line}\n", 'done "ok"'], first_token_s=0.6)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
 
 
 async def run_task(ws, text="do it", *, fresh_after=None, timeout=8.0):
@@ -173,7 +173,7 @@ def picture(seq: int, ts: float, color: str = "white") -> bytes:
 
     from PIL import Image
 
-    from freefall.server.session import HEADER
+    from heffy.server.session import HEADER
 
     buf = BytesIO()
     Image.new("RGB", (128, 96), color).save(buf, "JPEG")

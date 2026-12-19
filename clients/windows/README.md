@@ -3,7 +3,7 @@
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary talks to the brain over the loopback WebSocket like the
 app does. The installer puts it on PATH as `heffy-cli`; a source build makes
-the same program as `freefall-windows.exe` (the Cargo name changes with the
+the same program as `heffy-windows.exe` (the Cargo name changes with the
 code rename).
 
 ```
@@ -27,7 +27,7 @@ Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
 (a connection check); 1 when the brain stopped the task, `--seconds` ran out
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
-`--text`. The Linux client (`freefall-linux`) shares this runner.
+`--text`. The Linux client (`heffy-linux`) shares this runner.
 
 Three more commands are for coding agents (`src/agent.rs`, walkthrough in
 `skills/heffy/SKILL.md`):
@@ -39,7 +39,7 @@ heffy-cli doctor [--json] [--port N]         # is the running app's brain ready
 ```
 
 `mcp` and `doctor` run the installed brain's own commands with its Python
-(`brain\python\python.exe -I -B -m freefall.cli ...`), after the same checks
+(`brain\python\python.exe -I -B -m heffy.cli ...`), after the same checks
 the client makes before it starts that brain. A copy of the program without
 the brain next to it says so and exits 1. `--print-config` only prints the
 entry, with this program's absolute path, and starts nothing. `doctor` exits
@@ -117,7 +117,7 @@ make test-clients      # plus the real brain: tests/brain_platform.rs checks ctr
 ```
 
 `tests/e2e_windows.rs` runs on a real Windows desktop only (the
-`windows-latest` CI job sets `FREEFALL_WINDOWS_E2E=1`): it starts the brain
+`windows-latest` CI job sets `HEFFY_WINDOWS_E2E=1`): it starts the brain
 with a scripted fake model and the fixture app (`src/bin/fixture.rs`: a Name
 field, a Password field holding a known secret, a button), binds to the
 fixture in Private mode, types into the field and presses the button through
@@ -135,8 +135,8 @@ Keys only ever go to the test's own window in front. `tests/multi_monitor.rs`
 checks the same frame-to-screen mapping on any OS.
 
 `tests/live_brain.rs` runs real tasks against a running brain and model when
-`FREEFALL_WINDOWS_LIVE_BRAIN` holds its URL (a brain started by hand needs
-`FREEFALL_DRIVE_ALLOWED=true` for drive), one test per process: drive and
+`HEFFY_WINDOWS_LIVE_BRAIN` holds its URL (a brain started by hand needs
+`HEFFY_DRIVE_ALLOWED=true` for drive), one test per process: drive and
 background on the fixture, full-screen drive on another monitor, drive
 typing into a fresh Notepad (skipped while a Notepad is open; it leaves no
 Notepad state behind), and Esc twice stopping a drive run mid-line.

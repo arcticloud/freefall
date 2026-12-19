@@ -18,10 +18,10 @@ import pytest
 from websockets.exceptions import ConnectionClosed
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_endpoint
 
-from freefall import server
-from freefall.config import Config
-from freefall.server import FIRST_MESSAGE_MAX, MAX_UNPROVEN, Hub
-from freefall.server import session as session_mod
+from heffy import server
+from heffy.config import Config
+from heffy.server import FIRST_MESSAGE_MAX, MAX_UNPROVEN, Hub
+from heffy.server import session as session_mod
 
 URI = "ws://localhost/v1/session"
 

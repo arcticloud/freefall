@@ -142,8 +142,8 @@ pub struct UiExtras {
     pub hook_ok: bool,
 }
 
-/// A developer switch from the environment (`FREEFALL_DEVTOOLS`,
-/// `FREEFALL_UI_DEBUG`): it counts in a debug build only (S4i).
+/// A developer switch from the environment (`HEFFY_DEVTOOLS`,
+/// `HEFFY_UI_DEBUG`): it counts in a debug build only (S4i).
 pub fn dev_value(value: Option<String>, debug: bool) -> Option<String> {
     value.filter(|_| debug)
 }
@@ -1221,10 +1221,10 @@ mod tests {
         assert!(allowed_url("https://github.com/arcticloud/heffy/releases"));
         assert!(allowed_url("https://github.com/arcticloud/heffy"));
         assert!(allowed_url(LICENCES_URL));
-        assert!(!allowed_url("https://github.com/arcticloud/freefall"));
-        assert!(!allowed_url("https://github.com/arcticloud/freefall/releases"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/freefall"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/freefall/releases"));
+        assert!(!allowed_url("https://github.com/arcticloud/heffy"));
+        assert!(!allowed_url("https://github.com/arcticloud/heffy/releases"));
+        assert!(!allowed_url("https://github.com/walidboulanouar/heffy"));
+        assert!(!allowed_url("https://github.com/walidboulanouar/heffy/releases"));
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
         assert!(!allowed_url("https://github.com/arcticloud/heffy-evil"));
         assert!(!allowed_url("https://github.com/"));
@@ -1234,7 +1234,7 @@ mod tests {
             "https://github.com/arcticloud/heffy/%2e%2e/%2E%2E/x/releases",
             "https://github.com/arcticloud/heffy/..%2fx",
             "https://github.com/arcticloud/heffy/\\..\\x",
-            "https://freefall.ai/download",
+            "https://heffy.ai/download",
         ] {
             assert!(!allowed_url(url), "{url}");
         }

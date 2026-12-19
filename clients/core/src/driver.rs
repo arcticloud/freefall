@@ -234,7 +234,7 @@ where
         waker: opts.waker.clone(),
     };
     let join = std::thread::Builder::new()
-        .name("freefall-session".into())
+        .name("heffy-session".into())
         .spawn(move || {
             run(cfg, connect, make_backends, make_monitor, opts, inbound, out.clone());
             out.send(SessionEvent::Closed);

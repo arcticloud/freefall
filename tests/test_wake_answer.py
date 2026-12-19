@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.safety.gate import Verdict
-from freefall.server import session as session_mod
-from freefall.server import wake_listen
-from freefall.server.dispatch import WireGate
-from freefall.server.wake_listen import SOUNDS, voice_answer
+from heffy.commands import parse_line
+from heffy.safety.gate import Verdict
+from heffy.server import session as session_mod
+from heffy.server import wake_listen
+from heffy.server.dispatch import WireGate
+from heffy.server.wake_listen import SOUNDS, voice_answer
 from test_wake import QUIET, SPEECH, ScriptedDetector, mic, new_session, settle
 
 

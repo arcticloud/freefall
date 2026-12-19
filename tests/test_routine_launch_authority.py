@@ -15,8 +15,8 @@ import asyncio
 
 import pytest
 
-from freefall import instant
-from freefall.server import session as session_mod
+from heffy import instant
+from heffy.server import session as session_mod
 from brain_host import as_brain_host
 from test_open_launch import LAUNCH, commands_until_done
 from test_server import client, send

@@ -9,14 +9,14 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::driver::{DriverOptions, Inbound, spawn_session_with};
-use freefall_client_core::fakes;
-use freefall_client_core::media::{self, CapturedAudio, MediaKind};
-use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
-use freefall_client_core::session::{OwnerAuth, SessionEvent, TaskOp, UNVERIFIED_BRAIN};
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
-use freefall_client_core::{Client, ClientConfig};
+use heffy_client_core::driver::{DriverOptions, Inbound, spawn_session_with};
+use heffy_client_core::fakes;
+use heffy_client_core::media::{self, CapturedAudio, MediaKind};
+use heffy_client_core::protocol::*;
+use heffy_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use heffy_client_core::session::{OwnerAuth, SessionEvent, TaskOp, UNVERIFIED_BRAIN};
+use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use heffy_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
 const T: Duration = Duration::from_millis(500);
@@ -73,7 +73,7 @@ impl Brain {
 type Events = Rc<RefCell<Vec<SessionEvent>>>;
 
 fn app_config() -> ClientConfig {
-    let mut cfg = ClientConfig::new("freefall-windows/0.2");
+    let mut cfg = ClientConfig::new("heffy-windows/0.2");
     cfg.confirm = ConfirmPolicy::Ask;
     cfg.confirm_countdown = 8.0;
     cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
@@ -83,7 +83,7 @@ fn app_config() -> ClientConfig {
 fn app_session(cfg: ClientConfig) -> (Client<MemTransport>, Brain, Events) {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "wake": true}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2", "wake": true}));
     let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
     let events: Events = Rc::default();
     let sink = events.clone();
@@ -134,7 +134,7 @@ fn session_create_carries_the_app_capabilities_and_the_owner_proof() {
     );
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "voice_local": true, "routines": true}),
+        json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "voice_local": true, "routines": true}),
     );
     let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
     let created = c.start(Duration::from_secs(1)).unwrap();
@@ -158,7 +158,7 @@ fn a_brain_that_cannot_prove_it_is_the_owners_gets_nothing() {
             app_proof: "1".repeat(64),
             expected_brain_proof: "2".repeat(64),
         });
-        let mut created = json!({"session": "s_1", "brain": "freefall/0.2"});
+        let mut created = json!({"session": "s_1", "brain": "heffy/0.2"});
         if let Some(p) = proof {
             created["owner_proof"] = json!(p);
         }
@@ -239,7 +239,7 @@ fn an_asked_confirmation_waits_for_the_user_and_sends_the_answer() {
     let asked = take(&events);
     assert_eq!(
         asked,
-        [SessionEvent::ConfirmAsk(freefall_client_core::session::ConfirmAsk {
+        [SessionEvent::ConfirmAsk(heffy_client_core::session::ConfirmAsk {
             confirm_id: "k1".into(),
             cmd_id: Some("c1".into()),
             summary: "press return (send)".into(),
@@ -419,7 +419,7 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
     brain.say("wake.ended", json!({"heard": true}));
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
+        json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     let mut early = Client::new(cfg, client_end, fakes::backends(None).0);
     let events: Events = Rc::default();
@@ -506,7 +506,7 @@ fn wake_events_count_only_while_the_client_listens_for_the_name() {
 fn a_brain_without_the_wake_capability_never_gets_wake_start() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.1"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.1"}));
     let mut c = Client::new(app_config(), client_end, fakes::backends(None).0);
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
@@ -797,7 +797,7 @@ fn a_timed_out_owner_handshake_closes_before_retry_and_the_next_start_succeeds()
     c.replace_transport(next);
     c.cfg.owner = Some(auth("b"));
     let mut second = Brain(peer);
-    second.say("session.created", json!({"session":"s_1", "brain":"freefall/0.2", "owner_proof":"2".repeat(64)}));
+    second.say("session.created", json!({"session":"s_1", "brain":"heffy/0.2", "owner_proof":"2".repeat(64)}));
     c.start(T).unwrap();
     assert_eq!(second.expect("session.create")["owner_nonce"], "b".repeat(64));
     assert!(matches!(&take(&events)[..], [SessionEvent::Connected(_)]));
@@ -841,7 +841,7 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 1)));
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
+        json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
@@ -951,7 +951,7 @@ fn the_driver_runs_a_request_asks_and_reconnects() {
     assert_eq!(create["owner_nonce"], json!(format!("{:0>32}", 2)));
     brain.say(
         "session.created",
-        json!({"session": "s_2", "brain": "freefall/0.2", "owner_proof": "2".repeat(64), "wake": true}),
+        json!({"session": "s_2", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "wake": true}),
     );
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(c) if c.session == "s_2"));
     assert_eq!(
@@ -1077,7 +1077,7 @@ fn the_driver_sends_nothing_more_to_a_brain_that_failed_the_owner_proof() {
     impostor.expect("session.create");
     impostor.say(
         "session.created",
-        json!({"session": "s_x", "brain": "freefall/0.2", "owner_proof": "9".repeat(64)}),
+        json!({"session": "s_x", "brain": "heffy/0.2", "owner_proof": "9".repeat(64)}),
     );
     wait_for(
         &h.rx,
@@ -1108,21 +1108,21 @@ struct HeldCapture {
     held: std::sync::Arc<std::sync::atomic::AtomicI32>,
 }
 
-impl freefall_client_core::backend::Capture for HeldCapture {
+impl heffy_client_core::backend::Capture for HeldCapture {
     fn displays(&self) -> Vec<DisplayInfo> {
         self.inner.displays()
     }
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         self.inner.display_bounds(display)
     }
-    fn windows(&self) -> Vec<freefall_client_core::privacy::WindowInfo> {
+    fn windows(&self) -> Vec<heffy_client_core::privacy::WindowInfo> {
         self.inner.windows()
     }
     fn grab(
         &mut self,
         display: u32,
-        plan: &freefall_client_core::privacy::CapturePlan,
-    ) -> Result<freefall_client_core::backend::Frame, String> {
+        plan: &heffy_client_core::privacy::CapturePlan,
+    ) -> Result<heffy_client_core::backend::Frame, String> {
         if self.held.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) > 0 {
             return Err("frame held: the windows in it have not been checked for password fields yet".into());
         }
@@ -1132,12 +1132,12 @@ impl freefall_client_core::backend::Capture for HeldCapture {
 
 type Held = std::sync::Arc<std::sync::atomic::AtomicI32>;
 
-fn held_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain) {
+fn held_driver(held: i32) -> (heffy_client_core::driver::SessionHandle, Brain) {
     let (h, brain, _) = held_driver_with(held);
     (h, brain)
 }
 
-fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
+fn held_driver_with(held: i32) -> (heffy_client_core::driver::SessionHandle, Brain, Held) {
     let (h, brain, handle, _) = reconnecting_driver(held);
     (h, brain, handle)
 }
@@ -1145,7 +1145,7 @@ fn held_driver_with(held: i32) -> (freefall_client_core::driver::SessionHandle, 
 fn reconnecting_driver(
     held: i32,
 ) -> (
-    freefall_client_core::driver::SessionHandle,
+    heffy_client_core::driver::SessionHandle,
     Brain,
     Held,
     Receiver<MemTransport>,
@@ -1170,7 +1170,7 @@ fn reconnecting_driver(
     .unwrap();
     let mut brain = Brain(brains.recv_timeout(T).unwrap());
     brain.expect("session.create");
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     (h, brain, handle, brains)
 }
@@ -1187,7 +1187,7 @@ fn interrupted_talk(held: i32) {
     capture.store(0, std::sync::atomic::Ordering::SeqCst);
     let mut next = Brain(brains.recv_timeout(Duration::from_secs(3)).unwrap());
     next.expect("session.create");
-    next.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+    next.say("session.created", json!({"session": "s_2", "brain": "heffy/0.2"}));
     next.expect("memory.set");
 
     h.send(Inbound::Audio(vec![2; 960].into()));
@@ -1362,7 +1362,7 @@ fn replay_and_live_cannot_reuse_an_old_frame() {
     h.shutdown();
 }
 
-fn expect_no_frame(h: &freefall_client_core::driver::SessionHandle, brain: &mut Brain) {
+fn expect_no_frame(h: &heffy_client_core::driver::SessionHandle, brain: &mut Brain) {
     let SessionEvent::Error { message, .. } = wait_for(
         &h.rx,
         |e| matches!(e, SessionEvent::Error { code, .. } if code == "no_frame"),
@@ -1380,7 +1380,7 @@ fn expect_no_frame(h: &freefall_client_core::driver::SessionHandle, brain: &mut 
 }
 
 /// Like [`held_driver_with`], with a brain that can listen for the name.
-fn held_wake_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, Brain, Held) {
+fn held_wake_driver(held: i32) -> (heffy_client_core::driver::SessionHandle, Brain, Held) {
     let (connect, brains) = connector();
     let held = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(held));
     let handle = held.clone();
@@ -1401,7 +1401,7 @@ fn held_wake_driver(held: i32) -> (freefall_client_core::driver::SessionHandle, 
     .unwrap();
     let mut brain = Brain(brains.recv_timeout(T).unwrap());
     brain.expect("session.create");
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "wake": true}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2", "wake": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     h.send(Inbound::WakeStart {
         words: vec!["Heffy".into()],
@@ -1670,7 +1670,7 @@ fn a_wake_request_ends_with_the_connection_and_leaves_the_talk_key_free() {
     .unwrap();
     let mut first = Brain(brains.recv_timeout(T).unwrap());
     first.expect("session.create");
-    first.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2", "wake": true}));
+    first.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2", "wake": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     h.send(Inbound::WakeStart {
         words: vec!["Heffy".into()],
@@ -1691,7 +1691,7 @@ fn a_wake_request_ends_with_the_connection_and_leaves_the_talk_key_free() {
 
     let mut next = Brain(brains.recv_timeout(Duration::from_secs(3)).unwrap());
     next.expect("session.create");
-    next.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2", "wake": true}));
+    next.say("session.created", json!({"session": "s_2", "brain": "heffy/0.2", "wake": true}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::Connected(_)));
     h.send(Inbound::Audio(vec![3; 480].into()));
     h.send(Inbound::AudioEnd { pointer: None });
@@ -1759,7 +1759,7 @@ fn the_name_test_goes_only_to_a_brain_that_offers_it_and_its_audio_only_while_on
     let mut brain = Brain(brain_end);
     brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "wake": true, "wake_test": true}),
+        json!({"session": "s_1", "brain": "heffy/0.2", "wake": true, "wake_test": true}),
     );
     let mut c = Client::new(app_config(), client_end, fakes::backends(None).0);
     let events: Events = Rc::default();

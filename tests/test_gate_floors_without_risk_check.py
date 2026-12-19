@@ -13,8 +13,8 @@ import asyncio
 import pytest
 from brain_host import as_brain_host
 
-from freefall.commands import parse_line
-from freefall.safety.gate import SafetyGate
+from heffy.commands import parse_line
+from heffy.safety.gate import SafetyGate
 
 
 @pytest.fixture(autouse=True)

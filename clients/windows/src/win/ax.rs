@@ -13,9 +13,9 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction, Focused};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use heffy_client_core::backend::{Accessibility, AxAction, Focused};
+use heffy_client_core::privacy::{AxNode, TargetBinding};
+use heffy_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -317,7 +317,7 @@ impl Accessibility for WinAx {
     }
 
     /// The element with keyboard focus (UIA GetFocusedElement): the bound
-    /// target's only, else the app in front's (never Freefall's own).
+    /// target's only, else the app in front's (never Heffy's own).
     /// Its role, name, dialog and the file name of its program are read
     /// (the brain asks before a Return into a terminal); its value never is.
     fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
@@ -328,9 +328,9 @@ impl Accessibility for WinAx {
             let pid = e.CurrentProcessId().ok()? as u32;
             match target {
                 Some(t) if pid != t.pid || probe::start_time(pid) != Some(t.start_time) => return None,
-                // Never Freefall's own: its process, its brain, or a page in
+                // Never Heffy's own: its process, its brain, or a page in
                 // its panel (WebView2 elements belong to msedgewebview2.exe,
-                // but the window in front is Freefall's).
+                // but the window in front is Heffy's).
                 None if pid == 0 || probe::is_own_pid(pid) || probe::is_own_window(GetForegroundWindow()) => {
                     return None;
                 }
@@ -351,7 +351,7 @@ impl Accessibility for WinAx {
         };
         // SAFETY: UIA client calls on this thread (COM initialized by win::init).
         unsafe {
-            // Never Freefall's own: its panel, overlay or a page in its WebView2.
+            // Never Heffy's own: its panel, overlay or a page in its WebView2.
             let window = WindowFromPoint(pt);
             if probe::is_own_window(window) {
                 return None;

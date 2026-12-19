@@ -257,7 +257,7 @@ VOICE = "instant-voice"  # runs written by scripts/bench_instant_voice.py
 
 def voice_command(args: dict) -> str:
     """The bench_instant_voice.py command line that produced a run (defaults left out)."""
-    parts = ["PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py"]
+    parts = ["PYTHONUTF8=1 HEFFY_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py"]
     if args.get("runs", 20) != 20:
         parts.append(f"--runs {args['runs']}")
     if args.get("warmup", 1) != 1:

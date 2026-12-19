@@ -11,7 +11,7 @@
 use crate::contracts::{KEY_ENVS, KeyStatus};
 
 /// Generic credentials, target `<service>/<ENV_NAME>`; service defaults to
-/// `dev.heffy.app` (`FREEFALL_KEYCHAIN_SERVICE` overrides it, for tests, in
+/// `dev.heffy.app` (`HEFFY_KEYCHAIN_SERVICE` overrides it, for tests, in
 /// debug builds only: S7h).
 pub struct KeyStore {
     service: String,
@@ -35,7 +35,7 @@ impl Default for KeyStore {
 impl KeyStore {
     pub fn new() -> Self {
         Self::with_service(&service_from(
-            std::env::var("FREEFALL_KEYCHAIN_SERVICE").ok(),
+            std::env::var("HEFFY_KEYCHAIN_SERVICE").ok(),
             cfg!(debug_assertions),
         ))
     }
@@ -211,7 +211,7 @@ mod tests {
     /// S7h: a release build always uses its own key set.
     #[test]
     fn the_service_override_counts_in_debug_builds_only() {
-        assert_eq!(service_from(Some("ai.freefall.test".into()), true), "ai.freefall.test");
+        assert_eq!(service_from(Some("dev.heffy.test".into()), true), "dev.heffy.test");
         assert_eq!(service_from(Some("evil.other".into()), false), DEFAULT_SERVICE);
         assert_eq!(service_from(Some("  ".into()), true), DEFAULT_SERVICE);
         assert_eq!(service_from(None, true), DEFAULT_SERVICE);
@@ -225,7 +225,7 @@ mod tests {
         assert!(!valid_env("openrouter_api_key"));
         assert!(!valid_env("PATH"));
         assert!(!valid_env("X/../Y_API_KEY"));
-        let store = KeyStore::with_service("ai.freefall.test-names");
+        let store = KeyStore::with_service("dev.heffy.test-names");
         assert!(store.set("PATH", "x").is_err());
         assert_eq!(store.get("PATH"), None);
     }
@@ -237,7 +237,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        KeyStore::with_service(&format!("ai.freefall.test-{}-{nonce}", std::process::id()))
+        KeyStore::with_service(&format!("dev.heffy.test-{}-{nonce}", std::process::id()))
     }
 
     #[cfg(windows)]

@@ -1,4 +1,4 @@
-"""On Windows a person never meets the name Freefall, nor the Keychain, a .dmg
+"""On Windows a person never meets the name Heffy, nor the Keychain, a .dmg
 or an .app (a macOS app bundle): Heffy, Windows Credential Manager and the
 installer are the words there.
 
@@ -16,9 +16,9 @@ Three nets:
 3. What the app shows and installs: the pages, the installer's source and
    the launcher scripts.
 
-Not here, on purpose: THIRD-PARTY-NOTICES.txt, which must carry Freefall's
+Not here, on purpose: THIRD-PARTY-NOTICES.txt, which must carry Heffy's
 MIT notice, and identifiers the owner has not had renamed yet (the
-`freefall` package, `FREEFALL_*` variables, crate names), which a person
+`heffy` package, `HEFFY_*` variables, crate names), which a person
 meets only in a developer's command line (allowed below with reasons).
 """
 
@@ -33,22 +33,22 @@ from pathlib import Path
 
 import pytest
 
-from freefall import brand
+from heffy import brand
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src" / "freefall"
+SRC = ROOT / "src" / "heffy"
 
-BANNED = re.compile(r"freefall|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
+BANNED = re.compile(r"heffy|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
 
 # Tokens a person may meet but never reads as the product's name. They are
 # taken out of a text before it is checked.
 ALLOWED_TOKENS = [
     (
-        re.compile(r"\bFREEFALL_[A-Z0-9_]*"),
+        re.compile(r"\bHEFFY_[A-Z0-9_]*"),
         "environment variable names: developer and test switches, renamed with the code in step two",
     ),
     (
-        re.compile(r"(?:python(?:\.exe\"?)?(?:\s+-[A-Za-z]+)*\s+)?-m\s+freefall\.cli\b|python -m freefall\.cli\b"),
+        re.compile(r"(?:python(?:\.exe\"?)?(?:\s+-[A-Za-z]+)*\s+)?-m\s+heffy\.cli\b|python -m heffy\.cli\b"),
         "the brain's Python module in a command line (Task Manager's command line column, a developer "
         "running a brain command by hand): it is the package name, renamed with the package",
     ),
@@ -76,7 +76,7 @@ def windows(monkeypatch):
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
         "TYPESAFE_API_KEY",
-        "FREEFALL_APP_KEYS",
+        "HEFFY_APP_KEYS",
     ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
@@ -92,26 +92,26 @@ def test_the_windows_words_name_heffy_and_windows_things():
     for value in w.__dict__.values():
         assert leftovers(value) == [], value
     # The macOS build keeps its own app's words, and only brand.py has them.
-    assert brand.words("darwin").app == "Freefall.app" and brand.words("darwin").key_store == "the Keychain"
+    assert brand.words("darwin").app == "Heffy.app" and brand.words("darwin").key_store == "the Keychain"
     assert brand.sentence("the Heffy installer for Windows") == "The Heffy installer for Windows"
 
 
 def test_the_brains_notes_in_the_apps_log(windows, tmp_path):
     """What the app's log shows from a brain it started (the owner saw
-    "from Freefall.app (Keychain)" there), in every state of the key."""
-    from freefall import home
-    from freefall.cli import interpreter_line, serve_notes
-    from freefall.config import Config
+    "from Heffy.app (Keychain)" there), in every state of the key."""
+    from heffy import home
+    from heffy.cli import interpreter_line, serve_notes
+    from heffy.config import Config
 
     texts = []
-    windows.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
+    windows.setenv("HEFFY_APP_KEYS", "OPENROUTER_API_KEY")
     windows.setenv("OPENROUTER_API_KEY", "synthetic")
     texts += serve_notes(Config(provider="openrouter:x/y", decider="openai:gpt-6-luna"))
     assert texts[-1] == "model openrouter:x/y uses OPENROUTER_API_KEY, from Heffy (Windows Credential Manager)"
     windows.delenv("OPENROUTER_API_KEY")
     texts += serve_notes(Config(provider="openrouter:x/y", decider="local"))
     assert "not saved in Heffy: tasks will fail until you paste it in Settings > Models" in texts[-1]
-    windows.delenv("FREEFALL_APP_KEYS")
+    windows.delenv("HEFFY_APP_KEYS")
     texts += serve_notes(Config(provider="anthropic:claude-haiku-5-5", decider="local"))
     assert '$env:ANTHROPIC_API_KEY = "..." in PowerShell' in texts[-1]
     texts += serve_notes(Config(provider="fake:demo", decider="local", stt="whisper-local"))
@@ -129,9 +129,9 @@ def test_the_brains_notes_in_the_apps_log(windows, tmp_path):
 
 
 def test_doctor_on_windows_says_nothing_of_the_mac_app(windows, capsys):
-    import freefall.cli as cli
-    from freefall.cli import doctor_fixes, doctor_notes, selected_key_report
-    from freefall.config import Config
+    import heffy.cli as cli
+    from heffy.cli import doctor_fixes, doctor_notes, selected_key_report
+    from heffy.config import Config
 
     texts = []
     for app in ((None, None), ("OpenRouter", True), ("OpenRouter", False), ("Anthropic", None), ("Local", None)):
@@ -173,12 +173,12 @@ async def _no_servers():
 
 
 def test_errors_the_app_shows_under_a_request_or_in_voice_settings(windows):
-    from freefall.audio import local_speech
-    from freefall.audio.stt import LocalURLError, loopback_url, no_whisper_detail
-    from freefall.brain.loop import no_frames_error
+    from heffy.audio import local_speech
+    from heffy.audio.stt import LocalURLError, loopback_url, no_whisper_detail
+    from heffy.brain.loop import no_frames_error
 
     texts = list(local_speech.runtime_messages("win32")) + [local_speech.VC_RUNTIME]
-    assert "Freefall.dmg" in local_speech.runtime_messages("darwin")[1]  # the macOS build keeps its words
+    assert "Heffy.dmg" in local_speech.runtime_messages("darwin")[1]  # the macOS build keeps its words
     texts.append(no_whisper_detail("127.0.0.1:8178", ConnectionRefusedError()))
     texts.append(no_frames_error())
     with pytest.raises(LocalURLError) as exc:
@@ -190,8 +190,8 @@ def test_errors_the_app_shows_under_a_request_or_in_voice_settings(windows):
 
 
 def test_live_mode_refusal_says_this_pc(windows):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from heffy.config import Config
+    from heffy.server.session import Session
 
     class WS:
         sent: list = []
@@ -223,26 +223,26 @@ def _all_parsers(parser):
 
 
 def test_help_of_every_brain_command(windows):
-    """`python -m freefall.cli ... --help`, run by hand with the bundled
+    """`python -m heffy.cli ... --help`, run by hand with the bundled
     Python: the program is named by its module, the product as Heffy."""
-    from freefall.cli import build_parser
+    from heffy.cli import build_parser
 
     parsers = list(_all_parsers(build_parser()))
     assert len(parsers) > 20
     for p in parsers:
         text = p.format_help()
         assert leftovers(text) == [], (p.prog, leftovers(text))
-    assert build_parser().prog == "python -m freefall.cli"
+    assert build_parser().prog == "python -m heffy.cli"
 
 
 def test_the_notes_command_names_its_own_command_line(windows, tmp_path, capsys):
-    from freefall.cli import main
+    from heffy.cli import main
 
     cfg = tmp_path / "config.toml"
     cfg.write_text(f"data_dir = {json.dumps(str(tmp_path / 'data'))}\n", encoding="utf-8")
     assert main(["notes", "--config", str(cfg), "list"]) == 0
     out = capsys.readouterr().out
-    assert 'no app notes yet: python -m freefall.cli notes add <App> "<note>"' in out
+    assert 'no app notes yet: python -m heffy.cli notes add <App> "<note>"' in out
     assert leftovers(out) == []
 
 
@@ -253,112 +253,112 @@ def test_the_notes_command_names_its_own_command_line(windows, tmp_path, capsys)
 # defect, not an allowlist entry.
 PY_ALLOW = [
     (
-        "src/freefall/brand.py",
-        r"Freefall\.app|the Keychain|Freefall\.dmg|Freefall > Settings > Models|this Mac",
+        "src/heffy/brand.py",
+        r"Heffy\.app|the Keychain|Heffy\.dmg|Heffy > Settings > Models|this Mac",
         "the macOS build's own words, in the one place that holds them",
     ),
     (
-        "src/freefall/brand.py",
-        r"freefall(?: serve)?",
+        "src/heffy/brand.py",
+        r"heffy(?: serve)?",
         "the macOS and Linux command name of the brain (the package's console script)",
     ),
-    ("src/freefall/cli.py", r"ai\.freefall\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
-    ("src/freefall/cli.py", r"iTerm\.app", "the TERM_PROGRAM value macOS's iTerm sets, mapped to the name iTerm"),
+    ("src/heffy/cli.py", r"ai\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
+    ("src/heffy/cli.py", r"iTerm\.app", "the TERM_PROGRAM value macOS's iTerm sets, mapped to the name iTerm"),
     (
-        "src/freefall/cli.py",
-        r"--freefall|path to the native client \(default app/build/freefall-client\)|path to FixtureApp\.app \(default app/build/FixtureApp\.app\)",
+        "src/heffy/cli.py",
+        r"--heffy|path to the native client \(default app/build/heffy-client\)|path to FixtureApp\.app \(default app/build/FixtureApp\.app\)",
         "bench live of the macOS client: hidden from --help on Windows",
     ),
-    ("src/freefall/cli.py", r" \(README: Voice that stays on your Mac\)", "macOS only (_local_voice_readme)"),
+    ("src/heffy/cli.py", r" \(README: Voice that stays on your Mac\)", "macOS only (_local_voice_readme)"),
     (
-        "src/freefall/cli.py",
-        r"freefall\[voice\]|--voice needs pip install 'freefall\[voice\]'",
+        "src/heffy/cli.py",
+        r"heffy\[voice\]|--voice needs pip install 'heffy\[voice\]'",
         "pip extra of a source install, the package's name",
     ),
     (
-        "src/freefall/audio/sources.py",
-        r"live mic needs the voice extra: pip install 'freefall\[voice\]'",
+        "src/heffy/audio/sources.py",
+        r"live mic needs the voice extra: pip install 'heffy\[voice\]'",
         "pip extra of a source install (the CLI's own microphone, never the app's)",
     ),
     (
-        "src/freefall/audio/stt.py",
+        "src/heffy/audio/stt.py",
         r"Start it as in the README section Voice that stays on your Mac, pick a speech model on |, or turn off Voice stays on this Mac in Settings > Voice\.",
         "macOS only (no_whisper_detail)",
     ),
     (
-        "src/freefall/brain/loop.py",
+        "src/heffy/brain/loop.py",
         r"no frames captured \(Screen Recording permission\? The Mac app also holds frames while ",
         "macOS only (no_frames_error)",
     ),
-    ("src/freefall/brain/loop.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
-    ("src/freefall/app_notes.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
-    ("src/freefall/open_links.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
-    ("src/freefall/act/interrupt.py", r"freefall-input-tap", "a thread name, seen only in a debugger"),
-    ("src/freefall/capture/capturer.py", r"freefall-capture", "a thread name, seen only in a debugger"),
+    ("src/heffy/brain/loop.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
+    ("src/heffy/app_notes.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
+    ("src/heffy/open_links.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
+    ("src/heffy/act/interrupt.py", r"heffy-input-tap", "a thread name, seen only in a debugger"),
+    ("src/heffy/capture/capturer.py", r"heffy-capture", "a thread name, seen only in a debugger"),
     (
-        "src/freefall/act/keys.py",
-        r"Key names between the Freefall brain and its clients.*",
+        "src/heffy/act/keys.py",
+        r"Key names between the Heffy brain and its clients.*",
         "the title of a generated protocol file for developers",
     ),
     (
-        "src/freefall/audio/local_speech.py",
-        r"Library/Application Support/Freefall/models",
+        "src/heffy/audio/local_speech.py",
+        r"Library/Application Support/Heffy/models",
         "the macOS app's models folder, looked up on macOS only",
     ),
-    ("src/freefall/audio/utterance.py", r".*heffy\|freefall.*", "a regex: the old name still counts as polite padding"),
-    ("src/freefall/instant.py", r".*heffy\|freefall.*", "a regex: the old name still counts as polite padding"),
-    ("src/freefall/decide/local.py", r".*heffy\|freefall.*", "a regex: the old name still addresses the agent"),
+    ("src/heffy/audio/utterance.py", r".*heffy\|heffy.*", "a regex: the old name still counts as polite padding"),
+    ("src/heffy/instant.py", r".*heffy\|heffy.*", "a regex: the old name still counts as polite padding"),
+    ("src/heffy/decide/local.py", r".*heffy\|heffy.*", "a regex: the old name still addresses the agent"),
     (
-        "src/freefall/safety/gate.py",
-        r"(?s).*freefall.*",
+        "src/heffy/safety/gate.py",
+        r"(?s).*heffy.*",
         "regexes that catch an agent starting a second agent by the CLI's name",
     ),
-    ("src/freefall/home.py", r"\.freefall", "the folder older builds used, read to move its contents (migrate_legacy)"),
+    ("src/heffy/home.py", r"\.heffy", "the folder older builds used, read to move its contents (migrate_legacy)"),
     (
-        "src/freefall/config.py",
-        r"freefall|freefall\.toml|.*\./freefall\.toml.*",
+        "src/heffy/config.py",
+        r"heffy|heffy\.toml|.*\./heffy\.toml.*",
         "config file and folder names a developer creates; config.py is outside this change (listed in REPORT-BRAND2)",
     ),
     (
-        "src/freefall/mcp/__init__.py",
-        r"freefall",
+        "src/heffy/mcp/__init__.py",
+        r"heffy",
         "the MCP server's protocol name, which MCP clients are configured with",
     ),
-    ("src/freefall/providers/chatgpt.py", r"freefall_commands", "the Codex tool's protocol name"),
-    ("src/freefall/server/session.py", r"freefall/0\.2", "the brain's protocol label towards its own app on 127.0.0.1"),
-    ("src/freefall/server/__init__.py", r"freefall\.server\.ws", "a Python logger name"),
-    ("src/freefall/bench_live.py", r"(?s).*", "bench live drives the macOS client; refused on Windows (cmd_bench)"),
+    ("src/heffy/providers/chatgpt.py", r"heffy_commands", "the Codex tool's protocol name"),
+    ("src/heffy/server/session.py", r"heffy/0\.2", "the brain's protocol label towards its own app on 127.0.0.1"),
+    ("src/heffy/server/__init__.py", r"heffy\.server\.ws", "a Python logger name"),
+    ("src/heffy/bench_live.py", r"(?s).*", "bench live drives the macOS client; refused on Windows (cmd_bench)"),
 ]
 
 RUST_ROOTS = ["clients/windows-app/src", "clients/windows/src", "clients/core/src", "clients/protocol/src"]
 RUST_ALLOW = [
-    ("*", r"freefall-[a-z-]+", "a thread name, seen only in a debugger"),
-    ("*", r"freefall\.cli", "the brain's Python module in its command line (Task Manager's command line column)"),
+    ("*", r"heffy-[a-z-]+", "a thread name, seen only in a debugger"),
+    ("*", r"heffy\.cli", "the brain's Python module in its command line (Task Manager's command line column)"),
     (
         "clients/windows/src/winlist.rs",
-        r"freefall-app|freefall-brain",
+        r"heffy-app|heffy-brain",
         "older builds' programs, recognised so they are never captured or acted on",
     ),
     (
         "clients/windows/src/datadir.rs",
-        r"Freefall|\{p\}\\\\\.freefall|\{p\}\\\\\.config\\\\freefall",
+        r"Heffy|\{p\}\\\\\.heffy|\{p\}\\\\\.config\\\\heffy",
         "older builds' data folders, kept out of the agent's reach",
     ),
-    ("clients/windows/src/open.rs", r"freefall", "an older build's Start menu name, never opened by the agent"),
+    ("clients/windows/src/open.rs", r"heffy", "an older build's Start menu name, never opened by the agent"),
     (
         "clients/core/src/open.rs",
-        r"\.app|\.\./\.\./\.\./src/freefall/(?:tlds\.py|instant_phrases/ru\.json)|(?:hey )?freefall[ ,]",
+        r"\.app|\.\./\.\./\.\./src/heffy/(?:tlds\.py|instant_phrases/ru\.json)|(?:hey )?heffy[ ,]",
         "a file suffix never taken for a web address, the brain's TLD list and Russian instant phrases "
         "compiled in, and the old name stripped off a typed request before it is matched to the one open",
     ),
     (
         "clients/windows-app/src/controller/speech.rs",
-        r"\.freefall",
+        r"\.heffy",
         "the models folder older builds used, still found until it moves",
     ),
-    ("clients/windows-app/src/contracts.rs", r"see_freefall", "the settings key older builds wrote, still read"),
-    ("clients/windows-app/src/seal.rs", r"see_freefall", "the settings key older builds wrote, still read"),
-    ("clients/windows-app/src/brainhost.rs", r"freefall\.exe", "a developer's brain found on PATH in a debug build"),
+    ("clients/windows-app/src/contracts.rs", r"see_heffy", "the settings key older builds wrote, still read"),
+    ("clients/windows-app/src/seal.rs", r"see_heffy", "the settings key older builds wrote, still read"),
+    ("clients/windows-app/src/brainhost.rs", r"heffy\.exe", "a developer's brain found on PATH in a debug build"),
     (
         "clients/windows-app/src/keys.rs",
         r"dev\.heffy\.app",
@@ -366,26 +366,26 @@ RUST_ALLOW = [
     ),
     (
         "clients/windows-app/src/controller/state.rs",
-        r"freefall-app/",
+        r"heffy-app/",
         "the app's protocol label towards its own brain on 127.0.0.1",
     ),
     (
         "clients/windows-app/src/owner.rs",
-        r"freefall owner (?:app|brain)\\n",
+        r"heffy owner (?:app|brain)\\n",
         "the HMAC label of the owner proof between the app and its brain",
     ),
     (
         "clients/windows-app/src/update/install_tests.rs",
-        r"FREEFALL",
+        r"HEFFY",
         "the prefix of the brain's own variables, which the test says the update waiter never receives",
     ),
     (
         "clients/windows-app/src/update/tests.rs",
-        r"freefall\.exe",
+        r"heffy\.exe",
         "the brain's program name, planted on PATH by the test that shows an install never searches PATH",
     ),
-    ("clients/windows/src/lib.rs", r"freefall-windows/", "the command-line client's protocol label"),
-    ("clients/protocol/src/lib.rs", r"freefall-(?:windows|linux)", "protocol labels of the clients"),
+    ("clients/windows/src/lib.rs", r"heffy-windows/", "the command-line client's protocol label"),
+    ("clients/protocol/src/lib.rs", r"heffy-(?:windows|linux)", "protocol labels of the clients"),
 ]
 
 
@@ -403,7 +403,7 @@ def _allowed(rules, rel: str, literal: str) -> bool:
     return any(where in ("*", rel) and re.fullmatch(pattern, literal) for where, pattern, _ in rules)
 
 
-def test_no_brain_literal_names_freefall_outside_the_allowlist():
+def test_no_brain_literal_names_heffy_outside_the_allowlist():
     hits = []
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -437,7 +437,7 @@ def _rust_literals(text: str):
         yield code.count("\n", 0, m.start()) + 1, literal
 
 
-def test_no_rust_literal_of_the_windows_app_names_freefall_outside_the_allowlist():
+def test_no_rust_literal_of_the_windows_app_names_heffy_outside_the_allowlist():
     hits = []
     files = [p for root in RUST_ROOTS for p in sorted((ROOT / root).rglob("*.rs"))]
     files.append(ROOT / "clients/windows-app/build.rs")
@@ -450,7 +450,7 @@ def test_no_rust_literal_of_the_windows_app_names_freefall_outside_the_allowlist
             if not leftovers(literal):
                 continue
             if rel == "clients/windows-app/build.rs":
-                rest = re.sub(r"freefall(?:-app)?\.(?:ico|rc|res)", "", literal)  # build files in OUT_DIR
+                rest = re.sub(r"heffy(?:-app)?\.(?:ico|rc|res)", "", literal)  # build files in OUT_DIR
                 if not leftovers(rest):
                     continue
             if not _allowed(RUST_ALLOW, rel, literal):
@@ -469,7 +469,7 @@ def test_the_windows_names_a_person_sees_say_heffy():
         assert item in win, item
     overlay = (ROOT / "clients/windows-app/src/overlay/win.rs").read_text(encoding="utf-8")
     assert 'w!("Heffy overlay")' in overlay
-    # The window classes UI Automation reports (merge 6: renamed from Freefall*).
+    # The window classes UI Automation reports (merge 6: renamed from Heffy*).
     for name in ("HeffyShellMsg", "HeffyPanel", "HeffyWindow"):
         assert f'w!("{name}")' in win, name
     assert 'CLASS: PCWSTR = w!("HeffyOverlay")' in overlay

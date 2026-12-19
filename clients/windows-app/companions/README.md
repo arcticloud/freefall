@@ -125,7 +125,7 @@ the app embeds. Then render every state at 1x, 2x and 4x on light and dark,
 with the overlay's own renderer, and look at it:
 
 ```
-cargo build -p freefall-app
+cargo build -p heffy-app
 heffy --companion-sheet C:\some\folder
 ```
 
@@ -221,7 +221,7 @@ heffy --companion-sheet C:\some\folder paper-plane.json paper-arrow.json mark.js
 ```
 
 When the pictures are right, copy the JSON files over the ones in this
-folder, run `cargo test -p freefall-app` (it checks every state, the tip, the
+folder, run `cargo test -p heffy-app` (it checks every state, the tip, the
 mark's corner for the listening dot and the page size) and commit. Nothing
 else changes: `build.rs` embeds the files, and the overlay, the pages and the
 icons draw from them.

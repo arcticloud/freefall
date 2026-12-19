@@ -3,13 +3,13 @@
 //!
 //! Embeds the companion assets (`companions/*.json`, see
 //! `companions/README.md`) and the mark for `src/companion`, and writes
-//! `freefall.ico` (the Heffy mark, the paper plane of `companions/mark.json`,
-//! drawn by `src/companion/raster.rs` at the sizes Windows asks for) and `freefall-app.rc` into OUT_DIR, compiles them with
+//! `heffy.ico` (the Heffy mark, the paper plane of `companions/mark.json`,
+//! drawn by `src/companion/raster.rs` at the sizes Windows asks for) and `heffy-app.rc` into OUT_DIR, compiles them with
 //! the Windows SDK's `rc.exe` and links the `.res` into the binary. No crate:
 //! the linker takes a `.res` file as an input.
 //!
 //! Without `rc.exe` (no Windows SDK, or a check from another OS) the build
-//! goes on without the resources and says so, unless `FREEFALL_REQUIRE_ICON=1`
+//! goes on without the resources and says so, unless `HEFFY_REQUIRE_ICON=1`
 //! (the MSI build sets it): then it fails. `RC` names the compiler to use.
 
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let mark = embed_companions(&out);
 
-    println!("cargo:rerun-if-env-changed=FREEFALL_REQUIRE_ICON");
+    println!("cargo:rerun-if-env-changed=HEFFY_REQUIRE_ICON");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -49,22 +49,22 @@ fn main() {
     // version.dll or dwmapi.dll): LOAD_LIBRARY_SEARCH_SYSTEM32. main() sets
     // the same for what loads later (SetDefaultDllDirectories).
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-    let required = std::env::var("FREEFALL_REQUIRE_ICON").as_deref() == Ok("1");
+    let required = std::env::var("HEFFY_REQUIRE_ICON").as_deref() == Ok("1");
 
-    std::fs::write(out.join("freefall.ico"), ico(&mark)).expect("write freefall.ico");
-    std::fs::write(out.join("freefall-app.rc"), rc_script()).expect("write freefall-app.rc");
+    std::fs::write(out.join("heffy.ico"), ico(&mark)).expect("write heffy.ico");
+    std::fs::write(out.join("heffy-app.rc"), rc_script()).expect("write heffy-app.rc");
 
     let Some(rc) = find_rc() else {
         if required {
-            panic!("FREEFALL_REQUIRE_ICON=1 but rc.exe was not found: install the Windows SDK or set RC");
+            panic!("HEFFY_REQUIRE_ICON=1 but rc.exe was not found: install the Windows SDK or set RC");
         }
         println!("cargo:warning=rc.exe not found: heffy.exe is built without its icon");
         return;
     };
-    let res = out.join("freefall-app.res");
+    let res = out.join("heffy-app.res");
     let status = Command::new(&rc)
         .current_dir(&out)
-        .args(["/nologo", "/fo", "freefall-app.res", "freefall-app.rc"])
+        .args(["/nologo", "/fo", "heffy-app.res", "heffy-app.rc"])
         .status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res.display()),
@@ -165,7 +165,7 @@ fn rc_script() -> String {
     );
     let version = format!("{major}.{minor}.{patch}.0");
     format!(
-        "1 ICON \"freefall.ico\"\r\n\
+        "1 ICON \"heffy.ico\"\r\n\
          1 VERSIONINFO\r\n\
          FILEVERSION {major},{minor},{patch},0\r\n\
          PRODUCTVERSION {major},{minor},{patch},0\r\n\

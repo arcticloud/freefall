@@ -1,7 +1,7 @@
 """Built-in updates on the Windows path: the brain command the Windows app runs.
 
 The app (clients/windows-app/src/update/mod.rs) runs the installed brain as
-`python -I -B -u -X utf8 -m freefall.cli update check|download --json
+`python -I -B -u -X utf8 -m heffy.cli update check|download --json
 [--progress] --current X --platform windows-x64 [--to DIR]` with the helper
 environment, and reads one JSON object. These tests run exactly that command
 against a fake GitHub on 127.0.0.1 (tests/fake_github.py) and prove each
@@ -66,7 +66,7 @@ def brain(
     variable and the loopback test feed (honoured for 127.0.0.1 only).
     `to`: a download (the app keeps the signed manifest beside the file);
     `at`: the folder `update verify` checks."""
-    cmd = [sys.executable, "-I", "-B", "-u", "-X", "utf8", "-m", "freefall.cli", "update", *args]
+    cmd = [sys.executable, "-I", "-B", "-u", "-X", "utf8", "-m", "heffy.cli", "update", *args]
     cmd += ["--json", "--current", current, "--platform", "windows-x64"]
     if to is not None:
         cmd += ["--progress", "--keep-manifest", "--to", str(to)]
@@ -83,8 +83,8 @@ def brain(
     env.update(
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
-        FREEFALL_UPDATE_TEST_FEED=gh.base,
-        FREEFALL_UPDATE_TEST_KEYS=str(keys),
+        HEFFY_UPDATE_TEST_FEED=gh.base,
+        HEFFY_UPDATE_TEST_KEYS=str(keys),
     )
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
     lines = [line for line in p.stdout.splitlines() if line.startswith("{")]
@@ -331,7 +331,7 @@ def test_https_to_github_never_goes_through_a_proxy(monkeypatch):
     """The real path to GitHub is HTTPS: with every proxy variable set,
     update._open still connects straight to the GitHub host, never through
     a tunnel (http.client's set_tunnel), and with Heffy's TLS context."""
-    from freefall import update
+    from heffy import update
 
     for proxy in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
         monkeypatch.setenv(proxy, DEAD_PROXY)

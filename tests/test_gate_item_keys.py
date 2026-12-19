@@ -18,10 +18,10 @@ import re
 import pytest
 from brain_host import as_brain_host
 
-from freefall.brain import prompt
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
+from heffy.brain import prompt
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate
 
 LOW = {"risk": 0}
 FILE_ROW = {"role": "row", "title": "report.docx", "program": "explorer.exe"}
@@ -140,7 +140,7 @@ def test_return_on_an_unnamed_button_asks():
 
 # ----------------------------------------------- the brain hands the gate the focus
 def test_the_brain_plans_the_focus_for_item_keys():
-    from freefall.brain.loop import Brain
+    from heffy.brain.loop import Brain
 
     class B:
         _plan = Brain._plan

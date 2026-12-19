@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from freefall.safety import gate as g
+from heffy.safety import gate as g
 
 PREFIXES = [
     "",

@@ -22,8 +22,8 @@ SCRIPT = ROOT / "scripts" / "release-sign-manifest.py"
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fake_github import FakeGitHub, write_release  # noqa: E402
-from freefall import update  # noqa: E402
-from freefall.update import Feed, UpdateError  # noqa: E402
+from heffy import update  # noqa: E402
+from heffy.update import Feed, UpdateError  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("release_sign_manifest", SCRIPT)
 rsm = importlib.util.module_from_spec(spec)
@@ -134,7 +134,7 @@ def test_the_real_key_cost_is_scrypt_at_two_to_the_eighteen(monkeypatch):
 
 @windows
 def test_the_key_file_and_a_new_folder_are_this_account_only(made):
-    from freefall import _win32
+    from heffy import _win32
 
     private = made[0]
     me = _win32.current_user_sid()
@@ -320,7 +320,7 @@ def test_end_to_end_the_windows_download_takes_the_signed_release(made, tmp_path
 @windows
 def test_a_key_the_build_does_not_list_is_refused_unless_asked(made, tmp_path, capsys):
     private, _, msi, _ = made
-    shipped = ROOT / "src" / "freefall" / "update_keys.json"
+    shipped = ROOT / "src" / "heffy" / "update_keys.json"
     out = tmp_path / "o"
     assert sign(private, shipped, msi, out, "--allow-unsigned") == 1
     assert "not in" in capsys.readouterr().err and not out.exists()

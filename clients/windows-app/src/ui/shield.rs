@@ -12,9 +12,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
+use heffy_client_core::backend::{Capture, Frame};
+use heffy_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use heffy_client_core::protocol::DisplayInfo;
 
 /// Why frames are held, as the panel and `client.state` say it.
 pub const HELD: &str = "Heffy could not hide its own window from screen capture, so no frames go to the model.";
@@ -58,7 +58,7 @@ pub struct Shield {
     open: HashSet<isize>,
     menus: Menus,
     /// Heffy's windows: true when the person lets the model see Heffy
-    /// (`see_freefall`), so it need not be hidden during a grab.
+    /// (`see_heffy`), so it need not be hidden during a grab.
     windows: HashMap<isize, bool>,
     /// Windows currently out of capture, as Windows applied it.
     hidden: HashSet<isize>,
@@ -321,7 +321,7 @@ fn visible(_: isize) -> Option<bool> {
     None
 }
 
-/// Tracks `hwnd` as one of Heffy's windows. `visible` is `see_freefall`:
+/// Tracks `hwnd` as one of Heffy's windows. `visible` is `see_heffy`:
 /// true means the model may see Heffy even in frames. Outside a grab every
 /// window is visible to capture; during a grab the others are hidden.
 #[cfg(windows)]
@@ -331,7 +331,7 @@ pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result
     let hide = s.track(key, see);
     let was_hidden = s.hidden.contains(&key);
     let result = apply(key, hide, &mut s);
-    // A mid-grab change of `see_freefall` (or a new window tracked) can
+    // A mid-grab change of `see_heffy` (or a new window tracked) can
     // change what capture may show; the next frame must be composed after it.
     if hide != was_hidden && visible(key) == Some(true) {
         s.note_changed_at(Instant::now());
@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn a_frame_must_still_be_safe_when_the_grab_finishes() {
         let _guard = guard_lock();
-        let (b, _) = freefall_client_core::fakes::backends(None);
+        let (b, _) = heffy_client_core::fakes::backends(None);
         let mut checks = [None, Some(HELD), None, None].into_iter();
         let mut g = Guarded::new(b.capture, Box::new(move || checks.next().unwrap()));
         let d = g.displays()[0].id;
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn the_guard_refuses_the_grab_with_the_reason() {
         let _guard = guard_lock();
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let on = Rc::new(Cell::new(false));
         let o = on.clone();
         let mut g = Guarded::new(b.capture, Box::new(move || o.get().then_some(HELD)));
@@ -711,7 +711,7 @@ mod tests {
                 self.0.grab(display, plan)
             }
         }
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let fresh = Rc::new(Cell::new(false));
         let mut g = Guarded::new(
             Box::new(Stale(b.capture, fresh.clone())),
@@ -747,7 +747,7 @@ mod tests {
                 self.1.take()
             }
         }
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let noted = Noting(b.capture, Some("password scan: blacked out: Chrome_WidgetWin_1".into()));
         let mut g = Guarded::new(Box::new(noted), Box::new(|| None));
         assert_eq!(g.take_note().as_deref(), Some("password scan: blacked out: Chrome_WidgetWin_1"));
@@ -945,7 +945,7 @@ mod tests {
                 note_changed();
             }
         };
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let mut g = Guarded::new(
             Box::new(Mutating(b.capture, Box::new(action))),
             Box::new(|| None),
@@ -967,7 +967,7 @@ mod tests {
                 forget(9_999);
             }
         };
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let mut g = Guarded::new(
             Box::new(Mutating(b.capture, Box::new(action))),
             Box::new(|| None),
@@ -992,7 +992,7 @@ mod tests {
                 forget(0x4321);
             }
         };
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let mut g = Guarded::new(
             Box::new(Mutating(b.capture, Box::new(action))),
             Box::new(|| None),
@@ -1022,7 +1022,7 @@ mod tests {
                 forget(hwnd.0 as isize);
             }
         };
-        let (b, _h) = freefall_client_core::fakes::backends(None);
+        let (b, _h) = heffy_client_core::fakes::backends(None);
         let mut g = Guarded::new(
             Box::new(Mutating(b.capture, Box::new(action))),
             Box::new(|| None),

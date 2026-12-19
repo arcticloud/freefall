@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from freefall import cli
-from freefall.safety import acting
-from freefall.safety.acting import AgentActing
+from heffy import cli
+from heffy.safety import acting
+from heffy.safety.acting import AgentActing
 
 from test_brain import make
 
@@ -22,9 +22,9 @@ real_legacy_lock_path = acting.legacy_lock_path
 HOLDER = """
 import sys
 from pathlib import Path
-from freefall.safety import acting
+from heffy.safety import acting
 acting.lock_path = lambda: Path(sys.argv[1])
-acting.legacy_lock_path = lambda: None  # never the real ~/.freefall
+acting.legacy_lock_path = lambda: None  # never the real ~/.heffy
 with acting.acting():
     print("held", flush=True)
     sys.stdin.read()
@@ -64,7 +64,7 @@ def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    folder = ".heffy" if sys.platform == "win32" else ".freefall"
+    folder = ".heffy" if sys.platform == "win32" else ".heffy"
     assert real_lock_path() == tmp_path / folder / "acting.lock"
 
 
@@ -142,7 +142,7 @@ def test_a_routine_replay_takes_it_before_it_dispatches():
     # A saved routine's replay dispatches lines itself, outside Brain.run.
     from types import SimpleNamespace
 
-    from freefall.server import routines
+    from heffy.server import routines
 
     dispatched = []
 
@@ -201,10 +201,10 @@ def test_a_held_lock_never_blocks_the_brains_event_loop(monkeypatch):
 
 
 def test_an_agent_of_a_build_before_the_rename_still_excludes_this_one(tmp_path, monkeypatch):
-    """Windows builds before the Heffy rename lock ~/.freefall/acting.lock.
+    """Windows builds before the Heffy rename lock ~/.heffy/acting.lock.
     While that folder exists, a run holds that lock too, so the two still
     exclude each other whichever starts first."""
-    legacy = tmp_path / ".freefall" / acting.FILE_NAME
+    legacy = tmp_path / ".heffy" / acting.FILE_NAME
     legacy.parent.mkdir()
     monkeypatch.setattr(acting, "legacy_lock_path", lambda: legacy)
     holder = subprocess.Popen(
@@ -241,7 +241,7 @@ def test_the_legacy_lock_only_where_the_old_folder_exists(tmp_path, monkeypatch)
     folder never moved, so there is no legacy lock at all."""
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     assert real_legacy_lock_path() is None
-    assert not (tmp_path / ".freefall").exists()
-    (tmp_path / ".freefall").mkdir()
-    want = tmp_path / ".freefall" / acting.FILE_NAME if sys.platform == "win32" else None
+    assert not (tmp_path / ".heffy").exists()
+    (tmp_path / ".heffy").mkdir()
+    want = tmp_path / ".heffy" / acting.FILE_NAME if sys.platform == "win32" else None
     assert real_legacy_lock_path() == want

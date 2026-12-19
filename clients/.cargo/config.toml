@@ -1,4 +1,4 @@
-# N6: heffy.exe and freefall-windows.exe load the DLLs they import from
+# N6: heffy.exe and heffy-windows.exe load the DLLs they import from
 # System32 only (/DEPENDENTLOADFLAG:0x800, S4b), and a clean Windows has no
 # VCRUNTIME140.dll there: the C runtime is linked into the programs instead.
 # A RUSTFLAGS variable replaces these flags, so packaging/build-msi.ps1 sets

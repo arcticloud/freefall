@@ -18,14 +18,14 @@ import pytest
 from brain_host import as_brain_host
 from test_server import ack, client, send
 
-from freefall.act import keys
-from freefall.commands import Command, parse_line, wire_line
-from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import confirm_summary
+from heffy.act import keys
+from heffy.commands import Command, parse_line, wire_line
+from heffy.providers.fake import FakeProvider
+from heffy.server.dispatch import confirm_summary
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / keys.KEYS_FIXTURE
-SWIFT = ROOT / "app" / "Sources" / "FreefallCore" / "Keys.swift"
+SWIFT = ROOT / "app" / "Sources" / "HeffyCore" / "Keys.swift"
 
 
 def table() -> dict:
@@ -40,7 +40,7 @@ def wire(text: str) -> str:
 
 def test_the_shared_fixture_is_what_keys_py_says():
     """Regenerate with:
-    python -c "import json; from freefall.act.keys import key_table;
+    python -c "import json; from heffy.act.keys import key_table;
     open('protocol/keys.v1.json','w',encoding='utf-8',newline='\\n').write(
     json.dumps(key_table(), ensure_ascii=False, indent=2) + '\\n')"
     """
@@ -136,7 +136,7 @@ def test_a_windows_client_gets_the_canonical_line(monkeypatch):
         async def stream(self, *a, **kw):
             yield 'press del\npress ret\ndone "ok"\n'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         sent = []

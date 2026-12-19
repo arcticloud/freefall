@@ -19,13 +19,13 @@ import pytest
 from test_elements import payload
 from test_server import frame, send, until
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server import Hub, session as session_mod
-from freefall.server.session import NoModel
-from freefall.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, names_control, pointer_point, reported_element
-from freefall.safety.gate import SafetyGate
+from heffy.commands import parse_line
+from heffy.config import Config
+from heffy.providers.fake import FakeProvider
+from heffy.server import Hub, session as session_mod
+from heffy.server.session import NoModel
+from heffy.server.dispatch import CUT_TABLE, UNKNOWN_UNDER_POINTER, names_control, pointer_point, reported_element
+from heffy.safety.gate import SafetyGate
 from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
@@ -70,7 +70,7 @@ async def act(ws, s, line, at=None, *, answer=True, approve=True, planner=None, 
     if planner is not None:
         text = "".join(f"{x}\n" for x in ([line] if isinstance(line, str) else line))
         script = FakeProvider(script=[text, 'done "ok"'])
-        planner.setattr("freefall.server.session.get_provider", lambda *_: script)
+        planner.setattr("heffy.server.session.get_provider", lambda *_: script)
         await send(ws, "input.text.append", text="do it")
         work = None
     elif brain is not None:

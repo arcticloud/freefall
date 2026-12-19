@@ -97,7 +97,7 @@ Find, back, forward, reload and new tab run locally only in a known browser. The
 
 The keys go up before early transcription has started, so both ways wait for the same transcription.
 
-`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 300 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 300 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release300.json`](benchmarks/instant-voice-release300.json).
+`PYTHONUTF8=1 HEFFY_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 300 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 300 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release300.json`](benchmarks/instant-voice-release300.json).
 
 | recording | early transcription | release | first action: median (min-max) | success |
 |---|---|---:|---:|---:|
@@ -116,7 +116,7 @@ The keys go up before early transcription has started, so both ways wait for the
 
 Early transcription has finished by the time the keys go up, so the scroll goes out right after the release instead of one transcription later.
 
-`PYTHONUTF8=1 FREEFALL_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 600 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 600 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release600.json`](benchmarks/instant-voice-release600.json).
+`PYTHONUTF8=1 HEFFY_MODELS_DIR=<models> PYTHONPATH=src python scripts/bench_instant_voice.py --warmup 2 --release-ms 600 --wav tests/fixtures/voice-bench/scroll.wav tests/fixtures/voice-bench/scroll-en-windows.wav tests/fixtures/voice-bench/scroll-ru-windows.wav`: 20 runs per recording after 2 warm-up runs, seed 1; speech to text parakeet:v3 on the CPU; the talk keys go up 600 ms after the end of speech. 12th Gen Intel(R) Core(TM) i5-12400F, Windows 11 10.0.26300, Python 3.13.7, onnxruntime 1.23.2, onnx-asr 0.13.0, 2026-12-18. Raw: [`instant-voice-release600.json`](benchmarks/instant-voice-release600.json).
 
 | recording | early transcription | release | first action: median (min-max) | success |
 |---|---|---:|---:|---:|
