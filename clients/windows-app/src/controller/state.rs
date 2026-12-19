@@ -280,6 +280,9 @@ pub struct Controller {
     /// The file's settings while Heffy asks whether to keep them (U3-2):
     /// until then it runs with the safer values and keeps the file's own.
     settings_ask: Option<(Settings, crate::seal::Why)>,
+    /// A settings document is from a newer schema version: both documents
+    /// are used read-only for this session and never rewritten or repaired.
+    settings_read_only: bool,
     opts: Options,
     settings: Settings,
     history: History,
@@ -752,110 +755,22 @@ impl Controller {
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
         // S14c, U3-2: the safety fields' own copy is in Credential Manager;
-        // without a readable one Heffy runs safer and asks.
-        let (file_settings, exists) = crate::settings::load_present(&ports.data_dir);
+        // without a readable one Heffy runs safer and asks. The schema
+        // version check, the migration chain, the installer's sign-in
+        // choice and the stale-file repair are one start-up decision
+        // (`settings_migrate::boot`), made before the controller reads the
+        // settings.
         let mut ports = ports;
-        let mut seal_notice = None;
-        let mut settings_ask = None;
         let stored = ports.keys.safety_read();
-        let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
-        let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if serde_json::from_str::<crate::seal::Safety>(json).is_ok());
-        let mut settings = match crate::seal::start(&file_settings, exists, stored) {
-            crate::seal::Start::Use { settings, write, notice } => {
-                if write {
-                    match ports.keys.safety_write(&settings) {
-                        Ok(()) => log("settings: protected copy written"),
-                        Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
-                    }
-                    if exists {
-                        let _ = crate::settings::save_to(&ports.data_dir, &settings);
-                    }
-                }
-                if let Some(n) = notice {
-                    log("settings: the file was changed outside the app; the stored values were kept");
-                    seal_notice = Some(n);
-                }
-                settings
-            }
-            crate::seal::Start::Ask { running, file, why } => {
-                log(match why {
-                    crate::seal::Why::Missing => "settings: no protected copy; asking",
-                    crate::seal::Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
-                });
-                settings_ask = Some((file, why));
-                running
-            }
-        };
-        // The installer's page asks whether Heffy should start with Windows.
-        // The elevated installer writes one atomic record for this user's SID
-        // to HKLM (choice + run stamp + whether the options page confirmed
-        // it), readable but not writable by a normal-user process, and keeps
-        // the HKCU marker for its own upgrade page. The app seals the stamp it
-        // consumed in its protected copy: after first setup, only a new
-        // confirmed HKLM stamp changed by a person can change the sealed
-        // choice. A /passive or silent upgrade consumes its new stamp but
-        // keeps the sealed choice, and any edit of HKCU alone is ignored.
-        if settings_ask.is_none() {
-            let machine = crate::autostart::installed_machine_transfer();
-            let legacy = if had_protected_copy || machine.is_some() {
-                None
-            } else {
-                crate::autostart::installed_choice()
-            };
-            let transfer = crate::autostart::trusted_installer_transfer(
-                had_protected_copy,
-                settings.installer_stamp.as_deref(),
-                machine
-                    .as_ref()
-                    .map(|m| (m.on, m.stamp.as_str(), m.confirmed)),
-                legacy,
-            );
-            if let Some(t) = transfer {
-                let changed = t.apply && settings.launch_at_login != t.on;
-                let stamp_changed = settings.installer_stamp != t.stamp;
-                if changed || stamp_changed {
-                    if t.apply {
-                        settings.launch_at_login = t.on;
-                    }
-                    settings.installer_stamp = t.stamp;
-                    if changed {
-                        log("settings: the installer's sign-in choice was applied");
-                    } else if !t.apply && stamp_changed {
-                        log("settings: an unconfirmed installer choice kept the sealed sign-in setting");
-                    }
-                    if let Err(e) = ports.keys.safety_write(&settings) {
-                        log(&format!(
-                            "settings: the protected copy was not written: {}",
-                            applog::kind(&e)
-                        ));
-                    }
-                    if let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
-                        log(&format!("settings: {e}"));
-                    }
-                }
-            }
-        }
-        // 0.2.5: Heffy does the task by default; an existing profile on the
-        // 0.2.4 default (Background, no app) is moved once. Only a profile
-        // whose protected copy was read counts, and the file follows only
-        // after the protected copy was written.
-        if settings_ask.is_none()
-            && protected_copy_read
-            && let Some(moved) = crate::seal::acting_default(&settings)
-        {
-            match ports.keys.safety_write(&moved) {
-                Ok(()) => {
-                    if moved.mode != settings.mode {
-                        log("settings: Heffy acts by default now: the mode moved to Drive");
-                    }
-                    settings = moved;
-                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
-                        log(&format!("settings: {e}"));
-                    }
-                }
-                Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
-            }
-        }
+        let boot = crate::settings_migrate::boot(
+            &ports.data_dir,
+            stored,
+            &mut |s: &Settings| ports.keys.safety_write(s),
+        );
+        let settings = boot.settings;
+        let settings_ask = boot.ask;
+        let seal_notice = boot.notice;
+        let settings_read_only = boot.read_only;
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
@@ -897,6 +812,7 @@ impl Controller {
         }
         let mut ctl = Controller {
             settings_ask,
+            settings_read_only,
             ports,
             opts,
             settings,
@@ -2224,6 +2140,11 @@ impl Controller {
     /// file keeps its own safety values and nothing is stored in Credential
     /// Manager, so a failed read there destroys nothing.
     fn persist(&mut self) {
+        // A schema newer than this build is kept exactly as it is for the
+        // whole session: never rewrite either document.
+        if self.settings_read_only {
+            return;
+        }
         let mut file = self.settings.clone();
         if let Some((asked, _)) = &self.settings_ask {
             file = crate::seal::Safety::of(asked).apply(&file);
@@ -2440,6 +2361,9 @@ impl Controller {
     }
 
     fn save_settings(&mut self, mut new: Settings) {
+        // The schema stamp belongs to the controller: a caller that omits it
+        // (0) or sends a stale value cannot reset the documents' version.
+        new.schema_version = self.settings.schema_version;
         // The model being removed is not one to keep the voice on.
         let removing = self.models.removing.clone();
         let ready: Vec<String> = self
