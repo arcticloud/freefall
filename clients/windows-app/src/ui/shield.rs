@@ -202,6 +202,12 @@ impl Shield {
                 changed_at = Some(changed_at.map_or(at, |t| t.max(at)));
             }
         }
+        // An apply that found the shield's cache wrong (Windows held another
+        // affinity than the shield believed) stamps the change itself; merge
+        // it, so THIS grab, not the next one, demands the fresh frame.
+        if let Some(at) = self.changed_at.take() {
+            changed_at = Some(changed_at.map_or(at, |t| t.max(at)));
+        }
         changed_at
     }
 
@@ -303,6 +309,35 @@ impl Shield {
     }
 }
 
+/// The affinity values Windows uses for capture exclusion
+/// (`WDA_EXCLUDEFROMCAPTURE`) and the ordinary state (`WDA_NONE`), as the
+/// raw numbers `GetWindowDisplayAffinity` answers.
+const WDA_EXCLUDE_VALUE: u32 = 0x11;
+const WDA_NONE_VALUE: u32 = 0;
+
+/// What Windows really holds for one of Heffy's windows: the raw affinity
+/// value, or `None` when the window is gone or the read was refused.
+#[cfg(windows)]
+fn real_affinity(hwnd: isize) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+    let mut aff = 0u32;
+    // SAFETY: a plain read; a stale handle just makes the call fail.
+    let r = unsafe { GetWindowDisplayAffinity(HWND(hwnd as *mut _), &mut aff) };
+    r.ok().map(|_| aff)
+}
+
+/// Really asks Windows for a window's display affinity.
+#[cfg(windows)]
+fn real_set(hwnd: isize, hide: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    let aff = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    // SAFETY: a plain call on a window of this process (a gone window just
+    // makes the call fail).
+    unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), aff) }.map_err(|e| format!("SetWindowDisplayAffinity: {e}"))
+}
+
 fn global() -> &'static Mutex<Shield> {
     static S: OnceLock<Mutex<Shield>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(Shield::default()))
@@ -322,33 +357,59 @@ pub fn affinity_epoch() -> u64 {
     AFFINITY_EPOCH.load(Ordering::Acquire)
 }
 
-#[cfg(windows)]
-fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
-    // Asking Windows for the affinity a window already has is not free: a
-    // WebView2 host whose display affinity is set again can stop painting
-    // (the panel went grey when "Let the model see Heffy" was toggled). A
-    // new window already has WDA_NONE, and `hidden` is what Windows applied.
-    if s.hidden.contains(&hwnd) == hide {
+/// One display-affinity decision over injected Windows calls (`actual`
+/// reads a window's real affinity, `set` sets it, `visible` says whether
+/// the window is on screen). The shield's cached state is NOT proof of what
+/// Windows holds: the `SetWindowDisplayAffinity` call is skipped only when
+/// a read of the real affinity agrees with the cache (a WebView2 host
+/// whose affinity is set again can stop painting). When exclusion cannot
+/// be established - the cache is stale, the read is refused and the real
+/// call fails - the failure is recorded as a refusal that holds frames
+/// (S11c, fail closed), never assumed away. When Windows is really moved
+/// into the exclusion while the window shows on screen, the change is
+/// stamped so the next grab demands a frame composed after it (S8/S11c);
+/// a restore is never stamped, because a frame made while the window was
+/// excluded shows less of Heffy, never more.
+fn apply_with(
+    hwnd: isize,
+    hide: bool,
+    s: &mut Shield,
+    actual: &mut impl FnMut(isize) -> Option<u32>,
+    set: &mut impl FnMut(isize, bool) -> Result<(), String>,
+    visible: &mut impl FnMut(isize) -> Option<bool>,
+) -> Result<(), String> {
+    let want = if hide { WDA_EXCLUDE_VALUE } else { WDA_NONE_VALUE };
+    let cached = s.hidden.contains(&hwnd) == hide;
+    if cached && actual(hwnd) == Some(want) {
         s.report(hwnd, hide, true);
         return Ok(());
     }
-    let aff = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-    // SAFETY: a plain call on a window of this process (a gone window just
-    // makes the call fail).
-    let r = unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), aff) };
-    let ok = r.is_ok();
+    let ok = set(hwnd, hide).is_ok();
     s.report(hwnd, hide, ok);
     if ok {
-        AFFINITY_EPOCH.fetch_add(1, Ordering::Release);
         if hide {
             s.hidden.insert(hwnd);
         } else {
             s.hidden.remove(&hwnd);
         }
+        AFFINITY_EPOCH.fetch_add(1, Ordering::Release);
+        if hide && visible(hwnd) == Some(true) {
+            s.note_changed_at(Instant::now());
+        }
     }
-    r.map_err(|e| format!("SetWindowDisplayAffinity: {e}"))
+    if ok {
+        Ok(())
+    } else {
+        Err("SetWindowDisplayAffinity failed".into())
+    }
+}
+
+#[cfg(windows)]
+fn apply(hwnd: isize, hide: bool, s: &mut Shield) -> Result<(), String> {
+    let mut get = real_affinity;
+    let mut put = real_set;
+    let mut vis = visible;
+    apply_with(hwnd, hide, s, &mut get, &mut put, &mut vis)
 }
 
 #[cfg(not(windows))]
@@ -588,31 +649,112 @@ mod tests {
 
     /// Owner bug 4: a window that already has the affinity Windows wants is
     /// not asked again (the toggle used to call SetWindowDisplayAffinity on
-    /// every Heffy window, which stopped WebView2 painting). A new window
-    /// already has the default WDA_NONE, so asking for visible is no call;
-    /// excluding it still asks Windows and a refusal is kept until cleared.
-    #[cfg(windows)]
+    /// every Heffy window, which stopped WebView2 painting). The injected
+    /// affinity operation counts its invocations, so the test proves the
+    /// REDUNDANT Windows call was avoided, not just that it did not fail.
     #[test]
     fn a_window_already_in_the_wanted_affinity_is_not_asked_again() {
         let mut s = Shield::default();
-        let bogus = 0x7fff_2b3c;
-        let before = affinity_epoch();
-        assert!(
-            apply(bogus, false, &mut s).is_ok(),
-            "default affinity already fits"
+        let w = 0x7fff_2b3c;
+        let calls = Rc::new(Cell::new(0u32));
+        // The injected "Windows" side: what it really holds and how often
+        // it was asked.
+        let state = Rc::new(Cell::new(WDA_NONE_VALUE));
+        let reads = {
+            let st = state.clone();
+            move |_h: isize| Some(st.get())
+        };
+        let set = {
+            let st = state.clone();
+            let c = calls.clone();
+            move |_h: isize, hide: bool| {
+                c.set(c.get() + 1);
+                st.set(if hide { WDA_EXCLUDE_VALUE } else { WDA_NONE_VALUE });
+                Ok::<(), String>(())
+            }
+        };
+        let mut reads = reads;
+        let mut set = set;
+        let mut vis = |_h: isize| Some(true);
+        // A new window reads as WDA_NONE, so asking for visible is no call.
+        assert!(apply_with(w, false, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 0, "no affinity call was made");
+        assert!(s.open.is_empty() && !s.hidden.contains(&w));
+        // Excluding asks the (injected) affinity operation once.
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 1);
+        assert!(s.hidden.contains(&w));
+        // Asking again while the window is excluded: no second call.
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 1, "the redundant call was avoided");
+        // Back to visible: one call, and the refusal state is clear.
+        assert!(apply_with(w, false, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 2);
+        assert!(!s.open.contains(&w));
+        assert!(!s.hidden.contains(&w));
+    }
+
+    /// Review round 2, finding 1: the shield's cache is not proof of what
+    /// Windows holds. When the cache says a window is already excluded but
+    /// Windows really has it visible, the affinity operation must still be
+    /// called; if exclusion then cannot be established, the failure is a
+    /// refusal that holds frames (fail closed), never silently assumed
+    /// protection. And a real exclusion Windows made while the window shows
+    /// is stamped, so the next grab demands a frame from after it (S8/S11c).
+    #[test]
+    fn a_stale_cache_cannot_skip_the_exclusion_call() {
+        let w = 0x7fff_2b3d;
+        // The cache says excluded; Windows says visible (WDA_NONE).
+        let mut s = Shield::default();
+        s.report(w, true, true);
+        s.hidden.insert(w);
+        let reads = move |_h: isize| Some(WDA_NONE_VALUE);
+        let ok_set = |_: isize, _: bool| Ok::<(), String>(());
+        let fail_set = |_: isize, _: bool| Err::<(), String>("SetWindowDisplayAffinity: refused".into());
+        let vis = |_h: isize| Some(true);
+        // Fail closed: the failed exclusion is a refusal, and frames hold
+        // while the window shows.
+        let mut reads = reads;
+        let mut vis = vis;
+        let mut fail_set = fail_set;
+        let mut ok_set = ok_set;
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut fail_set, &mut vis).is_err());
+        assert!(s.open.contains(&w), "the failure is a refusal");
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+        // The real call was attempted anyway (the cache was not trusted).
+        s.open.clear();
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut ok_set, &mut vis).is_ok());
+        assert!(s.hidden.contains(&w));
+        // The exclusion happened while the window was on screen: the change
+        // is stamped, so a grab starting now demands a fresh frame.
+        let t = s.changed_at.expect("the exclusion while visible is stamped");
+        assert!(t <= Instant::now());
+        // Without the stamp there would be no freshness demand.
+        assert_eq!(s.begin(vec![], |_| Some(true), |_, _| {}, Instant::now), Some(t));
+    }
+
+    /// Review round 2, finding 1: an apply whose stale cache is fixed up
+    /// inside a grab stamps the change itself; `begin` must return that
+    /// stamp for THIS grab, not leave it for the next one (a frame composed
+    /// before the fix-up could still show the window).
+    #[test]
+    fn a_cache_fixup_during_a_grab_demands_a_fresh_frame_now() {
+        let mut s = Shield::default();
+        s.track(7, false);
+        s.hidden.insert(7);
+        s.report(7, true, true);
+        let t = Instant::now();
+        // The apply closure stands in for an apply_with that found the
+        // cache wrong and stamped the real change itself.
+        let stamping = |s: &mut Shield, _h: isize| {
+            s.report(7, true, true);
+            s.note_changed_at(t);
+        };
+        assert_eq!(
+            s.begin(vec![7], |_| Some(true), stamping, || t),
+            Some(t),
+            "the grab itself carries the fix-up's freshness demand"
         );
-        assert_eq!(affinity_epoch(), before, "no affinity call was made");
-        assert!(s.open.is_empty() && !s.hidden.contains(&bogus));
-        // Excluding really asks Windows, which refuses a handle that is not
-        // a window of this process.
-        assert!(apply(bogus, true, &mut s).is_err());
-        assert_eq!(affinity_epoch(), before);
-        assert!(s.open.contains(&bogus));
-        // Back to visible: Windows never excluded it, so no call is needed,
-        // and the refusal is cleared.
-        assert!(apply(bogus, false, &mut s).is_ok());
-        assert_eq!(affinity_epoch(), before);
-        assert!(!s.open.contains(&bogus));
     }
 
     /// Review, owner bug 4: the toggle updates every Heffy window's
@@ -655,10 +797,7 @@ mod tests {
         assert_eq!(s.windows[&7], false);
         assert_eq!(s.windows[&8], false);
         assert!(s.hidden.contains(&7) && s.hidden.contains(&8));
-        assert!(
-            s.start_grab().is_empty(),
-            "a nested grab adds nothing: they are hidden"
-        );
+        assert!(s.start_grab().is_empty(), "a nested grab adds nothing: they are hidden");
         s.end_grab();
 
         // The grab ended but the test never asked Windows to restore: one
