@@ -89,8 +89,7 @@ fn profile_from_env() -> Option<String> {
 /// Make a relative path absolute with `std::path::absolute`, which uses the
 /// process's current folder on every drive (`GetFullPathNameW` on Windows).
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(path)
-        .map_err(|e| format!("--out path cannot be resolved: {} ({e})", path.display()))
+    std::path::absolute(path).map_err(|e| format!("--out path cannot be resolved: {} ({e})", path.display()))
 }
 
 /// Parse agent commands, resolving a `diagnostics export --out` path only
@@ -570,7 +569,11 @@ mod tests {
         assert!(parse(&s(&["mcp", "--print-config", "--client"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--print-config", "--http", "x"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--client", "codex"])).unwrap().is_err());
-        let absolute_out = if cfg!(windows) { r"C:\out\bundle.zip" } else { "/out/bundle.zip" };
+        let absolute_out = if cfg!(windows) {
+            r"C:\out\bundle.zip"
+        } else {
+            "/out/bundle.zip"
+        };
         assert_eq!(
             parse(&s(&["diagnostics", "export", "--out", absolute_out])),
             Some(Ok(Agent::Diagnostics(s(&[
@@ -624,8 +627,7 @@ mod tests {
     #[test]
     fn relative_diagnostics_out_paths_are_resolved_after_parsing_diagnostics_only() {
         let cwd = std::env::temp_dir().join("heffy-diagnostics-start-folder");
-        let resolve_from_cwd =
-            |p: &Path| -> Result<PathBuf, String> { Ok(std::path::absolute(&cwd).unwrap().join(p)) };
+        let resolve_from_cwd = |p: &Path| -> Result<PathBuf, String> { Ok(std::path::absolute(&cwd).unwrap().join(p)) };
         let profile = if cfg!(windows) { r"C:\Users\Ann" } else { "/home/ann" };
         let expected_file = cwd.join("bundle.zip").to_string_lossy().into_owned();
         assert_eq!(
@@ -683,11 +685,19 @@ mod tests {
             ]))))
         );
         assert_eq!(
-            parse_with_resolver(&s(&["diagnostics", "export", "--out"]), Some(profile), &resolve_from_cwd),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out"]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Err("--out needs a path".into()))
         );
         assert_eq!(
-            parse_with_resolver(&s(&["diagnostics", "export", "--out="]), Some(profile), &resolve_from_cwd),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out="]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Err("--out needs a path".into()))
         );
         // Session arguments are not rewritten even when their text contains `--out`.
@@ -713,27 +723,25 @@ mod tests {
         let same = format!("{current_drive}heffy-probe-same.zip");
         let expected_same = cwd.join("heffy-probe-same.zip").to_string_lossy().into_owned();
         assert_eq!(
-            out_path_with(
-                &["diagnostics", "export", "--out", &same],
-                profile,
-                &absolute_path
-            ),
+            out_path_with(&["diagnostics", "export", "--out", &same], profile, &absolute_path),
             Ok(expected_same)
         );
         // Cross-drive drive-relative path goes through std::path::absolute
         // (that drive's process folder) instead of being refused.
-        let other_drive = if current_drive.eq_ignore_ascii_case("D:") { "C:" } else { "D:" };
+        let other_drive = if current_drive.eq_ignore_ascii_case("D:") {
+            "C:"
+        } else {
+            "D:"
+        };
         let cross = format!("{other_drive}heffy-probe-cross.zip");
         let expected_cross = std::path::absolute(Path::new(&cross)).expect("cross-drive path resolves");
         assert!(expected_cross.is_absolute());
-        let got = out_path_with(
-            &["diagnostics", "export", "--out", &cross],
-            profile,
-            &absolute_path,
-        )
-        .unwrap();
+        let got = out_path_with(&["diagnostics", "export", "--out", &cross], profile, &absolute_path).unwrap();
         assert_eq!(got, expected_cross.to_string_lossy());
-        assert!(got.to_ascii_lowercase().starts_with(&other_drive.to_ascii_lowercase()), "{got}");
+        assert!(
+            got.to_ascii_lowercase().starts_with(&other_drive.to_ascii_lowercase()),
+            "{got}"
+        );
         // Root-relative path stays on the current drive.
         let root = r"\heffy-probe-root.zip";
         let expected_root = std::path::absolute(Path::new(root)).expect("root-relative path resolves");
@@ -761,11 +769,19 @@ mod tests {
             Ok(r"C:\Users\Ann\x".into())
         );
         assert_eq!(
-            out_path_with(&["diagnostics", "export", "--out", r"~\notes\foo.zip"], profile, &untouched),
+            out_path_with(
+                &["diagnostics", "export", "--out", r"~\notes\foo.zip"],
+                profile,
+                &untouched
+            ),
             Ok(r"C:\Users\Ann\notes\foo.zip".into())
         );
         assert_eq!(
-            out_path_with(&["diagnostics", "export", "--out", "~/notes/foo.zip"], profile, &untouched),
+            out_path_with(
+                &["diagnostics", "export", "--out", "~/notes/foo.zip"],
+                profile,
+                &untouched
+            ),
             Ok(r"C:\Users\Ann\notes\foo.zip".into())
         );
         assert_eq!(
