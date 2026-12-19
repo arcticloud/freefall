@@ -1008,6 +1008,10 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     // anything else (policy, a failed package, no msiexec) did not install it,
     // and quitting must not start it again every time (G7).
     log(&format!("msiexec ended with {code}"));
+    let installed_newer = f.installed_version.as_deref().is_some_and(|v| is_newer(v, &s.version));
+    if let Some(blocked) = crate::preflight::upgrade_outcome(code, installed_newer) {
+        log(&crate::preflight::diagnostic(blocked));
+    }
     if code != 0 && code != MSI_RESTART_DUE {
         let _ = folder.write(
             DECLINED_FILE,

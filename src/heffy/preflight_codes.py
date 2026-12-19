@@ -5,10 +5,9 @@ same reason codes, the same plain sentence and the same one action for each
 problem. `tests/test_preflight_codes.py` parses the Rust source and fails if
 either list changes alone.
 
-The doctor prints a Compatibility line with the code, the sentence and the
-action when this PC does not meet Heffy's requirements. On a ready PC it
-prints one short line and adds no question, click or fix. Diagnostics contain
-only this fixed table, never file contents, paths or secrets.
+`heffy-cli doctor --json` has a `compatibility` check built from these codes;
+the doctor never prints file contents, paths or secrets, only this fixed
+table and short fixed words.
 """
 
 from __future__ import annotations
@@ -17,10 +16,19 @@ import os
 import platform
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
 MIN_WINDOWS_BUILD = 10_240  # Windows 10 (1507); Windows 11 is build 22000+
 MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024
+SETTINGS_FILE = "settings.json"
+WEBVIEW2_CLIENT = r"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+WEBVIEW2_PLACES = [
+    ("HKLM", rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    ("HKLM", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    ("HKCU", rf"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+]
 
 # Ordered exactly like `Code::name()` and `message()` in preflight.rs.
 CODES: dict[str, tuple[str, str]] = {
@@ -38,7 +46,7 @@ CODES: dict[str, tuple[str, str]] = {
     ),
     "low_disk": (
         "This PC does not have enough free disk space to set up Heffy.",
-        "Free at least 2 GB of space on the C: drive, then start Heffy again.",
+        "Free at least 2 GB of space on the drive where Heffy is installed and saves your data, then start Heffy again.",
     ),
     "webview2_missing": (
         "Heffy needs the Microsoft Edge WebView2 Runtime to show its windows, and it is not installed on this PC.",
@@ -82,11 +90,13 @@ class Facts:
     arch: str = "x64"
     s_mode: bool = False
     free_disk_bytes: int = 8 * 1024 * 1024 * 1024
+    disk_space_known: bool = True
     webview2_installed: bool = True
     heffy_running: bool = False
     old_version_blocks_upgrade: bool = False
     can_write_data_dir: bool = True
     uac_declined: bool = False
+    first_run: bool = True
 
 
 def message(code: str) -> tuple[str, str]:
@@ -102,7 +112,7 @@ def blocker(facts: Facts) -> str | None:
         return "unsupported_arch"
     if facts.s_mode:
         return "s_mode"
-    if facts.free_disk_bytes < MIN_FREE_DISK_BYTES:
+    if facts.first_run and facts.disk_space_known and facts.free_disk_bytes < MIN_FREE_DISK_BYTES:
         return "low_disk"
     if not facts.webview2_installed:
         return "webview2_missing"
@@ -117,6 +127,32 @@ def blocker(facts: Facts) -> str | None:
     return None
 
 
+def _heffy_dir(env_name: str) -> Path:
+    base = os.environ.get(env_name, "")
+    if not base:
+        base = tempfile.gettempdir()
+    return Path(base) / "Heffy"
+
+
+def data_dir() -> Path:
+    """The same destination as `settings::data_dir()`: `%APPDATA%\\Heffy`."""
+    return _heffy_dir("APPDATA")
+
+
+def local_dir() -> Path:
+    """The same destination as `settings::local_dir()`: `%LOCALAPPDATA%\\Heffy`."""
+    return _heffy_dir("LOCALAPPDATA")
+
+
+def _windows_version() -> tuple[int, int]:
+    version = sys.getwindowsversion()
+    return int(version.major), int(version.build)
+
+
+def _first_run() -> bool:
+    return not (data_dir() / SETTINGS_FILE).exists()
+
+
 def _s_mode_enabled() -> bool:
     try:
         import winreg
@@ -128,65 +164,202 @@ def _s_mode_enabled() -> bool:
         return False
 
 
-def _webview2_installed() -> bool:
+def _valid_webview2_version(value: object) -> bool:
+    """A real runtime version: 3 or 4 dot-separated ASCII numbers, positive
+    first number, not all zeros. Rejects malformed and stale placeholders."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or len(text) > 64:
+        return False
+    parts = text.split(".")
+    if not 3 <= len(parts) <= 4:
+        return False
+    for part in parts:
+        if not part or len(part) > 5 or not part.isascii() or not part.isdigit():
+            return False
+        try:
+            int(part)
+        except ValueError:
+            return False
+    return int(parts[0]) > 0
+
+
+def _read_webview2_registry() -> list[object]:
     try:
         import winreg
     except ImportError:
-        return False
-    client = r"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-    places = [
-        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{client}"),
-        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{client}"),
-        (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{client}"),
-    ]
-    for root, path in places:
+        return []
+    roots = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+    values: list[object] = []
+    for hive, path in WEBVIEW2_PLACES:
         try:
-            with winreg.OpenKey(root, path) as key:
+            with winreg.OpenKey(roots[hive], path) as key:
                 value, _kind = winreg.QueryValueEx(key, "pv")
+            values.append(value)
         except OSError:
             continue
-        text = str(value).strip()
-        if text and text != "0.0.0.0":
-            return True
+    return values
+
+
+def _webview2_installed(read=_read_webview2_registry) -> bool:
+    return any(_valid_webview2_version(value) for value in read())
+
+
+def _win_dir_writable(path: Path) -> bool:
+    """Ask Windows whether this directory grants add-file access to this
+    token, through the effective DACL (os.access only checks the read-only
+    attribute on Windows). Opening an existing directory does not change it."""
+    if not path.is_dir():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        FILE_ADD_FILE = 0x0002
+        FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+        OPEN_EXISTING = 3
+        FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+        FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        create_file.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        handle = create_file(
+            str(path),
+            FILE_ADD_FILE,
+            FILE_SHARE_ALL,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        if handle is None or handle == INVALID_HANDLE_VALUE:
+            return False
+        close_handle(handle)
+        return True
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def _dir_writable(path: Path) -> bool:
+    if sys.platform == "win32":
+        return _win_dir_writable(path)
+    return os.access(path, os.W_OK)
+
+
+def _writable_folder(target: Path | str | None = None, probe=None) -> bool:
+    """Effective write permission on the real data folder destination. A
+    regular file occupying the folder is refused, just as Rust's
+    `create_dir_all` refuses it."""
+    folder = Path(target) if target is not None else data_dir()
+    check = probe or _dir_writable
+    if folder.exists():
+        return folder.is_dir() and bool(check(folder))
+    for candidate in [folder, *folder.parents]:
+        if candidate.exists():
+            return candidate.is_dir() and bool(check(candidate))
     return False
 
 
-def _writable_folder() -> bool:
-    # Read-only check: doctor must never create or change the real Heffy data
-    # folder. It checks the folder if it exists, else its roaming parent.
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        return True
-    folder = os.path.join(appdata, "Heffy")
-    target = folder if os.path.isdir(folder) else appdata
-    return os.path.isdir(target) and os.access(target, os.W_OK)
+def disk_destinations(data: Path | None = None, local: Path | None = None, exe_dir: Path | None = None) -> list[Path]:
+    """The folders whose volumes are probed: roaming data, local data and the
+    program folder, matching `preflight::disk_destinations`."""
+    dirs = [data if data is not None else data_dir(), local if local is not None else local_dir()]
+    install = exe_dir if exe_dir is not None else Path(sys.executable).resolve().parent
+    dirs.append(install)
+    return dirs
 
 
-def inspect() -> Facts | None:
+def _disk_space(destinations: list[Path], probe=None) -> tuple[int, bool]:
+    """(minimum free bytes over destinations that answered, any answered).
+    A failed probe is unknown, never reported as zero free space."""
+    stat = probe or (lambda p: shutil.disk_usage(p).free)
+    minimum: int | None = None
+    for dest in destinations:
+        existing = next((candidate for candidate in [dest, *dest.parents] if candidate.exists()), None)
+        if existing is None:
+            continue
+        try:
+            value = stat(existing)
+        except OSError:
+            continue
+        if value is None:
+            continue
+        free = int(value)
+        minimum = free if minimum is None else min(minimum, free)
+    if minimum is None:
+        return 0, False
+    return minimum, True
+
+
+def _live_disk() -> tuple[int, bool]:
+    return _disk_space(disk_destinations())
+
+
+@dataclass(frozen=True)
+class Probes:
+    """The live probe adapters, injectable so tests cover inspect() offline."""
+
+    platform: str
+    windows_version: object
+    machine: object
+    s_mode: object
+    disk: object
+    webview2: object
+    writable: object
+    first_run: object
+
+
+def live_probes() -> Probes:
+    return Probes(
+        platform=sys.platform,
+        windows_version=_windows_version,
+        machine=platform.machine,
+        s_mode=_s_mode_enabled,
+        disk=_live_disk,
+        webview2=_webview2_installed,
+        writable=_writable_folder,
+        first_run=_first_run,
+    )
+
+
+def inspect(probes: Probes | None = None) -> Facts | None:
     """Facts for this PC on Windows; None on other systems, where the
     Windows preflight does not apply."""
-    if sys.platform != "win32":
+    p = probes if probes is not None else live_probes()
+    if p.platform != "win32":
         return None
-    version = sys.getwindowsversion()
-    arch_name = _ARCHES.get(platform.machine().upper(), "other")
-    drive = os.environ.get("SystemDrive", "C:") + "\\"
-    try:
-        free = shutil.disk_usage(drive).free
-    except OSError:
-        free = 0
+    major, build = p.windows_version()
+    arch_name = _ARCHES.get((p.machine() or "").upper(), "other")
+    free, known = p.disk()
     return Facts(
-        windows_major=int(version.major),
-        windows_build=int(version.build),
+        windows_major=int(major),
+        windows_build=int(build),
         arch=arch_name,
-        s_mode=_s_mode_enabled(),
+        s_mode=bool(p.s_mode()),
         free_disk_bytes=int(free),
-        webview2_installed=_webview2_installed(),
+        disk_space_known=bool(known),
+        webview2_installed=bool(p.webview2()),
         # Installer/upgrade conditions: a running app is normal for doctor
         # and a declined permission prompt leaves no state to read later.
         heffy_running=False,
         old_version_blocks_upgrade=False,
-        can_write_data_dir=_writable_folder(),
+        can_write_data_dir=bool(p.writable()),
         uac_declined=False,
+        first_run=bool(p.first_run()),
     )
 
 

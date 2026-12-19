@@ -4,14 +4,25 @@ the running brain's read-only health answer. No network, no real brain."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from heffy import __version__, cli, doctor_report
 from heffy.config import Config
 
-CHECKS = ["brain", "app", "screen", "model", "speech", "permissions", "safety"]
+CHECKS = ["brain", "app", "screen", "model", "speech", "permissions", "safety", "compatibility"]
 FIELDS = {"ok", "required", "status", "detail", "fix"}
+READY_PREFLIGHT = SimpleNamespace(
+    platform="win32",
+    windows_version=lambda: (10, 22_631),
+    machine=lambda: "AMD64",
+    s_mode=lambda: False,
+    disk=lambda: (8 * 1024 * 1024 * 1024, True),
+    webview2=lambda: True,
+    writable=lambda: True,
+    first_run=lambda: True,
+)
 
 
 def health(**over):
@@ -43,6 +54,7 @@ def build(answer, **kw):
     kw.setdefault("elevated", lambda: False)
     kw.setdefault("plan", lambda _cfg: False)
     kw.setdefault("check", lambda _port: {"value": checked()})
+    kw.setdefault("preflight_probes", READY_PREFLIGHT)
     return doctor_report.report(Config(), 8765, ask=lambda _port: answer, **kw)
 
 
@@ -55,7 +67,7 @@ def test_the_schema_is_stable():
         assert set(c) == FIELDS, name
         assert isinstance(c["ok"], bool) and isinstance(c["required"], bool)
         assert c["status"].replace("_", "").isalpha() and c["detail"].endswith(".")
-    assert [n for n, c in r["checks"].items() if c["required"]] == ["brain", "app", "screen", "model"]
+    assert [n for n, c in r["checks"].items() if c["required"]] == ["brain", "app", "screen", "model", "compatibility"]
     json.dumps(r)  # plain JSON
 
 
@@ -70,6 +82,7 @@ def test_a_ready_app_is_ok_with_nothing_to_fix():
         "speech": "ready",
         "permissions": "ok",
         "safety": "confirmations_on",
+        "compatibility": "ready",
     }
     assert "never leaves" in r["checks"]["speech"]["detail"]
 

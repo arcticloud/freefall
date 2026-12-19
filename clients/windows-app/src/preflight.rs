@@ -3,23 +3,29 @@
 //!
 //! When Heffy cannot run on a PC, the person sees one plain sentence that
 //! says what is wrong and one action to fix it, never a raw installer number
-//! or API error. The same codes are a plain-word compatibility line in
-//! `heffy-cli doctor`; `tests/test_preflight_codes.py` parses this file and
-//! fails if the two lists drift apart.
+//! or API error. The same codes are in the structured `heffy-cli doctor
+//! --json` report (`tests/test_preflight_codes.py` parses this file and fails
+//! if the two lists drift apart).
 //!
 //! Every check takes a `Facts` value, so the whole table is tested offline
 //! with a fake environment and without reading this PC's files or registry.
 //! Only `inspect_app()` reads live values, and only for the codes that can
-//! stop the desktop app at start-up. `heffy_running_blocks_upgrade`,
+//! stop the desktop app. `heffy_running_blocks_upgrade`,
 //! `old_version_blocks_upgrade` and `uac_declined` are installer/upgrade
 //! conditions; the app does not fail on them (a second launch opens the
-//! running app's panel, and an upgrade is the installer's job).
+//! running app's panel, and an upgrade is the installer's job). In the
+//! update waiter `uac_declined` and `old_version_blocks_upgrade` are mapped
+//! from real outcomes (`upgrade_outcome`); `heffy_running_blocks_upgrade`
+//! remains an explicit deferral until the MSI itself is tested.
 #![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Minimum Windows build: Windows 10 (1507), build 10240. Windows 11 also
 /// reports major version 10 with a build of 22000 or later.
 pub const MIN_WINDOWS_BUILD: u32 = 10_240;
-/// Minimum free disk space in bytes: 2 GB on the drive Heffy uses.
+/// Minimum free disk space in bytes: 2 GB on every volume Heffy uses.
 pub const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,7 +79,7 @@ pub fn message(code: Code) -> (&'static str, &'static str) {
         Code::UnsupportedWindows => ("Heffy needs Windows 10 or Windows 11, and this PC runs a different version of Windows.", "Install Heffy on a PC with Windows 10 or Windows 11, then start it again."),
         Code::UnsupportedArch => ("Heffy needs a 64-bit x64 version of Windows, and this PC has a different processor type.", "Install Heffy on a PC with a 64-bit x64 processor, then start it again."),
         Code::SMode => ("This PC is in S mode, which only allows apps from the Microsoft Store, so Heffy cannot run here.", "Open Settings > System > Activation, switch out of S mode, then install Heffy again."),
-        Code::LowDisk => ("This PC does not have enough free disk space to set up Heffy.", "Free at least 2 GB of space on the C: drive, then start Heffy again."),
+        Code::LowDisk => ("This PC does not have enough free disk space to set up Heffy.", "Free at least 2 GB of space on the drive where Heffy is installed and saves your data, then start Heffy again."),
         Code::WebView2Missing => ("Heffy needs the Microsoft Edge WebView2 Runtime to show its windows, and it is not installed on this PC.", "Install the Microsoft Edge WebView2 Runtime from Microsoft's website, then start Heffy again."),
         Code::HeffyRunningBlocksUpgrade => ("Heffy is still running, and it must be closed before it can be updated.", "Quit Heffy from its tray icon, then run the installer again."),
         Code::OldVersionBlocksUpgrade => ("A newer version of Heffy is already installed, so this older version cannot replace it.", "Start the newer installed version of Heffy from the Start menu, or uninstall it before installing this one."),
@@ -112,11 +118,17 @@ pub struct Facts {
     pub arch: Arch,
     pub s_mode: bool,
     pub free_disk_bytes: u64,
+    /// False when every destination volume probe failed: unknown space is
+    /// not the same thing as too little space.
+    pub disk_space_known: bool,
     pub webview2_installed: bool,
     pub heffy_running: bool,
     pub old_version_blocks_upgrade: bool,
     pub can_write_data_dir: bool,
     pub uac_declined: bool,
+    /// True only for first-run setup. A later launch of an installed app
+    /// must not be stopped because free space dropped below the setup minimum.
+    pub first_run: bool,
 }
 
 impl Facts {
@@ -129,11 +141,13 @@ impl Facts {
             arch: Arch::X64,
             s_mode: false,
             free_disk_bytes: 8 * 1024 * 1024 * 1024,
+            disk_space_known: true,
             webview2_installed: true,
             heffy_running: false,
             old_version_blocks_upgrade: false,
             can_write_data_dir: true,
             uac_declined: false,
+            first_run: true,
         }
     }
 }
@@ -150,7 +164,7 @@ pub fn blocker(facts: &Facts) -> Option<Code> {
     if facts.s_mode {
         return Some(Code::SMode);
     }
-    if facts.free_disk_bytes < MIN_FREE_DISK_BYTES {
+    if facts.first_run && facts.disk_space_known && facts.free_disk_bytes < MIN_FREE_DISK_BYTES {
         return Some(Code::LowDisk);
     }
     if !facts.webview2_installed {
@@ -171,6 +185,20 @@ pub fn blocker(facts: &Facts) -> Option<Code> {
     None
 }
 
+/// Maps an update-waiter outcome that has a stable code. Reading the actual
+/// `msiexec` exit code is production code in `update::finish_in`; a stale
+/// newer installed version is detected there too. `heffy_running_blocks_upgrade`
+/// stays an explicit deferral until the MSI itself can be tested.
+pub fn upgrade_outcome(msi_exit: i32, installed_newer: bool) -> Option<Code> {
+    if installed_newer {
+        return Some(Code::OldVersionBlocksUpgrade);
+    }
+    if msi_exit == 1602 {
+        return Some(Code::UacDeclined);
+    }
+    None
+}
+
 /// The map from `PROCESSOR_ARCHITECTURE` (or `PROCESSOR_ARCHITEW6432`) to an
 /// architecture; anything but x64 is refused by the app's message.
 fn arch_from_env(processor: Option<&str>, w6432: Option<&str>) -> Arch {
@@ -183,28 +211,75 @@ fn arch_from_env(processor: Option<&str>, w6432: Option<&str>) -> Arch {
     }
 }
 
-/// Runs at the start of the desktop app. On a ready PC it does nothing at
-/// all: no window, no question, no extra click. Otherwise it shows one plain
-/// sentence and one action, then ends the process. Headless/self-test runs
-/// and the update hand-off do not open the windows and skip the gate.
-pub fn startup_gate(args: &[String]) {
+/// Which code, if any, this launch should show. `None` means continue with no
+/// window and no question. Headless/self-test runs, the update hand-off and
+/// the home-repair helper skip the gate. This is pure so the startup dispatch
+/// is tested offline.
+pub fn startup_action(args: &[String], facts: Option<&Facts>) -> Option<Code> {
     if args.iter().any(|a| {
         matches!(a.as_str(), "--headless-test" | "--self-test")
             || a == crate::update::FINISH_FLAG
             || a == "--repair-home-access"
     }) {
-        return;
+        return None;
     }
-    if let Some(facts) = inspect_app()
-        && let Some(code) = blocker(&facts)
-    {
+    facts.and_then(blocker)
+}
+
+/// Runs at the start of the first desktop-app instance, after the
+/// single-instance guard has forwarded a second launch to the running app.
+/// On a ready PC it does nothing at all: no window, no question, no extra
+/// click. Otherwise it shows one plain sentence and one action, then ends
+/// the process.
+pub fn startup_gate(args: &[String]) {
+    if let Some(code) = startup_action(args, inspect_app().as_ref()) {
         crate::ui::fatal(&plain(code));
         std::process::exit(1);
     }
 }
 
+/// The folders whose free space is checked: the roaming data folder, the
+/// local data folder and the folder the program runs from. Redirected
+/// folders and a non-system install drive are probed where they really are.
+pub fn disk_destinations(data_dir: &Path, local_dir: &Path, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.to_path_buf(), local_dir.to_path_buf()];
+    if let Some(dir) = exe_dir {
+        dirs.push(dir.to_path_buf());
+    }
+    dirs
+}
+
+/// Minimum free bytes over the destinations that answered, and whether any
+/// probe succeeded. A failed probe is not reported as zero free space.
+pub fn probe_disk(destinations: &[PathBuf], probe: impl Fn(&Path) -> Option<u64>) -> (u64, bool) {
+    let mut min: Option<u64> = None;
+    for dir in destinations {
+        if let Some(free) = probe(dir) {
+            min = Some(min.map_or(free, |m| m.min(free)));
+        }
+    }
+    match min {
+        Some(free) => (free, true),
+        None => (0, false),
+    }
+}
+
+/// The nearest folder that exists at or above `path`, so a data folder not
+/// made yet is probed on the volume where it will be created.
+pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find(|p| p.exists()).map(Path::to_path_buf)
+}
+
 #[cfg(windows)]
 fn inspect_app() -> Option<Facts> {
+    let data_dir = crate::settings::data_dir();
+    let local_dir = crate::settings::local_dir();
+    let first_run = !data_dir.join(crate::settings::FILE).exists();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let destinations = disk_destinations(&data_dir, &local_dir, exe_dir.as_deref());
+    let (free_disk_bytes, disk_space_known) = probe_disk(&destinations, free_bytes_at);
     Some(Facts {
         windows_major: windows_version().0,
         windows_build: windows_version().1,
@@ -213,14 +288,16 @@ fn inspect_app() -> Option<Facts> {
             std::env::var("PROCESSOR_ARCHITEW6432").ok().as_deref(),
         ),
         s_mode: s_mode_enabled(),
-        free_disk_bytes: free_disk_bytes(),
+        free_disk_bytes,
+        disk_space_known,
         webview2_installed: webview2_installed(),
         // A second launch opens the running app's panel instead of failing;
-        // these three are installer/upgrade conditions.
+        // these two are installer/upgrade conditions mapped in upgrade_outcome.
         heffy_running: false,
         old_version_blocks_upgrade: false,
-        can_write_data_dir: data_dir_writable(),
+        can_write_data_dir: data_dir_writable_in(&data_dir),
         uac_declined: false,
+        first_run,
     })
 }
 
@@ -274,8 +351,10 @@ fn s_mode_enabled() -> bool {
     r.is_ok() && value == 1
 }
 
+/// Free bytes on the volume that actually holds `path` (its nearest existing
+/// folder), or `None` when Windows cannot answer. Never `Some(0)` on failure.
 #[cfg(windows)]
-fn free_disk_bytes() -> u64 {
+fn free_bytes_at(path: &Path) -> Option<u64> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetDiskFreeSpaceExW(
@@ -285,10 +364,8 @@ fn free_disk_bytes() -> u64 {
             total_free: *mut u64,
         ) -> i32;
     }
-    let root = std::env::var_os("SystemDrive")
-        .map(|d| format!("{}\\", d.to_string_lossy()))
-        .unwrap_or_else(|| "C:\\".into());
-    let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
+    let existing = nearest_existing(path)?;
+    let wide: Vec<u16> = existing.to_string_lossy().encode_utf16().chain(Some(0)).collect();
     let mut available: u64 = 0;
     // SAFETY: a NUL-terminated path and a live output integer.
     let ok = unsafe {
@@ -299,82 +376,90 @@ fn free_disk_bytes() -> u64 {
             std::ptr::null_mut(),
         )
     };
-    if ok != 0 { available } else { 0 }
+    if ok != 0 { Some(available) } else { None }
 }
 
-#[cfg(windows)]
-fn read_reg_string(root: windows::Win32::System::Registry::HKEY, key_path: &str, value_name: &str) -> Option<String> {
-    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
-    use windows::core::HSTRING;
-
-    let key = HSTRING::from(key_path);
-    let name = HSTRING::from(value_name);
-    let mut buf = [0u16; 128];
-    let mut size = (buf.len() * 2) as u32;
-    let r = unsafe {
-        RegGetValueW(
-            root,
-            &key,
-            &name,
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr() as _),
-            Some(&mut size),
-        )
-    };
-    if r.is_ok() {
-        let n = (size as usize / 2).saturating_sub(1);
-        Some(String::from_utf16_lossy(&buf[..n]))
-    } else {
-        None
-    }
-}
-
-#[cfg(windows)]
-fn webview2_installed() -> bool {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-
-    const CLIENT: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-    let places = [
-        (
-            HKEY_LOCAL_MACHINE,
-            format!(r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{CLIENT}"),
-        ),
-        (
-            HKEY_LOCAL_MACHINE,
-            format!(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{CLIENT}"),
-        ),
-        (
-            HKEY_CURRENT_USER,
-            format!(r"Software\Microsoft\EdgeUpdate\Clients\{CLIENT}"),
-        ),
-    ];
-    places.iter().any(|(root, path)| {
-        read_reg_string(*root, path, "pv")
-            .map(|v| {
-                let v = v.trim();
-                !v.is_empty() && v != "0.0.0.0"
-            })
-            .unwrap_or(false)
-    })
-}
-
-/// Whether the app's own data folder can be written to. The probe file is
-/// removed at once and holds no data.
-fn data_dir_writable() -> bool {
-    let dir = crate::settings::data_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
+/// A real WebView2 runtime version: three or four dot-separated ASCII
+/// numbers, a positive first number and not all zeros. Rejects stale
+/// placeholders, junk and truncated strings.
+pub fn valid_webview2_version(text: &str) -> bool {
+    let v = text.trim();
+    if v.is_empty() || v.len() > 64 {
         return false;
     }
-    let probe = dir.join(format!(".preflight-{}", std::process::id()));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(file) => {
-            drop(file);
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
+    let parts: Vec<&str> = v.split('.').collect();
+    if !(3..=4).contains(&parts.len()) {
+        return false;
     }
+    let mut first = 0u32;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || part.len() > 5 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(n) = part.parse::<u32>() else {
+            return false;
+        };
+        if i == 0 {
+            first = n;
+        }
+    }
+    first > 0
+}
+
+/// WebView2 is available when Microsoft's loader finds a real runtime for
+/// this user. It checks the registry entries itself and fails on malformed
+/// or stale values, so a leftover version string does not pass.
+#[cfg(windows)]
+fn webview2_installed() -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::core::{PCWSTR, PWSTR};
+
+    let mut version = PWSTR::null();
+    let hr = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
+    if hr.is_err() || version.is_null() {
+        return false;
+    }
+    let mut len = 0usize;
+    // SAFETY: the loader returned a NUL-terminated string owned by COM.
+    unsafe {
+        while len < 128 && *version.0.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let text = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(version.0, len)) };
+    // SAFETY: the pointer came from the loader and is freed once with COM's allocator.
+    unsafe {
+        CoTaskMemFree(Some(version.0 as *const core::ffi::c_void));
+    }
+    valid_webview2_version(&text)
+}
+
+/// Whether the app's own data folder can be written to. The probe file has a
+/// unique name, so a leftover file from a reused PID never blocks start-up;
+/// it is removed and the removal is verified. It holds no data.
+fn data_dir_writable_in(dir: &Path) -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for _ in 0..16 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let probe = dir.join(format!(".heffy-preflight-{}-{stamp}-{n}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(file) => {
+                drop(file);
+                return std::fs::remove_file(&probe).is_ok() && !probe.exists();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -488,5 +573,130 @@ mod tests {
             plain(Code::LowDisk),
             format!("{}\n\n{}", message(Code::LowDisk).0, message(Code::LowDisk).1)
         );
+    }
+
+    #[test]
+    fn setup_space_is_checked_only_on_the_first_run() {
+        let mut f = Facts::supported();
+        f.free_disk_bytes = MIN_FREE_DISK_BYTES - 1;
+        assert_eq!(blocker(&f), Some(Code::LowDisk));
+        f.first_run = false;
+        assert_eq!(
+            blocker(&f),
+            None,
+            "a later launch must open the app even with little free space"
+        );
+        f.first_run = true;
+        f.disk_space_known = false;
+        assert_eq!(blocker(&f), None, "a failed disk probe is not reported as low space");
+    }
+
+    #[test]
+    fn disk_probe_checks_every_destination_and_tells_failure_from_low_space() {
+        let dests = disk_destinations(
+            Path::new(r"D:\RedirectedRoaming\Heffy"),
+            Path::new(r"E:\RedirectedLocal\Heffy"),
+            Some(Path::new(r"F:\Apps\Heffy\bin")),
+        );
+        assert_eq!(dests.len(), 3);
+        let probe = |p: &Path| -> Option<u64> {
+            let s = p.to_string_lossy();
+            if s.starts_with(r"D:\") {
+                Some(9 * 1024 * 1024 * 1024)
+            } else if s.starts_with(r"E:\") {
+                Some(100)
+            } else {
+                Some(8 * 1024 * 1024 * 1024)
+            }
+        };
+        assert_eq!(probe_disk(&dests, probe), (100, true));
+        let one_failed = |p: &Path| {
+            if p.to_string_lossy().starts_with(r"D:\") {
+                None
+            } else {
+                Some(8 * 1024 * 1024 * 1024)
+            }
+        };
+        assert_eq!(probe_disk(&dests, one_failed), (8 * 1024 * 1024 * 1024, true));
+        let all_failed = |_: &Path| None;
+        assert_eq!(probe_disk(&dests, all_failed), (0, false));
+    }
+
+    #[test]
+    fn startup_dispatch_is_silent_on_ready_and_skips_helper_modes() {
+        let ready = Facts::supported();
+        assert_eq!(startup_action(&[], Some(&ready)), None);
+        let mut blocked = Facts::supported();
+        blocked.s_mode = true;
+        assert_eq!(startup_action(&[], Some(&blocked)), Some(Code::SMode));
+        for flag in [
+            "--headless-test",
+            "--self-test",
+            "--finish-update",
+            "--repair-home-access",
+        ] {
+            let args = vec![flag.to_string()];
+            assert_eq!(startup_action(&args, Some(&blocked)), None, "{flag}");
+        }
+        let mut low_first = Facts::supported();
+        low_first.free_disk_bytes = 0;
+        assert_eq!(startup_action(&[], Some(&low_first)), Some(Code::LowDisk));
+        low_first.first_run = false;
+        assert_eq!(startup_action(&[], Some(&low_first)), None);
+    }
+
+    #[test]
+    fn a_leftover_pid_probe_file_does_not_block_and_the_probe_is_cleaned_up() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("heffy-preflight-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join(format!(".preflight-{}", std::process::id()));
+        std::fs::write(&old, b"leftover").unwrap();
+        assert!(data_dir_writable_in(&root));
+        let names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![old.file_name().unwrap().to_string_lossy().into_owned()]);
+        let blocker_file = root.join("not-a-dir");
+        std::fs::write(&blocker_file, b"file").unwrap();
+        assert!(
+            !data_dir_writable_in(&blocker_file),
+            "a regular file is not a writable data folder"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn webview2_version_must_be_well_formed_and_not_a_stale_placeholder() {
+        for good in ["120.0.2210.91", "1.2.3", "131.0.2903.112"] {
+            assert!(valid_webview2_version(good), "{good}");
+        }
+        for bad in [
+            "",
+            "0.0.0.0",
+            "0.0.1.0",
+            "garbage",
+            "120",
+            "120.0",
+            "120.x.0.0",
+            "1.2.3.4.5",
+            "-1.2.3.4",
+        ] {
+            assert!(!valid_webview2_version(bad), "{bad}");
+        }
+        assert!(valid_webview2_version(" 120.0.2210.91 "));
+    }
+
+    #[test]
+    fn upgrade_outcomes_use_the_shared_codes() {
+        assert_eq!(upgrade_outcome(1602, false), Some(Code::UacDeclined));
+        assert_eq!(upgrade_outcome(0, true), Some(Code::OldVersionBlocksUpgrade));
+        assert_eq!(upgrade_outcome(1603, false), None);
     }
 }
