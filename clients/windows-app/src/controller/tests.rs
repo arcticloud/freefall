@@ -5652,53 +5652,116 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 // ------------------------------------------- 026-B2-start-mode: chosen mode, fresh notices
 
 /// The owner's 0.2.5 log: `start: mode background` -> `session: mode dry-run`
-/// -> `setup: starts in drive`. A profile from before setup finished (still
-/// Background without an app, its start mode never chosen) opens its session
-/// in the mode setup shows (Drive, waiting only for the one OK), never with
-/// the Background/Private notice; the OK then replaces the notice with none.
+/// -> `setup: starts in drive`. A profile from before 0.2.5 finished (still
+/// Background without an app, its start mode never chosen) is moved to Drive
+/// with its consent once (its earlier setup is the OK), so its first session
+/// opens directly in Drive - no Dry-run session in between, and no notice
+/// for a mode that never ran.
 #[test]
 fn setup_opens_directly_in_drive_without_a_stale_background_notice() {
     let owner = Settings {
         mode: "background".into(),
         onboarded: false,
         start_mode_chosen: false,
-        acting_default: true,
+        acting_default: false,
         disclosure_accepted: true,
         ..accepted()
     };
     let mut h = harness_with(owner);
     h.ctl.start();
     h.brain_ready();
-    assert!(h.ctl.settings().mode == "drive", "setup's own default is Drive: {}", h.ctl.settings().mode);
+    let s = h.ctl.settings().clone();
+    assert!(s.mode == "drive" && s.drive_consent && s.start_mode_chosen, "its earlier setup is the OK: {s:?}");
+    let drivers = h.rec.borrow().drivers.len();
     assert_eq!(
         h.rec.borrow().drivers.last().unwrap().plan_mode,
-        "dry-run",
-        "nothing acts before the one OK"
+        "drive",
+        "the first session opens directly in Drive, no dry-run in between"
     );
+    assert_eq!(drivers, h.rec.borrow().drivers.len(), "one session, no transient");
     assert!(
         !h.ctl
             .view()
             .notices
             .iter()
-            .any(|n| n.contains("Background") || n.contains("Private mode")),
-        "no Background/Private notice in Drive: {:?}",
-        h.ctl.view().notices
-    );
-    // Setup's Continue / Do it: the one OK. The session opens in Drive and
-    // the notice that asked for the OK is gone.
-    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
-    h.brain_ready();
-    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
-    assert!(
-        !h.ctl
-            .view()
-            .notices
-            .iter()
-            .any(|n| n.contains("Background") || n.contains("Private") || n.contains("OK once")),
-        "the old mode's notice is cleared: {:?}",
+            .any(|n| n.contains("Background") || n.contains("Private mode") || n.contains("OK once")),
+        "no notice for a mode that never ran: {:?}",
         h.ctl.view().notices
     );
     assert!(h.ctl.view().notices.is_empty(), "{:?}", h.ctl.view().notices);
+}
+
+/// A profile whose setup never finished (no disclosure yet) also starts on
+/// the mode it will run in: the 0.2.4 default (Background, no app) is
+/// decided to Drive from the protected fields only, and it stays without
+/// consent. An onboarded profile, or one whose protected copy names a
+/// choice (Dry run chosen, an app picked), is left alone.
+#[test]
+fn a_setup_that_never_finished_starts_in_the_mode_it_will_run_in() {
+    let owner = Settings { mode: "background".into(), ..Settings::default() };
+    let mut h = harness_with(owner);
+    h.ctl.start();
+    let s = h.ctl.settings().clone();
+    assert!(s.mode == "drive", "setup shows Do it, not the old Background default: {s:?}");
+    assert!(!s.drive_consent, "the OK still comes from setup");
+    assert!(h.rec.borrow().brain.is_empty(), "no session and no brain before the disclosure");
+    // The person accepts the disclosure and picks Do it: consent, then the
+    // one session, directly in Drive.
+    h.act(UiAction::AcceptDisclosure);
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
+    assert!(h.ctl.settings().drive_consent);
+
+    // An onboarded profile that finished setup with a mode of its own is
+    // never touched by the start-up migration.
+    let chosen = Settings { mode: "dry-run".into(), ..accepted() };
+    let mut h = harness_with(chosen);
+    h.ctl.start();
+    assert!(h.ctl.settings().mode == "dry-run", "the person's own choice stays");
+
+    // The same for one that picked Background in a shared app.
+    let in_app = Settings {
+        mode: "background".into(),
+        capture_mode: "private".into(),
+        private_app: Some("msedge".into()),
+        ..accepted()
+    };
+    let mut h = harness_with(in_app);
+    h.ctl.start();
+    assert!(h.ctl.settings().mode == "background", "Background in a picked app stays");
+}
+
+/// A profile already on Drive but without its consent yet (the start-up
+/// decision moved the mode, the OK still comes) runs Dry-run with the OK
+/// notice. "Do it" and "Do it for real" reconnect: a consent change always
+/// opens its session in Drive, even though the configured mode stayed.
+#[test]
+fn a_drive_consent_change_reconnects_even_when_the_mode_stayed() {
+    let migrated = Settings {
+        mode: "drive".into(),
+        drive_consent: false,
+        acting_default: true,
+        ..accepted()
+    };
+    // Setup's "Do it".
+    let mut h = Harness::connected(migrated.clone());
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run", "nothing acts before the OK");
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("OK once")), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    h.brain_ready();
+    assert!(h.ctl.settings().drive_consent);
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive", "the OK opens Drive");
+    assert!(h.ctl.view().notices.is_empty(), "the OK notice is gone: {:?}", h.ctl.view().notices);
+
+    // "Do it for real" on the Dry-run result the panel shows.
+    let mut h = Harness::connected(migrated);
+    dry_task(&mut h, 1, "open Notepad and write hello", Some("user"));
+    assert!(h.ctl.view().dry_run.is_some());
+    h.act(real_click("s1/1"));
+    h.brain_ready();
+    assert!(h.ctl.settings().drive_consent, "the click is the OK");
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive", "not the old Dry-run session");
 }
 
 /// Switching Drive -> Show me -> Drive, and leaving Background without an
@@ -5740,4 +5803,110 @@ fn switching_modes_leaves_only_the_current_modes_notices() {
     h.brain_ready();
     assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
     assert!(h.ctl.view().notices.is_empty(), "Show me needs no notice: {:?}", h.ctl.view().notices);
+}
+
+/// Changing the shared app (or turning Private off) makes a notice that
+/// names the old app wrong even though the mode stayed: it is cleared.
+#[test]
+fn changing_the_shared_app_clears_the_notice_that_named_it() {
+    let mut h = Harness::connected(background_no_app());
+    launched(
+        &mut h,
+        1,
+        "open Microsoft Edge",
+        "open \"Microsoft Edge\"",
+        Some(opened_app("Microsoft Edge", Some("msedge"))),
+    );
+    h.act(work_click("s1/1"));
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.contains("I work inside Microsoft Edge now")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "background");
+
+    // The person shares another app instead: the notice named Edge, and
+    // Edge is not shared any more.
+    let mut page = h.ctl.settings().clone();
+    page.private_app = Some("notepad".into());
+    h.act(UiAction::SaveSettings { settings: page });
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Microsoft Edge")),
+        "the notice for the old app is gone: {:?}",
+        h.ctl.view().notices
+    );
+
+    // Private off clears it the same way.
+    let mut page = h.ctl.settings().clone();
+    page.capture_mode = "screen".into();
+    h.act(UiAction::SaveSettings { settings: page });
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Notepad")),
+        "Private is off; the notice is gone: {:?}",
+        h.ctl.view().notices
+    );
+
+    // A fresh pick shows a fresh notice, and Private off clears it again.
+    h.brain_ready();
+    launched(&mut h, 2, "open Calculator", "open \"Calculator\"", Some(opened_app("Calculator", Some("calc"))));
+    h.act(work_click("s1/2"));
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.contains("I work inside Calculator now")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    let mut page = h.ctl.settings().clone();
+    page.capture_mode = "screen".into();
+    h.act(UiAction::SaveSettings { settings: page });
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Calculator")),
+        "Private is off; the notice for the shared app is gone: {:?}",
+        h.ctl.view().notices
+    );
+}
+
+/// An error that is true only in one mode (the scripted Demo model, Guide)
+/// is tracked like a mode notice: it stays while the session runs in that
+/// mode and is cleared as soon as the mode changes.
+#[test]
+fn a_mode_only_error_is_cleared_when_the_mode_changes() {
+    let drive = Settings { mode: "drive".into(), drive_consent: true, ..accepted() };
+    let mut h = Harness::connected(drive);
+    let demo = "The Demo model is scripted and runs in dry-run only. \
+Switch to Dry-run, or pick a real model for Background or Drive.";
+    h.event(SessionEvent::Error { code: "dry_run_only".into(), message: demo.into() });
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("Demo model")), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::SetMode { mode: "dry-run".into() });
+    h.brain_ready();
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Demo model")),
+        "the Dry-run-only error does not follow into Dry run: {:?}",
+        h.ctl.view().notices
+    );
+
+    let guide = Settings { mode: "guide".into(), ..accepted() };
+    let mut h = Harness::connected(guide);
+    h.event(SessionEvent::Error {
+        code: "guide_mode".into(),
+        message: "Guide mode never acts; switch to Background or Drive to run it".into(),
+    });
+    assert!(h.ctl.view().notices.iter().any(|n| n.contains("Guide mode never acts")), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::SetMode { mode: "dry-run".into() });
+    h.brain_ready();
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Guide mode")),
+        "the Guide error does not follow out of Guide: {:?}",
+        h.ctl.view().notices
+    );
+
+    // An ordinary error (true in every mode) is not tracked and stays.
+    h.event(SessionEvent::Error { code: "offline".into(), message: "Not connected to the brain.".into() });
+    h.act(UiAction::SetMode { mode: "background".into() });
+    h.brain_ready();
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.contains("Not connected")),
+        "an ordinary error stays: {:?}",
+        h.ctl.view().notices
+    );
 }

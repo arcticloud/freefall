@@ -2554,7 +2554,14 @@ impl Controller {
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
-        if old.mode != s.mode || effective_mode(&old).0 != effective_mode(&s).0 {
+        // 026-B2: the notice goes with the mode and with the app it names.
+        // A mode that stayed can still change what it is true for: another
+        // shared app (or Private off) makes "I work inside A now" wrong.
+        if old.mode != s.mode
+            || effective_mode(&old).0 != effective_mode(&s).0
+            || private_app(&old) != private_app(&s)
+            || old.capture_mode != s.capture_mode
+        {
             self.clear_mode_notice();
         }
         // A key only goes to the address it was saved for, as the model
@@ -4027,7 +4034,20 @@ impl Controller {
                     }
                 }
                 self.show_error(&message);
-                self.show_notice(message);
+                // 026-B2: an error that is true only in one mode is tracked
+                // like a mode notice, so it goes when the mode changes and
+                // never stays on screen for a mode that is gone.
+                let mode_only = match code.as_str() {
+                    "dry_run_only" => Some(Mode::DryRun),
+                    "guide_mode" => Some(Mode::Guide),
+                    _ if message.contains("Guide mode never acts") => Some(Mode::Guide),
+                    _ => None,
+                };
+                if let Some(m) = mode_only {
+                    self.set_mode_notice_for(m, message);
+                } else {
+                    self.show_notice(message);
+                }
                 self.apply_background_request();
             }
             SessionEvent::Nack { scope, .. } => {
