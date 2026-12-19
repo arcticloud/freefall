@@ -3953,13 +3953,6 @@ impl Controller {
             SessionEvent::WakeEnded(e) => {
                 self.trace(format!("wake_ended:{}", e.heard));
                 if !self.wake_word.heard {
-                    if !e.heard {
-                        // B4: a later round of the same detection (the brain
-                        // heard the name, then only a filler, and nothing real
-                        // followed) ends here too: the companion waits again
-                        // instead of staying "thinking" for nothing.
-                        self.buddy(BuddyState::Idle, None);
-                    }
                     return;
                 }
                 self.wake_word.heard = false;
