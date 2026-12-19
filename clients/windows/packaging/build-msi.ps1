@@ -309,6 +309,10 @@ foreach ($Name in $Installed.Keys) {
 }
 # Signed in the stage, before the MSI packs them.
 if ($SignPlan) { Invoke-Sign $SignPlan @($Installed.Values | ForEach-Object { Join-Path $Stage "bin\$_" }) }
+# A clean Windows has no Visual C++ runtime DLL: the client is linked with
+# +crt-static above, and this check fails while it still needs one (N6).
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\heffy-cli.exe")
+if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above): check the +crt-static build flags" }
 $AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
   Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
 if ($AppOut.Count -ne 1) { throw "cargo did not report heffy-app's build-script folder" }

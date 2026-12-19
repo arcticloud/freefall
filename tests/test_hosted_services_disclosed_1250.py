@@ -168,10 +168,13 @@ def test_session_created_reports_speech_to_text():
 
 
 def test_missing_key_points_the_apps_brain_at_settings(monkeypatch):
+    """Heffy's plain message (B1): one sentence, Settings > Models, whether the
+    app started this brain or not, and never a name of the shell variable the
+    key must stay out of."""
     monkeypatch.delenv("HEFFY_APP_KEYS", raising=False)
     by_hand = str(MissingKey("anthropic", "ANTHROPIC_API_KEY"))
-    assert by_hand == "No key for Anthropic. Add it in Settings > Models, or export ANTHROPIC_API_KEY=<your key>."
+    assert by_hand == "Heffy has no Anthropic key yet. Add it in Settings > Models."
     monkeypatch.setenv("HEFFY_APP_KEYS", "")  # the app started this brain, with no key saved
     from_app = str(MissingKey("anthropic", "ANTHROPIC_API_KEY"))
-    assert from_app == "No key for Anthropic. Paste it in Settings > Models."
+    assert from_app == by_hand
     assert "ANTHROPIC_API_KEY" not in from_app

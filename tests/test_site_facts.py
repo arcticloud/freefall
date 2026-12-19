@@ -1,50 +1,40 @@
-"""The website states the current release facts: Heffy runs on Mac, Windows and Linux.
+"""The website states the current release facts: what runs where, and which
+release is the newest.
 
-AI answers quote these pages, so a page that still reads "macOS only" or names an old
-release as the newest gets repeated as fact.
+AI answers quote these pages, so a page that names a platform Heffy does not
+support, or an old release as the newest, gets repeated as fact. Heffy's site
+lives in site/ (built from site/src by site/build.py) with llms.txt beside it.
 """
 
+from __future__ import annotations
+
 import re
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# The site source; the public repo has no scripts/, it serves the same pages from docs/
-# with {{REPO_URL}} filled in.
-SITE = ROOT / "scripts" / "public" / "site"
-if not SITE.is_dir():
-    SITE = ROOT / "docs"
-REPO_URL = r"(?:\{\{REPO_URL\}\}|https://github\.com/[\w.-]+/[\w.-]+)"
+SITE = ROOT / "site"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
-# The vendor app's name in page paths, split so the public export's renames leave it as is.
-VENDOR = "sky" + "dive"
-
-# Pages that compare Heffy with other products: their first paragraph answers
-# what Heffy is and where it runs.
-ANSWER_FIRST = [
-    f"best-openai-{VENDOR}-alternatives/index.html",
-    "heffy-vs-opensky/index.html",
-    f"heffy-vs-openai-{VENDOR}/index.html",
-    f"openai-{VENDOR}-alternative-windows/index.html",
-    f"openai-{VENDOR}-alternative-linux/index.html",
-]
-
-# Phrases from before v0.3.0 that would tell a reader Heffy is Mac-only or out of date.
+# Phrases that would tell a reader the wrong platform matrix (llms.txt says
+# Windows is supported, macOS is a beta, Linux is not supported yet) or name
+# an old release as the newest.
 STALE = [
     "Heffy runs on macOS today",
     "Heffy runs on macOS 14 or later, and Windows",
-    "in preview from v0.2.0",
-    "v0.2.0 adds",
-    "1,200+",
-    "190+ forks",
-    "Heffy is built from source today",
+    "Linux: supported",
+    "macOS: supported",
+    "Linux is supported",
+    "macOS is out of beta",
+    f"the newest release is {VERSION.rsplit('.', 1)[0]}.4",
 ]
 
 
-def pages():
-    return sorted(SITE.rglob("*.html")) + [SITE / "llms.txt"]
+def pages() -> list[Path]:
+    return sorted((SITE / "src").rglob("*.html")) + [SITE / "llms.txt"]
 
 
-def test_no_page_repeats_pre_release_platform_facts():
+def test_no_page_repeats_the_wrong_platform_or_release():
     found = [
         f"{p.relative_to(SITE)}: {phrase}"
         for p in pages()
@@ -54,24 +44,18 @@ def test_no_page_repeats_pre_release_platform_facts():
     assert found == []
 
 
-def test_comparison_pages_answer_first_with_all_three_platforms():
-    for rel in ANSWER_FIRST:
-        text = (SITE / rel).read_text(encoding="utf-8")
-        after_h1 = text.split("</h1>", 1)[1]
-        first = re.search(r"<p[^>]*>(.*?)</p>", after_h1, re.S).group(1)
-        assert "Heffy" in first, rel
-        assert "Mac, Windows and Linux" in first, rel
+def test_the_changelog_names_the_tree_version_as_the_newest_release():
+    """A page that names an old release as the newest gets quoted as fact."""
+    text = (SITE / "src" / "changelog.html").read_text(encoding="utf-8")
+    newest = re.search(r"<h3>\[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})</h3>", text)
+    assert newest and newest.group(1) == VERSION, f"{newest and newest.group(1)} != tree version {VERSION}"
+    assert newest.group(2), "the release is dated"
+    assert f"releases/tag/v{VERSION}" in text, "the changelog links the release"
 
 
-def test_home_page_has_a_dated_whats_new_linking_the_release():
-    text = (SITE / "index.html").read_text(encoding="utf-8")
-    section = text.split('id="whats-new"', 1)[1].split("<h2", 1)[0]
-    assert "v0.3.0" in text.split('id="whats-new"', 1)[1][:80]
-    assert "17 Dec 2026" in section
-    assert re.search(REPO_URL + r"/releases/tag/v0\.3\.0", section)
-
-
-def test_llms_txt_says_heffy_is_not_macos_only():
+def test_llms_txt_states_the_platform_matrix():
     text = (SITE / "llms.txt").read_text(encoding="utf-8")
-    assert "Mac, Windows and Linux" in text.split("\n\n", 2)[1]
-    assert "not macOS only" in text
+    platforms = text.split("## Platforms", 1)[1].split("##", 1)[0]
+    assert "Windows 10 and Windows 11" in platforms and "supported" in platforms
+    assert "macOS: beta" in platforms, "macOS is a beta, no more is claimed"
+    assert "Linux: not supported yet" in platforms, "Linux is said so plainly"

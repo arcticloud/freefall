@@ -3532,10 +3532,10 @@ class SafetyGate:
         if (
             DENY_TEXT.search(normalize_for_deny(text))
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
-            # windows_deny reads the raw text and its own readings; readings
-            # here again would deny prose that merely mentions a command
-            # name in quotes, so they stay inside windows_deny.
-            or (self.platform == "windows" and (windows_deny(text) or windows_fetch_runs(text)))
+            or (
+                self.platform == "windows"
+                and (any(windows_deny(t) for t in windows_readings(text)) or windows_fetch_runs(text))
+            )
         ):
             return Verdict("deny", "dangerous shell text")
         agent = starts_heffy_agent(text)

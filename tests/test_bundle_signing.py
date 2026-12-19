@@ -1,10 +1,11 @@
 """Source builds keep macOS permissions across rebuilds (public #831).
 
-`make app` signs with a stable identity: the local one when this Mac already
-has it, else the only Apple Development identity, else a new self-signed one
-in its own keychain. The DMG for other Macs never uses a local identity. The
-choice runs on canned `security find-identity` output; nothing here touches a
-real keychain or builds the app."""
+`make app-stable` signs with a stable self-signed identity that
+app/scripts/local-identity.sh creates on first use, in its own keychain; the
+grants then survive every rebuild. A bare bundle.sh, `make app` and the DMG
+stay ad-hoc (a Developer ID comes through HEFFY_SIGN_ID). The identity's
+creation runs here on fake `security` and `openssl` shims, in a scratch HOME;
+nothing here touches a real keychain or builds the app."""
 
 import re
 import shutil
@@ -15,107 +16,139 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = ROOT / "app" / "scripts" / "bundle.sh"
+LOCAL_IDENTITY = ROOT / "app" / "scripts" / "local-identity.sh"
 if not BUNDLE.exists():
     pytest.skip("app/ not present", allow_module_level=True)
 if not shutil.which("sh"):
     pytest.skip("needs sh", allow_module_level=True)
 
-DEV = '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Development: Ada Lovelace (TEAM123456)"'
-DEV2 = '  2) 89ABCDEF0123456789ABCDEF0123456789ABCDEF "Apple Development: Grace Hopper (TEAM654321)"'
-DEVID = '  1) FEDCBA9876543210FEDCBA9876543210FEDCBA98 "Developer ID Application: Ada Lovelace (TEAM123456)"'
-LOCAL = '  1) 1111111111111111111111111111111111111111 "Heffy Local Signing"'
-FOOTER = "     {n} valid identities found"
+NAME = "Heffy Local Signing"
+KC = "Library/Keychains/heffy-signing.keychain-db"
+PASSFILE = "Library/Application Support/Heffy/signing-keychain.pass"
+HASH = "ABCDEF0123ABCDEF0123ABCDEF0123ABCDEF0123"
 
 
-def sign_choice(listing: str, local_exists: bool, tmp_path: Path) -> str:
-    text = BUNDLE.read_text(encoding="utf-8")
-    fn = re.search(r"^sign_choice\(\) \{\n.*?^\}\n", text, re.M | re.S).group(0)
-    script = fn + 'sign_choice "$1"\n'
-    out = subprocess.run(
-        ["sh", "-c", script, "sh", "1" if local_exists else "0"],
-        input=listing,
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-        env={"PATH": "/usr/bin:/bin"},
-        check=True,
+def shims(tmp_path: Path) -> Path:
+    """shims/ holds `security` and `openssl` stand-ins that log their calls
+    and answer with fixed output; they come first on PATH."""
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    log = tmp_path / "log"
+    log.mkdir()
+    security = shims / "security"
+    security.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$SECURITY_LOG"\n'
+        "case \"$1\" in\n"
+        "  find-certificate) printf '  SHA-1 hash: %s\\n' \"$SECURITY_ID\" ;;\n"
+        "esac\n",
+        encoding="ascii",
     )
-    return out.stdout.strip()
-
-
-def listing(*lines: str) -> str:
-    return "\n".join([*lines, FOOTER.format(n=len(lines))]) + "\n"
-
-
-@pytest.mark.parametrize(
-    "lines, local_exists, expected",
-    [
-        ((), False, "local"),
-        ((DEV,), False, "dev 0123456789ABCDEF0123456789ABCDEF01234567 Apple Development: Ada Lovelace (TEAM123456)"),
-        ((DEV, DEV2), False, "local"),  # two: no guessing which one is the user's
-        ((DEVID,), False, "local"),  # a Developer ID is for releases (HEFFY_SIGN_ID), never picked by itself
-        (
-            (DEVID, DEV),
-            False,
-            "dev 0123456789ABCDEF0123456789ABCDEF01234567 Apple Development: Ada Lovelace (TEAM123456)",
-        ),
-        ((DEV,), True, "local"),  # this Mac's grants are tied to the local identity already: keep it
-        ((LOCAL,), True, "local"),
-    ],
-)
-def test_the_stable_identity_choice(tmp_path, lines, local_exists, expected):
-    assert sign_choice(listing(*lines), local_exists, tmp_path) == expected
-
-
-def test_an_identity_name_is_never_run_as_shell(tmp_path):
-    odd = '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Development: x $(touch pwned) `touch pwned2` (T)"'
-    out = sign_choice(listing(odd), False, tmp_path)
-    assert out == "dev 0123456789ABCDEF0123456789ABCDEF01234567 Apple Development: x $(touch pwned) `touch pwned2` (T)"
-    assert not (tmp_path / "pwned").exists() and not (tmp_path / "pwned2").exists()
-
-
-def test_a_bad_signing_mode_is_refused_before_anything_runs(tmp_path):
-    fake = tmp_path / "security"
-    fake.write_text('#!/bin/sh\ntouch "$0.ran"\n', encoding="utf-8")
-    fake.chmod(0o755)
-    done = subprocess.run(
-        ["sh", str(BUNDLE)],
-        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "HEFFY_SIGNING": "bogus"},
-        capture_output=True,
-        text=True,
+    openssl = shims / "openssl"
+    openssl.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$OPENSSL_LOG"\n'
+        "prev=\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$prev\" in -keyout|-out) : > \"$a\" ;; esac\n"
+        "  case \"$a\" in -keyout|-out) prev=$a ;; *) prev= ;; esac\n"
+        "done\n"
+        'case "$1 $2" in "rand -hex") echo 0123456789abcdef0123456789abcdef ;; esac\n',
+        encoding="ascii",
     )
-    assert done.returncode == 2 and "HEFFY_SIGNING must be adhoc or stable" in done.stderr
-    assert not (tmp_path / "security.ran").exists()
+    security.chmod(0o755)
+    openssl.chmod(0o755)
+    return shims
 
 
-def make_dry(target: str) -> str:
-    if not shutil.which("make"):
-        pytest.skip("needs make")
-    return subprocess.run(["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+def msys_path(path: Path) -> str:
+    """C:/x/y in the spelling the sh on this machine splits on (:)."""
+    posix = path.as_posix()
+    return f"/{posix[0].lower()}{posix[2:]}"
 
 
-def test_make_app_is_stable_and_make_app_adhoc_undoes_it():
-    assert "HEFFY_SIGNING=stable scripts/install.sh" in make_dry("app")
-    assert "HEFFY_SIGNING=stable scripts/install.sh --debug" in make_dry("app-debug")
-    assert "HEFFY_SIGNING=stable scripts/install.sh" in make_dry("app-stable")  # the old name still works
-    assert "HEFFY_SIGNING=adhoc scripts/install.sh" in make_dry("app-adhoc")
-    forget = make_dry("forget-signing")
-    assert "security delete-keychain" in forget and "heffy-signing.keychain-db" in forget
-    assert "signing-keychain.pass" in forget
+def run_local_identity(home: Path, shims_dir: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    environment = {
+        "PATH": f"{msys_path(shims_dir)}:/usr/bin:/bin",
+        "HOME": str(home),
+        "SECURITY_ID": HASH,
+        "SECURITY_LOG": str(home / "security.log"),
+        "OPENSSL_LOG": str(home / "openssl.log"),
+    }
+    if env:
+        environment.update(env)
+    return subprocess.run(
+        ["sh", str(LOCAL_IDENTITY)], env=environment, capture_output=True, text=True, timeout=60
+    )
 
 
-def test_a_source_install_defaults_to_stable_and_the_dmg_never_does():
+def test_the_local_identity_is_created_in_its_own_keychain_once(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    out = run_local_identity(home, shims(tmp_path))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == HASH, out.stdout
+    security_log = (home / "security.log").read_text(encoding="utf-8")
+    assert "create-keychain" in security_log and "import" in security_log, security_log
+    assert "login.keychain" not in security_log, "the identity never goes into the login keychain"
+    assert "set-key-partition-list" in security_log, "codesign must reach the key without a dialog"
+    openssl_log = (home / "openssl.log").read_text(encoding="utf-8")
+    assert "-x509" in openssl_log, openssl_log
+    passfile = home / PASSFILE
+    assert passfile.exists(), "the keychain password is kept in Application Support"
+    text = LOCAL_IDENTITY.read_text(encoding="utf-8")
+    assert '( umask 077; openssl rand -hex 24 > "$PASSFILE" )' in text, "only this user reads it"
+
+
+def test_the_second_run_reuses_the_saved_identity_without_creating(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / KC).parent.mkdir(parents=True)
+    (home / KC).write_bytes(b"")
+    (home / PASSFILE).parent.mkdir(parents=True)
+    (home / PASSFILE).write_text("0123456789abcdef\n", encoding="ascii")
+    out = run_local_identity(home, shims(tmp_path))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == HASH, out.stdout
+    security_log = (home / "security.log").read_text(encoding="utf-8")
+    assert "unlock-keychain -p 0123456789abcdef" in security_log, security_log
+    assert "create-keychain" not in security_log and "import" not in security_log, security_log
+
+
+def test_a_keychain_without_its_password_file_fails_instead_of_recreating(tmp_path):
+    home = tmp_path / "home"
+    (home / KC).parent.mkdir(parents=True)
+    (home / KC).write_bytes(b"")
+    out = run_local_identity(home, shims(tmp_path))
+    assert out.returncode == 1
+    assert "delete it to start over" in out.stderr, out.stderr
+    if (home / "security.log").exists():
+        security_log = (home / "security.log").read_text(encoding="utf-8")
+        assert "create-keychain" not in security_log and "import" not in security_log, security_log
+
+
+def test_how_to_undo_it_is_written_down():
+    text = LOCAL_IDENTITY.read_text(encoding="utf-8")
+    assert "security delete-keychain" in text and KC in text
+    assert "signing-keychain.pass" in text
+
+
+def test_make_app_is_adhoc_and_app_stable_keeps_the_permissions():
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^app:\n\tscripts/install.sh$", makefile)
+    assert re.search(r"(?m)^app-stable:\n\tHEFFY_LOCAL_SIGN=1 scripts/install.sh$", makefile)
     install = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    assert 'HEFFY_SIGNING="${HEFFY_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"' in install
+    assert '"$ROOT/app/scripts/bundle.sh"' in install
+    assert "HEFFY_LOCAL_SIGN" not in install, "the default stays ad-hoc; only app-stable asks for stable"
+
+
+def test_the_dmg_never_uses_the_local_identity_and_the_bare_bundle_stays_adhoc():
     dmg = (ROOT / "scripts" / "build_dmg.sh").read_text(encoding="utf-8")
-    assert 'HEFFY_SIGNING=adhoc HEFFY_LOCAL_SIGN=0 "$ROOT/app/scripts/bundle.sh"' in dmg
-    # A bare bundle.sh stays ad hoc: only make app and install.sh ask for stable.
-    assert 'SIGNING="${HEFFY_SIGNING:-adhoc}"' in BUNDLE.read_text(encoding="utf-8")
-
-
-def test_the_build_output_says_what_it_did_and_how_to_undo_it():
-    text = BUNDLE.read_text(encoding="utf-8")
-    assert 'echo "    signing: $SIGNED_WITH."' in text
-    assert "Undo: make app-adhoc" in text
-    assert "Remove the local identity: make forget-signing" in text
-    assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
+    assert 'HEFFY_CONFIG=release "$ROOT/app/scripts/bundle.sh"' in dmg
+    assert "HEFFY_LOCAL_SIGN" not in dmg
+    bundle = BUNDLE.read_text(encoding="utf-8")
+    # A local identity only when it is asked for; the default is the Developer
+    # ID or ad-hoc (`codesign ... --sign -`).
+    assert '[ "${HEFFY_LOCAL_SIGN:-0}" = 1 ]' in bundle
+    assert "--sign -" in bundle
+    assert 'echo "    rebuilding drops macOS permissions; HEFFY_LOCAL_SIGN=1 (make app-stable) keeps them"' in bundle

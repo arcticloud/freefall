@@ -53,9 +53,15 @@ def test_the_mac_app_shows_it_in_settings():
 
 
 def test_the_msi_build_defaults_to_it():
+    """Heffy's MSI takes the tree's version (Get-ReleaseVersion reads
+    pyproject.toml, clients/Cargo.toml and src/heffy/__init__.py, which must
+    agree), and an explicit -Version must match it (the release tag)."""
     script = (ROOT / "clients" / "windows" / "packaging" / "build-msi.ps1").read_text(encoding="utf-8")
-    m = re.search(r'\[string\] \$Version = "([^"]+)"', script)
-    assert m and m.group(1) == VERSION
+    assert '[string] $Version = "",' in script, "no hardcoded version: the default is the tree's"
+    assert "$Version = Get-ReleaseVersion $Root $Version" in script
+    for tree_file in ("'clients/Cargo.toml'", "'pyproject.toml'", "'src/heffy/__init__.py'"):
+        assert tree_file in script, tree_file
+    assert 'throw "-Version $Given is not the version in the tree' in script
 
 
 def test_the_msi_check_example_names_it():
@@ -64,10 +70,15 @@ def test_the_msi_check_example_names_it():
 
 
 def test_the_release_workflow_refuses_a_tag_for_another_version():
+    """Heffy's release workflow checks the tag against the tree in the msi job
+    and again in the draft-release job, so a tag that is not the tree's version
+    can build but can never reach a published release."""
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    job = re.search(r"(?ms)^  version:\n(.*?)(?=^  [\w-]+:\n)", text)
-    assert job, "no version job in release.yml"
-    assert "pyproject.toml" in job.group(1) and "GITHUB_REF_NAME" in job.group(1)
-    for build in ("dmg", "appimage", "msi"):
-        m = re.search(rf"(?ms)^  {build}:\n(.*?)(?=^  [\w-]+:\n)", text)
-        assert m and re.search(r"^    needs: \[?version\]?$", m.group(1), re.M), f"{build} must need version"
+    for job in ("msi", "release"):
+        m = re.search(rf"(?ms)^  {job}:\n(.*?)(?=^  [\w-]+:\n|\Z)", text)
+        assert m, f"no {job} job in release.yml"
+        body = m.group(1)
+        assert "release_version.py" in body and "TAG" in body, job
+    # The draft-release job needs every build job, so its check gates publishing.
+    m = re.search(r"(?ms)^  release:\n(.*?)(?=^  [\w-]+:\n|\Z)", text)
+    assert "needs: [dmg, appimage, msi]" in m.group(1)
