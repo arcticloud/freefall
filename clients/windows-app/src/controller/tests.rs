@@ -6524,3 +6524,64 @@ fn saves_never_take_the_schema_stamp_from_the_caller() {
         assert_eq!(sealed_safety(&h.rec).schema_version, current, "copy keeps {current}");
     }
 }
+
+/// Sol L3 finding 1: a malformed settings file next to a protected copy
+/// written by a newer Heffy version stays exactly where it is. The
+/// future-seal check runs first, so the file is not moved to `.bad` and
+/// the session is read-only for both documents.
+#[test]
+fn a_malformed_file_next_to_a_future_seal_is_untouched_and_read_only() {
+    let seal_text = settings_fixture("future-seal-extra.json");
+    for malformed in [&b"{\"mode\": \"drive\", "[..], &b"{\"countdown\": \"soon\"}"[..]] {
+        let dir = crate::settings::temp_dir("controller-schema-malformed-future-seal");
+        let path = dir.join(crate::settings::FILE);
+        std::fs::write(&path, malformed).unwrap();
+        let mut safety_writes = 0usize;
+        let mut file_writes = 0usize;
+        let boot = crate::settings_migrate::boot_with(
+            &dir,
+            crate::seal::Stored::Found(seal_text.clone()),
+            None,
+            None,
+            &mut |_: &Settings| {
+                safety_writes += 1;
+                Ok(())
+            },
+            &mut |_: &std::path::Path, _: &Settings| {
+                file_writes += 1;
+                Ok(())
+            },
+        );
+        assert!(boot.read_only, "read-only settings mode for a future seal");
+        assert!(boot.ask.is_none(), "no question");
+        assert_eq!((safety_writes, file_writes), (0, 0), "nothing written");
+        assert_eq!(boot.settings.schema_version, 99);
+        assert!(
+            boot.settings.mode == "background" && boot.settings.confirm_risky,
+            "the future copy's known values"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            malformed,
+            "the malformed file is untouched"
+        );
+        assert!(!dir.join("settings.json.bad").exists(), "no .bad copy was made");
+
+        // The same through the controller: read-only, so a later save
+        // writes neither document.
+        let rec: Shared = Rc::default();
+        rec.borrow_mut().safety = crate::seal::Stored::Found(seal_text.clone());
+        let mut h = harness_at(dir.clone(), rec.clone());
+        assert!(h.ctl.view().settings_ask.is_none());
+        assert_eq!(h.ctl.settings().schema_version, 99);
+        assert_eq!(h.rec.borrow().safety_writes, 0);
+        let mut change = h.ctl.settings().clone();
+        change.voice_rate = 1.4;
+        h.act(UiAction::SaveSettings { settings: change });
+        assert_eq!(h.rec.borrow().safety_writes, 0, "read-only session");
+        assert_eq!(h.rec.borrow().safety, crate::seal::Stored::Found(seal_text.clone()));
+        assert_eq!(std::fs::read(&path).unwrap(), malformed, "still untouched");
+        assert!(!dir.join("settings.json.bad").exists(), "still no .bad copy");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
