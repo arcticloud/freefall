@@ -56,6 +56,11 @@
       </div>
 
       <div>
+        <h3>Your IP address</h3>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">The report itself never contains your IP address. Like any request over the internet, the connection that sends the report carries your IP address as transport metadata. The server does not store it in the crash table.</p>
+      </div>
+
+      <div>
         <h3>What is never sent</h3>
         <ul style="margin:10px 0 0;padding-left:22px;color:var(--grey);display:grid;gap:8px">
           <li>Your API keys, passwords, and other secrets.</li>
@@ -64,18 +69,17 @@
           <li>Text that you type or paste.</li>
           <li>The clipboard and the titles of your windows.</li>
           <li>The contents of your files.</li>
-          <li>Your IP address.</li>
         </ul>
       </div>
 
       <div>
         <h3>How to turn it off</h3>
-        <p class="sub" style="color:var(--grey);margin:10px 0 0">Open Settings and turn off crash reports. Turning them off stops all new reports, and the app clears any report that is waiting to be sent.</p>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">Open Settings and turn off crash reports. Turning them off stops all new reports. A report that was already on its way when you turned them off may still arrive.</p>
       </div>
 
       <div>
         <h3>How long it is kept</h3>
-        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. After 90 days the server deletes it automatically. The server does not store your IP address, so a report cannot be tied to your computer or your network.</p>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. After 90 days the server deletes it automatically. Each saved report holds only the six fields above. The server does not store your IP address with the report.</p>
       </div>
     </div>
   </div>

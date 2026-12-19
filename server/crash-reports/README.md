@@ -24,7 +24,7 @@ The worker rejects unknown fields, extra or missing fields, a wrong content type
 
 ## Run the tests
 
-Node 22.6 or newer is needed for built-in TypeScript type stripping. There are no npm packages to install for the unit tests.
+Node 22.6 or newer is needed. The test command passes the explicit type-stripping flag so it also works on Node 22.6. There are no npm packages to install for the unit tests.
 
 ```bash
 cd server/crash-reports

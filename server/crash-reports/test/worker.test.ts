@@ -127,6 +127,41 @@ test("body over 64 KB returns 413", async () => {
   assert.equal(db.rows.length, 0);
 });
 
+test("oversized streamed body returns 413 and stops reading early", async () => {
+  const db = new FakeD1();
+  let pulls = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(32 * 1024).fill(0x20);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulls >= 5) {
+        controller.close();
+        return;
+      }
+      pulls += 1;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: stream,
+    duplex: "half",
+  } as RequestInit;
+  const request = new Request("https://crash.heffy.dev/v1/crash", init);
+
+  assert.equal(request.headers.get("content-length"), null);
+  const response = await handleFetch(request, envWith(db));
+
+  assert.equal(response.status, 413);
+  assert.equal(db.rows.length, 0);
+  assert.equal(pulls, 3);
+  assert.equal(cancelled, true);
+});
+
 test("same report_id is rate limited", async () => {
   const db = new FakeD1();
   const report = validReport();

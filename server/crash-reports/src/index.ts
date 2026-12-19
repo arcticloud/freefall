@@ -58,6 +58,50 @@ function isCrashReport(value: unknown): value is CrashReport {
   return UUID_RE.test(obj.report_id as string);
 }
 
+type BodyRead =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; reason: "too_large" | "bad_body" };
+
+async function readBodyLimited(request: Request, limit: number): Promise<BodyRead> {
+  if (!request.body) {
+    return { ok: true, bytes: new Uint8Array(0) };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value) {
+        total += value.byteLength;
+        if (total > limit) {
+          try {
+            await reader.cancel();
+          } catch {
+            // The oversized body is rejected either way.
+          }
+          return { ok: false, reason: "too_large" };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return { ok: false, reason: "bad_body" };
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname !== "/v1/crash") {
@@ -80,19 +124,17 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
     }
   }
 
-  let body: ArrayBuffer;
-  try {
-    body = await request.arrayBuffer();
-  } catch {
+  const body = await readBodyLimited(request, MAX_BODY_BYTES);
+  if (!body.ok) {
+    if (body.reason === "too_large") {
+      return reply(413, { error: "body_too_large" });
+    }
     return reply(400, { error: "bad_body" });
-  }
-  if (body.byteLength > MAX_BODY_BYTES) {
-    return reply(413, { error: "body_too_large" });
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body.bytes));
   } catch {
     return reply(400, { error: "invalid_json" });
   }

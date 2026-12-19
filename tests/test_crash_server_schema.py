@@ -72,9 +72,13 @@ def test_privacy_page_exists_and_is_linked_from_the_footer_only() -> None:
         "text that you type",
         "contents of your files",
         "ip address",
+        "transport metadata",
+        "does not store it in the crash table",
         "90 days",
     ):
         assert phrase in page, phrase
+    assert "clears any report" not in page
+    assert "cannot be tied" not in page
 
     index = INDEX.read_text(encoding="utf-8")
     footer_start = index.rindex("<footer")
