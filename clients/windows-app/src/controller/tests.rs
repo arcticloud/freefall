@@ -5752,7 +5752,27 @@ fn background_without_a_private_app_moves_to_drive_once_and_no_safety_value_lowe
     assert_eq!(s.drawing_on, before.drawing_on);
     assert_eq!(s.launch_at_login, before.launch_at_login);
     assert_eq!(s.installer_stamp, before.installer_stamp);
-    assert!(s.countdown <= before.countdown, "a question may not wait longer");
+    assert_eq!(s.countdown, before.countdown, "the confirmation countdown is unchanged");
+    // The complete protected record is equal after the authorized changes.
+    let mut expected_protected = crate::seal::Safety::of(&before);
+    expected_protected.mode = "drive".into();
+    expected_protected.drive_consent = true;
+    expected_protected.acting_default = true;
+    expected_protected.schema_version = crate::settings_migrate::CURRENT;
+    assert_eq!(
+        crate::seal::Safety::of(&s),
+        expected_protected,
+        "every other protected field is exactly as before"
+    );
+    let expected = Settings {
+        mode: "drive".into(),
+        drive_consent: true,
+        start_mode_chosen: true,
+        acting_default: true,
+        schema_version: crate::settings_migrate::CURRENT,
+        ..before.clone()
+    };
+    assert_eq!(s, expected, "the step changes only the acting default and the stamp");
     // Both documents, then the restart is a no-op.
     let on_disk = crate::settings::load_from(&h.dir);
     assert!(on_disk.mode == "drive" && on_disk.drive_consent && on_disk.acting_default);
@@ -5839,4 +5859,236 @@ fn a_future_schema_version_changes_nothing_and_runs_with_the_sealed_values() {
     assert_eq!(again.rec.borrow().safety_writes, after_first);
     assert_eq!(again.ctl.settings().schema_version, 99);
     assert!(again.ctl.settings().mode == "background" && !again.ctl.settings().acting_default);
+}
+
+// ---- 026-L3-settings-schema fix round 1 ----
+
+/// A legacy protected copy: the Safety record with `schema_version` omitted
+/// (every copy before 0.2.6 had no stamp).
+fn legacy_seal(s: &Settings) -> crate::seal::Stored {
+    let mut v = serde_json::to_value(crate::seal::Safety::of(s)).unwrap();
+    v.as_object_mut().unwrap().remove("schema_version");
+    crate::seal::Stored::Found(v.to_string())
+}
+
+#[test]
+fn a_legacy_025_profile_already_moved_is_stamped_and_the_restart_is_quiet() {
+    let doc = fixture_document("acting-default-025.json");
+    let before: Settings = serde_json::from_str(&doc).unwrap();
+    assert!(before.acting_default);
+    let dir = crate::settings::temp_dir("controller-schema-legacy-moved");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = legacy_seal(&before);
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, crate::settings_migrate::CURRENT, "stamped");
+    let expected = Settings { schema_version: crate::settings_migrate::CURRENT, ..before.clone() };
+    assert_eq!(s, expected, "the already-applied behavior is skipped; only the stamp changed");
+    assert_eq!(h.rec.borrow().safety_writes, 1, "both documents stamped once");
+    assert_eq!(crate::settings::load_from(&h.dir).schema_version, crate::settings_migrate::CURRENT);
+    let sealed = sealed_safety(&rec);
+    assert_eq!(sealed.schema_version, crate::settings_migrate::CURRENT);
+    assert!(sealed.acting_default && sealed.mode == "dry-run");
+    // The stamped documents make the restart a no-op.
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, 1, "no write on the restart");
+    assert_eq!(again.ctl.settings(), &s);
+}
+
+#[test]
+fn a_future_seal_with_an_extra_field_keeps_its_known_values_without_a_question_or_write() {
+    let doc = fixture_document("dry-run-default.json");
+    let seal_text = settings_fixture("future-seal-extra.json");
+    let dir = crate::settings::temp_dir("controller-schema-future-seal-extra");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(seal_text.clone());
+    let mut h = harness_at(dir.clone(), rec.clone());
+    assert!(h.ctl.view().settings_ask.is_none(), "no start-up question for a future copy");
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, 99);
+    assert!(s.mode == "background" && s.confirm_risky, "the known protected fields of the future copy");
+    assert_eq!(s.countdown, 15.0);
+    assert!(s.memory_enabled && s.disclosure_accepted);
+    assert_eq!(h.rec.borrow().safety_writes, 0, "nothing written");
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes(), "file untouched");
+    assert_eq!(h.rec.borrow().safety, crate::seal::Stored::Found(seal_text.clone()), "copy untouched");
+    // A later save in this session does not rewrite either future document.
+    let mut change = s.clone();
+    change.voice_rate = 1.4;
+    h.act(UiAction::SaveSettings { settings: change });
+    assert_eq!(h.rec.borrow().safety_writes, 0, "read-only session");
+    assert_eq!(h.rec.borrow().safety, crate::seal::Stored::Found(seal_text));
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes());
+    // A restart runs the same known values and still writes nothing.
+    let again = harness_at(dir, rec);
+    assert!(again.ctl.view().settings_ask.is_none());
+    assert_eq!(again.rec.borrow().safety_writes, 0);
+    assert_eq!(again.ctl.settings().schema_version, 99);
+    assert!(again.ctl.settings().mode == "background" && again.ctl.settings().countdown == 15.0);
+}
+
+#[test]
+fn a_future_file_with_an_older_seal_runs_with_the_sealed_values_and_writes_nothing() {
+    let doc = fixture_document("future-99.json");
+    let dir = crate::settings::temp_dir("controller-schema-future-file-old-seal");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let older = Settings {
+        mode: "dry-run".into(),
+        confirm_risky: true,
+        drive_consent: false,
+        disclosure_accepted: false,
+        ..Settings::default()
+    };
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = legacy_seal(&older);
+    let h = harness_at(dir.clone(), rec.clone());
+    assert!(h.ctl.view().settings_ask.is_none(), "no question");
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, 99, "the future stamp is kept in memory");
+    assert_eq!(s.mode, "dry-run", "runs with the protected copy's values");
+    assert!(!s.disclosure_accepted && !s.acting_default, "no step ran");
+    assert_eq!(h.rec.borrow().safety_writes, 0, "nothing written");
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes(), "future file untouched");
+    // A later save does not rewrite the future file either.
+    let mut change = s.clone();
+    change.voice_rate = 1.4;
+    let mut h = h;
+    h.act(UiAction::SaveSettings { settings: change });
+    assert_eq!(h.rec.borrow().safety_writes, 0);
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes());
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, 0);
+    assert_eq!(again.ctl.settings().mode, "dry-run");
+    assert_eq!(again.ctl.settings().schema_version, 99);
+}
+
+#[test]
+fn mismatched_future_versions_are_read_only_even_with_a_pending_installer_transfer() {
+    use crate::autostart::MachineTransfer;
+    // (1) Future settings file, older protected copy, pending confirmed
+    // installer choice that would otherwise change launch_at_login and write.
+    let dir = crate::settings::temp_dir("controller-schema-mismatch-file");
+    let mut future: serde_json::Value = serde_json::from_str(&settings_fixture("future-99.json")).unwrap();
+    future.as_object_mut().unwrap().insert("installer_stamp".into(), serde_json::json!("run-1"));
+    let future_bytes = serde_json::to_vec_pretty(&future).unwrap();
+    std::fs::write(dir.join(crate::settings::FILE), &future_bytes).unwrap();
+    let old_settings = Settings {
+        mode: "background".into(),
+        confirm_risky: true,
+        disclosure_accepted: true,
+        launch_at_login: true,
+        installer_stamp: Some("run-1".into()),
+        ..Settings::default()
+    };
+    let pending = MachineTransfer { on: false, stamp: "run-2".into(), confirmed: true };
+    let mut safety_writes = 0usize;
+    let mut file_writes = 0usize;
+    let mut count_safety = |_: &Settings| -> Result<(), String> {
+        safety_writes += 1;
+        Ok(())
+    };
+    let mut count_file = |_: &std::path::Path, _: &Settings| -> Result<(), String> {
+        file_writes += 1;
+        Ok(())
+    };
+    let boot = crate::settings_migrate::boot_with(
+        &dir,
+        legacy_seal(&old_settings),
+        Some(&pending),
+        None,
+        &mut count_safety,
+        &mut count_file,
+    );
+    assert!(boot.read_only && boot.ask.is_none());
+    assert_eq!((safety_writes, file_writes), (0, 0), "nothing written despite the pending transfer");
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), future_bytes, "future file untouched");
+    assert_eq!(boot.settings.schema_version, 99);
+    assert_eq!(boot.settings.launch_at_login, true, "the installer transfer is not applied");
+    assert_eq!(boot.settings.mode, "background", "the protected copy's values");
+
+    // (2) Future protected copy with an extra field, older settings file,
+    // pending confirmed installer choice that would turn launch_at_login on.
+    let dir = crate::settings::temp_dir("controller-schema-mismatch-seal");
+    let mut file_doc: serde_json::Value = serde_json::from_str(&settings_fixture("dry-run-default.json")).unwrap();
+    file_doc.as_object_mut().unwrap().insert("installer_stamp".into(), serde_json::json!("run-1"));
+    let file_bytes = serde_json::to_vec_pretty(&file_doc).unwrap();
+    std::fs::write(dir.join(crate::settings::FILE), &file_bytes).unwrap();
+    let seal_text = settings_fixture("future-seal-extra.json");
+    let pending = MachineTransfer { on: true, stamp: "run-2".into(), confirmed: true };
+    let mut safety_writes = 0usize;
+    let mut file_writes = 0usize;
+    let mut count_safety = |_: &Settings| -> Result<(), String> {
+        safety_writes += 1;
+        Ok(())
+    };
+    let mut count_file = |_: &std::path::Path, _: &Settings| -> Result<(), String> {
+        file_writes += 1;
+        Ok(())
+    };
+    let boot = crate::settings_migrate::boot_with(
+        &dir,
+        crate::seal::Stored::Found(seal_text),
+        Some(&pending),
+        None,
+        &mut count_safety,
+        &mut count_file,
+    );
+    assert!(boot.read_only && boot.ask.is_none(), "no question, read-only");
+    assert_eq!((safety_writes, file_writes), (0, 0), "nothing written despite the pending transfer");
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), file_bytes, "older file untouched");
+    assert_eq!(boot.settings.schema_version, 99);
+    assert_eq!(boot.settings.launch_at_login, false, "the installer transfer is not applied");
+    assert!(boot.settings.mode == "background" && boot.settings.countdown == 15.0, "known protected fields used");
+}
+
+#[test]
+fn a_failed_file_write_after_the_seal_commits_is_repaired_on_restart_without_a_tamper_notice() {
+    let doc = fixture_document("background-no-private-app.json");
+    let dir = crate::settings::temp_dir("controller-schema-write-fail");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&doc);
+    // Make the settings file's atomic save fail: its temp path is a folder.
+    let obstruction = dir.join(format!(".{}.{}.tmp", crate::settings::FILE, std::process::id()));
+    std::fs::create_dir_all(&obstruction).unwrap();
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    assert!(s.mode == "drive" && s.drive_consent && s.acting_default);
+    assert_eq!(s.schema_version, crate::settings_migrate::CURRENT);
+    assert_eq!(h.rec.borrow().safety_writes, 1, "the protected copy committed");
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes(), "the file stayed stale");
+    let sealed_after_migration = h.rec.borrow().safety.clone();
+    // The next start repairs only the stale file from the committed copy.
+    std::fs::remove_dir_all(&obstruction).unwrap();
+    let again = harness_at(dir.clone(), rec.clone());
+    assert_eq!(again.ctl.settings(), &s, "the same migrated values");
+    assert!(again.ctl.view().settings_ask.is_none());
+    assert!(
+        again.ctl.view().notices.iter().all(|n| !n.contains("changed outside Heffy")),
+        "no tamper notice: {:?}",
+        again.ctl.view().notices
+    );
+    assert_eq!(again.rec.borrow().safety_writes, 1, "the committed seal is not rewritten");
+    assert_eq!(again.rec.borrow().safety, sealed_after_migration);
+    let on_disk = crate::settings::load_from(&dir);
+    assert_eq!(on_disk, s, "the stale file was repaired from the protected copy");
+    assert_eq!(on_disk.schema_version, crate::settings_migrate::CURRENT);
+}
+
+#[test]
+fn saves_never_take_the_schema_stamp_from_the_caller() {
+    let mut h = Harness::connected(accepted());
+    let current = h.ctl.settings().schema_version;
+    assert_eq!(current, crate::settings_migrate::CURRENT, "the controller stamped the profile");
+    for stamp in [0u32, 1, 99] {
+        let mut s = h.ctl.settings().clone();
+        s.schema_version = stamp;
+        s.voice_rate = 1.0 + stamp as f64 / 100.0;
+        h.act(UiAction::SaveSettings { settings: s });
+        assert_eq!(h.ctl.settings().schema_version, current, "caller stamp {stamp} ignored");
+        assert_eq!(crate::settings::load_from(&h.dir).schema_version, current, "file keeps {current}");
+        assert_eq!(sealed_safety(&h.rec).schema_version, current, "copy keeps {current}");
+    }
 }

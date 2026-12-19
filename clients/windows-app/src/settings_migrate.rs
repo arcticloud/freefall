@@ -1,22 +1,25 @@
-//! The settings schema version and its migration chain (issue 7).
+//! The settings schema version, its migration chain and the start-up
+//! decision over both settings documents (issue 7).
 //!
 //! Every settings document — `settings.json` and the safety copy in
 //! Credential Manager — carries a `schema_version`. A document without the
 //! field, or with the 0 an unstamped write leaves, is version 1: everything
-//! before 0.2.6. The chain runs once, before the controller reads the
-//! settings, on the values the protected copy vouches for, and stamps both
-//! documents when it ran. A profile whose "keep the file's values?"
-//! question is still open waits, as the one-off migration of 0.2.5 did; a
-//! corrupted copy is left as it is.
+//! before 0.2.6. Both raw documents are read before anything is repaired or
+//! written. A profile from a version newer than this build is never
+//! rewritten or repaired: its known protected fields are used read-only for
+//! the session and no start-up question appears. A corrupted copy is left as
+//! it is and still asks.
 //!
-//! A step only changes what the schema changed: it never lowers a safety
-//! setting, never writes a key and never touches Credential Manager beyond
-//! Heffy's own settings copy. A document from a version newer than this
-//! build is left alone entirely: the profile runs with the protected copy's
-//! values and one log line says so.
+//! Migration steps are pure functions on the settings documents: they never
+//! write anything and never touch Credential Manager. The migrated documents
+//! are saved once after all steps through the normal settings save path. A
+//! step only changes what the schema changed: it never lowers a safety
+//! setting and never writes a key.
 
 use crate::contracts::Settings;
+use crate::seal::{Start, Stored, Why};
 use serde_json::Value;
+use std::path::Path;
 
 /// The schema this build writes: one more than the steps the chain has.
 pub const CURRENT: u32 = 1 + STEPS.len() as u32;
@@ -48,6 +51,7 @@ pub fn version_of(raw: &Value) -> u32 {
 
 /// Whether any document is from a version this build does not know: the
 /// chain then runs nothing and writes nothing.
+#[allow(dead_code)]
 pub fn future(file_raw: Option<&Value>, seal_raw: Option<&Value>) -> bool {
     [file_raw, seal_raw].into_iter().flatten().any(|raw| version_of(raw) > CURRENT)
 }
@@ -67,39 +71,264 @@ pub struct Migration {
     pub version: u32,
 }
 
-/// The schema version that 0.2.5's one-off migration brought a profile to:
-/// the sealed `acting_default` flag says it ran, so such a profile is at
-/// least here even before it carries a stamp.
-const ONE_OFF_VERSION: u32 = 2;
-
 /// The chain at the start of the app. `settings` is what the controller
 /// would run with: the protected copy's values over the file's, so the
 /// steps decide on the values the copy vouches for. The chain runs only
 /// while the profile is below [`CURRENT`], and a restart does not run a
 /// step again: the stamped documents say the chain was here.
+#[allow(dead_code)]
 pub fn at_start(settings: &Settings, file_raw: Option<&Value>, seal_raw: Option<&Value>) -> Migration {
     if future(file_raw, seal_raw) {
         let version = [file_raw, seal_raw].into_iter().flatten().map(version_of).max().unwrap_or(CURRENT);
         return Migration { settings: None, ran: Vec::new(), future: true, version };
     }
+    let file_version = file_raw.map(version_of);
+    let seal_version = seal_raw.map_or(1, version_of);
+    at_versions(settings, file_version, seal_version)
+}
+
+/// The chain for the two documents' schema versions. `file_version` is None
+/// when there is no settings file. Pure: it returns the settings the
+/// documents should hold; the caller saves them once through the normal
+/// settings save path.
+pub fn at_versions(settings: &Settings, file_version: Option<u32>, seal_version: u32) -> Migration {
+    if seal_version > CURRENT || file_version.is_some_and(|v| v > CURRENT) {
+        let version = [file_version, Some(seal_version)].into_iter().flatten().max().unwrap_or(CURRENT);
+        return Migration { settings: None, ran: Vec::new(), future: true, version };
+    }
     // The protected copy decides the profile's version when it was read;
     // the chain only runs for a profile whose copy was readable, which the
     // caller guards.
-    let mut version = seal_raw.map_or(1, version_of);
-    if version <= 1 && settings.acting_default {
-        version = ONE_OFF_VERSION;
-    }
-    if version >= CURRENT {
-        return Migration { settings: None, ran: Vec::new(), future: false, version };
-    }
     let mut s = settings.clone();
     let mut ran = Vec::new();
-    for (i, step) in STEPS.iter().enumerate().skip(version as usize - 1) {
+    for (i, step) in STEPS.iter().enumerate() {
+        // Step `i` turns version `i + 1` into `i + 2`.
+        if (i as u32 + 1) < seal_version {
+            continue;
+        }
+        // 0.2.5's one-off wrote its flag but no stamp (an older copy of this
+        // very file): the step already ran. Skip it, but stamp the documents.
+        if i == 0 && seal_version <= 1 && settings.acting_default {
+            continue;
+        }
         step(&mut s);
         ran.push(i as u32 + 2);
     }
+    let needs_stamp = seal_version < CURRENT || file_version.is_some_and(|v| v < CURRENT) || !ran.is_empty();
+    if !needs_stamp {
+        return Migration { settings: None, ran, future: false, version: seal_version };
+    }
     s.schema_version = CURRENT;
-    Migration { settings: Some(s), ran, future: false, version }
+    Migration { settings: Some(s), ran, future: false, version: seal_version }
+}
+
+/// What the start of the app decided about both settings documents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Boot {
+    /// The settings this session runs with.
+    pub settings: Settings,
+    /// The start-up question ("keep the values from your settings file?"):
+    /// the file's settings and why Heffy asks. None: no question.
+    pub ask: Option<(Settings, Why)>,
+    /// The notice when the file was changed outside Heffy and the stored
+    /// values were kept.
+    pub notice: Option<String>,
+    /// A document is from a newer schema: both documents are kept as they
+    /// are for the whole session (no write, no repair, no question).
+    pub read_only: bool,
+}
+
+/// The start-up settings check, called once by the controller before it
+/// reads the settings. Reads both documents as raw JSON first, decides the
+/// schema state before any repair or write, and saves through
+/// `safety_write` and the settings file only when something changed.
+pub fn boot(
+    data_dir: &Path,
+    stored: Stored,
+    safety_write: &mut dyn FnMut(&Settings) -> Result<(), String>,
+) -> Boot {
+    let machine = crate::autostart::installed_machine_transfer();
+    let had_protected_copy = matches!(stored, Stored::Found(_));
+    let legacy = if had_protected_copy || machine.is_some() {
+        None
+    } else {
+        crate::autostart::installed_choice()
+    };
+    boot_with(
+        data_dir,
+        stored,
+        machine.as_ref(),
+        legacy,
+        safety_write,
+        &mut |dir, s| crate::settings::save_to(dir, s),
+    )
+}
+
+/// The same start-up decision with the installer record and the two write
+/// ports passed in, so tests can exercise a pending installer transfer and
+/// a failed file write without the real registry.
+pub fn boot_with(
+    data_dir: &Path,
+    stored: Stored,
+    machine: Option<&crate::autostart::MachineTransfer>,
+    legacy_choice: Option<bool>,
+    safety_write: &mut dyn FnMut(&Settings) -> Result<(), String>,
+    file_write: &mut dyn FnMut(&Path, &Settings) -> Result<(), String>,
+) -> Boot {
+    use crate::controller::applog::{kind, log};
+    let (file_settings, file_raw, exists) = crate::settings::load_start(data_dir);
+    let seal_value: Option<Value> = match &stored {
+        Stored::Found(json) => serde_json::from_str::<Value>(json).ok(),
+        _ => None,
+    };
+    let file_version = file_raw.as_ref().map(version_of);
+    let seal_version = seal_value.as_ref().map(version_of);
+    let had_protected_copy = matches!(stored, Stored::Found(_));
+
+    // A document from a newer schema: use the known protected fields,
+    // read-only for the session; never rewrite, never repair, no question.
+    let future_version = [file_version, seal_version].into_iter().flatten().filter(|v| *v > CURRENT).max();
+    if let Some(version) = future_version {
+        log(&format!(
+            "settings: schema version {} is newer than this build ({}); Heffy runs with the protected copy's values and changed nothing",
+            version, CURRENT
+        ));
+        return match crate::seal::start(&file_settings, exists, stored) {
+            Start::Use { mut settings, .. } => {
+                settings.schema_version = version;
+                Boot { settings, ask: None, notice: None, read_only: true }
+            }
+            Start::Ask { running, file, why } => {
+                log(match why {
+                    Why::Missing => "settings: no protected copy; asking",
+                    Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
+                });
+                Boot { settings: running, ask: Some((file, why)), notice: None, read_only: true }
+            }
+        };
+    }
+
+    let file_ver = file_version.unwrap_or(1);
+    let seal_ver = seal_version.unwrap_or(1);
+    let sealed_readable = matches!(&stored, Stored::Found(json) if crate::seal::decode_copy(json).is_ok());
+    // The protected copy is at a newer known schema than the file (a save
+    // of the file failed after the copy committed): repair only the file
+    // from the committed copy, with no tamper notice and no copy rewrite.
+    let stale = sealed_readable && exists && file_raw.is_some() && seal_ver > file_ver;
+
+    let mut notice = None;
+    let mut settings;
+    let mut start_write = false;
+    let mut start_file_due = false;
+    if stale {
+        let Stored::Found(json) = &stored else {
+            unreachable!("a readable protected copy is stored");
+        };
+        let safety = crate::seal::decode_copy(json).expect("a readable protected copy");
+        settings = safety.apply(&file_settings);
+    } else {
+        match crate::seal::start(&file_settings, exists, stored) {
+            Start::Use { settings: start_settings, write, notice: n } => {
+                settings = start_settings;
+                start_write = write;
+                start_file_due = write && exists;
+                if let Some(n) = n {
+                    log("settings: the file was changed outside the app; the stored values were kept");
+                    notice = Some(n);
+                }
+            }
+            Start::Ask { running, file, why } => {
+                log(match why {
+                    Why::Missing => "settings: no protected copy; asking",
+                    Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
+                });
+                return Boot { settings: running, ask: Some((file, why)), notice: None, read_only: false };
+            }
+        }
+    }
+
+    // The installer's sign-in choice: sealed in the protected copy, applied
+    // once when a new confirmed stamp arrives.
+    let mut transfer_write = false;
+    if let Some(t) = crate::autostart::trusted_installer_transfer(
+        had_protected_copy,
+        settings.installer_stamp.as_deref(),
+        machine.map(|m| (m.on, m.stamp.as_str(), m.confirmed)),
+        legacy_choice,
+    ) {
+        let changed = t.apply && settings.launch_at_login != t.on;
+        let stamp_changed = settings.installer_stamp != t.stamp;
+        if changed || stamp_changed {
+            if t.apply {
+                settings.launch_at_login = t.on;
+            }
+            settings.installer_stamp = t.stamp;
+            if changed {
+                log("settings: the installer's sign-in choice was applied");
+            } else if !t.apply && stamp_changed {
+                log("settings: an unconfirmed installer choice kept the sealed sign-in setting");
+            }
+            transfer_write = true;
+        }
+    }
+
+    // The schema chain runs over the protected copy's values, once, after
+    // the start checks and the installer choice. The steps are pure.
+    let before_migration = settings.clone();
+    let migrated_settings = if sealed_readable {
+        let file_version_for_chain = if stale { Some(seal_ver) } else { file_version };
+        at_versions(&settings, file_version_for_chain, seal_ver).settings
+    } else {
+        None
+    };
+    let migrated = migrated_settings.is_some();
+    let mut migration_log = None;
+    if let Some(m) = migrated_settings {
+        if m.mode != settings.mode {
+            migration_log = Some("settings: Heffy acts by default now: the mode moved to Drive");
+        }
+        settings = m;
+    }
+
+    // Save once through the normal settings save path, after all steps.
+    let safety_due = start_write || transfer_write || migrated;
+    let mut committed = true;
+    if safety_due {
+        match safety_write(&settings) {
+            Ok(()) => {
+                if start_write {
+                    log("settings: protected copy written");
+                }
+            }
+            Err(e) => {
+                log(&format!("settings: the protected copy was not written: {}", kind(&e)));
+                committed = false;
+            }
+        }
+    }
+    if let Some(line) = migration_log {
+        log(line);
+    }
+    if committed && migrated {
+        log(&format!("settings: the settings schema was migrated to version {}", CURRENT));
+    }
+    if stale && !migrated && !transfer_write && !start_write {
+        log("settings: the settings file was older than the protected copy and was written again from it");
+    }
+    let mut file_due = start_file_due || transfer_write || (migrated && exists && committed) || stale;
+    if !committed {
+        if migrated {
+            // The migration does not commit without the protected copy.
+            settings = before_migration;
+        }
+        file_due = start_file_due || transfer_write || stale;
+    }
+    if file_due {
+        if let Err(e) = file_write(data_dir, &settings) {
+            log(&format!("settings: {e}"));
+        }
+    }
+    Boot { settings, ask: None, notice, read_only: false }
 }
 
 #[cfg(test)]
@@ -131,13 +360,21 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_025_already_moved_is_current_until_a_later_step_comes() {
+    fn a_profile_025_already_moved_skips_the_step_but_is_stamped() {
         // 0.2.5's one-off wrote its flag but no stamp (an older copy of
-        // this very file): a restart must not run its step again.
+        // this very file): the step must not run again, and the documents
+        // still get their schema stamp.
         let v1 = json!({"schema_version": 0});
         let mut s = Settings::default();
         s.acting_default = true;
-        assert_eq!(at_start(&s, Some(&v1), Some(&v1)).settings, None, "nothing to run");
+        let first = at_start(&s, Some(&v1), Some(&v1));
+        assert!(first.ran.is_empty(), "the already-applied behavior is skipped");
+        let after = first.settings.expect("stamped");
+        assert_eq!(after.schema_version, CURRENT);
+        assert_eq!(after.mode, s.mode, "no value changed");
+        // The stamped documents: the next run is a no-op.
+        let stamped = json!({"schema_version": CURRENT});
+        assert_eq!(at_start(&after, Some(&stamped), Some(&stamped)).settings, None);
     }
 
     #[test]

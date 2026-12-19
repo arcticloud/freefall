@@ -341,25 +341,56 @@ pub enum Start {
     Ask { running: Settings, file: Settings, why: Why },
 }
 
+/// Decodes one stored copy. A copy from a schema newer than this build
+/// (`schema_version` above [`crate::settings_migrate::CURRENT`]) may carry
+/// fields this build does not know: they are dropped and the known
+/// protected fields are still validated strictly. Every known schema version
+/// is decoded strictly, unknown fields included.
+pub fn decode_copy(json: &str) -> Result<Safety, Why> {
+    let unreadable = || Why::Unreadable("the stored copy is not one Heffy wrote".into());
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|_| unreadable())?;
+    if crate::settings_migrate::version_of(&value) > crate::settings_migrate::CURRENT {
+        let known = serde_json::to_value(Safety::of(&Settings::default())).map_err(|_| unreadable())?;
+        let known_keys: Vec<String> = known
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        let Some(mut object) = value.as_object().cloned() else {
+            return Err(unreadable());
+        };
+        object.retain(|key, _| known_keys.contains(key));
+        serde_json::from_value::<Safety>(serde_json::Value::Object(object)).map_err(|_| unreadable())
+    } else {
+        serde_json::from_str::<Safety>(json).map_err(|_| unreadable())
+    }
+}
+
+/// Two protected records hold the same values: the schema stamp is not a
+/// safety value and never counts as the file being changed outside Heffy.
+fn same_protected(a: &Safety, b: &Safety) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.schema_version = 0;
+    b.schema_version = 0;
+    a == b
+}
+
 /// Decide at start from the file (`exists`: there is one) and the copy.
 pub fn start(file: &Settings, exists: bool, stored: Stored) -> Start {
     let stored = match stored {
-        Stored::Found(json) => match serde_json::from_str::<Safety>(&json) {
-            Ok(safety) => Ok(safety),
-            Err(_) => Err(Why::Unreadable("the stored copy is not one Heffy wrote".into())),
-        },
+        Stored::Found(json) => decode_copy(&json),
         Stored::Missing => Err(Why::Missing),
         Stored::Failed(e) => Err(Why::Unreadable(e)),
     };
     match stored {
         Ok(safety) => {
             let settings = safety.apply(file);
-            let notice = (exists && Safety::of(file) != safety).then(|| notice(&changes(file, &settings)));
+            let notice = (exists && !same_protected(&Safety::of(file), &safety)).then(|| notice(&changes(file, &settings)));
             Start::Use { write: notice.is_some(), settings, notice }
         }
         Err(why) => {
             let running = restrictive(file);
-            let at_default = Safety::of(file) == Safety::of(&Settings::default());
+            let at_default = same_protected(&Safety::of(file), &Safety::of(&Settings::default()));
             if why == Why::Missing && !exists {
                 // File presence and reading are separate operations. Only
                 // compiled defaults can initialize a brand new profile: a new
@@ -368,7 +399,7 @@ pub fn start(file: &Settings, exists: bool, stored: Stored) -> Start {
                 Start::Use { settings: Settings::new_install(), write: true, notice: None }
             } else if why == Why::Missing && at_default {
                 Start::Use { settings: file.clone(), write: true, notice: None }
-            } else if Safety::of(file) == Safety::of(&running) {
+            } else if same_protected(&Safety::of(file), &Safety::of(&running)) {
                 // Nothing to give up: run as the file says, write nothing
                 // (a copy that could not be read is left for the next start).
                 Start::Use { settings: running, write: why == Why::Missing, notice: None }
@@ -465,7 +496,7 @@ pub fn changes(file: &Settings, now: &Settings) -> Vec<Change> {
         .filter(|((_, a), (_, b))| a != b)
         .map(|((name, file), (_, now))| Change { name, file, now })
         .collect();
-    if out.is_empty() && Safety::of(file) != Safety::of(now) {
+    if out.is_empty() && !same_protected(&Safety::of(file), &Safety::of(now)) {
         out.push(Change { name: "Other settings", file: "changed".into(), now: "as set in Heffy".into() });
     }
     out
@@ -520,12 +551,10 @@ pub mod vault {
         }
     }
 
-    /// Stores the copy of `s`; the previous scheme's key goes.
+    /// Stores the copy of `s`. No key is deleted (the legacy seal key stays).
     pub fn write(service: &str, s: &crate::contracts::Settings) -> Result<(), String> {
         let blob = super::sealed_blob(s)?;
-        imp::write(&format!("{service}/{}", super::TARGET), super::TARGET, &blob)?;
-        let _ = imp::delete(&format!("{service}/{}", super::LEGACY_TARGET));
-        Ok(())
+        imp::write(&format!("{service}/{}", super::TARGET), super::TARGET, &blob)
     }
 
     pub fn delete(service: &str) -> Result<(), String> {
@@ -707,6 +736,30 @@ mod tests {
         assert!(notice.unwrap().contains("sign in"));
         assert!(!restrictive(&s).launch_at_login);
         assert_eq!(Safety::of(&s).apply(&Settings::default()).launch_at_login, s.launch_at_login);
+    }
+
+    /// A copy from a newer schema may carry fields this build does not know:
+    /// the known protected fields still load (strictly validated), while a
+    /// copy of a known schema with an extra field is still not one Heffy wrote.
+    #[test]
+    fn a_newer_copy_ignores_unknown_fields_but_validates_the_known_ones() {
+        let s = mine();
+        let mut future = serde_json::to_value(Safety::of(&s)).unwrap();
+        future["schema_version"] = serde_json::json!(99);
+        future["future_safety_field"] = serde_json::json!({"added_by": "a newer version"});
+        let decoded = decode_copy(&future.to_string()).unwrap();
+        assert_eq!(decoded.schema_version, 99);
+        assert_eq!(decoded.confirm_risky, s.confirm_risky);
+        assert_eq!(decoded.mode, s.mode);
+        assert_eq!(decoded.provider, s.provider);
+        assert_eq!(decoded.wake_word, s.wake_word);
+        // Known schema versions stay strict: an extra field is not Heffy's copy.
+        let mut known = serde_json::to_value(Safety::of(&s)).unwrap();
+        known["future_safety_field"] = serde_json::json!(1);
+        assert!(matches!(decode_copy(&known.to_string()), Err(Why::Unreadable(_))));
+        // A recognized protected field of the wrong type is still unreadable.
+        future["confirm_risky"] = serde_json::json!("yes");
+        assert!(matches!(decode_copy(&future.to_string()), Err(Why::Unreadable(_))));
     }
 
     /// The protected copy names the overlay switch `see_heffy`.
@@ -1007,7 +1060,11 @@ mod tests {
         let s = mine();
         vault::write(&service, &s).unwrap();
         assert_eq!(vault::read(&service), Stored::Found(Safety::of(&s).to_json()));
-        assert_eq!(vault::imp::read(&format!("{service}/{LEGACY_TARGET}")).unwrap(), None, "the old key is gone");
+        assert_eq!(
+            vault::imp::read(&format!("{service}/{LEGACY_TARGET}")).unwrap(),
+            Some(b"old key".to_vec()),
+            "no key is deleted: the legacy seal key stays"
+        );
         // Edited by hand to a value someone knows: not a copy.
         let typed: Vec<u8> = "k".repeat(64).encode_utf16().flat_map(u16::to_le_bytes).collect();
         vault::imp::write(&format!("{service}/{TARGET}"), TARGET, &typed).unwrap();
