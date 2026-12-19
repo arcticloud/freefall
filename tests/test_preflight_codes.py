@@ -124,6 +124,7 @@ def _fake_probes(**over):
         "disk": lambda: (8 * 1024 * 1024 * 1024, True),
         "webview2": lambda: True,
         "writable": lambda: True,
+        "writable_local": lambda: True,
         "first_run": lambda: True,
     }
     base.update(over)
@@ -137,6 +138,7 @@ PROBE_CASES = [
     ({"disk": lambda: (pc.MIN_FREE_DISK_BYTES - 1, True)}, "low_disk"),
     ({"webview2": lambda: False}, "webview2_missing"),
     ({"writable": lambda: False}, "no_permission"),
+    ({"writable_local": lambda: False}, "no_permission"),
 ]
 
 
@@ -172,20 +174,24 @@ def test_low_disk_is_only_a_first_run_requirement_and_probe_failure_is_unknown()
 def test_writable_folder_checks_directory_type_and_effective_permission(tmp_path):
     folder = tmp_path / "Heffy"
     folder.mkdir()
-    assert pc._writable_folder(folder, probe=lambda _p: True)
+    assert pc._writable_folder(folder, probe=lambda _p, _r=None: True)
     blocker_file = tmp_path / "HeffyFile"
     blocker_file.write_text("x", encoding="utf-8")
-    assert not pc._writable_folder(blocker_file, probe=lambda _p: True), "a regular file is not a folder"
+    assert not pc._writable_folder(blocker_file, probe=lambda _p, _r=None: True), "a regular file is not a folder"
     missing_under_file = blocker_file / "child"
-    assert not pc._writable_folder(missing_under_file, probe=lambda _p: True)
+    assert not pc._writable_folder(missing_under_file, probe=lambda _p, _r=None: True)
     missing = tmp_path / "new" / "Heffy"
-    seen: list[Path] = []
-    assert pc._writable_folder(missing, probe=lambda p: seen.append(p) or True)
-    assert seen == [tmp_path], "a missing folder is checked on its existing parent"
-    assert not pc._writable_folder(folder, probe=lambda _p: False)
+    seen: list[tuple[Path, int | None]] = []
+    assert pc._writable_folder(missing, probe=lambda p, r: seen.append((p, r)) or True)
+    assert seen == [(tmp_path, pc.FILE_ADD_SUBDIRECTORY)], (
+        "a missing folder is checked on its existing parent for the right that creates a folder"
+    )
+    assert not pc._writable_folder(folder, probe=lambda _p, _r=None: False)
     if sys.platform == "win32":
         assert pc._win_dir_writable(folder)
+        assert pc._win_dir_writable(tmp_path, pc.FILE_ADD_SUBDIRECTORY)
         assert not pc._win_dir_writable(blocker_file)
+        assert not pc._win_dir_writable(blocker_file, pc.FILE_ADD_SUBDIRECTORY)
 
 
 def test_disk_probe_uses_real_destination_volumes_and_distinguishes_failure(tmp_path):
@@ -207,13 +213,86 @@ def test_disk_probe_uses_real_destination_volumes_and_distinguishes_failure(tmp_
     assert pc._disk_space(dests, probe=all_fail) == (0, False)
 
 
-def test_webview2_registry_versions_must_be_well_formed_and_real():
-    for good in ("120.0.2210.91", "1.2.3", "131.0.2903.112"):
+def test_disk_probe_uses_the_bytes_available_to_the_caller(tmp_path):
+    """A disk quota limits the caller's available bytes, not the volume's
+    total free space; the app reads available-to-caller, so the doctor must
+    read the same number (Sol review round 2)."""
+    (tmp_path / "Heffy").mkdir()
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_free = kernel32.GetDiskFreeSpaceExW
+        get_free.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.ULARGE_INTEGER), wintypes.LPVOID, wintypes.LPVOID]
+        get_free.restype = wintypes.BOOL
+        available = wintypes.ULARGE_INTEGER(0)
+        assert get_free(str(tmp_path), ctypes.byref(available), None, None)
+        assert pc._caller_free_bytes(tmp_path) == int(available.value)
+        assert pc._disk_space([tmp_path]) == (int(available.value), True)
+    else:
+        import os
+
+        st = os.statvfs(tmp_path)
+        assert pc._caller_free_bytes(tmp_path) == int(st.f_bavail * st.f_frsize)
+
+
+def test_the_default_disk_probe_ignores_volume_wide_free_space_on_windows(tmp_path, monkeypatch):
+    (tmp_path / "Heffy").mkdir()
+    # A fake volume-wide answer: if the default probe used it, a quota
+    # would read as ready while startup blocks.
+    import shutil
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: (_i(10), _i(5), _i(1)))
+    if sys.platform == "win32":
+        real = pc._caller_free_bytes(tmp_path)
+        assert real is not None and real != 1
+        assert pc._disk_space([tmp_path]) == (real, True)
+    else:
+        monkeypatch.setattr("os.statvfs", lambda _p: type("S", (), {"f_bavail": 1, "f_frsize": 1})())
+        assert pc._disk_space([tmp_path]) == (1, True)
+
+
+def _i(n):
+    return n * 1024**3
+
+
+def test_webview2_versions_accept_preview_channels_and_stale_ones_stay_rejected():
+    for good in ("120.0.2210.91", "1.2.3", "131.0.2903.112", "120.0.2210.91-beta", "131.0.2903.112-dev", "131.0.2903.112-canary", "131.0.2903.112-BETA"):
         assert pc._valid_webview2_version(good), good
-    for bad in ("", "0.0.0.0", "0.0.1.0", "garbage", "120", "120.0", "120.x.0.0", "1.2.3.4.5", None, 120):
+    for bad in (
+        "",
+        "0.0.0.0",
+        "0.0.1.0",
+        "garbage",
+        "120",
+        "120.0",
+        "120.x.0.0",
+        "1.2.3.4.5",
+        None,
+        120,
+        "120.0.2210.91-",
+        "120.0.2210.91--beta",
+        "120.0.2210.91-nightly",
+        "120.0.2210.91-beta.9",
+        "0.0.0.0-beta",
+    ):
         assert not pc._valid_webview2_version(bad), bad
-    assert not pc._webview2_installed(lambda: ["junk", "0.0.0.0", "120.0"])
-    assert pc._webview2_installed(lambda: ["junk", "131.0.2903.112"])
+
+
+def test_a_stale_registry_entry_without_runtime_files_is_not_installed(tmp_path):
+    roots = [tmp_path / "WebView" / "Application"]
+    # A real numeric pv whose files are gone is a stale leftover, never an
+    # installed runtime; a preview-channel pv with its files present is real.
+    assert pc._webview2_installed(lambda: ["131.0.2903.112"], runtime_exists=lambda v: pc._webview2_runtime_exists(v, roots)) is False
+    folder = roots[0] / "131.0.2903.112"
+    folder.mkdir(parents=True)
+    assert pc._webview2_runtime_exists("131.0.2903.112", roots)
+    assert pc._webview2_runtime_exists("131.0.2903.112-beta", roots), "a preview-channel pv is registered under its numeric version"
+    assert pc._webview2_installed(lambda: ["junk", "0.0.0.0", "120.0"], runtime_exists=lambda _v: True) is False
+    assert pc._webview2_installed(lambda: ["junk", "131.0.2903.112-beta"], runtime_exists=lambda _v: True)
+    assert pc._webview2_installed(lambda: ["131.0.2903.112"], runtime_exists=lambda _v: True)
+    assert pc._webview2_installed(lambda: [], runtime_exists=lambda _v: True) is False
 
 
 def test_preflight_check_ready_blocked_and_not_applicable():
@@ -309,3 +388,48 @@ def test_diagnostics_contain_no_file_contents_or_secrets():
         key_like = "s" + "k-"
         assert "C:\\" not in text and "Users\\" not in text and key_like not in text
         assert "token" not in text.lower() and "password" not in text.lower()
+
+
+def test_access_denied_during_path_lookups_is_no_permission_and_the_doctor_answers(monkeypatch, tmp_path):
+    """A Windows access-denied error inside a path query must never abort
+    `doctor --json` before it printed anything (Sol review round 2); a denied
+    required data folder is the no_permission reason."""
+    roaming = tmp_path / "roaming"
+    roaming.mkdir()
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    monkeypatch.setattr(Path, "is_dir", lambda self, *args, **kwargs: False)
+    # The WebView2 runtime is here and readable; only the required data
+    # folders are denied, so the reason must be no_permission.
+    probes = replace(pc.live_probes(), webview2=lambda: True)
+    facts = pc.inspect(probes)
+    assert facts is not None and pc.blocker(facts) == "no_permission"
+    check = doctor_report.preflight_check(probes)
+    assert check["ok"] is False and check["status"] == "blocked"
+    assert check["detail"].startswith("no_permission:")
+    assert check["fix"] == pc.message("no_permission")[1]
+
+
+def test_the_minimum_build_covers_the_version_gated_apis_the_app_imports():
+    """The minimum is derived from the shipped binary: on an older Windows
+    build the exe does not even load (SetProcessDpiAwarenessContext needs
+    Windows 10 1703), so the doctor's minimum must match the app's copy
+    exactly (Sol review round 2)."""
+    win_rs = (ROOT / "clients/windows-app/src/ui/win.rs").read_text(encoding="utf-8")
+    platform_rs = (ROOT / "clients/windows-app/src/controller/platform.rs").read_text(encoding="utf-8")
+    gated = {
+        "GetDpiForWindow": 14_393,
+        "GetSystemMetricsForDpi": 14_393,
+        "AdjustWindowRectExForDpi": 14_393,
+        "GetDpiForMonitor": 14_393,
+        "SetProcessDpiAwarenessContext": 15_063,
+    }
+    for api, build in gated.items():
+        assert api in win_rs or api in platform_rs, f"{api} is no longer imported; update the table"
+        assert pc.MIN_WINDOWS_BUILD >= build, f"MIN_WINDOWS_BUILD does not cover {api}"
+    assert re.search(r"MIN_WINDOWS_BUILD: u32 = 15_063", _rust_source()), "the two minimums drifted apart"

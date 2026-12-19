@@ -14,16 +14,25 @@ from __future__ import annotations
 
 import os
 import platform
-import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-MIN_WINDOWS_BUILD = 10_240  # Windows 10 (1507); Windows 11 is build 22000+
+# Windows 10 1703, build 15063. Derived from the Windows APIs the shipped
+# binary itself imports: GetDpiForWindow and friends need Windows 10 1607
+# (build 14393) and SetProcessDpiAwarenessContext needs 1703 (build 15063).
+# On an older build Windows refuses to load heffy.exe at all, before the
+# gate could run; the installer would have to check that (a documented WiX
+# deferral in the report). Same value as `preflight::MIN_WINDOWS_BUILD`.
+MIN_WINDOWS_BUILD = 15_063  # Windows 11 is build 22000+
 MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024
 SETTINGS_FILE = "settings.json"
 WEBVIEW2_CLIENT = r"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+# The channels Microsoft's loader reports besides the stable Evergreen
+# runtime; a PC whose only runtime is a preview channel is one the shell
+# runs on. Same list as `preflight::WEBVIEW2_CHANNELS`.
+WEBVIEW2_CHANNELS = ("beta", "dev", "canary")
 WEBVIEW2_PLACES = [
     ("HKLM", rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
     ("HKLM", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
@@ -65,7 +74,7 @@ CODES: dict[str, tuple[str, str]] = {
         "Start Heffy from the Start menu as your usual Windows user, or ask an administrator to repair the folder's permissions.",
     ),
     "uac_declined": (
-        "Heffy needs your permission to finish installing, and the permission prompt was cancelled.",
+        "Heffy needs your permission to finish installing, and that permission was not given.",
         "Run the Heffy installer again and choose Yes when Windows asks for permission.",
     ),
 }
@@ -95,6 +104,8 @@ class Facts:
     heffy_running: bool = False
     old_version_blocks_upgrade: bool = False
     can_write_data_dir: bool = True
+    # The local data folder holds the WebView2 profile (%LOCALAPPDATA%\Heffy\WebView2).
+    can_write_local_dir: bool = True
     uac_declined: bool = False
     first_run: bool = True
 
@@ -116,7 +127,7 @@ def blocker(facts: Facts) -> str | None:
         return "low_disk"
     if not facts.webview2_installed:
         return "webview2_missing"
-    if not facts.can_write_data_dir:
+    if not facts.can_write_data_dir or not facts.can_write_local_dir:
         return "no_permission"
     if facts.uac_declined:
         return "uac_declined"
@@ -149,8 +160,24 @@ def _windows_version() -> tuple[int, int]:
     return int(version.major), int(version.build)
 
 
+def _exists(path: Path) -> bool:
+    """A path lookup that Windows denies is an unknown answer, never an
+    exception that aborts the doctor before it printed anything."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _first_run() -> bool:
-    return not (data_dir() / SETTINGS_FILE).exists()
+    return not _exists(data_dir() / SETTINGS_FILE)
 
 
 def _s_mode_enabled() -> bool:
@@ -166,13 +193,23 @@ def _s_mode_enabled() -> bool:
 
 def _valid_webview2_version(value: object) -> bool:
     """A real runtime version: 3 or 4 dot-separated ASCII numbers, positive
-    first number, not all zeros. Rejects malformed and stale placeholders."""
+    first number, not all zeros, optionally followed by `-{beta,dev,canary}`
+    (Microsoft's loader reports a preview-channel runtime with the channel
+    name appended, and a PC whose only runtime is a preview channel is one
+    the shell runs on). Rejects malformed and stale placeholders. Same
+    policy as `preflight::valid_webview2_version`."""
     if not isinstance(value, str):
         return False
     text = value.strip()
     if not text or len(text) > 64:
         return False
-    parts = text.split(".")
+    numbers, channel = (text.split("-", 1) + [""])[:2] if "-" in text else (text, "")
+    if not channel and numbers != text:
+        # A dash with nothing after it is junk, not a channel.
+        return False
+    if channel and ("-" in channel or channel.lower() not in WEBVIEW2_CHANNELS):
+        return False
+    parts = numbers.split(".")
     if not 3 <= len(parts) <= 4:
         return False
     for part in parts:
@@ -202,21 +239,49 @@ def _read_webview2_registry() -> list[object]:
     return values
 
 
-def _webview2_installed(read=_read_webview2_registry) -> bool:
-    return any(_valid_webview2_version(value) for value in read())
+def _webview2_runtime_folders() -> list[Path]:
+    """The documented Evergreen install roots: EdgeUpdate writes a `pv`
+    registry entry for the runtime, and its files live under
+    `Microsoft\\EdgeWebView\\Application\\<version>`."""
+    roots = []
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_name, "")
+        if base:
+            roots.append(Path(base) / "Microsoft" / "EdgeWebView" / "Application")
+    return roots
 
 
-def _win_dir_writable(path: Path) -> bool:
-    """Ask Windows whether this directory grants add-file access to this
-    token, through the effective DACL (os.access only checks the read-only
-    attribute on Windows). Opening an existing directory does not change it."""
-    if not path.is_dir():
+def _webview2_runtime_exists(version: str, roots: list[Path] | None = None) -> bool:
+    """The loader refuses a registry entry whose runtime files are gone, so
+    the doctor must too: a stale numeric `pv` alone is not an installed
+    runtime."""
+    # A preview-channel pv is registered under its numeric version.
+    numeric = version.split("-", 1)[0]
+    for root in roots if roots is not None else _webview2_runtime_folders():
+        if _exists(root / numeric):
+            return True
+    return False
+
+
+def _webview2_installed(read=_read_webview2_registry, runtime_exists=None) -> bool:
+    check = runtime_exists or _webview2_runtime_exists
+    return any(
+        _valid_webview2_version(value) and check(value.strip()) for value in read() if isinstance(value, str)
+    )
+
+
+def _win_dir_writable(path: Path, right: int | None = None) -> bool:
+    """Ask Windows whether this directory grants `right` (a file access
+    right) to this token, through the effective DACL (os.access only checks
+    the read-only attribute on Windows). Opening an existing directory does
+    not change it. Default: add-file, what writing the settings needs."""
+    if not _is_dir(path):
         return False
     try:
         import ctypes
         from ctypes import wintypes
 
-        FILE_ADD_FILE = 0x0002
+        desired = FILE_ADD_FILE if right is None else right
         FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
         OPEN_EXISTING = 3
         FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
@@ -239,7 +304,7 @@ def _win_dir_writable(path: Path) -> bool:
         close_handle.restype = wintypes.BOOL
         handle = create_file(
             str(path),
-            FILE_ADD_FILE,
+            desired,
             FILE_SHARE_ALL,
             None,
             OPEN_EXISTING,
@@ -254,23 +319,29 @@ def _win_dir_writable(path: Path) -> bool:
         return False
 
 
-def _dir_writable(path: Path) -> bool:
+FILE_ADD_FILE = 0x0002
+FILE_ADD_SUBDIRECTORY = 0x0004
+
+
+def _dir_writable(path: Path, right: int | None = None) -> bool:
     if sys.platform == "win32":
-        return _win_dir_writable(path)
+        return _win_dir_writable(path, right)
     return os.access(path, os.W_OK)
 
 
 def _writable_folder(target: Path | str | None = None, probe=None) -> bool:
     """Effective write permission on the real data folder destination. A
     regular file occupying the folder is refused, just as Rust's
-    `create_dir_all` refuses it."""
+    `create_dir_all` refuses it. When the folder does not exist yet, the
+    nearest existing ancestor must allow *creating* the folder, which on
+    Windows is the add-subdirectory right, not add-file."""
     folder = Path(target) if target is not None else data_dir()
     check = probe or _dir_writable
-    if folder.exists():
-        return folder.is_dir() and bool(check(folder))
+    if _exists(folder):
+        return _is_dir(folder) and bool(check(folder, None))
     for candidate in [folder, *folder.parents]:
-        if candidate.exists():
-            return candidate.is_dir() and bool(check(candidate))
+        if _exists(candidate):
+            return _is_dir(candidate) and bool(check(candidate, FILE_ADD_SUBDIRECTORY))
     return False
 
 
@@ -283,22 +354,58 @@ def disk_destinations(data: Path | None = None, local: Path | None = None, exe_d
     return dirs
 
 
+def _caller_free_bytes(path: Path) -> int | None:
+    """The bytes this user can still write on the volume that holds `path`
+    (its nearest existing folder): what Windows calls the free space
+    available to the caller, the same number `GetDiskFreeSpaceExW` gives the
+    app. Volume-wide free space would ignore a disk quota and report ready
+    on a volume the app cannot actually use. None when Windows cannot
+    answer; never a fake zero."""
+    existing = next((candidate for candidate in [path, *path.parents] if _exists(candidate)), None)
+    if existing is None:
+        return None
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_free = kernel32.GetDiskFreeSpaceExW
+            get_free.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.ULARGE_INTEGER), wintypes.LPVOID, wintypes.LPVOID]
+            get_free.restype = wintypes.BOOL
+            available = wintypes.ULARGE_INTEGER(0)
+            if not get_free(str(existing), ctypes.byref(available), None, None):
+                return None
+            return int(available.value)
+        except (OSError, AttributeError, ValueError):
+            return None
+    # POSIX statvfs f_bavail is also the caller's available bytes.
+    try:
+        import os
+
+        st = os.statvfs(existing)
+        return int(st.f_bavail * st.f_frsize)
+    except OSError:
+        return None
+
+
 def _disk_space(destinations: list[Path], probe=None) -> tuple[int, bool]:
-    """(minimum free bytes over destinations that answered, any answered).
-    A failed probe is unknown, never reported as zero free space."""
-    stat = probe or (lambda p: shutil.disk_usage(p).free)
+    """(minimum bytes available to the caller over destinations that
+    answered, any answered). A failed probe is unknown, never reported as
+    zero free space."""
+    stat = probe or _caller_free_bytes
     minimum: int | None = None
     for dest in destinations:
-        existing = next((candidate for candidate in [dest, *dest.parents] if candidate.exists()), None)
-        if existing is None:
-            continue
         try:
-            value = stat(existing)
+            value = stat(dest)
         except OSError:
             continue
         if value is None:
             continue
-        free = int(value)
+        try:
+            free = int(value)
+        except (TypeError, ValueError):
+            continue
         minimum = free if minimum is None else min(minimum, free)
     if minimum is None:
         return 0, False
@@ -307,6 +414,10 @@ def _disk_space(destinations: list[Path], probe=None) -> tuple[int, bool]:
 
 def _live_disk() -> tuple[int, bool]:
     return _disk_space(disk_destinations())
+
+
+def _local_dir_writable() -> bool:
+    return _writable_folder(local_dir())
 
 
 @dataclass(frozen=True)
@@ -320,6 +431,7 @@ class Probes:
     disk: object
     webview2: object
     writable: object
+    writable_local: object
     first_run: object
 
 
@@ -332,6 +444,7 @@ def live_probes() -> Probes:
         disk=_live_disk,
         webview2=_webview2_installed,
         writable=_writable_folder,
+        writable_local=_local_dir_writable,
         first_run=_first_run,
     )
 
@@ -358,6 +471,7 @@ def inspect(probes: Probes | None = None) -> Facts | None:
         heffy_running=False,
         old_version_blocks_upgrade=False,
         can_write_data_dir=bool(p.writable()),
+        can_write_local_dir=bool(p.writable_local()),
         uac_declined=False,
         first_run=bool(p.first_run()),
     )

@@ -21,6 +21,7 @@ READY_PREFLIGHT = SimpleNamespace(
     disk=lambda: (8 * 1024 * 1024 * 1024, True),
     webview2=lambda: True,
     writable=lambda: True,
+    writable_local=lambda: True,
     first_run=lambda: True,
 )
 
@@ -163,6 +164,14 @@ def test_a_blocked_microphone_and_confirmations_off(monkeypatch):
 
 
 def test_cli_prints_json_and_exits_1_when_not_ready(monkeypatch, capsys):
+    # The compatibility check is injected through the same entry point the
+    # CLI reaches it by (preflight_codes.live_probes), so this test never
+    # reads this PC's live Windows state (Sol review round 2).
+    import heffy.preflight_codes as pc
+    from heffy import home
+
+    monkeypatch.setattr(pc, "live_probes", lambda: READY_PREFLIGHT)
+    monkeypatch.setattr(home, "require_normal_user", lambda: None)
     monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: None)
     monkeypatch.setattr(doctor_report, "_port_open", lambda _port: False)
     monkeypatch.setattr(doctor_report, "_windows_microphone", lambda: "allowed")
@@ -171,6 +180,7 @@ def test_cli_prints_json_and_exits_1_when_not_ready(monkeypatch, capsys):
     assert cli.main(["doctor", "--json", "--port", "8799"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["checks"]["brain"]["detail"] == "No brain is running on 127.0.0.1:8799."
+    assert out["checks"]["compatibility"]["status"] == "ready"
     monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health())
     monkeypatch.setattr(doctor_report, "ask_model_check", lambda _port: {"value": checked()})
     assert cli.main(["doctor", "--json"]) == 0
