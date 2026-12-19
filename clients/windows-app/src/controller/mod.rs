@@ -261,6 +261,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(n) = &instance.notice {
         log(n);
     }
+    // After the single-instance guard: a second launch has already asked the
+    // running Heffy to open its panel, and only this first instance checks
+    // that this PC can run the app.
+    crate::preflight::startup_gate(args);
     #[cfg(windows)]
     return run_app(opts, instance.notice.clone());
     #[cfg(not(windows))]

@@ -591,3 +591,199 @@ fn the_user_environment_is_read_only_for_a_restart() {
     assert!(src.contains("reopen_env: if relaunch { win_env::user_env()"));
     assert!(!src.contains("reopen_env: win_env::user_env()"));
 }
+
+/// Finding 5 (round 3): an invalid test override for the waiter's reopen
+/// target is refused — the waiter starts nothing and never falls back to
+/// the real installed Heffy.
+#[cfg(windows)]
+#[test]
+fn an_invalid_test_reopen_target_refuses_and_never_names_the_installed_exe() {
+    // The one valid override: a local drive path that is a real file.
+    let me = std::env::current_exe().unwrap();
+    assert_eq!(test_reopen_target(me.as_os_str()), Some(me.clone()));
+    // UNC, a directory and a missing path are all invalid — and none of
+    // them may name the installed Heffy instead.
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"\\server\share\heffy.exe")), None);
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\Windows")), None);
+    assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\heffy-tests\missing\heffy.exe")), None);
+}
+
+/// A private updates folder holding a real (test-built) package whose
+/// ProductVersion is `package_version`, the signed-manifest stand-ins held
+/// beside it, and `Staged`/`Offer` matching its bytes.
+#[cfg(windows)]
+fn staged_folder(tag: &str, package_version: &str) -> (PathBuf, PathBuf, Staged, Offer) {
+    let root = std::env::temp_dir().join(format!("heffy-finish-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let local = root.join("Heffy");
+    let staged;
+    let offer;
+    {
+        let f = Folder::open(&local, true).unwrap().unwrap();
+        let name = "Heffy-windows-x64.msi";
+        let msi_path = f.path().join(name);
+        msi::make_package(&msi_path, package_version).unwrap();
+        let data = std::fs::read(&msi_path).unwrap();
+        let (sha256, size) = hash_reader(&mut &data[..], u64::MAX).unwrap();
+        f.write(MANIFEST, br#"{"version":"0.3.0"}"#).unwrap();
+        f.write(SIGNATURE, b"signature").unwrap();
+        staged = Staged {
+            version: package_version.into(),
+            name: name.into(),
+            sha256,
+            size,
+            notes_url: String::new(),
+        };
+        offer = Offer {
+            version: staged.version.clone(),
+            name: staged.name.clone(),
+            sha256: staged.sha256.clone(),
+            size: staged.size,
+            notes_url: String::new(),
+            releases_url: RELEASES_URL.into(),
+            path: Some(msi_path),
+        };
+    }
+    (root, local, staged, offer)
+}
+
+/// Sol review round 3, finding 2: the downgrade the signed verifier refuses
+/// is classified as `old_version_blocks_upgrade` and written where the app
+/// UI reads it (its sentence and action, not only `update.log`). The signed
+/// verifier still decides first, while every file is held, and the
+/// installer never runs.
+#[cfg(windows)]
+#[test]
+fn a_refused_downgrade_is_persisted_for_the_app_ui_with_its_sentence_and_action() {
+    use crate::preflight::{Code, message};
+    let (root, local, staged, offer) = staged_folder("downgrade", "0.3.0");
+    let verified = std::cell::Cell::new(0usize);
+    let held_while_verified = std::cell::Cell::new(false);
+    let msi_path = offer.path.clone().unwrap();
+    let verify = |_dir: &Path, current: &str| -> Outcome {
+        verified.set(verified.get() + 1);
+        held_while_verified.set(current == "0.3.1" && std::fs::OpenOptions::new().write(true).open(&msi_path).is_err());
+        Outcome::Failed("The update would not be newer than 0.3.1, so it was refused.".into())
+    };
+    let launch_called = std::cell::Cell::new(false);
+    let launch_elevated = |_: &Path, _: &[OsString], _: &[(OsString, OsString)]| -> Result<i32, u32> {
+        launch_called.set(true);
+        Ok(0)
+    };
+    let finish = Finish {
+        local: local.clone(),
+        system32: root.join("no-system32"),
+        installed: Some(root.join("heffy.exe")),
+        installed_version: Some("0.3.1".into()),
+        elevated: false,
+        env: vec![],
+        reopen_env: vec![],
+        verify: &verify,
+        launch_elevated: &launch_elevated,
+    };
+    assert_eq!(finish_in(&staged, false, &finish), Ok(None));
+    assert_eq!(verified.get(), 1, "the signed verifier decides first");
+    assert!(
+        held_while_verified.get(),
+        "verification runs while the folder, installer, manifest and signature are held"
+    );
+    assert!(!launch_called.get(), "a refused downgrade never starts the installer");
+    let folder = Folder::open(&local, false).unwrap().unwrap();
+    assert_eq!(read_refusal(&folder), Some(Code::OldVersionBlocksUpgrade));
+    let (sentence, action) = message(Code::OldVersionBlocksUpgrade);
+    let log = std::fs::read_to_string(folder.path().join(folder::LOG)).unwrap();
+    assert!(log.contains(sentence) && log.contains(action), "{log}");
+    assert!(
+        !declined(&folder, &staged.version),
+        "a refused downgrade is not a cancelled prompt"
+    );
+    drop(folder);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Sol review round 3, finding 2: UAC decline is read from the elevated
+/// launch result itself (`ShellExecuteExW` failing with ERROR_CANCELLED
+/// 1223), never from an MSI message. 1602 stays the person's cancellation
+/// (`declined.json`, no `uac_declined`) and 1925 is only an installer error.
+#[cfg(windows)]
+#[test]
+fn only_a_declined_elevation_launch_is_uac_declined_and_msi_codes_keep_their_meaning() {
+    use crate::preflight::{Code, message};
+    let (uac_sentence, uac_action) = message(Code::UacDeclined);
+    let cases: [(&str, Result<i32, u32>, i32, Option<Code>, &str); 4] = [
+        (
+            "elevation-cancelled",
+            Err(crate::preflight::ERROR_CANCELLED),
+            crate::preflight::ERROR_CANCELLED as i32,
+            Some(Code::UacDeclined),
+            "uac_declined",
+        ),
+        (
+            "msi-cancelled",
+            Ok(MSI_DECLINED),
+            MSI_DECLINED,
+            None,
+            "msiexec ended with 1602",
+        ),
+        ("msi-1925", Ok(1925), 1925, None, "msiexec ended with 1925"),
+        ("launch-error", Err(5), -1, None, "did not start"),
+    ];
+    for (tag, launch_result, expected_code, expected_refusal, log_fragment) in cases {
+        let (root, local, staged, offer) = staged_folder(tag, "0.3.0");
+        let verify = |_dir: &Path, current: &str| -> Outcome {
+            assert!(current != "0.3.1");
+            Outcome::Verified(offer.clone())
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let launch_elevated = |program: &Path, args: &[OsString], _env: &[(OsString, OsString)]| -> Result<i32, u32> {
+            seen.borrow_mut().push((
+                program.to_path_buf(),
+                args.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            ));
+            launch_result
+        };
+        let finish = Finish {
+            local: local.clone(),
+            system32: root.join("system32"),
+            installed: None,
+            installed_version: None,
+            elevated: false,
+            env: vec![],
+            reopen_env: vec![],
+            verify: &verify,
+            launch_elevated: &launch_elevated,
+        };
+        assert_eq!(finish_in(&staged, false, &finish), Ok(Some(expected_code)), "{tag}");
+        let folder = Folder::open(&local, false).unwrap().unwrap();
+        let (want_program, want_args) = msiexec_command(&finish.system32, &folder.path().join(&staged.name));
+        let want_args: Vec<String> = want_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [(want_program.clone(), want_args)].as_slice(),
+            "{tag}: the elevated launcher gets System32's msiexec and the held package"
+        );
+        assert_eq!(read_refusal(&folder), expected_refusal, "{tag}");
+        assert!(
+            declined(&folder, &staged.version),
+            "{tag}: not installed, so quitting does not retry"
+        );
+        let log = std::fs::read_to_string(folder.path().join(folder::LOG)).unwrap();
+        assert!(log.contains(log_fragment), "{tag}: {log}");
+        if expected_refusal == Some(Code::UacDeclined) {
+            assert!(
+                log.contains(uac_sentence) && log.contains(uac_action) && log.contains("uac_declined"),
+                "{tag}: the shared sentence and action are recorded: {log}"
+            );
+        } else {
+            assert!(
+                !log.contains(uac_sentence) && !log.contains("uac_declined"),
+                "{tag}: an MSI code or launch error is never read as UAC declined: {log}"
+            );
+        }
+        drop(folder);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

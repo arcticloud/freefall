@@ -42,6 +42,32 @@ pub fn system_dirs() -> SystemDirs {
     }
 }
 
+/// True when this process runs with administrator rights. `Err` when the
+/// token could not be read: the caller treats that as a refusal too.
+pub fn process_elevated() -> windows::core::Result<bool> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    let mut elevated = TOKEN_ELEVATION::default();
+    let mut size = 0u32;
+    // SAFETY: the pseudo process handle, an out-token owned on success, and
+    // a buffer sized for TokenElevation.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let result = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevated as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        let _ = CloseHandle(token);
+        result?;
+    }
+    Ok(elevated.TokenIsElevated != 0)
+}
+
 /// First thing in `main` of both executables, before any other thread:
 /// DLLs load from System32 only (S4b: not the current folder, not PATH, not
 /// the program's own folder; nothing Heffy needs ships next to it), and the
