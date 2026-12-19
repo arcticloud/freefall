@@ -370,6 +370,16 @@ pub fn affinity_epoch() -> u64 {
 /// stamped so the next grab demands a frame composed after it (S8/S11c);
 /// a restore is never stamped, because a frame made while the window was
 /// excluded shows less of Heffy, never more.
+///
+/// Microsoft documents layered windows as a prerequisite for
+/// `GetWindowDisplayAffinity`, and Heffy's WebView hosts are non-layered,
+/// so a refused read alone is not proof of a stale state. When the cache
+/// agrees that the window is already in the ordinary state and the read is
+/// refused, repeating the `WDA_NONE` write is exactly the redundant
+/// affinity operation that made a WebView2 host stop painting (owner bug
+/// 4) and it restores nothing, so that write is skipped; exclusion is
+/// different - protection must be established for real, so Windows is
+/// always asked and a failure stays a refusal (fail closed).
 fn apply_with(
     hwnd: isize,
     hide: bool,
@@ -380,13 +390,20 @@ fn apply_with(
 ) -> Result<(), String> {
     let want = if hide { WDA_EXCLUDE_VALUE } else { WDA_NONE_VALUE };
     let cached = s.hidden.contains(&hwnd) == hide;
-    if cached && actual(hwnd) == Some(want) {
+    let read = actual(hwnd);
+    if cached && read == Some(want) {
         s.report(hwnd, hide, true);
         return Ok(());
     }
-    let ok = set(hwnd, hide).is_ok();
-    s.report(hwnd, hide, ok);
-    if ok {
+    // A non-layered window can refuse the read even when Windows already
+    // holds the ordinary affinity; writing `WDA_NONE` again then only
+    // repeats the call that stops a WebView2 host from painting.
+    if !hide && cached && read.is_none() {
+        s.report(hwnd, hide, true);
+        return Ok(());
+    }
+    let Err(e) = set(hwnd, hide) else {
+        s.report(hwnd, hide, true);
         if hide {
             s.hidden.insert(hwnd);
         } else {
@@ -396,12 +413,10 @@ fn apply_with(
         if hide && visible(hwnd) == Some(true) {
             s.note_changed_at(Instant::now());
         }
-    }
-    if ok {
-        Ok(())
-    } else {
-        Err("SetWindowDisplayAffinity failed".into())
-    }
+        return Ok(());
+    };
+    s.report(hwnd, hide, false);
+    Err(e)
 }
 
 #[cfg(windows)]
@@ -731,6 +746,72 @@ mod tests {
         assert!(t <= Instant::now());
         // Without the stamp there would be no freshness demand.
         assert_eq!(s.begin(vec![], |_| Some(true), |_, _| {}, Instant::now), Some(t));
+    }
+
+    /// Review round 3, finding 1: Heffy's WebView hosts are non-layered, so
+    /// `GetWindowDisplayAffinity` can refuse the read (Microsoft documents
+    /// layered windows as a prerequisite). A refused read alone must not
+    /// push the shield into repeating the `WDA_NONE` write: with the cache
+    /// agreeing the window is already ordinary, that write is exactly the
+    /// redundant affinity operation that stopped the panel painting (owner
+    /// bug 4). Exclusion stays fail closed: with a refused read Windows is
+    /// still asked for real, and a failed exclusion remains a refusal.
+    #[test]
+    fn a_refused_read_does_not_repeat_the_ordinary_affinity_write() {
+        let mut s = Shield::default();
+        let w = 0x7fff_2b3e;
+        // The cache says the window is ordinary; the read is refused, the
+        // way a non-layered WebView host answers GetWindowDisplayAffinity.
+        let reads = move |_h: isize| None::<u32>;
+        let calls = Rc::new(Cell::new(0u32));
+        let set = {
+            let c = calls.clone();
+            move |_h: isize, _: bool| {
+                c.set(c.get() + 1);
+                Ok::<(), String>(())
+            }
+        };
+        let vis = |_h: isize| Some(true);
+        let mut reads = reads;
+        let mut vis = vis;
+        let mut set = set;
+        // Restoring the ordinary state: no redundant `WDA_NONE` write, and
+        // the window is not turned into a refusal either.
+        assert!(apply_with(w, false, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 0, "the redundant WDA_NONE write was skipped");
+        assert!(s.open.is_empty(), "a skipped write is not a refusal");
+        assert!(!s.hidden.contains(&w));
+
+        // Excluding the same window: fail closed, the real write happens
+        // even though the read was refused.
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut set, &mut vis).is_ok());
+        assert_eq!(calls.get(), 1, "exclusion is asked for real");
+        assert!(s.hidden.contains(&w));
+
+        // And a failed exclusion with a refused read is still a refusal.
+        let mut fail_set = |_: isize, _: bool| Err::<(), String>("SetWindowDisplayAffinity: refused".into());
+        assert!(apply_with(w, true, &mut s, &mut reads, &mut fail_set, &mut vis).is_err());
+        assert!(s.open.contains(&w), "the failed exclusion holds frames");
+        assert_eq!(s.held(|_| Some(true)), Some(HELD));
+    }
+
+    /// Review round 3, finding 5: when the real affinity call fails, the
+    /// error Windows answered is kept, so an affinity failure can be
+    /// diagnosed from the message instead of a generic string.
+    #[test]
+    fn a_failed_affinity_write_keeps_the_real_windows_error() {
+        let mut s = Shield::default();
+        let w = 0x7fff_2b3f;
+        let detail = "SetWindowDisplayAffinity: The handle is invalid (0x80070006)";
+        let reads = move |_h: isize| None::<u32>;
+        let fail_set = move |_: isize, _: bool| Err::<(), String>(detail.into());
+        let vis = |_h: isize| Some(true);
+        let mut reads = reads;
+        let mut vis = vis;
+        let mut fail_set = fail_set;
+        let err = apply_with(w, true, &mut s, &mut reads, &mut fail_set, &mut vis).unwrap_err();
+        assert_eq!(err, detail, "the real Windows error is not replaced");
+        assert!(s.open.contains(&w), "the failure is still a refusal");
     }
 
     /// Review round 2, finding 1: an apply whose stale cache is fixed up
