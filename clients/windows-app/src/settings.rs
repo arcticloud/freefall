@@ -65,6 +65,35 @@ pub fn load_present(dir: &Path) -> (Settings, bool) {
     (read_json(&path).unwrap_or_default(), exists)
 }
 
+/// The settings, the file's raw JSON document and whether a settings file
+/// exists. The schema version is read from the raw document before any
+/// repair: a document from a newer schema is never moved aside, and a known
+/// field whose type a newer schema changed leaves the session with the
+/// defaults instead of repairing the file.
+pub fn load_start(dir: &Path) -> (Settings, Option<serde_json::Value>, bool) {
+    let path = dir.join(FILE);
+    let exists = path.is_file();
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (Settings::default(), None, exists);
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let Ok(raw) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        set_aside(&path);
+        return (Settings::default(), None, exists);
+    };
+    let settings = match serde_json::from_value::<Settings>(raw.clone()) {
+        Ok(s) => s,
+        Err(_) if crate::settings_migrate::version_of(&raw) > crate::settings_migrate::CURRENT => {
+            Settings::default()
+        }
+        Err(_) => {
+            set_aside(&path);
+            Settings::default()
+        }
+    };
+    (settings, Some(raw), exists)
+}
+
 pub fn load_from(dir: &Path) -> Settings {
     read_json(&dir.join(FILE)).unwrap_or_default()
 }

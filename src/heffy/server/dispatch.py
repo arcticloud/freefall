@@ -667,8 +667,8 @@ class DryRunOnly(ValueError):
     """A scripted (fake:) planner asked to act outside dry-run."""
 
     MESSAGE = (
-        "The Demo model is scripted and runs in dry-run only. "
-        "Switch to Dry-run, or pick a real model for Background or Drive."
+        "The Demo model only shows what it would do. "
+        "Switch to Show me, or pick a real model to run tasks."
     )
 
     def __init__(self, message: str = MESSAGE):
@@ -696,7 +696,7 @@ class MissingKey(ValueError):
     def __init__(self, vendor: str, env: str):
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
-        super().__init__(f"No key for {name}. Add it in Settings > Models, or set {env}.")
+        super().__init__(f"Heffy has no {name} key yet. Add it in Settings > Models.")
 
 
 SCRIPTED_VENDORS = {"fake"}

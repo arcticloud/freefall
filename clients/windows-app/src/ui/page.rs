@@ -1382,17 +1382,21 @@ mod tests {
         assert!(JS.contains("row('Sensitivity', 'Normal is right for most rooms.',"));
     }
 
-    /// First run, part 2 (B): Live is its own block in Models, named and in
-    /// words, apart from the brain, which says what it thinks with; the
-    /// panel's Live switch without its key says what is missing.
+    /// B1 (owner bug 1): Live talk is its own extra, apart from the brain.
+    /// In Settings it is one line ("Live talk needs a Gemini key.") with one
+    /// button ("Add Gemini key") that opens the exact key field; the main
+    /// panel hides Live unless its key is saved, and nothing there ever
+    /// suggests another provider is needed for the brain to act.
     #[test]
     fn live_is_explained_apart_from_the_brain() {
         let models = js_part("  function Models() {", "\n  // A card whose first row opens the rest.");
         assert!(models.contains("h('h3', null, 'Live mode')"));
-        assert!(models.contains("'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.'"));
-        assert!(models.contains("row(liveSays, ") && models.contains("button('Add the key', 'small'"));
+        assert!(models.contains("row(liveSays, liveDesc, liveKey, { icon: 'mic', cls: 'live-state' })"));
+        assert!(models.contains("button('', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })))"));
+        assert!(models.contains("show(liveKey, !ls.ready && !!ls.button)"));
         assert!(models.contains("h('span', { class: 'mono live-id sel' })"), "the id only as small text");
-        assert!(JS.contains("text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key'") && JS.contains("text: 'Ready: ' + name"));
+        assert!(JS.contains("text: 'Live talk needs ' + article + vendor + ' key.'") && JS.contains("button: 'Add ' + vendor + ' key'"));
+        assert!(JS.contains("text: 'Live talk is ready.'"));
         assert!(JS.contains("const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };"));
         // The brain in words.
         assert!(models.contains("h('span', null, brainSays, ' It plans every step") && JS.contains("return 'I think with ' + (name || "));
@@ -1402,11 +1406,13 @@ mod tests {
         assert!(more.contains("row('Brain URL', 'The address the app talks to its brain at. Local by default.'") && more.contains("'auto_start_brain'"));
         assert!(more.contains("expander('Safety check and the brain'") && more.contains("row('Safety decider', 'Decides whether a step is risky and must ask you first.'"));
         assert!(!more.contains("Live"));
-        // The panel's switch: not set up, it does not start Live.
-        let chip = js_part("    const live = h('button', { class: 'p-livechip'", "window.addEventListener('ff-shown', () => show(liveNeed, false));");
-        let gate = chip.find("if (!V.live_on && !ls.ready) {").expect("the check");
-        assert!(gate < chip.find("send({ type: 'live', on: !V.live_on });").expect("the switch"));
-        assert!(JS.contains("send({ type: 'open_settings_at', tab: 'models:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor]"));
+        // The panel's switch: hidden unless Live has its key, never "not set up".
+        let chip = js_part("    const live = h('button', { class: 'p-livechip'", "/* 026-B1-messages end */");
+        assert!(chip.contains("if (!V.live_on && !ls.ready) return;"));
+        assert!(chip.contains("send({ type: 'live', on: !V.live_on });"));
+        assert!(JS.contains("show(live, ready && !asking && !busy && canLive);"));
+        assert!(!JS.contains("Live is not set up"));
+        assert!(!JS.contains("p-live-need"));
         assert!(JS.contains("detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor]"));
         assert_eq!(
             parse_message(r#"{"type":"open_settings_at","tab":"models:GEMINI_API_KEY"}"#),
@@ -1599,5 +1605,145 @@ mod tests {
         let custom = js_part("  function CustomCard(url) {", "  // The three models to offer first:");
         assert!(custom.contains("ModelDropdown(") && !custom.contains("aria-label': 'Model'"));
         assert!(!JS.contains("placeholder: 'Codex’s default model'"));
+    }
+
+    /// B1: the notice table is the one place every panel notice and error is
+    /// described: one plain sentence for the person and a specific fix
+    /// button (an action id) or none. This is the snapshot: any row added,
+    /// removed or reworded changes the hash and must be looked at again.
+    #[test]
+    fn notice_table_snapshot() {
+        // (The hash is over the table JSON without the `const` prefix, as
+        // `json` below; recompute it with the same FNV-1a loop after a
+        // reword.)
+        let raw = format!("{}\n  ]", js_part("  const NOTICE_TABLE = ", "\n  ];"));
+        assert!(raw.starts_with("  const NOTICE_TABLE = ["), "the table JSON is found");
+        let json = raw.trim_start_matches("  const NOTICE_TABLE = ");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("NOTICE_TABLE is valid JSON");
+        assert!(rows.len() >= 70, "every known notice has a row: {}", rows.len());
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in json.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        assert_eq!((rows.len(), h), (104, 0x5251be990c7d3873), "snapshot: 104 rows");
+        // Where a button goes: the tabs and anchors the pages build. A
+        // button aimed at a screen that does not exist would leave the
+        // person on the page they were on.
+        let mut tabs: Vec<&str> = Vec::new();
+        let tab_list = js_part("  const TABS = [", "\n  ];");
+        let mut rest: &str = tab_list;
+        while let Some(p) = rest.find("id: '") {
+            rest = &rest[p + 5..];
+            let id = rest.split('\'').next().unwrap_or_default();
+            if !id.is_empty() {
+                tabs.push(id);
+            }
+        }
+        assert!(tabs.contains(&"models"), "the tabs app.js builds: {tabs:?}");
+        let mut anchors: Vec<String> = Vec::new();
+        for mark in ["anchor': '", "anchor\": '", "anchor = '"] {
+            let mut rest: &str = &JS;
+            while let Some(p) = rest.find(mark) {
+                rest = &rest[p + mark.len()..];
+                let a = rest.split('\'').next().unwrap_or_default();
+                if !a.is_empty() {
+                    anchors.push(a.to_string());
+                }
+            }
+        }
+        let key_line = js_part("  const KEY_NAMES = {", "};");
+        let mut rest: &str = key_line;
+        while let Some(p) = rest.find("_API_KEY") {
+            let line = &rest[..p];
+            let name = line.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default();
+            if !name.is_empty() {
+                anchors.push(format!("{name}_API_KEY"));
+            }
+            rest = &rest[p + "_API_KEY".len()..];
+        }
+        assert!(anchors.iter().any(|a| a == "brain"), "anchors app.js builds: {anchors:?}");
+        // Every row says what the person reads in one plain sentence ending
+        // in a period, and gives a specific action id or none.
+        for row in &rows {
+            let re = row.get("re").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("re: {row}"));
+            let text = row.get("text").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("text: {row}"));
+            assert!(!re.is_empty(), "empty matcher: {row}");
+            assert!(text.ends_with('.') || text.ends_with("$1") || text.ends_with("$2"), "text must end in a period: {row}");
+            let action = row.get("action").unwrap_or_else(|| panic!("action: {row}"));
+            if let Some(a) = action.as_str() {
+                assert!(!a.is_empty() && !a.contains(' '), "action id: {row}");
+                let known = a.starts_with("settings:")
+                    || matches!(a, "open_connect" | "retry_brain" | "repair_home_access" | "stop" | "wake_setup" | "open_onboarding" | "open_history" | "mic_privacy" | "mic_sound");
+                assert!(known, "a specific action id, not a generic page: {row}");
+                let label = row.get("label").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("label for an action: {row}"));
+                assert!(!label.trim().is_empty(), "button words: {row}");
+                if let Some(rest) = a.strip_prefix("settings:") {
+                    let mut parts = rest.split(':');
+                    let tab = parts.next().unwrap_or("");
+                    assert!(tabs.iter().any(|t| **t == *tab), "no Settings tab {tab:?}: {row}");
+                    if let Some(anchor) = parts.next() {
+                        assert!(anchors.iter().any(|x| x == anchor), "no Settings anchor {anchor:?}: {row}");
+                    }
+                }
+            } else {
+                assert!(action.is_null(), "action is a string or null: {row}");
+            }
+        }
+    }
+
+    /// B1: no notice text or button carries internal wording to the person.
+    #[test]
+    fn no_notice_text_has_internal_words() {
+        let raw = format!("{}\n  ]", js_part("  const NOTICE_TABLE = ", "\n  ];"));
+        let rows: Vec<serde_json::Value> = serde_json::from_str(raw.trim_start_matches("  const NOTICE_TABLE = ")).unwrap();
+        let bad = ["error audio", "characters", "dry-run", "None", "panicked", "Traceback", "Exception", " at ", "\n", "stack"];
+        for row in &rows {
+            for key in ["text", "label"] {
+                let s = row.get(key).and_then(|v| v.as_str()).unwrap_or("");
+                for word in bad {
+                    assert!(!s.contains(word), "{key} has internal word {word:?}: {row}");
+                }
+            }
+        }
+        // The panel renders notices through the table and never adds the old
+        // generic "Change" link.
+        let panel = js_part("    /* 026-B1-messages start */\n      const ns = [];", "/* 026-B1-messages end */");
+        assert!(panel.contains("noticeView(") && panel.contains("runNoticeAction(nv.action)"));
+        assert!(!panel.contains("'Change'") && !JS.contains("ns.push([n, 'Change'])"));
+        assert!(!JS.contains("p-live-need"));
+    }
+
+    /// Sol review round 3, finding 2: a refused update shows its shared
+    /// sentence on a status line and its one action on the button, in the
+    /// panel card and Settings, inside the marked 026-L4-preflight blocks.
+    #[test]
+    fn the_refused_update_shows_its_sentence_and_action_button() {
+        let panel = js_part("  function UpdateCard() {", "\n  function Panel() {");
+        assert!(
+            panel.contains("u.refusal_code")
+                && panel.contains("u.refusal_sentence")
+                && panel.contains("u.refusal_action")
+        );
+        assert!(panel.contains("h('div', { class: 'u-text preflight-sentence', role: 'status' })"));
+        assert!(panel.contains("button('', 'primary preflight-act', () => send({ type: 'dismiss_update_refusal' }))"));
+        assert!(panel.contains("show(refusedCard, !asking && refused)"));
+        let settings = js_part(
+            "  function UpdatesGroup() {",
+            "\n  // ---------------------------------------------------------------- History",
+        );
+        assert!(settings.contains("u.refusal_sentence") && settings.contains("u.refusal_action"));
+        assert!(settings.contains("class: 'd preflight-sentence', role: 'status'"));
+        assert!(settings.contains("send({ type: 'dismiss_update_refusal' })"));
+        assert!(settings.contains("show(pfRow, refused)"));
+        assert!(JS.contains("/* 026-L4-preflight start */") && JS.contains("/* 026-L4-preflight end */"));
+        assert!(CSS.contains("/* 026-L4-preflight start */") && CSS.contains("/* 026-L4-preflight end */"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(
+            contracts.contains("pub refusal_code: String")
+                && contracts.contains("pub refusal_sentence: String")
+                && contracts.contains("pub refusal_action: String")
+        );
+        assert!(contracts.contains("    DismissUpdateRefusal,"));
     }
 }

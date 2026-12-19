@@ -100,6 +100,31 @@ fn take(events: &Events) -> Vec<SessionEvent> {
     std::mem::take(&mut *events.borrow_mut())
 }
 
+/// The app session in Drive mode with handles to inspect the fake input:
+/// for commands that hold keys and wait while a task runs.
+fn drive_app_session() -> (Client<MemTransport>, Brain, Events, fakes::FakeHandles) {
+    let mut cfg = app_config();
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "heffy/0.2", "wake": true}),
+    );
+    let (backends, handles) = fakes::backends(None);
+    let mut c = Client::new(cfg, client_end, backends);
+    let events: Events = Rc::default();
+    let sink = events.clone();
+    c.set_event_sink(Box::new(move |e| sink.borrow_mut().push(e)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    assert!(matches!(&take(&events)[..], [SessionEvent::Connected(_)]));
+    (c, brain, events, handles)
+}
+
 fn confirm(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, countdown: f64) {
     brain.say(
         "confirm.request",
@@ -679,6 +704,82 @@ fn brain_events_reach_the_sink_and_nothing_piles_up() {
     c.pump(T).unwrap();
     c.pump(T).unwrap();
     assert!(!c.task_running() && !c.live_on());
+}
+
+/// Review fix round 2, finding 10: a silent recording during an active task
+/// is answered with the task's own label (here "Working"), never
+/// "Listening". The client keeps the task's queued commands, held input and
+/// pending confirmation intact, as the person still needs all three.
+#[test]
+fn a_silent_recording_during_a_task_keeps_queued_work_held_input_and_confirmations() {
+    let (mut c, mut brain, events, handles) = drive_app_session();
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "active", "title": "t", "origin": "user"}),
+    );
+    c.pump(T).unwrap();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [
+            {"cmd_id": "c1", "line": "hold control", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c2", "line": "wait 5000", "frame_seq": 1, "mode": "drive"},
+        ]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.command.results")["results"][0]["ok"],
+        json!(true)
+    );
+    assert_eq!(c.held(), ["control"], "the task holds a key");
+    assert!(c.busy(), "the wait keeps the next command queued");
+    confirm(&mut brain, &mut c, "k1", 60.0);
+    assert_eq!(c.pending_confirms(), ["k1"]);
+    assert!(brain.idle(), "nothing is answered before the person");
+    take(&events);
+
+    // What the brain sends when a silent recording ends while the task runs.
+    brain.say("computer.label.updated", json!({"label": "Working"}));
+    c.pump(T).unwrap();
+    let seen = take(&events);
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, SessionEvent::Label(l) if l.label == "Working")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Label(l) if l.label == "Listening")),
+        "a silent recording is never task completion: {seen:?}"
+    );
+    assert_eq!(c.pending_confirms(), ["k1"], "the asked confirmation stays pending");
+    assert!(brain.idle(), "no confirmation was denied");
+    assert_eq!(c.held(), ["control"], "held input stays");
+    assert!(handles.released.borrow().is_empty(), "nothing was let go");
+    assert!(c.busy(), "the queued command stays");
+    assert!(c.task_running(), "the task stays active");
+    // The person can still answer the question the task asked.
+    assert!(c.answer_confirm("k1", true).unwrap());
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+}
+
+/// And with no task running, the completion label still ends the push to
+/// talk quietly, as before: the app returns to idle with no banner.
+#[test]
+fn a_silent_recording_without_a_task_still_ends_quietly() {
+    let (mut c, mut brain, events) = app_session(app_config());
+    assert!(!c.task_running());
+    brain.say("computer.label.updated", json!({"label": "Listening"}));
+    c.pump(T).unwrap();
+    let seen = take(&events);
+    assert!(
+        matches!(&seen[..], [SessionEvent::Label(l)] if l.label == "Listening"),
+        "{seen:?}"
+    );
+    assert!(brain.idle(), "nothing is sent back");
 }
 
 #[test]

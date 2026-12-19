@@ -94,7 +94,7 @@ pub fn args(req: &ConnectReq) -> Result<Vec<String>, String> {
             const VENDORS: &[&str] =
                 &["openrouter", "openai", "anthropic", "gemini", "deepseek", "groq", "openai-compatible", "ollama", "lmstudio"];
             if !VENDORS.contains(&vendor.as_str()) {
-                return Err(format!("Heffy cannot check {vendor}."));
+                return Err("Heffy cannot check this provider.".into());
             }
             a.extend(["check".into(), "--vendor".into(), vendor.clone()]);
             let m = model.trim();
@@ -171,7 +171,7 @@ impl ConnectWorker {
                     }
                 }
             })
-            .map_err(|e| format!("cannot start the model check thread: {e}"))?;
+            .map_err(|e| format!("Heffy could not start its model check: {e}."))?;
         Ok(ConnectWorker { tx })
     }
 }
@@ -235,7 +235,7 @@ fn run(args: &[String], key: Option<&(String, Secret)>) -> Result<String, String
     }
     let _held = launcher.pin()?;
     let (mut child, _job) = heffy_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
-        .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))?;
+        .map_err(|e| format!("Heffy could not run its brain: {e}."))?;
     let mut out = String::new();
     if let Some(stdout) = child.stdout.take() {
         let _ = stdout.take(MAX_OUTPUT).read_to_string(&mut out);
