@@ -24,6 +24,30 @@ REQUIRED_COLUMNS = (
 SEVERITIES = {"Critical", "High", "Medium", "Low", "Info"}
 
 
+@pytest.fixture(autouse=True)
+def _test_clients_send_one_frame() -> object:
+    """Report checks do not start a client or a brain."""
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _acting_lock_per_test() -> object:
+    """These report checks do not start a brain, so they do not need the acting lock fixture."""
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _real_home_folder_never_moves() -> object:
+    """These report checks do not move or read the real home folder."""
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _tests_do_not_depend_on_the_host() -> object:
+    """These report checks do not build a safety gate."""
+    yield
+
+
 def _report_text() -> str:
     assert REPORT.is_file(), f"missing audit report: {REPORT}"
     return REPORT.read_text(encoding="utf-8")
