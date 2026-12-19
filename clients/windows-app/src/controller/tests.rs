@@ -5648,3 +5648,96 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
     h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
     assert!(h.ctl.view().dry_run.is_some());
 }
+
+// ------------------------------------------- 026-B2-start-mode: chosen mode, fresh notices
+
+/// The owner's 0.2.5 log: `start: mode background` -> `session: mode dry-run`
+/// -> `setup: starts in drive`. A profile from before setup finished (still
+/// Background without an app, its start mode never chosen) opens its session
+/// in the mode setup shows (Drive, waiting only for the one OK), never with
+/// the Background/Private notice; the OK then replaces the notice with none.
+#[test]
+fn setup_opens_directly_in_drive_without_a_stale_background_notice() {
+    let owner = Settings {
+        mode: "background".into(),
+        onboarded: false,
+        start_mode_chosen: false,
+        acting_default: true,
+        disclosure_accepted: true,
+        ..accepted()
+    };
+    let mut h = harness_with(owner);
+    h.ctl.start();
+    h.brain_ready();
+    assert!(h.ctl.settings().mode == "drive", "setup's own default is Drive: {}", h.ctl.settings().mode);
+    assert_eq!(
+        h.rec.borrow().drivers.last().unwrap().plan_mode,
+        "dry-run",
+        "nothing acts before the one OK"
+    );
+    assert!(
+        !h.ctl
+            .view()
+            .notices
+            .iter()
+            .any(|n| n.contains("Background") || n.contains("Private mode")),
+        "no Background/Private notice in Drive: {:?}",
+        h.ctl.view().notices
+    );
+    // Setup's Continue / Do it: the one OK. The session opens in Drive and
+    // the notice that asked for the OK is gone.
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
+    assert!(
+        !h.ctl
+            .view()
+            .notices
+            .iter()
+            .any(|n| n.contains("Background") || n.contains("Private") || n.contains("OK once")),
+        "the old mode's notice is cleared: {:?}",
+        h.ctl.view().notices
+    );
+    assert!(h.ctl.view().notices.is_empty(), "{:?}", h.ctl.view().notices);
+}
+
+/// Switching Drive -> Show me -> Drive, and leaving Background without an
+/// app, clears the notice of the mode that is gone: the panel keeps only the
+/// notices true for the mode running now.
+#[test]
+fn switching_modes_leaves_only_the_current_modes_notices() {
+    let drive = Settings { mode: "drive".into(), drive_consent: true, ..accepted() };
+    let mut h = Harness::connected(drive);
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
+    assert!(h.ctl.view().notices.is_empty(), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::SetMode { mode: "dry-run".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
+    assert!(h.ctl.view().notices.is_empty(), "{:?}", h.ctl.view().notices);
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
+    assert!(h.ctl.view().notices.is_empty(), "{:?}", h.ctl.view().notices);
+
+    // Background with no app picked runs as Dry-run and says why; that
+    // notice belongs to Background only and goes when Drive is chosen.
+    let mut h = Harness::connected(background_no_app());
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
+    assert!(
+        h.ctl.view().notices.iter().any(|n| n.starts_with("Background works inside one app")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
+    assert!(
+        !h.ctl.view().notices.iter().any(|n| n.contains("Background") || n.contains("Private")),
+        "{:?}",
+        h.ctl.view().notices
+    );
+    h.act(UiAction::SetMode { mode: "dry-run".into() });
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
+    assert!(h.ctl.view().notices.is_empty(), "Show me needs no notice: {:?}", h.ctl.view().notices);
+}

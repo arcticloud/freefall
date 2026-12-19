@@ -396,6 +396,15 @@ pub struct Controller {
     insert_pending: Option<Instant>,
     /// The panel's notice while frames are held (S8).
     held_notice: Option<String>,
+    /// The notice that explains the mode of the running session (chosen in
+    /// `connect`, why it is not the one picked) and the mode it belongs to:
+    /// replaced or cleared when that mode changes, so a notice for another
+    /// mode never stays on screen.
+    mode_notice: Option<(Mode, String)>,
+    /// The effective mode decided in `connect` before the brain session
+    /// starts, and why it is not the mode picked. `open_session` opens the
+    /// session in exactly this mode; none while no connection is being set up.
+    chosen_mode: Option<(Mode, Option<String>)>,
     trace: Vec<String>,
     quit: bool,
     confirm: Option<Pending>,
@@ -856,6 +865,36 @@ impl Controller {
                 Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
             }
         }
+        // 026-B2: a profile whose setup never finished sits on the old
+        // Background default and would open its first session in a mode
+        // nobody picked (the stale Dry-run with a Background/Private
+        // notice). Decide Drive before the first session starts, from the
+        // protected fields only: setup genuinely unfinished (no disclosure
+        // in the protected copy, no start mode chosen, no app, no consent).
+        // A profile that finished setup and any mode the person chose are
+        // left alone. Drive still waits for setup's one OK
+        // (`drive_consent`).
+        if settings_ask.is_none()
+            && protected_copy_read
+            && !settings.disclosure_accepted
+            && !settings.start_mode_chosen
+            && settings.mode == "background"
+            && private_app(&settings).is_none()
+            && !settings.drive_consent
+        {
+            let mut moved = settings.clone();
+            moved.mode = "drive".into();
+            match ports.keys.safety_write(&moved) {
+                Ok(()) => {
+                    log("settings: setup never finished: the mode moves to Drive, the OK still comes from setup");
+                    settings = moved;
+                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                        log(&format!("settings: {e}"));
+                    }
+                }
+                Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
+            }
+        }
         // S10: history and memory stay on this PC; an older version kept
         // them in the roaming profile.
         crate::history::move_to_local(&ports.data_dir, &ports.local_dir);
@@ -962,6 +1001,8 @@ impl Controller {
             replays: Vec::new(),
             insert_pending: None,
             held_notice: None,
+            mode_notice: None,
+            chosen_mode: None,
             trace: Vec::new(),
             quit: false,
             confirm: None,
@@ -1201,6 +1242,38 @@ impl Controller {
         self.view.notices.push(t);
         let extra = self.view.notices.len().saturating_sub(MAX_NOTICES);
         self.view.notices.drain(..extra);
+    }
+
+    /// A notice that is true only for the mode the settings give now (why
+    /// the session runs in another mode, or what the new mode does).
+    fn set_mode_notice(&mut self, text: impl Into<String>) {
+        let mode = effective_mode(&self.effective()).0;
+        self.set_mode_notice_for(mode, text);
+    }
+
+    /// The same for the mode the session really runs in: replaces the last
+    /// mode notice and is dropped as soon as the session is in another mode.
+    fn set_mode_notice_for(&mut self, mode: Mode, text: impl Into<String>) {
+        let raw = text.into();
+        log(&format!("notice: {raw}"));
+        self.clear_mode_notice();
+        let t = cap(&raw, MAX_NOTICE_CHARS);
+        self.show_notice(t.clone());
+        self.mode_notice = Some((mode, t));
+    }
+
+    /// Drops the current mode's notice, if one is on screen.
+    fn clear_mode_notice(&mut self) {
+        if let Some((_, old)) = self.mode_notice.take() {
+            self.view.notices.retain(|n| *n != old);
+        }
+    }
+
+    /// Drops the mode notice when it belongs to a mode other than `mode`.
+    fn clear_mode_notice_unless(&mut self, mode: Mode) {
+        if self.mode_notice.as_ref().is_some_and(|(m, _)| *m != mode) {
+            self.clear_mode_notice();
+        }
     }
 
     fn show_error(&mut self, text: &str) {
@@ -1499,6 +1572,7 @@ impl Controller {
     // ------------------------------------------------------------ connection
 
     fn close_session(&mut self) {
+        self.chosen_mode = None;
         self.brain_wake = false;
         self.brain_wake_test = false;
         lock(&self.route).tx = None;
@@ -1549,6 +1623,9 @@ impl Controller {
             self.brain_failed("No model is connected yet.".into());
             return;
         }
+        // 026-B2: decide the effective mode before the brain session starts;
+        // `open_session` opens it in this mode (no transient other mode).
+        self.chosen_mode = Some(effective_mode(&s));
         self.conn = Conn::Starting;
         self.view.brain = BrainView {
             state: BrainState::Starting,
@@ -1711,10 +1788,10 @@ impl Controller {
 
     fn open_session(&mut self, target: Option<Target>) {
         let s = self.effective();
-        let (mode, why) = effective_mode(&s);
-        if let Some(why) = why {
-            self.notice(why);
-        }
+        // 026-B2: the mode decided in `connect` before the brain started; a
+        // direct call without one takes the effective mode now.
+        let (mode, why) = self.chosen_mode.take().unwrap_or_else(|| effective_mode(&s));
+        self.clear_mode_notice_unless(mode);
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.platform = Some("windows".into());
         cfg.mode = mode;
@@ -1767,6 +1844,9 @@ impl Controller {
                 self.overlay(OverlayCmd::VisibleToCapture {
                     visible: s.see_heffy,
                 });
+                if let Some(why) = why {
+                    self.set_mode_notice_for(mode, why);
+                }
                 log(&format!("session: mode {}", mode.as_str()));
             }
             Err(e) => self.brain_failed(format!("Could not start the session: {e}")),
@@ -2269,6 +2349,7 @@ impl Controller {
         if self.settings.mode == mode {
             return;
         }
+        self.clear_mode_notice();
         self.settings.mode = mode.into();
         self.view.dry_run = None;
         self.view.opened = None;
@@ -2347,15 +2428,24 @@ impl Controller {
             if matches!(self.settings.mode.as_str(), "dry-run" | "guide") {
                 if (by_click || self.settings.drive_consent) && self.allow_acting() {
                     // The person's own click on "Do it" is the OK Drive needs;
-                    // speech alone never gives it.
-                    self.notice("I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, settings, installing or running commands.");
+                    // speech alone never gives it. `allow_acting` reconnects
+                    // whenever consent or the mode changes, so a Dry-run
+                    // session never keeps running after Drive is allowed.
+                    self.set_mode_notice_for(
+                        Mode::Drive,
+                        "I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, \
+                         settings, installing or running commands.",
+                    );
                 } else if !by_click && !self.settings.drive_consent {
                     self.set_mode("background");
-                    self.notice(if private_app(&self.settings).is_some() {
-                        "I can now work in the app you shared. I still ask before risky steps."
-                    } else {
-                        "Background mode is on. Choose an app in Settings to let me work inside it."
-                    });
+                    self.set_mode_notice_for(
+                        Mode::Background,
+                        if private_app(&self.settings).is_some() {
+                            "I can now work in the app you shared. I still ask before risky steps."
+                        } else {
+                            "Background mode is on. Choose an app in Settings to let me work inside it."
+                        },
+                    );
                 }
             }
         }
@@ -2431,7 +2521,7 @@ impl Controller {
         self.persist();
         log("work in: Background in the opened app");
         self.trace("work_in".into());
-        self.notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
+        self.set_mode_notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
         if self.session.is_some() || self.conn != Conn::Off {
             self.connect();
         }
@@ -2464,6 +2554,9 @@ impl Controller {
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
+        if old.mode != s.mode || effective_mode(&old).0 != effective_mode(&s).0 {
+            self.clear_mode_notice();
+        }
         // A key only goes to the address it was saved for, as the model
         // step's custom server keys do: your own speech server's key is
         // forgotten when its address changes.
