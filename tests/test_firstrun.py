@@ -412,7 +412,7 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
 def test_cli_refuses_live_with_scripted_model(capsys):
     assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
-    assert "Demo model only shows what it would do" in capsys.readouterr().out
+    assert "dry-run only" in capsys.readouterr().out
 
 
 def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
