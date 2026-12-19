@@ -1298,7 +1298,17 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
                 started: retry::now_unix(),
                 at: retry::now_unix(),
             };
-            let _ = retry::record_update_result(&f.local, &attempt);
+            // The check before install failed: none of its three checks is
+            // claimed as passed on this attempt.
+            let meta = retry::RecordMeta {
+                reason: class.to_string(),
+                verified_signature: false,
+                verified_sha256: false,
+                verified_size: false,
+                reboot: false,
+                declined: false,
+            };
+            let _ = retry::record_update_result_with(&f.local, &attempt, &meta);
             // The signed verifier refuses a staged update that is not newer
             // than what is installed (or runs); that rejection is classified
             // as the shared reason, with its sentence and action in the log
@@ -1358,6 +1368,7 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
             format!("msiexec failed with exit code {code}."),
         )
     };
+    let declined = code == MSI_DECLINED || blocked == Some(crate::preflight::Code::UacDeclined);
     let attempt = retry::Attempt {
         stage: retry::Stage::Install.as_str(),
         attempt: 1,
@@ -1369,7 +1380,23 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
         started: install_started,
         at: retry::now_unix(),
     };
-    let _ = retry::record_update_result(&f.local, &attempt);
+    // The installer ran only after check_before_install passed the signature,
+    // SHA-256 and size checks; the record says so.
+    let meta = retry::RecordMeta {
+        reason: if ok {
+            "updated".into()
+        } else if declined {
+            "declined".into()
+        } else {
+            ErrorClass::MsiFailed.as_str().into()
+        },
+        verified_signature: true,
+        verified_sha256: true,
+        verified_size: true,
+        reboot: code == MSI_RESTART_DUE,
+        declined,
+    };
+    let _ = retry::record_update_result_with(&f.local, &attempt, &meta);
     if code != 0 && code != MSI_RESTART_DUE {
         let _ = folder.write(
             DECLINED_FILE,

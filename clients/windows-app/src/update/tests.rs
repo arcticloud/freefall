@@ -1325,3 +1325,202 @@ fn only_a_declined_elevation_launch_is_uac_declined_and_msi_codes_keep_their_mea
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+// ---- 026-L7-update-record: honest result record and its one plain sentence ----
+
+/// Every install outcome (success, a due restart, a declined UAC prompt, an
+/// MSI failure and a download that no longer matches the signed manifest)
+/// leaves an honest result record and the one sentence Settings shows.
+#[cfg(windows)]
+#[test]
+fn install_outcomes_leave_an_honest_record_and_the_right_sentence() {
+    fn run(
+        tag: &str,
+        launch: Result<i32, u32>,
+        tamper: bool,
+        want_ok: bool,
+        want_reason: &str,
+        want_declined: bool,
+        want_reboot: bool,
+    ) {
+        let (root, local, staged, offer) = staged_folder(tag, "0.3.0");
+        let msi_path = offer.path.clone().unwrap();
+        if tamper {
+            let mut data = std::fs::read(&msi_path).unwrap();
+            data[0] ^= 0xff;
+            std::fs::write(&msi_path, &data).unwrap();
+        }
+        let verify = |_dir: &Path, _current: &str| -> Outcome { Outcome::Verified(offer.clone()) };
+        let launch_called = std::cell::Cell::new(false);
+        let launch_elevated = |_: &Path, _: &[OsString], _: &[(OsString, OsString)]| -> Result<i32, u32> {
+            launch_called.set(true);
+            launch
+        };
+        let finish = Finish {
+            local: local.clone(),
+            system32: root.join("system32"),
+            installed: None,
+            installed_version: None,
+            elevated: false,
+            env: vec![],
+            reopen_env: vec![],
+            verify: &verify,
+            launch_elevated: &launch_elevated,
+        };
+        let got = finish_in(&staged, false, &finish).unwrap();
+        if tamper {
+            assert!(!launch_called.get(), "{tag}: a changed installer never starts");
+            assert_eq!(got, None, "{tag}");
+        }
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(local.join(retry::RESULT_FILE)).unwrap()).unwrap();
+        assert_eq!(raw["schema"], 1, "{tag}");
+        assert_eq!(raw["from"], CURRENT, "{tag}");
+        assert_eq!(raw["to"], "0.3.0", "{tag}");
+        assert_eq!(raw["stage"], "install", "{tag}");
+        assert_eq!(raw["ok"], want_ok, "{tag}");
+        assert_eq!(raw["reason"], want_reason, "{tag}");
+        assert_eq!(raw["declined"], want_declined, "{tag}");
+        assert_eq!(raw["reboot"], want_reboot, "{tag}");
+        let checks_passed = !tamper && (want_ok || want_declined || want_reason == "msi_failed");
+        assert_eq!(raw["verified"]["signature"], checks_passed, "{tag}");
+        assert_eq!(raw["verified"]["sha256"], checks_passed, "{tag}");
+        assert_eq!(raw["verified"]["size"], checks_passed, "{tag}");
+        assert_eq!(raw["error_class"].is_null(), want_ok, "{tag}");
+        if !want_ok {
+            let want_class = if want_reason == "declined" { "uac_declined" } else { want_reason };
+            assert_eq!(raw["error_class"], want_class, "{tag}: the class names the refusal");
+        }
+        let rec = retry::read_update_result(&local).unwrap();
+        assert_eq!(rec.effective().stage, "install", "{tag}");
+        assert_eq!(rec.effective().ok, want_ok, "{tag}");
+        assert_eq!(rec.effective().reason, want_reason, "{tag}");
+        assert_eq!(rec.effective().declined, want_declined, "{tag}");
+        assert_eq!(rec.effective().reboot, want_reboot, "{tag}");
+        assert_eq!(rec.effective().verified_signature, checks_passed, "{tag}");
+        assert_eq!(rec.effective().verified_sha256, checks_passed, "{tag}");
+        assert_eq!(rec.effective().verified_size, checks_passed, "{tag}");
+        assert!(rec.effective().started > 0.0 && rec.effective().at >= rec.effective().started, "{tag}");
+        let sentence = rec.sentence();
+        if want_ok {
+            assert!(
+                sentence.starts_with(&format!("Updated from {CURRENT} to 0.3.0 on ")),
+                "{tag}: {sentence}"
+            );
+            if want_reboot {
+                assert!(sentence.ends_with(", and Windows needs a restart."), "{tag}: {sentence}");
+            } else {
+                assert!(sentence.ends_with('.'), "{tag}: {sentence}");
+                assert!(!sentence.contains("restart"), "{tag}: {sentence}");
+            }
+        } else {
+            let want = match want_reason {
+                "declined" => "The update to 0.3.0 was not installed because the Windows permission prompt was declined.",
+                "msi_failed" => "The update to 0.3.0 failed because the installer stopped with an error.",
+                "hash_mismatch" => "The update to 0.3.0 failed because the download did not match its signature.",
+                other => panic!("{tag}: unknown expectation {other}"),
+            };
+            assert_eq!(sentence, want, "{tag}");
+        }
+        drop(local);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    run("l7-success", Ok(0), false, true, "updated", false, false);
+    run("l7-reboot", Ok(MSI_RESTART_DUE), false, true, "updated", false, true);
+    run(
+        "l7-decline",
+        Err(crate::preflight::ERROR_CANCELLED),
+        false,
+        false,
+        "declined",
+        true,
+        false,
+    );
+    run("l7-msi-fail", Ok(1603), false, false, "msi_failed", false, false);
+    run("l7-hash", Ok(0), true, false, "hash_mismatch", false, false);
+}
+
+/// The sentence and the extended fields read back from a fixed record, so
+/// the wording and the date do not depend on when the test runs.
+#[test]
+fn the_result_sentence_is_one_plain_sentence_for_the_date_and_reason() {
+    let dir = std::env::temp_dir().join(format!("heffy-result-sentence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = 1_797_681_600.0; // 19 Dec 2026, 12:00 UTC
+    let write = |reason: &str,
+                 ok: bool,
+                 class: &str,
+                 stage: &str,
+                 reboot: bool,
+                 declined: bool,
+                 sig: bool,
+                 sha: bool,
+                 size: bool| {
+        retry::record_update_result_with(
+            &dir,
+            &retry::Attempt {
+                stage,
+                attempt: 1,
+                error_class: class,
+                ok,
+                message: if ok { "msiexec finished with 0." } else { "failed" }.into(),
+                current: "0.2.5".into(),
+                version: "0.2.6".into(),
+                started: at - 3.0,
+                at,
+            },
+            &retry::RecordMeta {
+                reason: reason.into(),
+                verified_signature: sig,
+                verified_sha256: sha,
+                verified_size: size,
+                reboot,
+                declined,
+            },
+        )
+        .unwrap();
+        retry::read_update_result(&dir).unwrap().sentence()
+    };
+    assert_eq!(
+        write("updated", true, "", "install", false, false, true, true, true),
+        "Updated from 0.2.5 to 0.2.6 on 19 Dec."
+    );
+    assert_eq!(
+        write("updated", true, "", "install", true, false, true, true, true),
+        "Updated from 0.2.5 to 0.2.6 on 19 Dec., and Windows needs a restart."
+    );
+    assert_eq!(
+        write("hash_mismatch", false, "hash_mismatch", "download", false, false, true, false, true),
+        "The update to 0.2.6 failed because the download did not match its signature."
+    );
+    assert_eq!(
+        write("declined", false, "uac_declined", "install", false, true, true, true, true),
+        "The update to 0.2.6 was not installed because the Windows permission prompt was declined."
+    );
+    assert_eq!(
+        write("msi_failed", false, "msi_failed", "install", false, false, true, true, true),
+        "The update to 0.2.6 failed because the installer stopped with an error."
+    );
+    // A startup verification shows the kept install outcome, not itself.
+    assert_eq!(
+        write("updated", true, "", "install", false, false, true, true, true),
+        "Updated from 0.2.5 to 0.2.6 on 19 Dec."
+    );
+    let verify = retry::Attempt {
+        stage: "verify",
+        attempt: 1,
+        error_class: "",
+        ok: true,
+        message: "Heffy 0.2.6 is verified again.".into(),
+        current: "0.2.5".into(),
+        version: "0.2.6".into(),
+        started: at,
+        at: at + 1.0,
+    };
+    assert!(retry::record_update_result(&dir, &verify).is_ok());
+    assert_eq!(
+        retry::read_update_result(&dir).unwrap().sentence(),
+        "Updated from 0.2.5 to 0.2.6 on 19 Dec."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

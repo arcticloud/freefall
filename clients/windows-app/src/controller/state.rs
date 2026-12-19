@@ -1852,7 +1852,8 @@ impl Controller {
             | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
             | UiAction::UpdateNotice { .. }
-            | UiAction::DismissUpdateRefusal) => self.on_update_action(a),
+            | UiAction::DismissUpdateRefusal
+            | UiAction::RepairInstallation { .. }) => self.on_update_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit { injected } => {
                 log("quit");

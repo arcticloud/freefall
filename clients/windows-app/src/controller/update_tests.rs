@@ -968,3 +968,224 @@ fn a_refused_update_shows_its_sentence_and_action_until_dismissed() {
         );
     }
 }
+
+// ----------------------------------------- 026-L7-update-record: last result and repair
+
+/// The last update result is one plain sentence in the view, and Repair
+/// installation is offered only after a failed result on a copy that can
+/// install.
+#[test]
+fn the_last_update_result_shows_in_one_sentence_and_repair_only_after_a_failure() {
+    let at = 1_797_681_600.0; // 19 Dec 2026, 12:00 UTC
+    let record = |dir: &Path, ok: bool, reason: &str, class: &str| {
+        crate::update::retry::record_update_result_with(
+            dir,
+            &crate::update::retry::Attempt {
+                stage: "install",
+                attempt: 1,
+                error_class: class,
+                ok,
+                message: "msiexec finished with 0.".into(),
+                current: "0.2.5".into(),
+                version: "0.2.6".into(),
+                started: at - 3.0,
+                at,
+            },
+            &crate::update::retry::RecordMeta {
+                reason: reason.into(),
+                verified_signature: true,
+                verified_sha256: reason != "hash_mismatch",
+                verified_size: true,
+                reboot: false,
+                declined: reason == "declined",
+            },
+        )
+        .unwrap();
+    };
+    {
+        let mut h = harness_with(accepted());
+        record(&h.local, true, "updated", "");
+        h.ctl.start();
+        let v = h.ctl.view().update.clone();
+        assert_eq!(v.last_result, "Updated from 0.2.5 to 0.2.6 on 19 Dec.");
+        assert!(v.last_result_ok);
+        assert!(!v.repair, "a successful result offers no repair");
+    }
+    {
+        let mut h = harness_with(accepted());
+        record(&h.local, false, "declined", "uac_declined");
+        h.ctl.start();
+        let v = h.ctl.view().update.clone();
+        assert_eq!(
+            v.last_result,
+            "The update to 0.2.6 was not installed because the Windows permission prompt was declined."
+        );
+        assert!(!v.last_result_ok);
+        assert!(v.repair, "a failed result offers Repair installation");
+    }
+    {
+        // A copy that cannot install never offers Repair installation.
+        let mut h = harness_with(accepted());
+        rec(|r| r.cannot_install = true);
+        record(&h.local, false, "hash_mismatch", "hash_mismatch");
+        h.ctl.start();
+        let v = h.ctl.view().update.clone();
+        assert_eq!(
+            v.last_result,
+            "The update to 0.2.6 failed because the download did not match its signature."
+        );
+        assert!(!v.repair);
+    }
+}
+
+/// A failed download left an honest failure beside a kept download that still
+/// passes the brain's checks. Repair installation verifies it again with the
+/// same checks and, when they pass, installs that kept MSI without checking
+/// for the update again. A synthetic click does nothing.
+#[test]
+fn repair_with_a_still_valid_kept_installer_reuses_it_without_checking_again() {
+    let mut h = Harness::connected(accepted());
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Download,
+            crate::update::retry::AttemptRecord {
+                attempt: 1,
+                ok: false,
+                class: crate::update::retry::ErrorClass::HashMismatch,
+                message: "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
+                    .into(),
+                version: "0.9.0".into(),
+                at: 500.0,
+            },
+        ),
+    );
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "The download does not match the signed manifest (SHA-256), so it was refused and deleted.".into(),
+        )),
+    );
+    let v = h.ctl.view().update.clone();
+    assert_eq!(
+        v.last_result,
+        "The update to 0.9.0 failed because the download did not match its signature."
+    );
+    assert!(v.repair);
+    rec(|r| {
+        r.launch_fails = false;
+        r.reqs.clear();
+        r.launches.clear();
+    });
+    // A click a program made is ignored: Repair can start an installer.
+    h.act(UiAction::RepairInstallation { injected: true });
+    assert!(rec(|r| r.reqs.is_empty() && r.launches.is_empty()));
+    h.act(UiAction::RepairInstallation { injected: false });
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Verify {
+            current: env!("CARGO_PKG_VERSION").into(),
+            local: h.local.clone()
+        }),
+        "the kept download is checked again, not downloaded again"
+    );
+    assert_eq!(h.ctl.view().update.phase, "verifying");
+    let verified = Offer {
+        path: Some(dir.join("Heffy-windows-x64.msi")),
+        ..offer("0.9.0")
+    };
+    update(&mut h, UpdateMsg::Verified(Outcome::Verified(verified.clone())));
+    assert_eq!(
+        rec(|r| r.launches.clone()),
+        vec![(h.local.clone(), Staged::of(&verified), true)],
+        "the still valid kept MSI is reused and installed"
+    );
+    assert!(
+        !rec(|r| r.reqs.iter().any(|q| matches!(q, UpdateReq::Check { .. }))),
+        "no new update check after the kept MSI passed its checks"
+    );
+    assert_eq!(h.ctl.view().update.phase, "installing");
+    assert!(h.ctl.quitting());
+}
+
+/// A tampered kept MSI fails the same verification before install: Repair
+/// installation never starts the installer, removes the bad file and checks
+/// for the update again.
+#[test]
+fn repair_with_a_tampered_installer_never_installs_it_and_checks_again() {
+    let mut h = Harness::connected(accepted());
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Download,
+            crate::update::retry::AttemptRecord {
+                attempt: 1,
+                ok: false,
+                class: crate::update::retry::ErrorClass::HashMismatch,
+                message: "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
+                    .into(),
+                version: "0.9.0".into(),
+                at: 500.0,
+            },
+        ),
+    );
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "The download does not match the signed manifest (SHA-256), so it was refused and deleted.".into(),
+        )),
+    );
+    // One byte changed in the kept file: the brain's verify says hash mismatch.
+    let msi = dir.join("Heffy-windows-x64.msi");
+    std::fs::write(&msi, b"abcX").unwrap();
+    rec(|r| {
+        r.launch_fails = false;
+        r.reqs.clear();
+        r.launches.clear();
+    });
+    h.act(UiAction::RepairInstallation { injected: false });
+    assert_eq!(
+        rec(|r| r.reqs.last().cloned()),
+        Some(UpdateReq::Verify {
+            current: env!("CARGO_PKG_VERSION").into(),
+            local: h.local.clone()
+        })
+    );
+    let msg = "The download does not match the signed manifest (SHA-256), so it was refused and deleted.";
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Verify,
+            crate::update::retry::AttemptRecord {
+                attempt: 1,
+                ok: false,
+                class: crate::update::retry::ErrorClass::HashMismatch,
+                message: msg.into(),
+                version: "0.9.0".into(),
+                at: 510.0,
+            },
+        ),
+    );
+    update(&mut h, UpdateMsg::Verified(Outcome::Failed(msg.into())));
+    assert!(rec(|r| r.launches.is_empty()), "a changed installer is never installed");
+    assert!(
+        rec(|r| matches!(r.reqs.last(), Some(UpdateReq::Check { .. }))),
+        "after the tampered file fails, the update is checked again"
+    );
+    assert_eq!(h.ctl.view().update.phase, "checking");
+    assert!(!msi.exists(), "the changed installer is removed");
+    let v = h.ctl.view().update.clone();
+    assert_eq!(
+        v.last_result,
+        "The update to 0.9.0 failed because the download did not match its signature."
+    );
+    assert!(!v.repair, "the repair is running again as a fresh check");
+}

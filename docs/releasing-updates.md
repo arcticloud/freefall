@@ -108,34 +108,62 @@ Each attempt of each stage writes one record to
 in `clients/windows-app/src/update/retry.rs`, as it happens: a download that
 retries leaves the first attempt's record behind for a moment, and the file
 always holds the last attempt when the stage ends. The record carries the
-real attempt number, when the stage started and when the attempt ended (Unix
-seconds; no URL, key or path from the brain is stored):
+real attempt number, the from and to versions, when the stage started and when
+the attempt ended (Unix seconds), the reason code, which checks passed, and
+whether a restart is due or the person declined (no URL, key or path from the
+brain is stored):
 
 ```json
 {
   "schema": 1,
-  "stage": "download",
-  "attempt": 2,
+  "from": "0.2.5",
+  "to": "0.2.6",
+  "stage": "install",
+  "attempt": 1,
   "ok": false,
   "error_class": "hash_mismatch",
-  "message": "The download does not match the signed manifest (SHA-256), so it was refused and deleted.",
-  "current": "0.2.6",
-  "version": "0.3.0",
+  "reason": "hash_mismatch",
+  "verified": { "signature": false, "sha256": false, "size": false },
+  "reboot": false,
+  "declined": false,
+  "message": "The downloaded installer no longer matches the signed manifest, so it was not installed.",
+  "current": "0.2.5",
+  "version": "0.2.6",
   "started": 1766150400.0,
   "at": 1766150402.5
 }
 ```
 
 `error_class` is omitted when `ok` is true. `stage` is one of `check`,
-`download`, `verify` or `install`. A startup verification never overwrites a
-recorded install outcome: it writes its own record at the top level and keeps
-the install outcome (the same fields) under `previous`, and later verification
-attempts carry that `previous` record forward. A new stage other than
-`verify` replaces the whole record. The panel and Settings show the one
-sentence from `message` and one next action: `Retry` for a transient or
-install failure, `Check again` after an ordinary answer, or `Open releases`
-when this copy cannot install updates or the signed update was refused as not
-genuine.
+`download`, `verify` or `install`; `current` and `version` are kept beside
+`from` and `to` for older readers. `reason` is
+`updated` for an installed update, `declined` when Windows' permission prompt
+or the installer was declined, or the error class that stopped the stage.
+`verified.signature`, `verified.sha256` and `verified.size` say only which
+checks passed on that attempt: an install that never passed the check before
+install, or a download refused for the wrong hash, reports those checks as
+false. `reboot` is true when `msiexec` answered 3010, and `declined` is true
+for a refused UAC prompt or a cancelled installer (1602). A startup
+verification never overwrites a recorded install outcome: it writes its own
+record at the top level and keeps the install outcome (the same fields) under
+`previous`, and later verification attempts carry that `previous` record
+forward. A new stage other than `verify` replaces the whole record.
+
+Settings shows the last update result in one plain sentence (the kept install
+outcome when a startup verification is the latest record): for example
+`Updated from 0.2.5 to 0.2.6 on 19 Dec.`, `The update to 0.2.6 failed because
+the download did not match its signature.`, or `The update to 0.2.6 was not
+installed because the Windows permission prompt was declined.` After a failed
+last result the same view offers `Repair installation`. It runs the same
+brain verification as before an install (the signed manifest, Ed25519
+signature, file name, size and SHA-256, plus the package's own
+ProductVersion) on the installer already in the updates folder: only when all
+of that passes does it start the installer, without downloading again. If the
+kept installer is missing or changed by even one bit, it is removed and the
+update is checked again. The panel and Settings keep showing the one next
+action chosen by `action_for`: `Retry` for a transient or install failure,
+`Check again` after an ordinary answer, or `Open releases` when this copy
+cannot install updates or the signed update was refused as not genuine.
 
 ## Once: make the update key
 

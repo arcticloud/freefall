@@ -1746,4 +1746,33 @@ mod tests {
         );
         assert!(contracts.contains("    DismissUpdateRefusal,"));
     }
+
+    /// 026-L7-update-record: Settings shows the last update result in one
+    /// plain sentence and, after a failed result, one Repair installation
+    /// button, inside the marked blocks.
+    #[test]
+    fn the_last_update_result_and_repair_installation_are_shown_in_settings() {
+        let settings = js_part(
+            "  function UpdatesGroup() {",
+            "\n  // ---------------------------------------------------------------- History",
+        );
+        assert!(settings.contains("u.last_result") && settings.contains("u.last_result_ok"));
+        assert!(settings.contains("u.repair"));
+        assert!(settings.contains("'Repair installation'"));
+        assert!(settings.contains("() => ({ type: 'repair_installation' })"));
+        assert!(settings.contains("show(lastRow, hasLast)"));
+        assert!(settings.contains("const onlyRepair = hasLast && !!u.repair && !busy && !u.admin"));
+        assert!(settings.contains("show(repairBtn, onlyRepair)"));
+        assert!(settings.contains("if (onlyRepair && act !== 'open_releases') {"));
+        assert!(settings.contains("show(check, false)") && settings.contains("show(again, false)"));
+        assert!(JS.contains("/* 026-L7-update-record start */") && JS.contains("/* 026-L7-update-record end */"));
+        assert!(CSS.contains("/* 026-L7-update-record start */") && CSS.contains("/* 026-L7-update-record end */"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(
+            contracts.contains("pub last_result: String")
+                && contracts.contains("pub last_result_ok: bool")
+                && contracts.contains("pub repair: bool")
+        );
+        assert!(contracts.contains("    RepairInstallation {"));
+    }
 }
