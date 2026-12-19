@@ -1024,6 +1024,43 @@ def _sounds_like(a: str, forms: set[str]) -> bool:
     return any(_distance(a, _collapse(f)) <= max(1, len(f) // 4) for f in forms)
 
 
+# B4: words that on their own are not a request after the name ("Okay.").
+# The list lives in a UTF-8 data file, never in code.
+FILLERS_PATH = Path(__file__).with_name("fillers.txt")
+_fillers: frozenset[str] | None = None
+
+
+def filler_words() -> frozenset[str]:
+    """The filler words of fillers.txt, lower case; an unreadable or missing
+    file means none (then no transcript counts as filler only)."""
+    global _fillers
+    if _fillers is None:
+        try:
+            _fillers = frozenset(
+                w
+                for line in FILLERS_PATH.read_text(encoding="utf-8").splitlines()
+                if (w := line.split("#", 1)[0].strip().casefold())
+            )
+        except OSError:
+            _fillers = frozenset()
+    return _fillers
+
+
+def is_filler(text: str) -> bool:
+    """True when everything the transcript says is filler words ("Okay.",
+    "ну, так") and nothing else: not a request yet. Empty is not filler.
+    A real word ("open notepad") is not."""
+    words = [w for w in (t.casefold().strip(".,!?:;-'\"()") for t in text.split()) if w]
+    return bool(words) and all(w in filler_words() for w in words)
+
+
+def is_request(text: str, word: str) -> bool:
+    """True when what was heard after the name is a request: not empty, not
+    the name alone (stripped away), not only filler words."""
+    stripped = strip_name(text, word) if text else ""
+    return bool(stripped) and not is_filler(stripped)
+
+
 def _distance(a: str, b: str) -> int:
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):

@@ -29,9 +29,19 @@ from ..audio import wake
 from ..audio.vad import EnergyVAD
 
 RATE = 24000
-MAX_REQUEST_S = 15.0  # a request after the name is cut here
+MAX_REQUEST_S = 30.0  # a request after the name is cut here
 WAIT_S = 6.0  # the name alone, then nothing this long: no request
-HANGOVER_MS = 700  # the pause that ends a request (push to talk ends on release instead)
+# B4: after the name Heffy listens until the person really says the request.
+# A transcript that is only the name or filler words ("Okay.") is not a
+# request: the recording opens again, up to FILLER_ROUNDS times, all within
+# EPISODE_S of the detection, and the words said while the last transcript
+# was made lead the new recording. A round that heard nothing real ends
+# quietly, and the name listens again (no cooldown: real speech was heard).
+FILLER_ROUNDS = 2
+EPISODE_S = 55.0
+TAIL_S = 6.0  # audio kept while a possible filler's transcript is made
+REQUEST_HANGOVER_MS = 1200  # the silence that ends a request (B4: the person may pause between words)
+HANGOVER_MS = 700  # the pause that ends a spoken yes/no answer (push to talk ends on release instead)
 JOINED_S = 0.3  # speech this soon after the name runs on from it: keep the words said with it
 WAKE_SOUND_WAIT_S = 3.0  # the client's wake.sound after the transcript; none by then: "unknown"
 WAKE_ASK_S = 30.0  # "Heard: ..." waits this long for a yes, then it is dropped
@@ -110,10 +120,13 @@ class WakeRequest:
     word: str
     prefix: bytes  # what the detector heard right after the name
     vad: EnergyVAD = field(
-        default_factory=lambda: EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS, max_utterance_s=MAX_REQUEST_S)
+        default_factory=lambda: EnergyVAD(
+            rate=RATE, hangover_ms=REQUEST_HANGOVER_MS, max_utterance_s=MAX_REQUEST_S
+        )
     )
     heard: int = 0  # bytes since the name
     started_at: int | None = None  # bytes since the name when speech started
+    attempt: int = 0  # B4: which try this recording is (0: the first after the name)
 
 
 @dataclass
@@ -182,6 +195,13 @@ class WakeListening:
         self._wake_test_tail_until = 0.0
         self._voice_confirm: VoiceAsk | None = None  # spoken yes/no for an open question (B2)
         self._voice_reset_pending = False  # reset the detector after a spoken answer
+        # B4: the wake word whose last recording was not a request yet (the
+        # name alone, or only filler words), the audio heard while its
+        # transcript was being made, and the tries of one detection so far.
+        self._wake_relisten: str | None = None
+        self._wake_tail = bytearray()
+        self._wake_rounds = 0
+        self._wake_episode_t0 = 0.0
 
     async def wake_start(self, d: dict) -> None:
         if "wake" not in self.capabilities:
@@ -355,6 +375,8 @@ class WakeListening:
             self.wake_request = None
             self.audio.clear()
         self.wake = None
+        self._wake_relisten = None  # B4: nothing of a filler round is kept either
+        self._wake_tail.clear()
 
     async def wake_audio(self, payload: bytes, ts: float = 0.0) -> None:
         """One microphone chunk while wake listening is on. Before the name the
@@ -376,6 +398,16 @@ class WakeListening:
                 log_wake(f"no microphone audio for {now - self._wake_last_in:.0f} s, now it comes again")
             self._wake_last_in = now
         if self.wake_request is None and self.transcription and not self.transcription.done():
+            # B4: the transcript may turn out not to be a request (the name
+            # alone, only filler words): keep what is said meanwhile to lead
+            # the recording that then opens again, bounded like every other
+            # request recording (a transcript that never ends loses nothing
+            # but this tail).
+            if self._wake_relisten is not None:
+                self._wake_tail += payload
+                cap = int(TAIL_S * RATE) * 2
+                if len(self._wake_tail) > cap:
+                    del self._wake_tail[: len(self._wake_tail) - cap]
             return
         if not payload or len(payload) > MAX_WAKE_CHUNK or (
             self.wake_request is None and not self._wake_budget(len(payload))
@@ -714,6 +746,12 @@ class WakeListening:
     def wake_heard(self, hit) -> None:
         self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
         self.audio.clear()
+        # B4: a new detection starts a fresh episode (the tries of an old one
+        # do not carry over, and nothing of it is kept).
+        self._wake_rounds = 0
+        self._wake_episode_t0 = _monotonic()
+        self._wake_relisten = None
+        self._wake_tail.clear()
         self._wake_spawn(self.emit("wake.detected", word=hit.word, at=self.clock.now()))
 
     def wake_finish(self, pcm: bytes) -> None:
@@ -721,19 +759,44 @@ class WakeListening:
         self.audio.clear()
         heard = bool(pcm)
         if heard:
-            self.wake_sound = None
-            self._wake_sound_seen.clear()
             self._wake_empty = 0
-            self.wake_heard_t = self.clock.now()
+            if not self._wake_rounds:
+                # The client takes a frame right after this wake.ended (its
+                # fresh picture for the task). A later round of one detection
+                # keeps the first time: the client does not take another one
+                # (its fresh frame after the first round is the task's).
+                self.wake_heard_t = self.clock.now()
+            # B4: the transcript may turn out to be only the name or filler
+            # words: keep the audio heard while it is being made to lead the
+            # recording that then opens again. The client reports the sound
+            # once per detection (at the first wake.ended), so from the
+            # second try on its earlier report stays.
+            self._wake_relisten = req.word if req else None
+            self._wake_tail.clear()
+            if not self._wake_rounds:
+                self.wake_sound = None
+                self._wake_sound_seen.clear()
         else:
-            # S22: nothing said after the name: nothing goes to speech-to-text,
-            # and the next detections wait (longer for each one in a row).
-            self._wake_empty += 1
-            self._wake_quiet_until = _monotonic() + COOLDOWN_S[min(self._wake_empty, len(COOLDOWN_S)) - 1]
+            self._wake_relisten = None
+            self._wake_tail.clear()
+            if not self._wake_rounds:
+                # S22: nothing said after the name: nothing goes to
+                # speech-to-text, and the next detections wait (longer for
+                # each one in a row). Real speech was heard in a filler
+                # round: that is not a sound-alike trigger, so no cooldown.
+                self._wake_empty += 1
+                self._wake_quiet_until = _monotonic() + COOLDOWN_S[min(self._wake_empty, len(COOLDOWN_S)) - 1]
         self._wake_spawn(self._wake_ended(req.word if req else "", pcm if heard else b""))
 
     async def _wake_ended(self, word: str, pcm: bytes) -> None:
-        await self.emit("wake.ended", heard=bool(pcm))
+        # B4: a later round of one detection says nothing when a real request
+        # follows (the client ended the first round already), and says heard
+        # nothing when nothing real followed, so the panel waits again.
+        if self._wake_rounds:
+            if not pcm:
+                await self.emit("wake.ended", heard=False)
+        else:
+            await self.emit("wake.ended", heard=bool(pcm))
         if not pcm:
             return
         if self.transcription and not self.transcription.done():
@@ -741,6 +804,32 @@ class WakeListening:
             return
         self.request_pointer = None
         self.transcription = asyncio.create_task(self.listen(pcm, None, wake_word=word))
+
+    async def wake_again(self, text: str) -> None:
+        """B4: what was transcribed after the name is not the request (the
+        name alone, or only filler words): the recording opens again for the
+        real one, so "Heffy … okay … open notepad" is one task, not "Okay.".
+        The words said while the last transcript was being made lead it.
+        FILLER_ROUNDS tries at most, all within EPISODE_S of the detection;
+        after that (or when listening ended meanwhile) the episode ends like
+        one where nothing was heard, and the name listens again."""
+        word, self._wake_relisten = self._wake_relisten, None
+        tail, self._wake_tail = bytes(self._wake_tail), bytearray()
+        if word is None or self.wake is None or self.wake_request is not None:
+            # Listening ended meanwhile (wake.stop, S21), or a newer recording
+            # already runs: what was heard is dropped.
+            log_wake("after the name nothing real was heard; it is dropped")
+            if not text:
+                await self.emit("error", code="audio", message="No speech heard")
+            return
+        if self._wake_rounds >= FILLER_ROUNDS or _monotonic() - self._wake_episode_t0 >= EPISODE_S:
+            log_wake("after the name still not heard: listening for the name again")
+            await self.emit("wake.ended", heard=False)
+            return
+        self._wake_rounds += 1
+        self.wake_request = WakeRequest(word, tail, attempt=self._wake_rounds)
+        log_wake(f"after the name nothing real was heard ({'the name alone' if not text else 'only filler words'})")
+        log_wake(f"listening on for the request (try {self._wake_rounds})")
 
     def wake_sound_reported(self, d: dict) -> None:
         """`wake.sound` from the client: was this computer playing sound
@@ -781,6 +870,9 @@ class WakeListening:
         the caller reports it)."""
         from ..decide.local import harmless_lead, risky
 
+        # B4: the request is real: nothing of a filler round is kept.
+        self._wake_relisten = None
+        self._wake_tail.clear()
         if self.guard_tripped():
             return
         self.idle()

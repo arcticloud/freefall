@@ -42,7 +42,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .wake_listen import WakeListening
-from ..audio.wake import strip_name
+from ..audio.wake import is_filler, strip_name
 from . import local_routines, routines
 
 HEADER = struct.Struct(">BdI")
@@ -676,6 +676,11 @@ class Session(WakeListening):
                 # clients that advertise `open.launch.direct`; an older client
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
+            if wake_word and not text:
+                # B4: the name alone (or only noise) is not the request: the
+                # recording opens again for the real one (wake_listen.py).
+                await self.wake_again(text)
+                return
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -691,6 +696,11 @@ class Session(WakeListening):
                     await self.wake_stop_heard(await self.wake_sound_report())
                 return
             if wake_word:
+                # B4: only filler words ("Okay.") is not the request yet: the
+                # recording opens again for the real one.
+                if is_filler(text):
+                    await self.wake_again(text)
+                    return
                 # Not a key the person pressed: origin "wake". It starts at
                 # once unless the request itself names something dangerous
                 # (wake_listen.py).
