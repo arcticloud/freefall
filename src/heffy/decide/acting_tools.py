@@ -8,133 +8,131 @@ asked, and a question back to the user keeps the conversation going.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from ..types import ToolSpec
 
-_COORD = "Screenshot pixel coordinate (origin top-left)."
+# 026-B5 review: the tools are built for the space the model writes points
+# in. Gemini models (and other norm1000 adapters) point on the 0-1000 grid,
+# not in pixels: the descriptions say so and the grid bounds the numbers.
+_COORD_SPACES = {
+    "pixels": "Screenshot pixel coordinate (origin top-left).",
+    "norm1000": "Point on the 0-1000 grid of the screenshot (x from the left, y from the top).",
+}
+_GRID = 1000
 
 
 def _schema(properties: dict, required: list[str] | None = None) -> dict:
     return {"type": "object", "properties": properties, "required": required or []}
 
 
-# One tool per common command plus `act` for the rest of the grammar and
-# `ask_user` for a question back to the person. Argument names and order match
-# the command line grammar (heffy.commands).
-ACTING_TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec(
-        "click",
-        "Click on the screen at X Y.",
-        _schema({"x": {"type": "integer", "description": _COORD}, "y": {"type": "integer"}}, ["x", "y"]),
-    ),
-    ToolSpec(
-        "double",
-        "Double-click on the screen at X Y.",
-        _schema({"x": {"type": "integer", "description": _COORD}, "y": {"type": "integer"}}, ["x", "y"]),
-    ),
-    ToolSpec(
-        "move",
-        "Move the mouse pointer to X Y.",
-        _schema({"x": {"type": "integer", "description": _COORD}, "y": {"type": "integer"}}, ["x", "y"]),
-    ),
-    ToolSpec(
-        "drag",
-        "Drag from X1 Y1 to X2 Y2.",
-        _schema(
-            {
-                "x1": {"type": "integer", "description": _COORD},
-                "y1": {"type": "integer"},
-                "x2": {"type": "integer"},
-                "y2": {"type": "integer"},
-            },
-            ["x1", "y1", "x2", "y2"],
-        ),
-    ),
-    ToolSpec(
-        "scroll",
-        "Scroll at X Y by DX DY pixels (DY > 0 scrolls down).",
-        _schema(
-            {
-                "x": {"type": "integer", "description": _COORD},
-                "y": {"type": "integer"},
-                "dx": {"type": "integer"},
-                "dy": {"type": "integer"},
-            },
-            ["x", "y", "dx", "dy"],
-        ),
-    ),
-    ToolSpec(
-        "type",
-        "Type text into the focused field (\\n for a new line).",
-        _schema({"text": {"type": "string"}}, ["text"]),
-    ),
-    ToolSpec(
-        "press",
-        "Press one key or a chord such as ctrl+l, ctrl+shift+t or return.",
-        _schema({"keys": {"type": "string"}}, ["keys"]),
-    ),
-    ToolSpec(
-        "open",
-        "Open an app, a folder or a web link by name or address.",
-        _schema({"target": {"type": "string"}}, ["target"]),
-    ),
-    ToolSpec(
-        "wait",
-        "Wait for milliseconds (at most 10000) before the next step.",
-        _schema({"ms": {"type": "integer"}}, ["ms"]),
-    ),
-    ToolSpec(
-        "inspect",
-        "Zoom into the screen region X Y W H for a closer look next turn.",
-        _schema(
-            {
-                "x": {"type": "integer", "description": _COORD},
-                "y": {"type": "integer"},
-                "w": {"type": "integer"},
-                "h": {"type": "integer"},
-            },
-            ["x", "y", "w", "h"],
-        ),
-    ),
-    ToolSpec(
-        "say",
-        "Say a short reply to the user while working.",
-        _schema({"text": {"type": "string"}}, ["text"]),
-    ),
-    ToolSpec(
-        "note",
-        "Remember a short note for later turns.",
-        _schema({"text": {"type": "string"}}, ["text"]),
-    ),
-    ToolSpec(
-        "done",
-        "Finish the task with a short summary of what was done.",
-        _schema({"summary": {"type": "string"}}, ["summary"]),
-    ),
-    ToolSpec(
-        "ask_user",
-        "Ask the user one short question when you truly cannot continue without their answer.",
-        _schema({"question": {"type": "string"}}, ["question"]),
-    ),
-    ToolSpec(
-        "act",
-        "Run Heffy command lines exactly as listed in the instructions (drawing, hold/release, copy, task, or any other command).",
-        _schema(
-            {
-                "lines": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "One command line per item.",
-                }
-            },
-            ["lines"],
-        ),
-    ),
-)
+def _coord(schema: dict, coord_text: str, bounded: bool) -> dict:
+    """One integer argument that names a place or a size on the screen."""
+    out = {**schema, "description": coord_text}
+    if bounded:
+        out["minimum"], out["maximum"] = 0, _GRID
+    return out
 
 
-def acting_tools() -> list[ToolSpec]:
-    return list(ACTING_TOOLS)
+def _acting_tools(space: str) -> tuple[ToolSpec, ...]:
+    """One tool per common command plus `act` for the rest of the grammar and
+    `ask_user` for a question back to the person. Argument names and order
+    match the command line grammar (heffy.commands)."""
+    coord = _COORD_SPACES.get(space, _COORD_SPACES["pixels"])
+    bounded = space == "norm1000"
+    grid = f"grid units (0-{_GRID})" if bounded else "pixels"
+
+    def at() -> dict:
+        return _coord({"type": "integer"}, coord, bounded)
+
+    def span() -> dict:
+        return _coord({"type": "integer"}, f"Width of the region in {grid}.", bounded)
+
+    return (
+        ToolSpec("click", "Click on the screen at X Y.", _schema({"x": at(), "y": at()}, ["x", "y"])),
+        ToolSpec("double", "Double-click on the screen at X Y.", _schema({"x": at(), "y": at()}, ["x", "y"])),
+        ToolSpec("move", "Move the mouse pointer to X Y.", _schema({"x": at(), "y": at()}, ["x", "y"])),
+        ToolSpec(
+            "drag",
+            "Drag from X1 Y1 to X2 Y2.",
+            _schema({"x1": at(), "y1": at(), "x2": at(), "y2": at()}, ["x1", "y1", "x2", "y2"]),
+        ),
+        ToolSpec(
+            "scroll",
+            "Scroll at X Y by DX DY (an amount, not a place; DY > 0 scrolls down).",
+            _schema(
+                {"x": at(), "y": at(), "dx": {"type": "integer"}, "dy": {"type": "integer"}},
+                ["x", "y", "dx", "dy"],
+            ),
+        ),
+        ToolSpec(
+            "type",
+            "Type text into the focused field (\\n for a new line).",
+            _schema({"text": {"type": "string"}}, ["text"]),
+        ),
+        ToolSpec(
+            "press",
+            "Press one key or a chord such as ctrl+l, ctrl+shift+t or return.",
+            _schema({"keys": {"type": "string"}}, ["keys"]),
+        ),
+        ToolSpec(
+            "open",
+            "Open an app, a folder or a web link by name or address.",
+            _schema({"target": {"type": "string"}}, ["target"]),
+        ),
+        ToolSpec(
+            "wait",
+            "Wait for milliseconds (at most 10000) before the next step.",
+            _schema({"ms": {"type": "integer"}}, ["ms"]),
+        ),
+        ToolSpec(
+            "inspect",
+            "Zoom into the screen region X Y W H for a closer look next turn.",
+            _schema({"x": at(), "y": at(), "w": span(), "h": span()}, ["x", "y", "w", "h"]),
+        ),
+        ToolSpec(
+            "say",
+            "Say a short reply to the user while working.",
+            _schema({"text": {"type": "string"}}, ["text"]),
+        ),
+        ToolSpec(
+            "note",
+            "Remember a short note for later turns.",
+            _schema({"text": {"type": "string"}}, ["text"]),
+        ),
+        ToolSpec(
+            "done",
+            "Finish the task with a short summary of what was done.",
+            _schema({"summary": {"type": "string"}}, ["summary"]),
+        ),
+        ToolSpec(
+            "ask_user",
+            "Ask the user one short question when you truly cannot continue without their answer.",
+            _schema({"question": {"type": "string"}}, ["question"]),
+        ),
+        ToolSpec(
+            "act",
+            "Run Heffy command lines exactly as listed in the instructions (drawing, hold/release, copy, task, or any other command).",
+            _schema(
+                {
+                    "lines": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "One command line per item.",
+                    }
+                },
+                ["lines"],
+            ),
+        ),
+    )
+
+
+@lru_cache(maxsize=4)
+def acting_tools(space: str = "pixels") -> tuple[ToolSpec, ...]:
+    """The acting tools for the space the model writes points in (026-B5
+    review): Gemini and the other norm1000 adapters get the 0-1000 grid, not
+    pixel descriptions."""
+    return _acting_tools(space if space in _COORD_SPACES else "pixels")
 
 
 TOOLS_INSTRUCTION = """
@@ -194,11 +192,60 @@ _QUESTION_PREFIXES = (
     "объясни",
     "расскажи",
     "подскажи",
+    "подсказать",
     "переведи",
     "опиши",
     "можно ли",
     "в чём",
     "в чем",
+    "можешь подсказать",
+    "можешь сказать",
+    "можешь рассказать",
+)
+# A request phrased politely is still a task (026-B5 review, finding 8):
+# "Can you open Notepad?" must be done, not answered in prose. The lead is
+# stripped and what follows decides: an action verb means a task.
+_POLITE_LEADS = (
+    "could you please",
+    "could you",
+    "can you please",
+    "can you",
+    "would you please",
+    "would you",
+    "will you please",
+    "will you",
+    "please",
+    "можешь ли ты",
+    "можешь ли",
+    "можешь ты",
+    "можешь",
+    "мог бы ты",
+    "мог бы",
+    "не мог бы ты",
+    "не мог бы",
+    "ты можешь",
+)
+_ACTION_VERBS = frozenset(
+    {
+        # English
+        "open", "launch", "start", "run", "close", "quit", "exit", "click",
+        "press", "tap", "type", "write", "enter", "paste", "copy", "scroll",
+        "move", "drag", "switch", "find", "search", "play", "pause", "stop",
+        "mute", "unmute", "maximize", "minimize", "restore", "save", "print",
+        "send", "install", "download", "upload", "set", "change", "turn",
+        "go", "navigate", "zoom", "select", "clear", "fill", "submit",
+        "restart", "bring", "focus", "check", "sort", "filter",
+        # Russian: imperative and infinitive
+        "открой", "откройте", "открыть", "запусти", "запустите", "запустить",
+        "нажми", "нажмите", "нажать", "напиши", "напишите", "написать",
+        "напечатай", "напечатать", "набери", "набрать", "включи", "включить",
+        "выключи", "выключить", "закрой", "закройте", "закрыть", "найди",
+        "найти", "скопируй", "скопировать", "вставь", "вставить", "удали",
+        "удалить", "отправь", "отправить", "сохрани", "сохранить", "пролистай",
+        "пролистать", "прокрути", "прокрутить", "поставь", "поставить",
+        "переключи", "переключить", "сверни", "свернуть", "разверни",
+        "развернуть", "скинь", "прислать",
+    }
 )
 
 
@@ -208,11 +255,28 @@ def looks_like_question(text: str) -> bool:
     return t.endswith(("?", "？", "؟"))
 
 
+def _strip_polite_lead(t: str) -> str:
+    """"Can you open Notepad?" -> "open Notepad?" (a task, not a question)."""
+    for lead in _POLITE_LEADS:
+        if t.startswith(lead):
+            rest = t[len(lead):]
+            stripped = rest.lstrip(" ,.:;!—-")
+            if stripped != rest or not rest:
+                return stripped
+    return t
+
+
 def is_question_request(text: str) -> bool:
     """True when the person's request is a question that expects an answer
-    (what/why/how/explain...) rather than a task to perform."""
+    (what/why/how/explain...) rather than a task to perform. A request phrased
+    as a question ("Can you open Notepad?") is a task: an action verb after
+    the polite lead decides (026-B5 review, finding 8)."""
     t = " ".join(str(text or "").strip().lower().split())
     if not t:
+        return False
+    action = _strip_polite_lead(t)
+    first = re.split(r"[\s,.:;!—-]+", action)[0]
+    if first in _ACTION_VERBS:
         return False
     if looks_like_question(t):
         return True

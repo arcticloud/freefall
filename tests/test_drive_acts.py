@@ -26,7 +26,7 @@ from heffy.brain import Brain, BrainConfig
 from heffy.capture.ring import FrameRing
 from heffy.clock import SessionClock
 from heffy.config import Config
-from heffy.decide.acting_tools import acting_tools, looks_like_question
+from heffy.decide.acting_tools import acting_tools, is_question_request, looks_like_question
 from heffy.decide.fake import FakeDecider
 from heffy.providers import get_provider
 from heffy.providers._tools import tool_call_line
@@ -91,6 +91,14 @@ class FakeProviderServer:
                 body = json.loads(raw) if raw else None
                 outer.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
                 data = outer.replies.pop(0) if len(outer.replies) > 1 else outer.replies[0]
+                if data == b"HTTP400":  # 026-B5: an endpoint that refuses the request
+                    data = json.dumps({"error": {"message": "tools are not supported by this model"}}).encode()
+                    self.send_response(400)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
                 self.send_header("content-length", str(len(data)))
@@ -136,6 +144,15 @@ PROVIDERS = {
         "env": {"GEMINI_API_KEY": "test-gemini-key-not-real"},
         "base_env": "HEFFY_GEMINI_BASE_URL",
         "prefix": "/v1beta",
+        "tool_names": ("click", "type", "done", "ask_user", "act"),
+    },
+    # An arbitrary local model behind an OpenAI-compatible Chat Completions
+    # endpoint: tools are offered until the endpoint itself refuses them.
+    "compatible": {
+        "spec": "openai-compatible:qwen2.5-vl:7b-instruct",
+        "env": {},
+        "base_env": "HEFFY_OPENAI_COMPATIBLE_BASE_URL",
+        "prefix": "/v1",
         "tool_names": ("click", "type", "done", "ask_user", "act"),
     },
 }
@@ -217,6 +234,92 @@ def test_acting_tools_cover_click_type_done_and_ask_user():
     assert tool_call_line("ask_user", {"question": "Which file"}, []) == 'say "Which file?"'
     assert tool_call_line("press", '{"keys": "ctrl+l"}') == "press ctrl+l"
     assert tool_call_line("act", '{"lines": ["click 1 2", "wait 50"]}') == "click 1 2\nwait 50"
+
+
+# 026-B5 review, finding 11: the tools speak the session's coordinate space.
+def test_acting_tools_speak_the_session_coordinate_space():
+    pixels = acting_tools("pixels")
+    grid = acting_tools("norm1000")
+    by_name = lambda tools: {t.name: t for t in tools}
+    click = by_name(grid)["click"]
+    x = click.parameters["properties"]["x"]
+    assert "0-1000 grid" in x["description"] and x["maximum"] == 1000 and x["minimum"] == 0
+    plain = by_name(pixels)["click"].parameters["properties"]["x"]
+    assert "pixel" in plain["description"] and "maximum" not in plain
+    # Scrolling is an amount, never a place: no grid, no pixels in its wording.
+    assert "amount" in by_name(grid)["scroll"].description
+    assert "amount" in by_name(pixels)["scroll"].description
+    assert "pixel" not in by_name(pixels)["scroll"].description
+    assert by_name(pixels)["click"].description == by_name(grid)["click"].description
+
+
+# 026-B5 review, finding 10: an unfinished tool call is rejected, never run
+# with empty arguments (a truncated `done` must not complete the task).
+def test_malformed_and_argumentless_tool_calls_are_rejected():
+    tools = acting_tools()
+    assert tool_call_line("done", '{"summary": "ok"}', tools) == 'done "ok"'
+    assert tool_call_line("done", '', tools) == ""
+    assert tool_call_line("done", '{"summary": ', tools) == ""
+    assert tool_call_line("done", '{"summary": "  "}', tools) == ""
+    assert tool_call_line("done", 'null', tools) == ""
+    assert tool_call_line("click", '{"x": 0, "y": 40}', tools) == "click 0 40"
+    assert tool_call_line("click", '{"x": 40}', tools) == ""
+    assert tool_call_line("ask_user", '{}', tools) == ""
+    assert tool_call_line("act", '{}', tools) == ""
+    assert tool_call_line("act", '{"lines": ["click 1 2"]}', tools) == "click 1 2"
+
+
+# 026-B5 review, finding 8: a request phrased as a question is still a task.
+def test_an_action_request_pharsed_as_a_question_is_not_a_question():
+    assert not is_question_request("Can you open Notepad?")
+    assert not is_question_request("Could you please close the window")
+    assert not is_question_request("Можешь открыть блокнот и написать hello?")
+    assert is_question_request("what is the capital of France")
+    assert is_question_request("can you tell me the capital of France")
+    assert is_question_request("Можешь подсказать, сколько стоит билет?")
+
+
+# ------------------------------------------------- acting + ask_user in one turn
+@pytest.mark.parametrize("name", ["anthropic"])
+def test_actions_then_a_question_end_the_turn_for_the_answer(offline, server, monkeypatch, name):
+    # 026-B5 review, finding 7: the click runs, then the model's question
+    # ends the task for good: no further planner turn races the microphone.
+    server.replies = [fixture(f"{name}_act_then_ask.sse")]
+    brain, backend = make_brain(monkeypatch, server, name)
+    result = asyncio.run(brain.run("open the report and pick the file"))
+    assert result.status == "asked", result.error
+    assert result.summary == "Which file should I open?"
+    assert result.turns == 1
+    assert sum(e.kind == "mouse_down" for e in backend.posted) == 1
+    assert brain.said == ["Which file should I open?"]
+    assert len(server.requests) == 1, "the question ends the turn: no second planner request"
+    assert offline == []
+
+
+# ---------------------------------------- tools an endpoint refuses are detected
+@pytest.mark.parametrize("name", ["compatible"])
+def test_an_endpoint_that_refuses_tools_plans_in_plain_commands(offline, server, monkeypatch, name):
+    # 026-B5 review, finding 12: the request with tools fails with a 400, the
+    # same request without them is answered, and the provider remembers.
+    server.replies = [b"HTTP400", fixture(f"{name}_question.sse")]
+    brain, backend = make_brain(monkeypatch, server, name)
+    provider = brain.provider
+    result = asyncio.run(brain.run("open Notepad and write hello"))
+    assert result.status == "asked", result.error
+    assert result.summary == QUESTION
+    assert provider.tools_ok is False and provider.supports_tools is False
+    first, second = server.requests
+    assert "tools" in first["body"] and "tools" not in second["body"]
+    # The next turn plans without offering tools again, in the plain command
+    # grammar the compatible endpoint always understood.
+    server.replies = [fixture(f"{name}_commands.sse")]
+    result = asyncio.run(brain.run("open Notepad and write hello again"))
+    assert result.status == "done", result.error
+    assert result.summary == "Clicked and typed hello"
+    (third,) = server.requests[2:]
+    assert "tools" not in third["body"], third["body"]
+    assert "Acting tools" not in body_text(third)
+    assert offline == []
 
 
 # ---------------------------------------------------- tool_use acts, no answer

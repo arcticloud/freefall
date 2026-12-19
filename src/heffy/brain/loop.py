@@ -530,6 +530,10 @@ class Brain:
         self._turn_verbs: set[str] = set()
         # 026-B5: this turn's plain-text reply answered the person's question.
         self._plain_answer = False
+        # 026-B5 review, finding 7: this turn asked the person a question back
+        # (ask_user, or a say that ends with "?"). The turn is over: the
+        # actions it already ran stand, planning waits for the answer.
+        self._turn_question = False
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1429,6 +1433,11 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            # 026-B5 review, finding 7: a say that asks the person a question
+            # back (and the request itself was a task, not a question) ends
+            # the turn for good; the answer arrives while the panel listens.
+            if looks_like_question(cmd.args["text"]) and not is_question_request(self.task):
+                self._turn_question = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
@@ -1853,9 +1862,11 @@ class Brain:
         )
         # 026-B5: in acting modes a model that accepts tools gets the acting
         # tools and an acting-first instruction, so it does the task instead
-        # of answering in chat.
+        # of answering in chat. The tools speak this session's coordinate
+        # space: Gemini and the other norm1000 adapters point on the 0-1000
+        # grid, not in pixels (026-B5 review, finding 11).
         tool_mode = not self.cfg.dry_run and not self.cfg.guide and getattr(self.provider, "supports_tools", False)
-        tools = acting_tools() if tool_mode else []
+        tools = list(acting_tools(self.space)) if tool_mode else []
         if tool_mode:
             prompt += TOOLS_INSTRUCTION
         messages = [Message("system", prompt), Message("user", context)]
@@ -2441,6 +2452,7 @@ class Brain:
             self._model_failed = False
             self._turn_commands = 0
             self._plain_answer = False
+            self._turn_question = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2499,6 +2511,15 @@ class Brain:
                 # the refusals as feedback.
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            if self._turn_question:
+                # 026-B5 review, finding 7: a clarification is a terminal turn
+                # outcome even when the same turn ran actions first: the
+                # client opens its microphone for the answer while anything
+                # planned after the question would race it. The answer
+                # continues this task (the server binds it to the question).
+                result.status, result.summary = "asked", self.said[-1] if self.said else ""
+                self._log("asked", turn=turn, said=result.summary)
                 break
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another

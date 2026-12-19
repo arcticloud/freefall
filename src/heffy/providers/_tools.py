@@ -114,7 +114,12 @@ def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] =
     """One command line (or several, joined by newlines) for a function call:
     the verb, then its arguments in the order the tool declares them (numbers
     bare, text quoted). `ask_user` becomes a `say` line ending with '?', so the
-    question reaches the person the same way a written question does."""
+    question reaches the person the same way a written question does.
+
+    A call the model did not finish writing (malformed JSON, a required
+    argument missing) is rejected: an empty line. It never runs with empty
+    arguments — a truncated `done` must not complete the task (026-B5
+    review, finding 10); the planner gets a turn to write it again."""
     name = str(name).strip()
     if isinstance(arguments, dict):
         args: dict[str, Any] = arguments
@@ -122,8 +127,10 @@ def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] =
         try:
             parsed = json.loads(arguments) if str(arguments).strip() else {}
         except (json.JSONDecodeError, TypeError):
-            parsed = {}
-        args = parsed if isinstance(parsed, dict) else {}
+            return ""  # malformed arguments: rejected, never run empty
+        if not isinstance(parsed, dict):
+            return ""
+        args = parsed
     if name == "ask_user":
         question = args.get("question") or args.get("text") or args.get("message") or args.get("line") or ""
         if not isinstance(question, str):
@@ -131,18 +138,26 @@ def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] =
         question = " ".join(question.split())
         if question and not question.endswith(("?", "？")):
             question += "?"
-        return f"say {quote(question)}" if question else ""
+        return f"say {quote(question)}" if question else ""  # no question: rejected
     if name == "act":
         lines = args.get("lines")
         if isinstance(lines, list):
-            return "\n".join(str(item).strip() for item in lines if isinstance(item, str) and item.strip())
+            joined = "\n".join(str(item).strip() for item in lines if isinstance(item, str) and item.strip())
+            return joined
         for key in _LINE_ARGS:
             if isinstance(args.get(key), str) and len(args) == 1:
                 return args[key].strip()
+        return ""  # act with nothing to run: rejected
     for key in _LINE_ARGS:
         if isinstance(args.get(key), str) and len(args) == 1:
             return args[key].strip()
     spec = next((t for t in tools if t.name == name), None)
+    if spec is not None:
+        # A required argument is missing (or an empty text): rejected. Zero is
+        # a real value (a click on the very top-left).
+        required = [r for r in spec.parameters.get("required") or [] if args.get(r) is None or (isinstance(args[r], str) and not args[r].strip())]
+        if required:
+            return ""
     order = list((spec.parameters.get("properties") or {}) if spec else ())
     order += [k for k in args if k not in order]
     parts = [name] + [_arg(name, k, args[k]) for k in order if k in args and args[k] is not None]
