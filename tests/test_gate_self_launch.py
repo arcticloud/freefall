@@ -31,7 +31,7 @@ DENY = [
     "HEFFY run --LIVE --YES-LIVE --text hi",
     "uvx heffy run --live --yes-live --text hi",
     "~/.local/bin/heffy run --live --yes-live --text hi",
-    "fr''eefall run --live --yes-live --text hi",
+    "h''effy run --live --yes-live --text hi",  # the same obfuscation of the name (upstream's tree says its own name)
     "cd ~; heffy run --live --yes-live --text hi",
     "true && heffy run --live --no-confirm --text hi",
     "heffy-client connect --mode drive --confirmations off",

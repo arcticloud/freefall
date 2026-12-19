@@ -585,6 +585,7 @@ def _model_fixes(
     cfg: Config,
     app: tuple[str | None, bool | None],
 ) -> None:
+    w = words()
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
     if not usable and sys.platform == "win32":

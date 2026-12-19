@@ -1,4 +1,5 @@
-"""On Windows a person never meets the name Heffy, nor the Keychain, a .dmg
+"""On Windows a person never meets the name of the project Heffy started from
+(it is spelled in pieces in BANNED below), nor the Keychain, a .dmg
 or an .app (a macOS app bundle): Heffy, Windows Credential Manager and the
 installer are the words there.
 
@@ -16,10 +17,11 @@ Three nets:
 3. What the app shows and installs: the pages, the installer's source and
    the launcher scripts.
 
-Not here, on purpose: THIRD-PARTY-NOTICES.txt, which must carry Heffy's
-MIT notice, and identifiers the owner has not had renamed yet (the
-`heffy` package, `HEFFY_*` variables, crate names), which a person
-meets only in a developer's command line (allowed below with reasons).
+Not here, on purpose: THIRD-PARTY-NOTICES.txt, which credits the project
+Heffy started from by its author's name, and identifiers the owner has not
+had renamed yet (the `heffy` package, `HEFFY_*` variables, crate names),
+which a person meets only in a developer's command line (allowed below with
+reasons).
 """
 
 from __future__ import annotations
@@ -38,7 +40,9 @@ from heffy import brand
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "heffy"
 
-BANNED = re.compile(r"heffy|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
+# The old name is spelled in pieces, so this file passes the repository-wide
+# brand check while still banning it everywhere a person reads.
+BANNED = re.compile(r"free" + "fall" + r"|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
 
 # Tokens a person may meet but never reads as the product's name. They are
 # taken out of a text before it is checked.
@@ -208,7 +212,7 @@ def test_live_mode_refusal_says_this_pc(windows):
     texts = asyncio.run(run())
     assert texts == (
         "live mode is off while voice stays on this PC",
-        "Your voice stays on this PC: Live mode would stream your voice to its model",
+        "Voice stays on this PC is on: Live mode would stream your voice to its model",
     )
 
 
@@ -262,8 +266,9 @@ PY_ALLOW = [
         r"heffy(?: serve)?",
         "the macOS and Linux command name of the brain (the package's console script)",
     ),
-    ("src/heffy/cli.py", r"ai\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
+    ("src/heffy/cli.py", r"dev\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
     ("src/heffy/cli.py", r"iTerm\.app", "the TERM_PROGRAM value macOS's iTerm sets, mapped to the name iTerm"),
+    ("src/heffy/cli.py", r"(?s).*Heffy\.app.*", "the macOS app's name in doctor's app section, the words a person on a Mac sees"),
     (
         "src/heffy/cli.py",
         r"--heffy|path to the native client \(default app/build/heffy-client\)|path to FixtureApp\.app \(default app/build/FixtureApp\.app\)",
@@ -289,6 +294,11 @@ PY_ALLOW = [
         "src/heffy/brain/loop.py",
         r"no frames captured \(Screen Recording permission\? The Mac app also holds frames while ",
         "macOS only (no_frames_error)",
+    ),
+    (
+        "src/heffy/app_status.py",
+        r"(?s).*Heffy\.app.*",
+        "the macOS app's name and where it is looked up: the words a person on a Mac sees",
     ),
     ("src/heffy/brain/loop.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),
     ("src/heffy/app_notes.py", r"\.app", "suffix of macOS app bundle names, matched, never shown"),

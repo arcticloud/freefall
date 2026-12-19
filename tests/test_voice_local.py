@@ -662,7 +662,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     sent = asyncio.run(run())
     assert sent[-1]["type"] == "live.state" and sent[-1]["data"]["on"] is False
-    assert "Voice stays on this Mac is on" in sent[-1]["data"]["error"]
+    assert f"Voice stays on {words().computer} is on" in sent[-1]["data"]["error"]
 
 
 def test_live_refusal_names_the_speech_model_in_use():

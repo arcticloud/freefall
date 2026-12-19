@@ -40,11 +40,11 @@ import time
 from io import BytesIO
 from typing import Any, AsyncIterator, Callable, Sequence
 
-import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
+from ..net import ssl_context
 from ..providers.base import ProviderError
 from ..redact import redact
 from ..types import Frame, ToolSpec
@@ -174,7 +174,9 @@ class GeminiInteractionsBackend:
         return 0.0  # the keepalive never lets the session go idle
 
     async def _open(self) -> None:
-        ctx = ssl.create_default_context(cafile=certifi.where()) if self.url.startswith("wss://") else None
+        # TLS like every provider connection (net.ssl_context): certifi's roots
+        # only, no SSLKEYLOGFILE, no environment trust.
+        ctx = ssl_context() if self.url.startswith("wss://") else None
         self._cm = self._connect(
             self.url,
             ssl=ctx,

@@ -182,6 +182,9 @@ def test_app_and_terminal_ready_offer_both(monkeypatch, capsys, tmp_path):
 
 
 def test_all_good_line():
-    assert cli.all_good_line(False, True).startswith("All good. Try a safe dry run: heffy run")
-    assert "heffy run" not in cli.all_good_line(True, False)
+    from heffy.brand import words
+
+    cli_run = f"{words().cli} run"  # Windows: python -m heffy.cli run; a Mac or Linux: heffy run
+    assert cli.all_good_line(False, True).startswith(f"All good. Try a safe dry run: {cli_run}")
+    assert cli_run not in cli.all_good_line(True, False)
     assert cli.all_good_line(True, True).endswith(cli.CLI_TRY)
