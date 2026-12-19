@@ -1713,4 +1713,37 @@ mod tests {
         assert!(!panel.contains("'Change'") && !JS.contains("ns.push([n, 'Change'])"));
         assert!(!JS.contains("p-live-need"));
     }
+
+    /// Sol review round 3, finding 2: a refused update shows its shared
+    /// sentence on a status line and its one action on the button, in the
+    /// panel card and Settings, inside the marked 026-L4-preflight blocks.
+    #[test]
+    fn the_refused_update_shows_its_sentence_and_action_button() {
+        let panel = js_part("  function UpdateCard() {", "\n  function Panel() {");
+        assert!(
+            panel.contains("u.refusal_code")
+                && panel.contains("u.refusal_sentence")
+                && panel.contains("u.refusal_action")
+        );
+        assert!(panel.contains("h('div', { class: 'u-text preflight-sentence', role: 'status' })"));
+        assert!(panel.contains("button('', 'primary preflight-act', () => send({ type: 'dismiss_update_refusal' }))"));
+        assert!(panel.contains("show(refusedCard, !asking && refused)"));
+        let settings = js_part(
+            "  function UpdatesGroup() {",
+            "\n  // ---------------------------------------------------------------- History",
+        );
+        assert!(settings.contains("u.refusal_sentence") && settings.contains("u.refusal_action"));
+        assert!(settings.contains("class: 'd preflight-sentence', role: 'status'"));
+        assert!(settings.contains("send({ type: 'dismiss_update_refusal' })"));
+        assert!(settings.contains("show(pfRow, refused)"));
+        assert!(JS.contains("/* 026-L4-preflight start */") && JS.contains("/* 026-L4-preflight end */"));
+        assert!(CSS.contains("/* 026-L4-preflight start */") && CSS.contains("/* 026-L4-preflight end */"));
+        let contracts = lf(include_str!("../contracts.rs"));
+        assert!(
+            contracts.contains("pub refusal_code: String")
+                && contracts.contains("pub refusal_sentence: String")
+                && contracts.contains("pub refusal_action: String")
+        );
+        assert!(contracts.contains("    DismissUpdateRefusal,"));
+    }
 }

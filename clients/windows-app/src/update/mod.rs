@@ -74,6 +74,10 @@ pub const MANIFEST: &str = "heffy-update.json";
 pub const SIGNATURE: &str = "heffy-update.json.sig";
 /// The person declined Windows' prompt for this version.
 pub const DECLINED_FILE: &str = "declined.json";
+/// The waiter's refusal reason for the app UI (`{"code": "..."}`): written
+/// beside the updater and read once at the next start, so the person sees
+/// the shared sentence and action instead of only a log line.
+pub const REFUSAL_FILE: &str = "update-refusal.json";
 /// When the last check finished.
 pub const LAST_CHECK_FILE: &str = "last-check.json";
 /// The waiter's command-line flag (handled in `main` before anything else).
@@ -386,6 +390,27 @@ pub fn read_last_check(f: &Folder) -> f64 {
 
 pub fn write_last_check(f: &Folder, at: f64) {
     let _ = f.write(LAST_CHECK_FILE, serde_json::json!({ "at": at }).to_string().as_bytes());
+}
+
+/// Records the fixed refusal code for the app UI: the next start reads it
+/// and shows the shared sentence and one action. Only fixed words, never a
+/// path or file contents.
+pub fn write_refusal(f: &Folder, code: crate::preflight::Code) {
+    let body = serde_json::json!({ "code": code.name() }).to_string();
+    let _ = f.write(REFUSAL_FILE, body.as_bytes());
+}
+
+/// The refusal recorded by the waiter, if it is one of the two upgrade
+/// refusals the shared table names.
+pub fn read_refusal(f: &Folder) -> Option<crate::preflight::Code> {
+    let raw = f.read(REFUSAL_FILE, 4096)?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let code = crate::preflight::Code::from_name(value.get("code")?.as_str()?)?;
+    matches!(
+        code,
+        crate::preflight::Code::OldVersionBlocksUpgrade | crate::preflight::Code::UacDeclined
+    )
+    .then_some(code)
 }
 
 /// The person declined Windows' prompt for `version`.
@@ -961,6 +986,13 @@ pub struct Finish<'a> {
     pub reopen_env: Vec<(OsString, OsString)>,
     /// `update verify` on the folder against a version (the brain, with this build's key).
     pub verify: &'a dyn Fn(&Path, &str) -> Outcome,
+    /// Starts the installer elevated under Windows' permission prompt and
+    /// waits for it: `Ok(exit)` is `msiexec`'s own exit code, `Err(error)`
+    /// is the Win32 error of the elevated launch itself (`ERROR_CANCELLED`
+    /// 1223 when the person declined the prompt). Production uses
+    /// [`launch_elevated_real`]; tests give a fake launcher so no UAC prompt
+    /// ever shows.
+    pub launch_elevated: &'a dyn Fn(&Path, &[OsString], &[(OsString, OsString)]) -> Result<i32, u32>,
 }
 
 /// The waiter (`heffy-handoff.exe --finish-update ...`), see [`finish_in`].
@@ -999,6 +1031,7 @@ pub fn finish(args: &[String]) -> Result<i32, String> {
         reopen_env: if relaunch { win_env::user_env().unwrap_or_else(|| env.clone()) } else { env.clone() },
         env,
         verify: &verify,
+        launch_elevated: &launch_elevated_real,
     };
     match finish_in(&s, relaunch, &f) {
         Ok(Some(0)) => Ok(0),
@@ -1009,13 +1042,131 @@ pub fn finish(args: &[String]) -> Result<i32, String> {
     }
 }
 
+/// Records the waiter's refusal for the app UI: the shared diagnostic line
+/// in `update.log` and the same fixed code in [`REFUSAL_FILE`], so the next
+/// start shows the sentence and its action instead of only a log line.
+fn refuse(folder: &Folder, code: crate::preflight::Code) {
+    folder.log(&crate::preflight::diagnostic(code));
+    write_refusal(folder, code);
+}
+
+/// One command-line argument quoted by the rules `ShellExecuteExW`'s
+/// `lpParameters` string is parsed with (`CommandLineToArgvW`).
+pub fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '"' | '\n' | '\r' | '\x0b'))
+    {
+        return arg.to_string();
+    }
+    let mut out = String::from('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// The `lpParameters` string for `ShellExecuteExW`: every argument quoted.
+pub fn shell_parameters(args: &[OsString]) -> String {
+    args.iter()
+        .map(|a| quote_arg(&a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// ShellExecuteExW reports a refused UAC prompt as `HRESULT_FROM_WIN32(1223)`
+/// (`0x800704C7`); the raw Win32 error may come through `GetLastError` too.
+/// Returns the Win32 error code, keeping `ERROR_CANCELLED` (1223) exact.
+pub fn win32_error(hr: i32, last_error: u32) -> u32 {
+    let hr = hr as u32;
+    if (hr & 0xFFFF_0000) == 0x8007_0000 {
+        hr & 0xFFFF
+    } else if last_error != 0 {
+        last_error
+    } else {
+        1
+    }
+}
+
+/// Starts the installer elevated through Windows' own permission prompt
+/// (`ShellExecuteExW` with `runas`) and waits for it to end. `Ok(code)` is
+/// `msiexec`'s exit code; `Err(error)` is the Win32 error of the elevated
+/// launch itself, `ERROR_CANCELLED` (1223) when the person declined the
+/// prompt. The elevated copy inherits this waiter's environment, which
+/// `launch_in` already trimmed to the minimal set; `_env` is the same list
+/// the tests hand their fake launcher.
+#[cfg(windows)]
+pub fn launch_elevated_real(program: &Path, args: &[OsString], _env: &[(OsString, OsString)]) -> Result<i32, u32> {
+    use windows::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    let file = HSTRING::from(program.as_os_str());
+    let params = HSTRING::from(shell_parameters(args));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: both strings stay live for the call and hProcess is an owned
+    // process handle on success, closed below.
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        // SAFETY: GetLastError is only read here after the failed call.
+        let last = unsafe { GetLastError() }.0;
+        return Err(win32_error(e.code().0, last));
+    }
+    if info.hProcess.is_invalid() {
+        // The shell reported success without a process to wait for.
+        return Err(0);
+    }
+    let mut exit: u32 = 0;
+    // SAFETY: the live process handle waits for the installer to end, then
+    // its exit code is read and the handle closed once.
+    let read = unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let got = GetExitCodeProcess(info.hProcess, &mut exit).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        got
+    };
+    if read { Ok(exit as i32) } else { Err(1) }
+}
+
+#[cfg(not(windows))]
+pub fn launch_elevated_real(_program: &Path, _args: &[OsString], _env: &[(OsString, OsString)]) -> Result<i32, u32> {
+    Err(1)
+}
+
 /// Holds the folder, the installer, the manifest and the signature; the
 /// brain verifies them with this build's key against the newer of this
 /// app's and the installed version, and they must be the update the app
 /// handed over; the package's own ProductVersion must be that version. Only
-/// then `msiexec`, with everything still held. After Restart the installed
-/// Heffy opens again. Returns `msiexec`'s exit code, or None when nothing
-/// was installed.
+/// then `msiexec` is started elevated, with everything still held. After
+/// Restart the installed Heffy opens again. Returns `msiexec`'s exit code,
+/// or None when nothing was installed.
 pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, String> {
     if f.elevated {
         // Nothing is touched, not even the log.
@@ -1032,26 +1183,47 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     let held = match check_before_install(&folder, s, f) {
         Ok(h) => h,
         Err(e) => {
-            log(&format!("not installed: {e}"));
+            // The signed verifier refuses a staged update that is not newer
+            // than what is installed (or runs); that rejection is classified
+            // as the shared reason, with its sentence and action in the log
+            // and for the app UI. The verification itself is never weakened.
+            let current = msi::newest(CURRENT, f.installed_version.clone());
+            if downgrade_rejected(&s.version, &current) {
+                refuse(&folder, crate::preflight::Code::OldVersionBlocksUpgrade);
+            } else {
+                log(&format!("not installed: {e}"));
+            }
             reopen(relaunch, f, &log);
             return Ok(None);
         }
     };
     let (program, margs) = msiexec_command(&f.system32, &folder.path().join(&s.name));
     log(&format!("installing Heffy {}", s.version));
-    let code = Command::new(program)
-        .args(margs)
-        .env_clear()
-        .envs(f.env.iter().cloned())
-        .current_dir(&f.system32)
-        .status()
-        .map(|st| st.code().unwrap_or(-1))
-        .unwrap_or(-1);
+    let launched = (f.launch_elevated)(&program, &margs, &f.env);
     drop(held);
+    // The elevated launch itself tells a declined UAC prompt: ShellExecuteExW
+    // fails with ERROR_CANCELLED (1223). msiexec's own exit codes are never
+    // read as UAC: 1602 stays the person's cancellation (declined.json), and
+    // 1925 is an installer error that only marks the update as not installed.
+    let code = match launched {
+        Ok(code) => {
+            log(&format!("msiexec ended with {code}"));
+            code
+        }
+        Err(error) => match crate::preflight::upgrade_outcome(Err(error)) {
+            Some(blocked) => {
+                refuse(&folder, blocked);
+                error as i32
+            }
+            None => {
+                log(&format!("the installer did not start (Windows error {error})"));
+                -1
+            }
+        },
+    };
     // 0 done, 3010 done (a restart of Windows is due), 1602 the person said no;
-    // anything else (policy, a failed package, no msiexec) did not install it,
-    // and quitting must not start it again every time (G7).
-    log(&format!("msiexec ended with {code}"));
+    // anything else (policy, a failed package, no msiexec, a declined prompt)
+    // did not install it, and quitting must not start it again every time (G7).
     if code != 0 && code != MSI_RESTART_DUE {
         let _ = folder.write(
             DECLINED_FILE,
@@ -1060,6 +1232,13 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     }
     reopen(relaunch, f, &log);
     Ok(Some(code))
+}
+
+/// A staged update that is not strictly newer than what is installed (or
+/// runs) is refused by the signed verifier (`parse`); the rejection is
+/// classified here so the shared reason table can name it.
+pub fn downgrade_rejected(staged: &str, current: &str) -> bool {
+    !is_newer(staged, current)
 }
 
 fn check_before_install(folder: &Folder, s: &Staged, f: &Finish) -> Result<Vec<std::fs::File>, String> {
@@ -1311,6 +1490,57 @@ mod win_env {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod rejection_tests {
+    use super::*;
+
+    /// A staged update that is not newer than what is installed is refused
+    /// by the signed verifier, and only that rejection carries the shared
+    /// downgrade reason. UAC decline comes from the elevated launch result
+    /// itself (ShellExecuteExW's ERROR_CANCELLED), never from an MSI exit
+    /// code: 1602 stays the person's cancellation and 1925 is an installer
+    /// error.
+    #[test]
+    fn a_downgrade_is_classified_on_the_rejection_path_and_verification_is_untouched() {
+        assert!(downgrade_rejected("0.2.5", "0.2.6"));
+        assert!(downgrade_rejected("0.2.6", "0.2.6"));
+        assert!(!downgrade_rejected("0.2.7", "0.2.6"));
+        assert_eq!(
+            crate::preflight::upgrade_outcome(Err(crate::preflight::ERROR_CANCELLED)),
+            Some(crate::preflight::Code::UacDeclined)
+        );
+        assert_eq!(crate::preflight::upgrade_outcome(Ok(1602)), None);
+        assert_eq!(crate::preflight::upgrade_outcome(Ok(1925)), None);
+        assert_eq!(crate::preflight::upgrade_outcome(Ok(0)), None);
+    }
+
+    /// ShellExecuteExW's parameter string and error mapping: the MSI path
+    /// with spaces stays one quoted argument, and HRESULT_FROM_WIN32(1223)
+    /// is recognised as ERROR_CANCELLED exactly.
+    #[test]
+    fn the_elevated_launch_quotes_arguments_and_keeps_the_cancel_error() {
+        let args: Vec<OsString> = [
+            "/i",
+            r"C:\Users\a b\AppData\Local\Heffy\updates\Heffy-windows-x64.msi",
+            "/passive",
+            "/norestart",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            shell_parameters(&args),
+            r#"/i "C:\Users\a b\AppData\Local\Heffy\updates\Heffy-windows-x64.msi" /passive /norestart"#
+        );
+        assert_eq!(quote_arg("plain"), "plain");
+        assert_eq!(quote_arg(r#"a "quoted" path\"#), r#""a \"quoted\" path\\""#);
+        assert_eq!(win32_error(0x8007_04C7u32 as i32, 0), 1223);
+        assert_eq!(win32_error(0x8007_0005u32 as i32, 0), 5);
+        assert_eq!(win32_error(0, 1223), 1223);
+        assert_eq!(win32_error(0, 0), 1);
+    }
+}
 
 #[cfg(all(test, windows))]
 #[path = "install_tests.rs"]

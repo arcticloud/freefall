@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,12 +36,17 @@ def load_build_module():
     return module
 
 
-def test_site_build_runs_and_pages_exist() -> None:
-    result = subprocess.run([sys.executable, str(SITE / "build.py")], cwd=ROOT, capture_output=True, text=True)
+def test_site_build_runs_and_pages_exist(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    shutil.copytree(SITE, site)
+    changelog = ROOT / "CHANGELOG.md"
+    if changelog.is_file():
+        shutil.copy2(changelog, tmp_path / "CHANGELOG.md")
+    result = subprocess.run([sys.executable, str(site / "build.py")], cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert OLD_NAME not in result.stdout.lower()
-    for page in (SITE / "index.html", DOWNLOAD, FAQ, CHANGELOG):
-        assert page.is_file(), page.relative_to(ROOT)
+    for page in (site / "index.html", site / "src/download.html", site / "src/faq.html", site / "src/changelog.html"):
+        assert page.is_file(), page.relative_to(tmp_path)
 
 
 def test_every_internal_link_resolves() -> None:

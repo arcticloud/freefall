@@ -1149,19 +1149,39 @@
     const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
     const lineText = h('span');
     const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, restartBtn('Restart now', '', { base: 'link' }));
-    const el = h('div', null, notice, ready, line);
+    /* 026-L4-preflight start */
+    // The update waiter refused the staged update (a downgrade, or the person
+    // declined Windows' permission prompt). One status line says the plain
+    // sentence and the action button carries the one thing to do.
+    const pfLine = h('div', { class: 'u-text preflight-sentence', role: 'status' });
+    const pfAct = button('', 'primary preflight-act', () => send({ type: 'dismiss_update_refusal' }));
+    const refusedCard = h('div', { class: 'p-upd preflight-card', role: 'region', 'aria-label': 'Update not installed' },
+      h('div', { class: 'u-head' }, icon('warn'), h('div', { class: 'u-title' }, 'The update was not installed')),
+      pfLine, h('div', { class: 'u-actions' }, pfAct));
+    /* 026-L4-preflight end */
+    const el = h('div', null, notice, ready, line
+      /* 026-L4-preflight start */, refusedCard /* 026-L4-preflight end */);
     on((v) => {
       const u = v.update || {};
       const asking = !!(v.confirm || v.settings_ask);
       const isReady = u.phase === 'ready' && !!u.version;
+      /* 026-L4-preflight start */
+      const refused = !!u.refusal_code;
+      setText(pfLine, u.refusal_sentence || '');
+      setText(pfAct, u.refusal_action || '');
+      show(refusedCard, !asking && refused);
+      /* 026-L4-preflight end */
       setText(rTitle, 'Heffy ' + (u.version || '') + ' is ready to install');
       setText(lineText, 'Heffy ' + (u.version || '') + (u.declined ? ' installs when you press Restart.' : ' installs when you quit.'));
       setText(rText, u.declined
         ? 'Windows asked for permission last time and did not get it, so Heffy waits until you press Restart.'
         : 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');
-      show(ready, !asking && isReady && later !== u.version);
-      show(line, !asking && isReady && later === u.version);
-      show(notice, !asking && !isReady && !!u.notice);
+      show(ready, !asking && isReady && later !== u.version
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      show(line, !asking && isReady && later === u.version
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      show(notice, !asking && !isReady && !!u.notice
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
     });
     return el;
   }
@@ -2764,6 +2784,14 @@
     const notes = button('What’s new', '', () => notesUrl && openUrl(notesUrl));
     const title = h('div', { class: 't' });
     const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check));
+    /* 026-L4-preflight start */
+    // A refused update from the waiter: its sentence on a status line and
+    // the one action on the button.
+    const pfSent = h('div', { class: 'd preflight-sentence', role: 'status' });
+    const pfBtn = button('', 'small primary preflight-act', () => send({ type: 'dismiss_update_refusal' }));
+    const pfRow = h('div', { class: 'r preflight-refusal' }, icon('warn', 'ri'),
+      h('div', { class: 'lbl' }, pfSent, h('div', { class: 'ctl preflight-ctl' }, pfBtn)));
+    /* 026-L4-preflight end */
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
@@ -2772,6 +2800,12 @@
     const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
     on((v) => {
       const u = v.update || {};
+      /* 026-L4-preflight start */
+      const refused = !!u.refusal_code;
+      setText(pfSent, u.refusal_sentence || '');
+      setText(pfBtn, u.refusal_action || '');
+      show(pfRow, refused);
+      /* 026-L4-preflight end */
       setText(title, 'Heffy ' + (v.version || ''));
       const busy = u.phase === 'checking' || u.phase === 'downloading' || u.phase === 'verifying' || u.phase === 'installing';
       let line;
@@ -2804,7 +2838,9 @@
       show(manual, !u.can_install && !u.admin);
       show(admin, !!u.admin);
     });
-    return group('Updates', status, auto, undecided, admin, manual,
+    return group('Updates', status,
+      /* 026-L4-preflight start */ pfRow, /* 026-L4-preflight end */
+      auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
       row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl))));
   }

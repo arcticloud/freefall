@@ -658,3 +658,34 @@ fn a_synthetic_or_busy_check_asks_nothing_and_stages_nothing() {
     h.act(UiAction::CheckUpdates { injected: false });
     assert!(rec(|r| r.reqs.is_empty()), "not during a task");
 }
+
+/// Sol review round 3, finding 2: the waiter's refusal (a downgrade or a
+/// declined UAC prompt) is read once at start and shown in the app view as
+/// the shared sentence and its one action, until the person dismisses it.
+#[test]
+fn a_refused_update_shows_its_sentence_and_action_until_dismissed() {
+    use crate::preflight::{Code, message};
+    for code in [Code::OldVersionBlocksUpgrade, Code::UacDeclined] {
+        let mut h = harness_with(accepted());
+        {
+            let f = crate::update::Folder::open(&h.local, true).unwrap().unwrap();
+            crate::update::write_refusal(&f, code);
+        }
+        h.ctl.start();
+        let v = h.ctl.view().update.clone();
+        let (sentence, action) = message(code);
+        assert_eq!(v.refusal_code, code.name());
+        assert_eq!(v.refusal_sentence, sentence);
+        assert_eq!(v.refusal_action, action);
+        assert!(
+            !updates_dir(&h).join(crate::update::REFUSAL_FILE).exists(),
+            "shown once, then removed from the folder"
+        );
+        h.act(UiAction::DismissUpdateRefusal);
+        let v = h.ctl.view().update.clone();
+        assert!(
+            v.refusal_code.is_empty() && v.refusal_sentence.is_empty() && v.refusal_action.is_empty(),
+            "dismissed"
+        );
+    }
+}
