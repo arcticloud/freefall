@@ -237,10 +237,10 @@ def test_redact_stops_at_max_scan():
     strict=True,
     reason=(
         "known product bug: redact() cuts text to MAX_SCAN before scrubbing, so a credential "
-        "crossing the boundary keeps its prefix in redact() and error_text()"
+        "crossing the boundary keeps its prefix in redact()"
     ),
 )
-def test_secret_crossing_max_scan_is_scrubbed_without_leaking_its_prefix(monkeypatch):
+def test_secret_crossing_max_scan_is_scrubbed_by_redact(monkeypatch):
     """A credential straddling MAX_SCAN must not survive as a visible prefix."""
     secret = _token("scanleak", "0123456789abcdef")
     prefix = secret[: len(secret) // 2]
@@ -248,6 +248,20 @@ def test_secret_crossing_max_scan_is_scrubbed_without_leaking_its_prefix(monkeyp
 
     direct = redact("a" * (r.MAX_SCAN - len(prefix)) + secret + " tail")
     assert prefix not in direct and MARK in direct
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known product bug: error_text() inherits redact()'s MAX_SCAN truncation before scrubbing, "
+        "so a credential crossing the boundary keeps its prefix"
+    ),
+)
+def test_secret_crossing_max_scan_is_scrubbed_by_error_text(monkeypatch):
+    """error_text() must not leak a credential prefix crossing MAX_SCAN."""
+    secret = _token("scanleak", "0123456789abcdef")
+    prefix = secret[: len(secret) // 2]
+    monkeypatch.setenv("SAFE_SCAN_API_KEY", secret)
 
     overhead = len("ValueError: ")
     detail = "b" * (r.MAX_SCAN - len(prefix) - overhead) + secret + " tail"
