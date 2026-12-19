@@ -491,12 +491,7 @@ class WireGate(SafetyGate):
         # risk score, target purpose, focus context and structural rules).
         # Voice only for an explicit safe category, with a known low score and
         # no detail to read to the end on the panel.
-        voice = (
-            detail is None
-            and verdict.voice_ok
-            and verdict.risk is not None
-            and verdict.risk < self.threshold
-        )
+        voice = detail is None and verdict.voice_ok and not verdict.terminal and not verdict.runs
         # Every focus report that arrives while the question is open (B2
         # review, N7), not only the last one.
         s.focus_log = []

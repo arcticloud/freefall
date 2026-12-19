@@ -117,7 +117,7 @@ impl Speech for WinSpeech {
         // does the end of a Live reply still playing (GLM W4).
         self.speaker.as_ref().is_some_and(|s| s.is_busy()) || session::voice_playing(&self.voice)
     }
-    fn chime(&mut self) {
+    fn chime(&mut self) -> std::time::Duration {
         if self.speaker.is_none() && !self.tried {
             self.tried = true;
             match crate::audio::Speaker::new(self.voice_name.as_deref(), self.rate) {
@@ -125,8 +125,9 @@ impl Speech for WinSpeech {
                 Err(e) => log(&format!("speech: {e}")),
             }
         }
-        if let Some(s) = &self.speaker {
-            s.chime();
+        match &self.speaker {
+            Some(s) => s.chime(),
+            None => std::time::Duration::ZERO,
         }
     }
     fn configure(&mut self, s: &Settings) {

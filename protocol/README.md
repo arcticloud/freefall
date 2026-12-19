@@ -223,9 +223,11 @@ is open, and not while the stream is muted for its own voice). Then:
   always, and the brain sends `error {code: "wake_stop"}` saying a spoken
   stop was heard and, when the sound was not `silent`, that the computer was
   playing sound (or that it could not tell).
-- `silent`: the request starts hands-free as a task with origin `wake`.
-- `playing`, `unknown`, or no `wake.sound` within 3 s (an older client): the
-  brain does not start it. It sends `confirm.request {wake: true, summary:
+- A request whose words name nothing dangerous starts at once as a task with
+  origin `wake`, whatever `wake.sound` says (0.2.5).
+- A request with a dangerous word (the gate's risk words), whether the sound
+  was `silent`, `playing`, `unknown` or not reported: the brain does not start
+  it. It sends `confirm.request {wake: true, summary:
   "Heard: <request>"}` (no `cmd_id`; a request over 500 characters shows
   its start and its end, with the whole text as `detail`); `confirm.reply`
   approved starts it as
@@ -267,8 +269,7 @@ last sample; a stale silent sent before the audio ended, or a client without
 coverage, cannot approve it.
 
 A paired wake request can open directly when the client reports silence
-and has a fresh frame. When playback is present or unknown, the Heard
-question still needs the person's approval. The launch path checks the
+and has a fresh frame, whatever the sound. The launch path checks the
 mandatory URL and shell rules without a risk model. Other wake requests
 use the planner with confirmations on and stay out of Memory and the
 planner's history. Re-activating a wake task keeps its origin.

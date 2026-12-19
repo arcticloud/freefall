@@ -236,8 +236,8 @@ def test_an_ordinary_question_allows_a_spoken_answer(monkeypatch, text):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["delete the file", "send the email", "pay for the order", "type my password"])
-def test_the_most_dangerous_questions_are_click_only(monkeypatch, text):
+@pytest.mark.parametrize("text", ["pay for the order", "type my password", "оплати заказ картой"])
+def test_payment_and_password_questions_are_click_only(monkeypatch, text):
     async def run():
         s, ws = await new_session(monkeypatch)
         await start_wake(s)
@@ -264,7 +264,7 @@ def test_the_most_dangerous_questions_are_click_only(monkeypatch, text):
     asyncio.run(run())
 
 
-def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_low_risk_question(monkeypatch):
+def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_question(monkeypatch):
     async def asked(raw, verdict):
         s, ws = await new_session(monkeypatch)
         s.cmd_id = "c1"
@@ -300,8 +300,13 @@ def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_low_risk_ques
         # An explicit safe, known low-risk category may use voice.
         d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.2, voice_ok=True))
         assert d["voice"] is True
-        # Same category with high risk still needs a click.
+        # 0.2.5: a high score (deleting, sending) may be answered aloud too,
+        # when the gate certified the category; the gate leaves payment and
+        # passwords out (test_gate_voice_ok.py).
         d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.9, voice_ok=True))
+        assert d["voice"] is True
+        # A rule that runs a line or a terminal Return is a click, whatever the flag.
+        d = await asked("press return", Verdict("confirm", "runs: x", risk=0.9, voice_ok=True, runs="runs: x"))
         assert d["voice"] is False
         # A question with whole text for reading (detail) is click-only even
         # when its category is otherwise safe.

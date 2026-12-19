@@ -299,6 +299,34 @@ def risky(text: str) -> bool:
     return any(_match(t) for t in _risk_readings(text))
 
 
+# Payment and secrets: the questions about these stay a physical click, never
+# a spoken yes (a voice from a video could answer it). Not every risky word:
+# deleting or sending may be answered aloud.
+_PAYMENT_SECRET = re.compile(
+    r"\b(pay(?:s|ing|ment|ments|pal)?|purchas\w*|buy(?:s|ing)?|checkout|check\s+out|orders?|transfers?|wires?|"
+    r"cards?|credit|debit|cvv|cvc|iban|bank\w*|billing|invoice|subscri\w+|donat\w+|withdraw\w*|"
+    r"passwords?|passcodes?|passphrases?|pins?|credentials?|logins?|log[\s-]*in|sign[\s-]*in|(?:api|secret|private)\s+keys?|"
+    r"tokens?|secrets?|2fa|otp|"
+    r"оплат\w*|плат[её]ж\w*|заплат\w*|куп\w+|покупк\w*|заказ\w*|перевод\w*|перевед\w*|карт[аыеуой]\w*|банк\w*|"
+    r"парол\w*|логин\w*|войти|вход|секрет\w*|токен\w*|пин-?код\w*|"
+    r"pago\w*|pagar|comprar?|contraseña\w*|tarjeta\w*|"
+    r"paiement|payer|acheter|mot de passe|carte bancaire|"
+    r"zahl\w+|bezahl\w+|kauf\w*|passwort\w*|kennwort\w*|"
+    r"pagament\w*|pagar|senha\w*|cartão|cartao)\b",
+    re.I,
+)
+_PAYMENT_SECRET_PLAIN = re.compile(
+    "付款|支付|购买|密码|密碼|转账|轉帳|购物|支払|購入|決済|パスワード|送金|結済|결제|구매|비밀번호|송금|"
+    "دفع|شراء|كلمة المرور|كلمة السر|भुगतान|खरीद|पासवर्ड"
+)
+
+
+def payment_or_secret(text: str) -> bool:
+    """`text` is about money or a secret (a payment, a purchase, a card, a
+    password, a login, a key): read the same several ways as `risky`."""
+    return any(_PAYMENT_SECRET.search(t) or _PAYMENT_SECRET_PLAIN.search(t) for t in _risk_readings(text))
+
+
 def risky_name(text: str) -> bool:
     """`risky`, or a word risky as a control's own name (NAME_RISKY): for a
     button, link, menu item or field name, never for a request."""

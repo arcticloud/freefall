@@ -86,6 +86,10 @@ struct Recorder {
     plans: Vec<(Vec<String>, bool)>,
     speaking: bool,
     chimes: usize,
+    /// When the chime started and how long it plays; the meter hears it
+    /// (from 30 ms after it starts to 120 ms after its end) when set.
+    chime_heard: Option<(std::time::Instant, std::time::Duration)>,
+    chime_audible: bool,
     /// The output meter's steady peak (S17); None: it cannot read.
     sound_peak: Option<f32>,
     /// How old the meter's latest reading is (the real meter polls every
@@ -117,6 +121,8 @@ impl Default for Recorder {
             plans: Vec::new(),
             speaking: false,
             chimes: 0,
+            chime_heard: None,
+            chime_audible: false,
             sound_peak: None,
             sound_age: std::time::Duration::ZERO,
             sound_starts: 0,
@@ -201,8 +207,12 @@ impl Speech for FakeSpeech {
     fn speaking(&self) -> bool {
         self.0.borrow().speaking
     }
-    fn chime(&mut self) {
-        self.0.borrow_mut().chimes += 1;
+    fn chime(&mut self) -> std::time::Duration {
+        let len = std::time::Duration::from_millis(210);
+        let mut r = self.0.borrow_mut();
+        r.chimes += 1;
+        r.chime_heard = Some((std::time::Instant::now(), len));
+        len
     }
 }
 
@@ -216,20 +226,27 @@ impl super::wakesound::SoundMeter for FakeSound {
         self.0.borrow_mut().sound_stops += 1;
     }
     fn readings(&self, since: std::time::Instant) -> Option<Vec<(std::time::Instant, f32)>> {
-        let (peak, age) = {
+        let (peak, age, chime) = {
             let r = self.0.borrow();
-            (r.sound_peak?, r.sound_age)
+            (r.sound_peak?, r.sound_age, r.chime_heard.filter(|_| r.chime_audible))
+        };
+        let ms = std::time::Duration::from_millis;
+        // Heffy's own chime sounds on the meter from a little after it starts
+        // until a little after its last sample.
+        let at = |t: std::time::Instant| match chime {
+            Some((c, len)) if t >= c + ms(30) && t <= c + len + ms(120) => peak.max(0.3),
+            _ => peak,
         };
         let now = std::time::Instant::now();
         let to = now.checked_sub(age).unwrap_or(now);
         let mut out = Vec::new();
         let mut t = since;
         while t <= to {
-            out.push((t, peak));
-            t += std::time::Duration::from_millis(25);
+            out.push((t, at(t)));
+            t += ms(25);
         }
         if out.last().is_none_or(|(t, _)| *t < to) {
-            out.push((to, peak));
+            out.push((to, at(to)));
         }
         Some(out)
     }
@@ -374,6 +391,8 @@ fn accepted() -> Settings {
     Settings {
         disclosure_accepted: true,
         onboarded: true,
+        // Not a profile from before 0.2.5: nothing moves it to Drive.
+        acting_default: true,
         ..Settings::default()
     }
 }
@@ -2786,6 +2805,30 @@ fn a_heard_request_says_whether_this_computer_played_sound() {
     assert_eq!(h.rec.borrow().sound_stops, 1);
 }
 
+/// 0.2.5: Heffy's own wake chime is not other sound. Quiet room, the chime
+/// sounds on the meter: the request is silent and runs without a question.
+/// Real music during the request is still playing.
+#[test]
+fn heffys_own_chime_is_not_counted_as_playing() {
+    use heffy_client_core::protocol::Sound;
+    let mut h = Harness::listening_for_name(wake_on());
+    h.rec.borrow_mut().chime_audible = true;
+    h.rec.borrow_mut().sound_peak = Some(0.0);
+    // The request lasts long enough for the meter to read the chime.
+    for _ in 0..2 {
+        h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+        h.sent();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+        let sent = h.sent();
+        assert!(sent.contains(&Inbound::WakeSound(Sound::Silent)), "{sent:?}");
+    }
+    assert_eq!(h.rec.borrow().chimes, 2);
+    // Music in the room: still playing, chime or not.
+    h.rec.borrow_mut().sound_peak = Some(0.3);
+    assert!(h.hear_request().contains(&Inbound::WakeSound(Sound::Playing)));
+}
+
 /// S17: Heffy's own voice is not other sound. While the stream is muted for
 /// a reply, the output meter does not count; the rest of the time it does.
 #[test]
@@ -4375,40 +4418,81 @@ fn the_talk_key_says_when_the_speech_model_is_not_on_this_pc() {
 // ------------------------------------------------- first run, part 2: the mode
 
 /// Setup's "do things for me, or only show me?": saved as the mode the
-/// panel starts in, marked as chosen, and `confirm_risky` left alone.
+/// panel starts in, marked as chosen, and `confirm_risky` left alone. "Do it
+/// for me" is Drive, and choosing it (or continuing past it) is the one OK
+/// Drive needs.
 #[test]
 fn setup_saves_the_chosen_start_mode_and_nothing_else() {
     let fresh = Settings { disclosure_accepted: true, ..Settings::new_install() };
-    assert!(!fresh.start_mode_chosen && fresh.mode == "background", "Background is the fresh default");
+    assert!(!fresh.start_mode_chosen && fresh.mode == "drive" && !fresh.drive_consent, "Drive is the fresh default, not yet allowed");
     let mut h = Harness::connected(fresh.clone());
-    h.act(UiAction::ChooseStartMode { mode: "background".into() });
-    let s = h.ctl.settings().clone();
-    assert!(s.mode == "background" && s.start_mode_chosen && s.confirm_risky, "{s:?}");
-    let saved = crate::settings::load_from(&h.dir);
-    assert!(saved.mode == "background" && saved.start_mode_chosen, "saved: the panel starts in it");
+    // Before the OK nothing acts, and the notice says why in plain words.
     h.brain_ready();
-    // Background acts on one app on Windows: with none picked the session
-    // runs in Dry-run and says why (effective_mode), as before.
     assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run");
-    assert!(h.ctl.view().notices.iter().any(|n| n.starts_with("Background works inside one app")));
+    assert!(h.ctl.view().notices.iter().any(|n| n.starts_with("Heffy needs your OK once")));
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    let s = h.ctl.settings().clone();
+    assert!(s.mode == "drive" && s.drive_consent && s.start_mode_chosen && s.confirm_risky, "{s:?}");
+    let saved = crate::settings::load_from(&h.dir);
+    assert!(saved.mode == "drive" && saved.drive_consent && saved.start_mode_chosen, "saved: the panel starts in it");
+    h.brain_ready();
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive", "the session acts after the one OK");
+
+    // Background with an app and Dry run stay choices.
     let mut h = Harness::connected(Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..fresh.clone() });
     h.act(UiAction::ChooseStartMode { mode: "background".into() });
     h.brain_ready();
     assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "background");
-
     let mut h = Harness::connected(fresh.clone());
     h.act(UiAction::ChooseStartMode { mode: "dry-run".into() });
-    assert!(h.ctl.settings().mode == "dry-run" && h.ctl.settings().start_mode_chosen);
-    // Guide and Drive are not setup's answers; Drive keeps its own consent.
-    for m in ["drive", "guide", "anything"] {
+    assert!(h.ctl.settings().mode == "dry-run" && h.ctl.settings().start_mode_chosen && !h.ctl.settings().drive_consent);
+    // Guide is not setup's answer.
+    for m in ["guide", "anything"] {
         let mut h = Harness::connected(fresh.clone());
         h.act(UiAction::ChooseStartMode { mode: m.into() });
-        assert!(h.ctl.settings().mode == "background" && !h.ctl.settings().start_mode_chosen, "{m}");
+        assert!(h.ctl.settings().mode == "drive" && !h.ctl.settings().start_mode_chosen && !h.ctl.settings().drive_consent, "{m}");
     }
+    // The OK is not taken while the agent acts.
+    let mut h = Harness::connected(fresh.clone());
+    h.event(task(1, "active", "read the page"));
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    assert!(!h.ctl.settings().drive_consent);
     let off = Settings { confirm_risky: false, ..fresh };
     let mut h = Harness::connected(off);
-    h.act(UiAction::ChooseStartMode { mode: "background".into() });
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
     assert!(!h.ctl.settings().confirm_risky, "this screen does not touch confirm_risky");
+}
+
+/// 0.2.5: a profile from before moves to Drive once, its finished setup being
+/// the OK; a deliberate choice stays; it never runs twice.
+#[test]
+fn an_older_profile_moves_to_acting_once() {
+    use crate::seal::acting_default;
+    let old = Settings { mode: "background".into(), start_mode_chosen: true, ..accepted() };
+    let old = Settings { acting_default: false, ..old };
+    let moved = acting_default(&old).unwrap();
+    assert!(moved.mode == "drive" && moved.drive_consent && moved.acting_default && moved.start_mode_chosen);
+    assert!(acting_default(&moved).is_none(), "once");
+    // Dry run that was never chosen moves too; one that was chosen stays.
+    let never = Settings { acting_default: false, mode: "dry-run".into(), ..accepted() };
+    assert_eq!(acting_default(&never).unwrap().mode, "drive");
+    let chosen = Settings { start_mode_chosen: true, ..never.clone() };
+    let kept = acting_default(&chosen).unwrap();
+    assert!(kept.mode == "dry-run" && !kept.drive_consent && kept.acting_default);
+    // Background in a picked app, Guide and a profile that never finished setup stay.
+    let app = Settings { mode: "background".into(), capture_mode: "private".into(), private_app: Some("msedge".into()), ..never.clone() };
+    assert_eq!(acting_default(&app).unwrap().mode, "background");
+    assert_eq!(acting_default(&Settings { mode: "guide".into(), ..never.clone() }).unwrap().mode, "guide");
+    let unfinished = Settings { onboarded: false, mode: "background".into(), ..never.clone() };
+    assert_eq!(acting_default(&unfinished).unwrap().mode, "background");
+    // Through the controller: the owner's profile (Background, no app) starts in Drive.
+    let dir = crate::settings::temp_dir("controller-acting-default");
+    let owner = Settings { mode: "background".into(), start_mode_chosen: true, acting_default: false, ..accepted() };
+    crate::settings::save_to(&dir, &owner).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&owner).to_json());
+    let h = harness_at(dir.clone(), rec.clone());
+    assert!(h.ctl.settings().mode == "drive" && h.ctl.settings().drive_consent && h.ctl.settings().acting_default);
 }
 
 fn dry_task(h: &mut Harness, id: i64, title: &str, origin: Option<&str>) {
@@ -4466,8 +4550,8 @@ fn the_mode_hint_under_a_confirmation_does_not_answer_it() {
     assert!(h.ctl.view().confirm.is_some() && h.ctl.settings().mode == "dry-run");
     assert!(h.confirms().is_empty());
     h.event(SessionEvent::ConfirmDone { confirm_id: "risk".into(), approved: false });
-    assert_eq!(h.ctl.settings().mode, "background");
-    assert!(h.ctl.settings().confirm_risky);
+    assert_eq!(h.ctl.settings().mode, "drive");
+    assert!(h.ctl.settings().confirm_risky && h.ctl.settings().drive_consent);
 }
 
 fn real_click(task_id: &str) -> UiAction {
@@ -4502,11 +4586,12 @@ fn a_dry_run_result_says_nothing_was_clicked_and_do_it_for_real_reruns_it() {
     assert!(!shown.iter().any(|c| matches!(c, OverlayCmd::Say { .. })), "not in the AI model's bubble");
 
     h.act(real_click("s1/1"));
-    assert_eq!(h.ctl.settings().mode, "background");
+    assert_eq!(h.ctl.settings().mode, "drive");
     assert!(h.ctl.settings().confirm_risky, "risky steps still ask");
+    assert!(h.ctl.settings().drive_consent, "the click is the OK Drive needs");
     assert_eq!(h.ctl.view().dry_run, None);
     h.brain_ready();
-    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "background");
+    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive");
     h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
     let asks: Vec<_> = h.sent().into_iter().filter(|m| matches!(m, Inbound::Ask { .. })).collect();
     assert_eq!(asks, vec![Inbound::Ask { text: "open Microsoft Edge".into(), replay: false }], "the person's own request, once");
@@ -4566,7 +4651,7 @@ fn nothing_but_a_real_click_runs_it_for_real() {
     dry_task(&mut h, 3, "open the bank site", Some("wake"));
     assert!(h.ctl.view().dry_run.is_some());
     h.act(real_click("s1/3"));
-    assert_eq!(h.ctl.settings().mode, "background");
+    assert_eq!(h.ctl.settings().mode, "drive");
     h.brain_ready();
     h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
     assert!(h.sent().contains(&Inbound::AskHeardAgain { text: "open the bank site".into() }));
@@ -4588,24 +4673,16 @@ fn do_it_for_real_waits_for_the_screen_to_be_quiet_and_goes_with_a_mode_change()
     assert_eq!(h.ctl.view().dry_run, None, "the mode changed");
 }
 
-/// Background on Windows works in one app the person picked. With none,
-/// "Do it for real" would only show the same plan again: it says what to
-/// pick and leaves the mode and the result as they are.
+/// 0.2.5: "Do it for real" needs no app: it switches to doing the task on the
+/// whole screen.
 #[test]
-fn do_it_for_real_with_no_app_for_background_says_what_to_pick() {
+fn do_it_for_real_asks_for_no_app() {
     let mut h = Harness::connected(accepted());
     dry_task(&mut h, 1, "open Microsoft Edge", Some("user"));
-    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| d.needs_app));
-    h.act(real_click("s1/1"));
-    assert_eq!(h.ctl.settings().mode, "dry-run");
-    assert!(h.ctl.view().dry_run.is_some(), "the button stays for after the app is picked");
-    assert_eq!(h.ctl.view().notices.last().map(String::as_str), Some(NEEDS_APP_LINE));
-    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::Ask { .. })));
-    let s = Settings { capture_mode: "private".into(), private_app: Some("msedge".into()), ..h.ctl.settings().clone() };
-    h.act(UiAction::SaveSettings { settings: s });
     assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| !d.needs_app));
     h.act(real_click("s1/1"));
-    assert_eq!(h.ctl.settings().mode, "background");
+    assert_eq!(h.ctl.settings().mode, "drive", "the click switches to doing it on the whole screen");
+    assert!(h.ctl.settings().drive_consent && h.ctl.settings().confirm_risky);
 }
 
 /// The shell's rule for the button (ui/win.rs): only the panel, only while
@@ -4947,7 +5024,7 @@ fn do_it_for_real_opens_an_open_request_with_no_app_picked() {
     let d = h.ctl.view().dry_run.clone().expect("a Dry-run result");
     assert!(d.opens && !d.needs_app, "{d:?}");
     h.act(real_click("s1/1"));
-    assert_eq!(h.ctl.settings().mode, "background");
+    assert_eq!(h.ctl.settings().mode, "drive");
     h.brain_ready();
     assert!(h.rec.borrow().drivers.last().unwrap().open_launch);
     h.event(SessionEvent::Connected(SessionCreated { session: "s2".into(), ..created() }));
@@ -4967,10 +5044,11 @@ fn do_it_for_real_opens_an_open_request_with_no_app_picked() {
             secret: None,
         }));
     }
-    // Planned by a model, not the built-in open: still needs an app.
-    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| !d.opens && d.needs_app));
+    // Planned by a model, not the built-in open: no app is needed any more,
+    // the click switches to doing it on the screen.
+    assert!(h.ctl.view().dry_run.as_ref().is_some_and(|d| !d.opens && !d.needs_app));
     h.act(real_click("s1/4"));
-    assert_eq!(h.ctl.settings().mode, "dry-run");
+    assert_eq!(h.ctl.settings().mode, "drive");
 }
 
 /// The shell's rule for "Work in" (ui/win.rs), as for "Do it for real".
