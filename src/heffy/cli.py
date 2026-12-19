@@ -2080,7 +2080,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except home.ElevatedProcessError as exc:
         print(f"error: {exc}", file=sys.stderr, flush=True)
-        return 2
+        return home.ELEVATED_EXIT
     except home.HomeWriteError as exc:
         print(f"heffy-home-error: {exc}", file=sys.stderr, flush=True)
         return home.HOME_ACCESS_EXIT if exc.repairable else home.HOME_ERROR_EXIT

@@ -2,7 +2,8 @@
 //! The elevated mode takes no path or SID from the caller. It uses the
 //! desktop user's token and changes only the existing .heffy directory.
 
-#[cfg(windows)]
+// The flag exists on every platform so the start decision (`main.rs`)
+// compiles everywhere; only the Windows helper acts on it.
 pub const REPAIR_FLAG: &str = "--repair-home-access";
 
 /// The message a person sees when Heffy could not leave administrator rights.
@@ -27,7 +28,7 @@ mod win {
     use std::ffi::{OsString, c_void};
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Path, PathBuf};
@@ -109,31 +110,33 @@ mod win {
     }
 
     /// One argument as Windows parses it in a command line (quoted when it
-    /// has a space, tab or quote; backslashes before a quote are doubled).
-    fn quote_arg(arg: &std::ffi::OsStr) -> String {
-        let s = arg.to_string_lossy();
-        if !s.is_empty() && !s.chars().any(|c| matches!(c, ' ' | '\t' | '"')) {
-            return s.into_owned();
+    /// has a space, tab or quote; backslashes before a quote are doubled),
+    /// in UTF-16: what the file system names is kept exactly, no lossy
+    /// UTF-8 step in between.
+    fn quote_arg(arg: &std::ffi::OsStr) -> Vec<u16> {
+        let s: Vec<u16> = arg.encode_wide().collect();
+        if !s.is_empty() && !s.iter().copied().any(|c| matches!(c, 0x20 | 0x09 | 0x22)) {
+            return s;
         }
-        let mut out = String::from("\"");
+        let mut out = vec![0x22];
         let mut slashes = 0usize;
-        for c in s.chars() {
+        for &c in &s {
             match c {
-                '\\' => slashes += 1,
-                '"' => {
-                    out.push_str(&"\\".repeat(slashes * 2 + 1));
-                    out.push('"');
+                0x5C => slashes += 1,
+                0x22 => {
+                    out.extend(std::iter::repeat(0x5Cu16).take(slashes * 2 + 1));
+                    out.push(0x22);
                     slashes = 0;
                 }
                 _ => {
-                    out.push_str(&"\\".repeat(slashes));
+                    out.extend(std::iter::repeat(0x5Cu16).take(slashes));
                     slashes = 0;
                     out.push(c);
                 }
             }
         }
-        out.push_str(&"\\".repeat(slashes * 2));
-        out.push('"');
+        out.extend(std::iter::repeat(0x5Cu16).take(slashes * 2));
+        out.push(0x22);
         out
     }
 
@@ -145,11 +148,15 @@ mod win {
         let exe = std::env::current_exe().map_err(|e| format!("Heffy could not find its own program. {e}"))?;
         let mut cmdline = quote_arg(exe.as_os_str());
         for arg in std::env::args_os().skip(1) {
-            cmdline.push(' ');
-            cmdline.push_str(&quote_arg(&arg));
+            cmdline.push(0x20);
+            cmdline.extend(quote_arg(&arg));
         }
-        let mut cmdline: Vec<u16> = cmdline.encode_utf16().collect();
         cmdline.push(0);
+        // The exact path, as `lpApplicationName`, so the program the copy
+        // starts is this file and nothing shorter than `MAX_PATH` of the
+        // command line. The file system's name survives (surrogates too).
+        let mut program: Vec<u16> = exe.as_os_str().encode_wide().collect();
+        program.push(0);
 
         // SAFETY: the desktop window belongs to explorer.exe in this session.
         let desktop = unsafe { GetShellWindow() };
@@ -208,7 +215,7 @@ mod win {
             CreateProcessWithTokenW(
                 HANDLE(primary.as_raw_handle()),
                 LOGON_WITH_PROFILE,
-                PCWSTR::null(),
+                PCWSTR(program.as_ptr()),
                 Some(PWSTR(cmdline.as_mut_ptr())),
                 CREATE_NO_WINDOW,
                 None,
@@ -457,16 +464,22 @@ mod win {
 
         #[test]
         fn a_command_line_argument_is_quoted_the_way_windows_parses_it() {
-            use std::ffi::OsStr;
-            assert_eq!(quote_arg(OsStr::new("--fake")), "--fake");
+            use std::ffi::{OsStr, OsString};
+            let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            assert_eq!(quote_arg(OsStr::new("--fake")), u("--fake"));
             assert_eq!(
                 quote_arg(OsStr::new(r"C:\Program Files\Heffy\bin\heffy.exe")),
-                r#""C:\Program Files\Heffy\bin\heffy.exe""#
+                u(r#""C:\Program Files\Heffy\bin\heffy.exe""#)
             );
-            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), r"C:\Heffy\");
-            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy dir\")), r#""C:\Heffy dir\\""#);
-            assert_eq!(quote_arg(OsStr::new(r#"a "b" c"#)), r#""a \"b\" c""#);
-            assert_eq!(quote_arg(OsStr::new("")), r#""""#);
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), u(r"C:\Heffy\"));
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy dir\")), u(r#""C:\Heffy dir\\""#));
+            assert_eq!(quote_arg(OsStr::new(r#"a "b" c"#)), u(r#""a \"b\" c""#));
+            assert_eq!(quote_arg(OsStr::new("")), u(r#""""#));
+            // UTF-16 all the way: a name with a lone surrogate (a file name
+            // the file system may hold) is not made unreadable by a lossy
+            // UTF-8 step.
+            let lone = OsString::from_wide(&[0x61, 0xD83D]);
+            assert_eq!(quote_arg(&lone), vec![0x61, 0xD83D]);
         }
 
         #[test]

@@ -931,7 +931,12 @@ pub struct Finish<'a> {
 }
 
 /// The waiter (`heffy-handoff.exe --finish-update ...`), see [`finish_in`].
-pub fn finish(args: &[String]) -> Result<(), String> {
+/// Its exit code is the truth about the handoff: msiexec's own 0 (done) or
+/// 3010 (done, a restart of Windows is due), or a quiet 0 when the person
+/// said no to the prompt. Everything else failed — staging gone, the last
+/// check refused, msiexec failed — and says so instead of leaving the
+/// handoff silently half-done.
+pub fn finish(args: &[String]) -> Result<i32, String> {
     let (s, relaunch, app) = parse_waiter_args(args)?;
     // The app quits right after starting this; the installer would end it
     // anyway, but it gets to save its history first.
@@ -962,7 +967,13 @@ pub fn finish(args: &[String]) -> Result<(), String> {
         env,
         verify: &verify,
     };
-    finish_in(&s, relaunch, &f).map(|_| ())
+    match finish_in(&s, relaunch, &f) {
+        Ok(Some(0)) => Ok(0),
+        Ok(Some(MSI_RESTART_DUE)) => Ok(MSI_RESTART_DUE),
+        Ok(Some(MSI_DECLINED)) => Ok(0),
+        Ok(_) => Err("The update was not installed.".into()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Holds the folder, the installer, the manifest and the signature; the
