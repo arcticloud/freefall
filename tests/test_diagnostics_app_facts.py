@@ -9,14 +9,16 @@ tests run the same fake keys through the finished zip.
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 
 import pytest
 
 from heffy import cli
 
-from test_diagnostics_export import FAKE_OPENAI, block_network, fake_home, zip_text
+from test_diagnostics_export import FAKE_OPENAI, block_network, zip_text
+
+# `fake_home` is a pytest fixture this module's tests use; importing it
+# puts it where the collector looks it up.
+from test_diagnostics_export import fake_home  # noqa: F401
 
 APP_FACTS = {
     "app": {
@@ -34,7 +36,7 @@ def app_facts_env(monkeypatch):
     monkeypatch.setenv("HEFFY_APP_FACTS", json.dumps(APP_FACTS))
 
 
-def test_the_apps_facts_reach_facts_json(fake_home, monkeypatch, app_facts_env, capsys):
+def test_the_apps_facts_reach_facts_json(fake_home, monkeypatch, app_facts_env, capsys):  # noqa: F811
     local, tmp = fake_home
     block_network(monkeypatch)
     (local / "logs" / "app.log").write_text("app started\n", encoding="utf-8")
@@ -51,7 +53,7 @@ def test_the_apps_facts_reach_facts_json(fake_home, monkeypatch, app_facts_env, 
     assert app["update"]["message"] == "Heffy is up to date."
 
 
-def test_a_fake_key_in_the_apps_facts_is_masked(fake_home, monkeypatch, capsys):
+def test_a_fake_key_in_the_apps_facts_is_masked(fake_home, monkeypatch, capsys):  # noqa: F811
     local, tmp = fake_home
     block_network(monkeypatch)
     facts = json.loads(json.dumps(APP_FACTS))
@@ -68,7 +70,7 @@ def test_a_fake_key_in_the_apps_facts_is_masked(fake_home, monkeypatch, capsys):
     assert json.loads(zip_text(out)["facts.json"])["app"]["token"] == "[redacted]"
 
 
-def test_broken_or_oversized_app_facts_are_dropped_not_fatal(fake_home, monkeypatch, capsys):
+def test_broken_or_oversized_app_facts_are_dropped_not_fatal(fake_home, monkeypatch, capsys):  # noqa: F811
     local, tmp = fake_home
     block_network(monkeypatch)
     (local / "logs" / "app.log").write_text("app started\n", encoding="utf-8")
