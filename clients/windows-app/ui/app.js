@@ -1150,6 +1150,14 @@
     const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
     const lineText = h('span');
     const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, restartBtn('Restart now', '', { base: 'link' }));
+    /* 026-L5-update-retry start */
+    const eTitle = h('div', { class: 'u-title' }, 'Update did not finish');
+    const eText = h('div', { class: 'u-text' });
+    const eAgain = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const eReleases = button('Open releases', 'primary', () => openUrl(UP().releases_url || 'https://github.com/arcticloud/heffy/releases'));
+    const eActions = h('div', { class: 'u-actions' }, eAgain, eReleases);
+    const failed = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update failed' }, h('div', { class: 'u-head' }, icon('download'), eTitle), eText, eActions);
+    /* 026-L5-update-retry end */
     /* 026-L4-preflight start */
     // The update waiter refused the staged update (a downgrade, or the person
     // declined Windows' permission prompt). One status line says the plain
@@ -1160,7 +1168,7 @@
       h('div', { class: 'u-head' }, icon('warn'), h('div', { class: 'u-title' }, 'The update was not installed')),
       pfLine, h('div', { class: 'u-actions' }, pfAct));
     /* 026-L4-preflight end */
-    const el = h('div', null, notice, ready, line
+    const el = h('div', null, notice, ready, line, failed
       /* 026-L4-preflight start */, refusedCard /* 026-L4-preflight end */);
     on((v) => {
       const u = v.update || {};
@@ -1183,6 +1191,15 @@
         /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
       show(notice, !asking && !isReady && !!u.notice
         /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      setText(eTitle, u.error ? 'Update did not finish' : 'A new Heffy is out');
+      setText(eText, u.message || 'Heffy could not finish the update.');
+      setText(eAgain, act === 'retry' ? 'Retry' : 'Check again');
+      show(eAgain, act !== 'open_releases');
+      show(eReleases, act === 'open_releases');
+      show(failed, !asking && !isReady && !u.notice && !refused && (!!u.error || act === 'open_releases'));
+      /* 026-L5-update-retry end */
     });
     return el;
   }
@@ -2808,7 +2825,11 @@
     let notesUrl = '', releasesUrl = 'https://github.com/arcticloud/heffy/releases';
     const notes = button('What’s new', '', () => notesUrl && openUrl(notesUrl));
     const title = h('div', { class: 't' });
-    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check));
+    /* 026-L5-update-retry start */
+    const again = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const releasesBtn = button('Open releases', 'primary', () => openUrl(releasesUrl));
+    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check, again, releasesBtn));
+    /* 026-L5-update-retry end */
     /* 026-L4-preflight start */
     // A refused update from the waiter: its sentence on a status line and
     // the one action on the button.
@@ -2821,6 +2842,9 @@
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
     const undecided = h('div', { class: 'r note' }, 'Automatic updates stay off until you answer Heffy’s notice in the panel or turn them on here.');
+    // One Open releases action, not two: when the failure itself says
+    // "Open releases", the standing Releases row steps aside.
+    const releasesRow = row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl)));
     const admin = h('div', { class: 'r note' }, 'Heffy is running as administrator, so it does not check for or install updates. Start Heffy normally to update it.');
     const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
     on((v) => {
@@ -2854,6 +2878,16 @@
       setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
       // Also while an update waits: a newer one replaces it.
       show(check, !u.admin);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      show(check, !u.admin && !u.error);
+      show(again, !u.admin && !!u.error && act !== 'open_releases');
+      show(releasesBtn, !u.admin && act === 'open_releases');
+      setText(again, act === 'retry' ? 'Retry' : 'Check again');
+      if (!u.error && act === 'check_again' && u.last_check) setText(check, 'Check again');
+      // One Open releases action, not two.
+      show(releasesRow, act !== 'open_releases');
+      /* 026-L5-update-retry end */
       show(restart, u.phase === 'ready' && !u.admin);
       notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
       releasesUrl = u.releases_url || releasesUrl;
@@ -2867,7 +2901,7 @@
       /* 026-L4-preflight start */ pfRow, /* 026-L4-preflight end */
       auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
-      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl))));
+      releasesRow);
   }
 
   // ---------------------------------------------------------------- History
