@@ -309,10 +309,6 @@ foreach ($Name in $Installed.Keys) {
 }
 # Signed in the stage, before the MSI packs them.
 if ($SignPlan) { Invoke-Sign $SignPlan @($Installed.Values | ForEach-Object { Join-Path $Stage "bin\$_" }) }
-# A clean Windows has no Visual C++ runtime DLL: the client is linked with
-# +crt-static above, and this check fails while it still needs one (N6).
-& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\heffy-cli.exe")
-if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above): check the +crt-static build flags" }
 $AppOut = @($CargoMessages | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json } |
   Where-Object { $_.reason -eq "build-script-executed" -and $_.package_id -eq $AppPackage } | ForEach-Object { $_.out_dir })
 if ($AppOut.Count -ne 1) { throw "cargo did not report heffy-app's build-script folder" }
@@ -679,6 +675,12 @@ $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $P
   Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid" })
 Write-Host "not signed ($($Unsigned.Count)):"
 $Unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($Stage.Length + 1))" }
+
+# A clean Windows has no Visual C++ runtime DLL: the client is linked with
+# +crt-static above, and this check fails while it still needs one (N6). The
+# CI runners have the runtime installed, so only the import tables catch it.
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\heffy-cli.exe")
+if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above): check the +crt-static build flags" }
 
 Write-Host "4/4 MSI (WiX $WixVersion)"
 # WiX and its two extensions run at build time and the Util extension's code
