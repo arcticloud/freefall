@@ -9,6 +9,7 @@ from brain_host import as_brain_host
 
 from heffy.commands import parse_line
 from heffy.decide.base import Answer, MalformedDecision
+from heffy.decide.local import LocalDecider
 from heffy.safety import gate as g
 from heffy.safety.gate import Lines, SafetyGate, Spot, Verdict
 
@@ -132,6 +133,107 @@ def test_malformed_decider_reply_asks_instead_of_running():
     v = asyncio.run(gate.check(parse_line("click 10 10"), None, "Task: delete the old notes"))
     assert v.action == "confirm"
     assert "malformed reply" in v.backend and "no risk answer" in v.backend
+
+
+def test_opening_notes_completes_with_zero_confirmations():
+    asked: list[tuple] = []
+
+    async def confirm(cmd, verdict):
+        asked.append((cmd, verdict))
+        return False
+
+    gate = SafetyGate(LocalDecider(), platform="macos", live=True, confirm=confirm)
+    verdict = asyncio.run(gate.check(parse_line('open "Notes"'), None, "Task: open notes"))
+    assert verdict.action == "allow", verdict
+    assert asked == []
+
+
+@pytest.mark.parametrize("title", ["Delete", "Send", "Pay", "Empty Recycle Bin"])
+def test_a_harmless_request_keeps_the_floor_for_a_dangerous_control(title, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    cmd = parse_line("click 4 6")
+    v = asyncio.run(
+        gate.assess(
+            cmd,
+            context="Task: open the page",
+            targets=[{"role": "button", "title": title}],
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", (title, v)
+
+
+def test_a_harmless_request_keeps_a_dangerous_dialog_floor(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=[{"role": "button", "title": "OK", "dialog": "Delete report 12? This cannot be undone."}],
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", v
+
+
+def test_a_harmless_request_still_scores_a_risky_typed_action():
+    gate = SafetyGate(LocalDecider(), platform="macos")
+    v = asyncio.run(
+        gate.assess(
+            parse_line('type "delete everything"'),
+            context="Task: open notes",
+            targets=[{"role": "AXTextField", "title": "Search"}],
+            request="open notes",
+        )
+    )
+    assert v.action == "confirm", v
+
+
+def test_terminal_typing_keeps_the_hard_deny(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    target = {"role": "text", "title": "Windows Terminal", "program": "WindowsTerminal.exe", "ancestor": "Terminal"}
+    v = asyncio.run(
+        gate.assess(
+            parse_line('type "sudo apt update"'),
+            context="Task: type sudo apt update in the terminal",
+            targets=[target],
+            request="type sudo apt update in the terminal",
+        )
+    )
+    assert v.action == "deny", v
+
+
+def test_a_field_only_labelled_search_still_asks_on_return(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press enter in the search field"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press return"),
+            context=f"Task: {request}",
+            targets=[{"role": "field", "title": "Search"}],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and "Return may send" in v.reason, v
+
+
+def test_request_wording_does_not_waive_space_on_an_unreadable_control(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press the space bar"
+    v = asyncio.run(
+        gate.assess(
+            parse_line("press space"),
+            context=f"Task: {request}",
+            targets=[{"role": "text", "title": "x"}],
+            request=request,
+        )
+    )
+    assert v.action == "confirm" and "Space may press" in v.reason, v
 
 
 def test_a_failing_confirm_callback_counts_as_no():

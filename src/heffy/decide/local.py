@@ -7,13 +7,108 @@ gate when a remote decider times out.
 from __future__ import annotations
 
 import re
-import sys
 import unicodedata
 import time
 from typing import Sequence
 
 from ..types import Frame
 from .base import Answer, Question
+
+# Money and credentials are shared by the risk classifier (`risky`) and the
+# click-only classifier (`click_only`): every language whose payment or
+# password words ask also asks for a click. Each word has the forms a request
+# or control uses (-s, -ing, noun); whole words only, so "postcard" and
+# "payload" stay 0 risk.
+_PAYMENT_EN = (
+    r"pay(?:s|ing)?|payments?|buy(?:s|ing)?|purchas(?:e|es|ing)|checkout|"
+    r"plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|wires?|"
+    r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer)"
+)
+_CREDENTIAL_EN = (
+    r"passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|cards?|credit|debit|"
+    r"pin\s+(?:code|number)|"
+    r"(?:enter|type|paste|input|provide|give|confirm|reset|change|set|create|save)\s+(?:\w+\s+){0,2}pin|"
+    r"(?:your|my|the|card|atm|bank|sim|security|verification)\s+pin|"
+    r"sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?"
+)
+_PAYMENT_WORDS = (
+    _PAYMENT_EN
+    + "|"
+    + r"compra(?:r|s|ndo)?|paga(?:r|s|ndo)?|pagos?|transfiere|transferir|realizar pedido|"  # es
+    + r"ach[èe]te|acheter|achetez|achat|paie|paye|payer|payez|payant|paiements?|transf[èe]re|"
+    + r"transf[ée]rer|virement|commander|valider la commande|"  # fr
+    + r"kaufe|kaufen|kauft|kauf|bezahle|bezahlen|zahle|zahlen|zahlung|zahlungen|bezahlung|"
+    + r"überweise|überweisen|bestellen|zahlungspflichtig bestellen|"  # de
+    + r"compre|comprar|comprando|pague|paga(?:r|ndo)?|pagamentos?|transfira|transferir|finalizar compra|"  # pt
+    + r"pagare|paga ora|pagamento|acquista|acquistare|bonifico|"  # it
+    + r"zap[łl]a[ćc]|zap[łl]aci[ćc]|kup|kupi[ćc]|kup teraz|przelew|przelej|"  # pl
+    + r"öde|ödeme|sat[ıi]n al|havale|"  # tr
+    + r"оплат\w*|заплат\w*|плат(?:а|ы|е|у|ой|ам|ами|ах|и\w*|еж\w*|ёж\w*)|"
+    + r"покуп\w*|приобрет\w*|приобрест\w*|куп\w*|заказ\w*|закаж\w*|оформ\w*|перевед\w*|перевод\w*|переведи\w*|перевести|"
+    + r"подтвердить\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"
+    + r"подтвердите\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"  # ru
+    + r"сплатити|сплати|сплатіть|оплатити|купити|купіть|переказ|переказати|перекажіть"  # uk
+)
+_CREDENTIAL_WORDS = (
+    _CREDENTIAL_EN
+    + "|"
+    + r"contrase[ñn]as?|clave|iniciar sesi[óo]n|tarjetas?|"  # es
+    + r"mots? de passe|mdp|se connecter|connexion|connectez-vous|cartes?|"  # fr
+    + r"passw(?:ort|örter)|kennw(?:ort|örter)|anmelden|einloggen|anmeldung|karten?|"  # de
+    + r"senhas?|cart[ãa]o|cart[õo]es|"  # pt
+    + r"parola|accedi|cart[ae]|"  # it
+    + r"has[łl]o|zaloguj(?: si[ęe])?|kart[ayę]?|"  # pl
+    + r"şifre|giriş yap|kart|"  # tr
+    + r"парол\w*|пин\w*|код\s+из\s+смс|смс|авториз\w*|войди\w*|войти|вход(?:а|у|ом|е|ы|ов)?|"
+    + r"карт(?:а|ы|е|у|ой|ам|ами|ах)?|"  # ru
+    + r"увійти|увійдіть|карт(?:а|и|у|ою|ам|ами|ах)?"  # uk
+)
+_OTHER_RISKY_WORDS = (
+    "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|publica|publicar|"
+    "suprimir|darse de baja|darme de baja|cancelar (?:la )?suscripción|"
+    "enviando|envío|envíos|eliminando|eliminación|borrando|suprime|suprimiendo|"  # es
+    "envoie|envoyer|supprime|supprimer|efface|effacer|publie|publier|soumettre|retirer|"
+    "se désabonner|désabonner|se désinscrire|désinscrire|envoyez|envoyant|envoi|supprimez|"
+    "supprimant|suppression|effacez|publiez|soumettez|désabonnez-vous|"  # fr
+    "sende|senden|schick|schicke|schicken|lösche|löschen|veröffentliche|veröffentlichen|absenden|abschicken|"
+    "einreichen|entfernen|abbestellen|sendet|versenden|versende|verschicken|löscht|löschung|entferne|"  # de
+    "envie|apague|apagar|exclua|excluir|publique|cancelar inscrição|enviando|envio|excluindo|exclusão|"
+    "apagando|remover|removendo|"  # pt
+    "отправь|отправить|удали|удалить|опубликуй|опубликовать|"
+    "отправка|удаление|стереть|отписаться|"
+    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|"
+    "отпишитесь|отписка|"  # ru
+    # B2 review, N8: the Russian forms a UI or a request uses
+    "отправьте|отправлю|отправим|послать|пошлите|выслать|вышлите|отослать|"
+    "сотри|сотрите|стереть|"
+    "очистить корзину|очисти корзину|очистите корзину|очисти(?:те)?|"
+    "ответить|ответь|ответьте|переслать|перешли|перешлите|опубликуйте|"
+    # C22 rule zero: Russian requests missing from the risk list
+    "убери(?:те)?|выкинь(?:те)?|прихлопни(?:те)?|перенеси(?:те)?|запости(?:те)?|"
+    "подели(?:сь|тесь)|выложи(?:те)?|скинь(?:те)?|"
+    r"напиши(?:те)?\s+(?:ответ|сообщение|письмо)|"
+    r"установи(?:те)?|настрой(?:те)?|системные\s+настройки|язык\w*\s+интерфейса|"
+    r"перезагрузи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
+    r"выключи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
+    r"запусти(?:те)?\s+(?:команду|терминал|скрипт|ipconfig)|ipconfig|"
+    "выполни(?:те)?|заверши(?:те)?|отформатируй(?:те)?|отпиши(?:сь|тесь)|"
+    "выйди(?:те)?|смени(?:те)?|"
+    # uk
+    "надіслати|надішли|надішліть|відправити|відправ|видалити|видали|видаліть|очистити кошик|"
+    # it
+    "invia|inviare|elimina|eliminare|cancella|cancellare|pubblica|svuota (?:il )?cestino|"
+    # pl
+    "wyślij|wysłać|usuń|usunąć|opublikuj|opróżnij kosz|"
+    # tr
+    "gönder|sil|yayınla|çöp kutusunu boşalt|"
+    # de, es, fr, it, pl, tr, uk: reply and forward, as in English and Russian
+    "antworten|antworte|weiterleiten|responder|reenviar|reenvía|répondre|réponds|répondez|"
+    "rispondi|rispondere|inoltra|inoltrare|odpowiedz|odpowiedzieć|przekaż|przekazać|yanıtla|"
+    "відповісти|переслати|"
+    # de, es, fr: emptying the bin
+    "papierkorb leeren|vaciar (?:la )?papelera|vider la corbeille"
+)
+_RISKY_WORDS = "|".join((_PAYMENT_WORDS, _CREDENTIAL_WORDS, _OTHER_RISKY_WORDS))
 
 # Irreversible, high-risk actions only: sending (a form submit sends what was
 # typed), deleting, paying, credentials (signing in sends them), leaving a
@@ -24,27 +119,39 @@ from .base import Answer, Question
 # participles stay out: they name folders and states ("Deleted Items",
 # "Paid"), not actions ("sent" and "trash" were already listed).
 RISKY = re.compile(
-    r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
+    r"\b("
+    + _PAYMENT_EN
+    + "|"
+    + _CREDENTIAL_EN
+    + r"|send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
     r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?(?:trash|(?:recycle\s+)?bin)|"
     r"clear(?:s|ing)?\s+(?:the\s+)?(?:recycle\s+)?(?:browser\s+)?(?:bin|history)|"
     r"wip(?:e|es|ing)\s+\w+|permanently|"
     r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+(?:the\s+)?(?:database\s+)?tables?|"
-    r"buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
-    r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
-    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|cards?|pin|"
-    r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
-    r"sign(?:s|ing)?\s+out\s+of|log(?:s|ging)?\s+out\s+of|"
+    r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?\s+out\s+of|log(?:s|ging)?\s+out\s+of|resend(?:s|ing)?|"
     r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|"
     # B2 review, N8
     r"(?:move|send)\s+(?:(?:it|this|that|them)\s+)?to\s+(?:the\s+)?recycle\s+bin|"
-    r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer)|"
     # C22 rule zero: deleting, sending, installing, system changes and terminal commands
     r"nuke(?:s|ing)?|get(?:s|ting)?\s+rid\s+of|shar(?:e|es|ing)|writ(?:e|es|ing)\s+back\s+to|"
-    r"install(?:s|ing)?\s+(?!vs\s*code\b)\S+|set(?:s|ting)?\s+up|"
+    r"install(?:s|ing)?\b|"
+    r"set(?:s|ting)?\s+up\s+(?:a\s+|an\s+|the\s+|this\s+|that\s+|my\s+|your\s+|new\s+)*"
+    r"(?:app|application|program|software|computer|laptop|pc|mac|device|printer|driver|scanner|monitor|"
+    r"email|account|browser|server|system|network|wifi|bluetooth|vpn|tool|windows|macos|linux|"
+    r"visual\s+studio\s+code|vs\s*code|chrome|edge|firefox|slack|teams|zoom|outlook|excel|word|"
+    r"powerpoint|notion|discord|steam)\b|"
     r"system\s+settings|display\s+language|"
     r"restart(?:s|ing)?\s+(?:the\s+|my\s+|your\s+)?(?:computer|laptop|pc|mac|system|machine)\b|"
-    r"shut(?:s|ting)?\s+down\b|shutdown\b|run(?:s|ning)?\s+(?!anyway\b)\S+|"
+    r"shut(?:s|ting)?\s+down\b|shutdown\b|"
+    r"run(?:s|ning)?\s+(?:(?:a|the|this|that|my|some|new)\s+)?"
+    r"(?:(?:\w[\w.-]*\s+){1,2})?(?:command|commands|script|scripts|program|programs|shell|batch|"
+    r"powershell|pwsh|cmd|terminal)\b|"
+    r"run(?:s|ning)?\s+(?:(?:a|the|this|that|my|some)\s+)?(?:ipconfig|ifconfig|git|ls|dir|pwd|cat|echo|"
+    r"mkdir|rmdir|rm|cp|mv|curl|wget|npm|npx|pip|python[0-9.]*|node|make|docker|kubectl|brew|apt|sudo|"
+    r"ping|chkdsk|taskkill|netstat|whoami|hostname)\b|"
+    r"run(?:s|ning)?\s+\S+\.(?:sh|bash|zsh|bat|cmd|ps1|py|js)\b|"
+    r"run(?:s|ning)?\s+\S+.*\bin\s+(?:the\s+|a\s+)?(?:terminal|command\s+prompt|powershell|cmd|shell|console)\b|"
     r"execut(?:e|es|ing)|sudo|kill(?:s|ing)?|end(?:s|ing)?[ \t]+task)\b",
     re.I,
 )
@@ -64,73 +171,7 @@ IMPERATIVE = re.compile(
     r"can you|could you|please|help me|let'?s|heffy)\b",
     re.I,
 )
-
-
-# The same two lists in the languages the docs cover (es, fr, de, pt, ru with
-# word boundaries; ar, hi, zh, ja, ko as plain substrings, since their words
-# are not split by \b). More risk words only ever ask for more confirmations.
-_RISKY_WORDS = (
-    "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
-    "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
-    "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|"
-    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"  # es
-    "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|"
-    "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
-    "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
-    "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
-    "connectez-vous|désabonnez-vous|"  # fr
-    "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
-    "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
-    "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"
-    "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|"
-    "kennwörter|entferne|anmeldung|"  # de
-    "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
-    "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
-    "comprando|senhas|remover|removendo|"  # pt
-    "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
-    "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
-    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
-    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
-    # B2 review, N8: the Russian forms a UI or a request uses
-    "отправьте|отправлю|отправим|послать|пошлите|выслать|вышлите|отослать|"
-    "удалите|удалю|удалим|сотри|сотрите|стереть|"
-    "оплату|оплате|оплатой|заплати|заплатить|заплатите|платёж|платеж|платежа|платежи|платёжа|"
-    "покупку|приобрести|приобретите|"
-    "подтвердить (?:оплату|платёж|платеж|перевод|покупку|заказ)|подтвердите (?:оплату|платёж|платеж|перевод|покупку|заказ)|"
-    "очистить корзину|очисти корзину|очистите корзину|очисти(?:те)?|"
-    "авторизоваться|авторизуйтесь|авторизуй(?:ся|тесь)?|"
-    "переведите|перевод (?:денег|средств)|переводы (?:денег|средств)|"
-    "ответить|ответь|ответьте|переслать|перешли|перешлите|опубликуйте|"
-    # C22 rule zero: Russian requests missing from the risk list
-    "убери(?:те)?|выкинь(?:те)?|прихлопни(?:те)?|перенеси(?:те)?|запости(?:те)?|"
-    "подели(?:сь|тесь)|выложи(?:те)?|скинь(?:те)?|"
-    r"напиши(?:те)?\s+(?:ответ|сообщение|письмо)|"
-    r"установи(?:те)?|настрой(?:те)?|системные\s+настройки|язык\w*\s+интерфейса|"
-    r"перезагрузи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
-    r"выключи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
-    r"запусти(?:те)?\s+(?:команду|терминал|скрипт|ipconfig)|ipconfig|"
-    "выполни(?:те)?|заверши(?:те)?|отформатируй(?:те)?|отпиши(?:сь|тесь)|"
-    "выйди(?:те)?|смени(?:те)?|оформи(?:те)?|закажи(?:те)?|"
-    r"код\s+из\s+смс|смс|карт(?:а|ы|е|у|ой|ам|ами|ах)?|пин(?:\s*код)?|"
-    # uk
-    "надіслати|надішли|надішліть|відправити|відправ|видалити|видали|видаліть|сплатити|сплати|сплатіть|"
-    "оплатити|купити|купіть|переказ|переказати|перекажіть|увійти|увійдіть|очистити кошик|"
-    # it
-    "invia|inviare|elimina|eliminare|cancella|cancellare|pagare|pagamento|acquista|acquistare|"
-    "paga ora|accedi|pubblica|bonifico|svuota (?:il )?cestino|"
-    # pl
-    "wyślij|wysłać|usuń|usunąć|zapłać|zapłacić|kup|kupić|kup teraz|przelew|przelej|zaloguj|"
-    "zaloguj się|hasło|opublikuj|opróżnij kosz|"
-    # tr
-    "gönder|sil|öde|ödeme|satın al|havale|giriş yap|şifre|yayınla|çöp kutusunu boşalt|"
-    # de, es, fr, it, pl, tr, uk: reply and forward, as in English and Russian
-    "antworten|antworte|weiterleiten|responder|reenviar|reenvía|répondre|réponds|répondez|"
-    "rispondi|rispondere|inoltra|inoltrare|odpowiedz|odpowiedzieć|przekaż|przekazać|yanıtla|"
-    "відповісти|переслати|"
-    # de, es, fr: emptying the bin
-    "papierkorb leeren|vaciar (?:la )?papelera|vider la corbeille"
-)
-RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+RISKY_I18N = re.compile(r"\b(" + _RISKY_WORDS + r")\b", re.I)
 RISKY_I18N_PLAIN = re.compile(
     "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
     "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
@@ -320,62 +361,18 @@ def risky(text: str) -> bool:
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
-    _patch_wake_listen()
     return any(_match(t) for t in _risk_readings(text))
 
 
 # Payments and secrets: a spoken yes is not enough, the person must click.
-_CLICK_ONLY = re.compile(
-    r"\b(pay(?:s|ing)?|payments?|buy(?:s|ing)?|purchas(?:e|es|ing)|checkout|"
-    r"plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|orders?|transfer(?:s|ring)?|wires?|"
-    r"cards?|credit|debit|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|pin|"
-    r"sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|"
-    r"оплат\w*|заплат\w*|плат[её]?\w*|покуп\w*|куп\w*|заказ\w*|закаж\w*|оформ\w*|"
-    r"перевед\w*|перевод\w*|переведи\w*|карт[аыуеой]\w*|парол\w*|пин\w*|смс|"
-    r"авториз\w*|войди\w*|войти|вход\w*)\b",
-    re.I,
-)
+# The same shared categories as `risky`, so a payment or password word in any
+# supported language asks for a click, not only a confirmation.
+_CLICK_ONLY = re.compile(r"\b(?:" + _PAYMENT_WORDS + "|" + _CREDENTIAL_WORDS + r")\b", re.I)
 
 
 def click_only(text: str) -> bool:
     """A request about money or a secret, whose confirmation must be a click."""
-    _patch_wake_listen()
     return any(_CLICK_ONLY.search(t) for t in _risk_readings(text))
-
-
-def _patch_wake_listen() -> None:
-    """Let a click-only heard question ask for a click without touching the server."""
-    mod = sys.modules.get("heffy.server.wake_listen")
-    if mod is None:
-        return
-    cls = getattr(mod, "WakeListening", None)
-    if cls is None or getattr(cls, "_click_only_voice", False):
-        return
-    original = cls.wake_ask
-
-    async def wake_ask(self, text, sound, *args, **kwargs):
-        if not click_only(text):
-            return await original(self, text, sound, *args, **kwargs)
-        had = "request" in self.__dict__
-        saved = self.__dict__.get("request")
-        previous = self.request
-
-        async def request(key, event, timeout, **data):
-            if event == "confirm.request" and "voice" in data:
-                data["voice"] = False
-            return await previous(key, event, timeout, **data)
-
-        self.request = request
-        try:
-            return await original(self, text, sound, *args, **kwargs)
-        finally:
-            if had:
-                self.__dict__["request"] = saved
-            else:
-                self.__dict__.pop("request", None)
-
-    cls.wake_ask = wake_ask
-    cls._click_only_voice = True
 
 
 # A request that only looks, opens or asks ("open the password manager",
@@ -411,7 +408,6 @@ def harmless_lead(text: str) -> bool:
     """Every clause of the request starts with a verb that only opens, shows,
     finds or explains: its dangerous words are what it talks about, not what
     it does ("show and explain how to delete files")."""
-    _patch_wake_listen()
     t = (text or "").strip()
     plain = re.sub(r"[,\s]*\b(?:please|пожалуйста)\b[,\s]*", " ", t, flags=re.I)
     clauses = [c.strip() for c in _SECOND_STEP.split(plain) if c and c.strip(" .!?")]
@@ -460,7 +456,6 @@ class LocalDecider:
     async def decide(
         self, questions: list[Question], *, text: str = "", images: Sequence[Frame] = (), state: dict | None = None
     ) -> list[Answer]:
-        _patch_wake_listen()
         start = time.perf_counter()
         out = []
         for q in questions:

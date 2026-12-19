@@ -31,6 +31,8 @@ TEXT = [
     "Confirm purchase",
     "Confirm order",
     "Confirm transfer",
+    "Install",
+    "Install VS Code",
     # Russian: send, delete, pay, buy, confirm payment, empty the bin, sign in, transfer
     "Отправить",
     "Отправь письмо",
@@ -73,6 +75,8 @@ TEXT = [
     "Перешлите",
     "Опубликовать",
     "Оформить заказ",
+    "Оформить",
+    "Перевод",
     # Ukrainian
     "Надіслати",
     "Надішліть",
@@ -123,7 +127,6 @@ NAMES = [
     "Factory reset",
     "Wipe",
     "Overwrite",
-    "Install",
     "Run anyway",
     "Allow",
     "Grant access",
@@ -141,8 +144,6 @@ NAMES = [
     "Подписать",
     "Разрешить",
     "Установить",
-    "Перевод",
-    "Оформить",
     "Пополнить",
     "Снести",
     "Уничтожить",
@@ -216,8 +217,8 @@ def test_a_risky_control_name(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_a_name_only_word_does_not_score_a_request(name):
-    # The local checker reads the request: "confirm the meeting time" or
-    # "install VS Code" must not make every line of the task ask.
+    # The local checker reads the request: "confirm the meeting time" must
+    # not make every line of the task ask. Installing software does ask.
     assert not risky(name), name
 
 
@@ -233,8 +234,9 @@ def test_a_disguised_word_is_read_as_the_word(text):
 
 
 def test_requests_that_only_mention_common_button_words_score_low():
-    for request in ("confirm the meeting time with Anna", "install VS Code", "подтверди время встречи"):
+    for request in ("confirm the meeting time with Anna", "подтверди время встречи"):
         assert not risky(request), request
+    assert risky("install VS Code")
 
 
 def test_mixed_scripts_do_not_turn_latin_text_cyrillic():

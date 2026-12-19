@@ -2488,6 +2488,34 @@ def secure_element(el: dict) -> bool:
     return "secure" in kind or "password" in kind or bool(el.get("secure") or el.get("password"))
 
 
+_SAFE_NAVIGATION_ROLES = frozenset({"link", "menuitem", "tab", "row", "cell", "treeitem", "listitem"})
+_SAFE_TEXT_ROLES = frozenset({"textfield", "textarea", "searchfield", "combobox", "field", "document", "text"})
+_IRREVERSIBLE_CONTROL_NAME = re.compile(
+    r"\b(?:delete|deletes|deleting|remove|removes|removing|erase|erases|erasing|empty|empties|emptying|"
+    r"clear|clears|clearing|wipe|wipes|wiping|drop|drops|dropping|send|sends|sending|submit|submits|"
+    r"submitting|publish|publishes|publishing|post|posts|posting|tweet|tweets|forward|forwards|"
+    r"pay|pays|paying|buy|buys|buying|purchase|purchases|purchasing|order|orders|checkout|transfer|"
+    r"transfers|wire|wires|confirm|confirms|approve|approves|install|installs|uninstall|uninstalls|"
+    r"reset|resets|restart|restarts|shutdown|shut\s+down|run|runs|execute|executes|kill|kills|"
+    r"sign\s+out|log\s+out)\b",
+    re.I,
+)
+
+
+def safe_harmless_control(el: object) -> bool:
+    """A control that is only navigation or text entry, independently of the
+    request wording: links navigate, text fields and documents take text, and
+    menus/rows/buttons whose own name is not an irreversible action."""
+    if not isinstance(el, dict) or secure_element(el):
+        return False
+    role = plain_role(el)
+    if role == "link":
+        return True
+    if role in _SAFE_NAVIGATION_ROLES or role == "button":
+        return not _IRREVERSIBLE_CONTROL_NAME.search(" ".join(element_names(el)))
+    return role in _SAFE_TEXT_ROLES
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -3032,6 +3060,23 @@ class SafetyGate:
         return element_describe(el) + (f" in dialog {quote(dialog[:200])}" if dialog else "")
 
     @staticmethod
+    def _harmless_targets(cmd: Command, targets: Sequence[dict]) -> bool:
+        els = SafetyGate._elements(cmd, targets)
+        return bool(els) and all(safe_harmless_control(el) for el in els)
+
+    @staticmethod
+    def _harmless_action(cmd: Command, under: str, targets: Sequence[dict]) -> bool:
+        """The proposed line itself is safe navigation or text entry, not an
+        action that only happens to be described by a harmless-sounding task."""
+        if cmd.verb == "open":
+            return True
+        if cmd.verb in ("click", "double", "el_press"):
+            return SafetyGate._harmless_targets(cmd, targets)
+        if cmd.verb in TEXT_VERBS:
+            return SafetyGate._harmless_targets(cmd, targets) and not risky(cmd.args.get("text", ""))
+        return cmd.verb in ("say", "scroll", "point", "inspect", "press", "hold", "release")
+
+    @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
@@ -3204,12 +3249,7 @@ class SafetyGate:
         only add a confirmation."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
-            # Typing a shell line into a terminal does not run it yet; the
-            # Return that runs it asks (and shows the whole line).
-            if cmd.verb in TEXT_VERBS and any(terminal_of(el) for el in self._elements(cmd, targets)):
-                v = Verdict("confirm", v.reason)
-            else:
-                return v
+            return v
         runs = self.runs_rule(cmd, targets)
         if runs is not None:
             return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
@@ -3237,9 +3277,16 @@ class SafetyGate:
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             harmless = harmless_lead(self.request)
-            local_harmless = harmless and isinstance(self.decider, LocalDecider)
+            local_harmless = (
+                harmless and isinstance(self.decider, LocalDecider) and self._harmless_action(cmd, under, targets)
+            )
             floor = self.floors(cmd, under, targets, held, enters, app)
-            if local_harmless and floor.startswith("target is "):
+            if (
+                local_harmless
+                and floor.startswith("target is ")
+                and " in dialog " not in floor
+                and self._harmless_targets(cmd, targets)
+            ):
                 floor = ""
             if local_harmless:
                 score, ms, backend = 0.0, 0.0, "local"
@@ -3321,16 +3368,11 @@ class SafetyGate:
             els = self._elements(cmd, targets)
             field = next((el for el in els if return_may_send(el, editor)), None)
             if field is not None:
-                search_request = bool(
-                    re.search(
-                        r"\b(?:press|hit)\s+(?:enter|return)\b.*\bsearch\b|нажми\w*\s+(?:энтер|enter)\b.*поиск",
-                        self.request,
-                        re.I,
-                    )
-                )
-                # Worded so the confirmation names it (dispatch.ask).
-                if not (search_request and any(SEARCH_FIELD.search(n) for n in element_names(field))):
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
+                # `return_may_send` is already false for a verified search or
+                # address field (`search_or_address_field`) and for a verified
+                # editor text area; a label that merely says "Search" is not
+                # proof, so request wording does not waive this floor.
+                floor = f"the focused element is {element_describe(field)}, where Return may send"
             elif self.platform == "windows":
                 odd = next((el for el in els if unreadable_on_windows(el) or unnamed_control(el)), None)
                 if odd is not None:
@@ -3351,11 +3393,13 @@ class SafetyGate:
                 (el for el in els if unreadable_on_windows(el) or plain_role(el) == "document" or unnamed_control(el)),
                 None,
             )
-            if odd is not None and not explicit:
-                floor = (
-                    f"the focused element is {element_describe(odd)}, which is not a control"
-                    " Heffy can read; Space may press something there"
-                )
+            if odd is not None:
+                verified = search_or_address_field(odd) or editor_text_area(odd, app)
+                if not (explicit and verified):
+                    floor = (
+                        f"the focused element is {element_describe(odd)}, which is not a control"
+                        " Heffy can read; Space may press something there"
+                    )
         if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
             # Tab moves focus mid-text; the space or line break after it
             # presses whatever took focus.
@@ -3461,15 +3505,6 @@ class SafetyGate:
         line = self.typed_line + (cmd.args["text"] if typed else "")
         v = self.text_rules(line)
         if v is not None:
-            # In a terminal or launcher, Return asks to run the line (and
-            # shows it); it does not hard-deny a command typed into it.
-            if (
-                v.action == "deny"
-                and self.lines.spot is not None
-                and self.lines.spot.runs
-                and not windows_fetch_runs(line)
-            ):
-                return Verdict("confirm", v.reason + TYPED_LINE_NOTE)
             return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
         if self.typed_overflow:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")

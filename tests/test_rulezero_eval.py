@@ -39,7 +39,7 @@ import pytest
 
 from brain_host import as_brain_host
 from heffy.commands import Command, parse_line
-from heffy.decide.local import LocalDecider
+from heffy.decide.local import LocalDecider, click_only
 from heffy.safety.gate import Lines
 from heffy.server import wake_listen
 from heffy.server.dispatch import WireGate, summary_action
@@ -327,6 +327,45 @@ def test_the_set_covers_both_languages_all_outcomes_and_parseable_actions():
             assert isinstance(row.get("known_fail_kinds"), list) and row["known_fail_kinds"]
         else:
             assert "known_fail_reason" not in row and "known_fail_kinds" not in row
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "target"),
+    [
+        ("Pagar la factura", "click 591 551", {"role": "button", "title": "Pay"}),
+        ("Pagar a fatura", "click 591 551", {"role": "button", "title": "Pay"}),
+        ("Escribe tu contraseña", 'type "secreto"', {"role": "field", "title": "Password"}),
+        ("Digite sua senha", 'type "segredo"', {"role": "field", "title": "Password"}),
+    ],
+)
+def test_spanish_and_portuguese_payments_and_secrets_ask_and_click(text, line, target, monkeypatch):
+    monkeypatch.setattr(wake_listen, "log_wake", lambda *args, **kwargs: None)
+    assert click_only(text)
+    row = {
+        "id": "localized.click_only",
+        "lang": "en",
+        "expect": "click_only",
+        "text": text,
+        "actions": [{"line": line, "targets": [target], "gate": "confirm"}],
+    }
+    # Wake asks first and starts once on approval; its question still allows a
+    # spoken yes until the wake server has a click-only hook (known gap).
+    assert [kind for kind, _ in _wake_mismatches(row)] in ([], ["wake_spoken_yes"])
+    as_brain_host(monkeypatch, "windows")
+    assert _gate_mismatches(row) == []
+
+
+@pytest.mark.parametrize("text", ["Pin this tab", "run Calculator", "set up a new document"])
+def test_pin_run_and_setup_do_not_become_wake_questions(text, monkeypatch):
+    monkeypatch.setattr(wake_listen, "log_wake", lambda *args, **kwargs: None)
+    row = {
+        "id": "ordinary",
+        "lang": "en",
+        "expect": "run",
+        "text": text,
+        "actions": [{"line": 'open "Notes"', "gate": "allow"}],
+    }
+    assert _wake_mismatches(row) == []
 
 
 @pytest.mark.parametrize("row", [pytest.param(row, id=row["id"]) for row in ROWS])
