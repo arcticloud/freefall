@@ -103,10 +103,36 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{8,}"), MARK),
     # Vercel AI Gateway keys
     (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
+    # Groq API keys
+    (re.compile(r"\bgsk_[A-Za-z0-9_\-]{16,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    # Quoted and unquoted password values (logs and settings can echo them).
+    # Escaped quotes are consumed whole so no tail after a \" survives.
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")((?:[^"\\]|\\.)*)(")', re.I),
+        r"\1" + MARK + r"\3",
+    ),
+    (
+        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')((?:[^'\\]|\\.)*)(')", re.I),
+        r"\1" + MARK + r"\3",
+    ),
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)*)(?=\r?$)', re.I | re.M),
+        r"\1" + MARK + r'"',
+    ),
+    (
+        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)*)(?=\r?$)", re.I | re.M),
+        r"\1" + MARK + r"'",
+    ),
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*)(?:\\[^\r\n]|[^\s"\',;&}])+\\?', re.I),
+        r"\1" + MARK,
+    ),
+    # Payment card numbers: 16 digits, in groups or as one run.
+    (re.compile(r"(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)"), MARK),
 ]
 
 
