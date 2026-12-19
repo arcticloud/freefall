@@ -1,0 +1,12 @@
+# Placeholders only. The deployer fills in database_id after creating the D1 database.
+name = "heffy-crash-reports"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[triggers]
+crons = ["17 3 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "heffy-crash-reports"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
