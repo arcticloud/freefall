@@ -224,7 +224,12 @@ def test_disk_probe_uses_the_bytes_available_to_the_caller(tmp_path):
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         get_free = kernel32.GetDiskFreeSpaceExW
-        get_free.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.ULARGE_INTEGER), wintypes.LPVOID, wintypes.LPVOID]
+        get_free.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(wintypes.ULARGE_INTEGER),
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+        ]
         get_free.restype = wintypes.BOOL
         available = wintypes.ULARGE_INTEGER(0)
         assert get_free(str(tmp_path), ctypes.byref(available), None, None)
@@ -258,7 +263,15 @@ def _i(n):
 
 
 def test_webview2_versions_accept_preview_channels_and_stale_ones_stay_rejected():
-    for good in ("120.0.2210.91", "1.2.3", "131.0.2903.112", "120.0.2210.91-beta", "131.0.2903.112-dev", "131.0.2903.112-canary", "131.0.2903.112-BETA"):
+    for good in (
+        "120.0.2210.91",
+        "1.2.3",
+        "131.0.2903.112",
+        "120.0.2210.91-beta",
+        "131.0.2903.112-dev",
+        "131.0.2903.112-canary",
+        "131.0.2903.112-BETA",
+    ):
         assert pc._valid_webview2_version(good), good
     for bad in (
         "",
@@ -485,7 +498,15 @@ def test_access_denied_during_path_lookups_is_no_permission_and_the_doctor_answe
     monkeypatch.setattr(Path, "is_dir", lambda self, *args, **kwargs: False)
     # The WebView2 runtime is here and readable; only the required data
     # folders are denied, so the reason must be no_permission.
-    probes = replace(pc.live_probes(), webview2=lambda: True)
+    # A Windows brain runs this check on every platform; keep the live probes
+    # for the denied path lookups, but fix the Windows-only facts.
+    probes = replace(
+        pc.live_probes(),
+        platform="win32",
+        windows_version=lambda: (10, 22_631),
+        machine=lambda: "AMD64",
+        webview2=lambda: True,
+    )
     facts = pc.inspect(probes)
     assert facts is not None and pc.blocker(facts) == "no_permission"
     check = doctor_report.preflight_check(probes)
