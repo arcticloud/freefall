@@ -258,7 +258,7 @@ pub fn not_installed_report(why: &str) -> Value {
     })
 }
 
-const NAMES: [(&str, &str); 7] = [
+const NAMES: [(&str, &str); 8] = [
     ("brain", "Brain"),
     ("app", "App"),
     ("screen", "Screen"),
@@ -266,6 +266,7 @@ const NAMES: [(&str, &str); 7] = [
     ("speech", "Voice"),
     ("permissions", "Permissions"),
     ("safety", "Safety"),
+    ("compatibility", "Compatibility"),
 ];
 
 /// The report as lines a person reads in a terminal.
@@ -538,6 +539,37 @@ mod tests {
             EXE
         );
         assert_eq!(display_path(Path::new(EXE)), EXE);
+    }
+
+    /// The installed `heffy-cli doctor` renders the Python report through
+    /// this table, so the compatibility reason (with its stable code in the
+    /// detail) must be one of the rendered rows (Sol review round 2).
+    #[test]
+    fn the_doctor_render_shows_the_compatibility_reason_and_code() {
+        let report = json!({
+            "schema": 1,
+            "name": "heffy",
+            "version": "0.2.6",
+            "ok": false,
+            "checks": {
+                "brain": { "ok": true, "required": true, "status": "running", "detail": "The brain is running.", "fix": null },
+                "compatibility": {
+                    "ok": false,
+                    "required": true,
+                    "status": "blocked",
+                    "detail": "s_mode: This PC is in S mode, which only allows apps from the Microsoft Store, so Heffy cannot run here.",
+                    "fix": "Open Settings > System > Activation, switch out of S mode, then install Heffy again."
+                },
+            },
+            "fixes": ["Open Settings > System > Activation, switch out of S mode, then install Heffy again."],
+        });
+        let text = render(&report);
+        assert!(text.contains("Compatibility"), "{text}");
+        assert!(text.contains("s_mode: This PC is in S mode"), "{text}");
+        assert!(text.contains("FIX"), "{text}");
+        assert!(text.contains("Open Settings > System > Activation"), "{text}");
+        // The report without the brain has no compatibility check to render.
+        assert!(!render(&not_installed_report("no brain")).contains("Compatibility"));
     }
 
     #[test]
