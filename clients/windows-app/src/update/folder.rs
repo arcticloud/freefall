@@ -52,6 +52,17 @@ pub fn path_in(local_dir: &Path) -> PathBuf {
     local_dir.join("updates")
 }
 
+/// A brand-new file at `p` (it fails when the name exists in any form, a
+/// link included), for a writer that has already validated the folders on
+/// the way with [`Folder::open`]. 026-L5-update-retry: the update result
+/// file is written this way, beside the held updates folder.
+pub(crate) fn create_new_file(p: &Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    return win::create_new(p);
+    #[cfg(not(windows))]
+    return std::fs::OpenOptions::new().write(true).create_new(true).open(p);
+}
+
 impl Folder {
     /// Opens `local_dir\updates` (creating `local_dir` and `updates` when
     /// `create`). `Ok(None)`: it does not exist and `create` is false.

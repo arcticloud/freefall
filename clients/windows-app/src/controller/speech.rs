@@ -191,11 +191,11 @@ pub trait SpeechPort {
 }
 
 /// The line for the user when the status says this brain has no local speech.
-pub const UNAVAILABLE: &str = "On-device speech needs the brain's Python 3.12 or 3.13. Reinstall Heffy to get it back.";
+pub const UNAVAILABLE: &str = "On-device speech is not available in this copy of Heffy. Reinstall Heffy to get it back.";
 pub const WAKE_UNAVAILABLE: &str =
-    "Listening for the name is not part of this brain. Reinstall Heffy to get it.";
+    "Listening for the name is not available in this copy of Heffy. Reinstall Heffy to get it back.";
 pub const NO_RUNTIME: &str =
-    "On-device speech is not part of this brain. The Heffy installer includes it; reinstall Heffy to use it.";
+    "On-device speech is not included in this copy of Heffy. Reinstall Heffy to use it.";
 
 /// What one output line of `speech-model` means.
 #[derive(Clone, Debug, PartialEq)]
@@ -314,7 +314,7 @@ impl SpeechWorker {
                     }
                 }
             })
-            .map_err(|e| format!("cannot start the speech model thread: {e}"))?;
+            .map_err(|e| format!("Heffy could not start speech models: {e}."))?;
         Ok(SpeechWorker {
             tx,
             running,
@@ -365,7 +365,7 @@ fn start_with(
     }
     let _held = launcher.pin()?;
     heffy_windows::brain::spawn_contained(&mut cmd, CREATE_NO_WINDOW)
-        .map_err(|e| format!("Could not run the brain ({}): {e}", launcher.program.display()))
+        .map_err(|e| format!("Heffy could not run its brain: {e}."))
 }
 
 /// The speech process's environment: the brain's allow list without keys

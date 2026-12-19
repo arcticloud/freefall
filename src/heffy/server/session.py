@@ -452,9 +452,13 @@ class Session(WakeListening):
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, again=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
+        if again and value == self.status:
+            # 0.2.5 review: a push to talk that heard nothing must still end
+            # with its completion event, even when the label did not change.
+            self.status = ""  # send the event again though the label is the same
         if value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
@@ -699,7 +703,22 @@ class Session(WakeListening):
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                # Nothing was said: end the push to talk quietly, with no
+                # error and no banner. While a task runs, "Listening" would
+                # tell the app the task ended, so it would drop queued work,
+                # let go of held keys and deny pending questions while the
+                # task keeps running here: send the task's own label again
+                # instead. With no task, the completion label is the app's
+                # signal to leave "Thinking" for idle. (After the name the
+                # request already ended with `wake.ended`; this clears the
+                # pill it left waiting.)
+                if self.turn_busy():
+                    keep = self.status
+                    if keep in ("", "Listening", "Paused"):
+                        keep = "Working"
+                    await self.label(keep, again=True)
+                else:
+                    await self.label("Listening", again=True)
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -843,10 +862,10 @@ class Session(WakeListening):
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    await self.emit("error", code="audio_busy", message="Heffy is still finishing that request.")
                     return
                 if not self.audio:
-                    await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    await self.emit("error", code="audio_empty", message="Hold the talk keys while you speak.")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
@@ -1813,8 +1832,11 @@ class Session(WakeListening):
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
                 log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
-                raise LiveStartError(str(exc)) from None
+                # Every Live failure leads with "Live could not start:", so the
+                # app's notice table can tell it from a task failure.
+                reason = f"Live could not start: {exc}"
+                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=reason)
+                raise LiveStartError(reason) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -1844,7 +1866,10 @@ class Session(WakeListening):
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
-            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            # Every Live failure leads with "Live could not start:", so the
+            # app's notice table can tell it from a task failure.
+            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:277]
+            reason = f"Live could not start: {reason}"
             print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
             if backend is not None:
                 with suppress(Exception):  # keep the original startup error

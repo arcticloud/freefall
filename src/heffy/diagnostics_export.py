@@ -9,12 +9,15 @@ from __future__ import annotations
 import copy
 import errno
 import json
+import math
 import os
 import platform
 import re
+import shutil
 import stat
 import sys
 import tempfile
+import time
 import tomllib
 import zipfile
 from collections import deque
@@ -172,6 +175,51 @@ _PROTECTED_SETTINGS_TARGET = "dev.heffy.app/SETTINGS_SAFETY"
 _PROTECTED_SETTINGS_LABEL = b"heffy settings safety v1"
 _DESKTOP_SOURCE_PROTECTED = "desktop_app_protected"
 _DESKTOP_SOURCE_PERSISTED = "desktop_app_persisted_unverified"
+_PROTECTED_SAFETY_STRINGS = (
+    "mode",
+    "provider",
+    "decider",
+    "live_provider",
+    "brain_url",
+    "capture_mode",
+    "stt",
+    "voice_engine",
+)
+_PROTECTED_SAFETY_BOOLS = (
+    "confirm_risky",
+    "drive_consent",
+    "auto_start_brain",
+    "see_heffy",
+    "disclosure_accepted",
+    "voice_local",
+    "memory_enabled",
+    "voice_on",
+    "show_buddy",
+    "drawing_on",
+)
+_PROTECTED_SAFETY_OPTIONAL_STRINGS = ("private_app", "speech_model", "microphone_id")
+_PROTECTED_SAFETY_SHORTCUTS = ("talk_shortcut", "open_shortcut")
+_PROTECTED_SAFETY_DEFAULTS: dict[str, Any] = {
+    "launch_at_login": False,
+    "installer_stamp": None,
+    "wake_on": False,
+    "wake_word": "Heffy",
+    "wake_sensitivity": "normal",
+    "wake_chime": True,
+    "provider_base_url": "",
+    "stt_base_url": "",
+    "acting_default": False,
+}
+_PROTECTED_SAFETY_KEYS = frozenset(
+    (
+        *_PROTECTED_SAFETY_STRINGS,
+        *_PROTECTED_SAFETY_BOOLS,
+        *_PROTECTED_SAFETY_OPTIONAL_STRINGS,
+        *_PROTECTED_SAFETY_SHORTCUTS,
+        "countdown",
+        *_PROTECTED_SAFETY_DEFAULTS,
+    )
+)
 
 
 def _is_url_field(name: str) -> bool:
@@ -851,6 +899,66 @@ def _vetted_desktop_snapshot(
     return redact_settings(out)
 
 
+def _protected_shortcut(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    for key in ("ctrl", "shift", "alt", "win"):
+        if not isinstance(value.get(key), bool):
+            return None
+    vk = value.get("vk")
+    if not isinstance(vk, int) or isinstance(vk, bool) or not 0 <= vk <= 0xFFFFFFFF:
+        return None
+    return {"ctrl": value["ctrl"], "shift": value["shift"], "alt": value["alt"], "win": value["win"], "vk": vk}
+
+
+def _validated_protected_settings(raw: Any) -> dict[str, Any] | None:
+    """Validate and fill a protected copy the way Rust deserializes Safety."""
+    if not isinstance(raw, dict):
+        return None
+    if set(raw) - _PROTECTED_SAFETY_KEYS:
+        return None
+    out: dict[str, Any] = {}
+    for key in _PROTECTED_SAFETY_STRINGS:
+        value = raw.get(key)
+        if not isinstance(value, str):
+            return None
+        out[key] = value
+    for key in _PROTECTED_SAFETY_BOOLS:
+        value = raw.get(key)
+        if not isinstance(value, bool):
+            return None
+        out[key] = value
+    for key in _PROTECTED_SAFETY_OPTIONAL_STRINGS:
+        value = raw.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
+        out[key] = value
+    countdown = raw.get("countdown")
+    if not isinstance(countdown, (int, float)) or isinstance(countdown, bool) or not math.isfinite(countdown):
+        return None
+    out["countdown"] = countdown
+    for key in _PROTECTED_SAFETY_SHORTCUTS:
+        shortcut = _protected_shortcut(raw.get(key))
+        if shortcut is None:
+            return None
+        out[key] = shortcut
+    for key, default in _PROTECTED_SAFETY_DEFAULTS.items():
+        if key in raw:
+            value = raw[key]
+            if key == "installer_stamp":
+                if value is not None and not isinstance(value, str):
+                    return None
+            elif isinstance(default, bool):
+                if not isinstance(value, bool):
+                    return None
+            elif not isinstance(value, str):
+                return None
+            out[key] = value
+        else:
+            out[key] = default
+    return out
+
+
 def _read_protected_settings() -> dict[str, Any] | None:
     """The desktop app's protected settings copy in Windows Credential Manager."""
     if sys.platform != "win32":
@@ -885,7 +993,7 @@ def _desktop_snapshot() -> dict[str, Any] | None:
                 persisted_bad = True
         except (UnicodeError, ValueError):
             persisted_bad = True
-    protected = _read_protected_settings()
+    protected = _validated_protected_settings(_read_protected_settings())
     if protected is not None:
         combined = {**(persisted or {}), **protected}
         return _vetted_desktop_snapshot(
@@ -1071,6 +1179,18 @@ def _doctor_port(
     return 8765
 
 
+def _refresh_report_summary(result: dict[str, Any]) -> None:
+    checks = result.get("checks")
+    if not isinstance(checks, dict):
+        return
+    result["ok"] = all(c.get("ok") for c in checks.values() if isinstance(c, dict) and c.get("required"))
+    fixes: list[str] = []
+    for check in checks.values():
+        if isinstance(check, dict) and check.get("fix") and check["fix"] not in fixes:
+            fixes.append(check["fix"])
+    result["fixes"] = fixes
+
+
 def _offline_chatgpt_model(result: dict[str, Any], captured: dict[str, Any]) -> None:
     answer = captured.get("answer")
     value = answer.get("value") if isinstance(answer, dict) else None
@@ -1093,12 +1213,47 @@ def _offline_chatgpt_model(result: dict[str, Any], captured: dict[str, Any]) -> 
         "Run heffy-cli doctor to check the ChatGPT sign-in live.",
         required=True,
     )
-    result["ok"] = all(c.get("ok") for c in checks.values() if isinstance(c, dict) and c.get("required"))
-    fixes: list[str] = []
-    for check in checks.values():
-        if isinstance(check, dict) and check.get("fix") and check["fix"] not in fixes:
-            fixes.append(check["fix"])
-    result["fixes"] = fixes
+    _refresh_report_summary(result)
+
+
+def _offline_model_stale(result: dict[str, Any], captured: dict[str, Any]) -> None:
+    """Mark an old or unknown-age model check stale: the export cannot refresh it."""
+    from . import doctor_report
+    from .health import MODEL_CHECK_FRESH_S
+
+    checks = result.get("checks")
+    model = checks.get("model") if isinstance(checks, dict) else None
+    if not isinstance(model, dict) or model.get("status") != "ready":
+        return
+    answer = captured.get("answer")
+    value = answer.get("value") if isinstance(answer, dict) else None
+    health = value if isinstance(value, dict) else {}
+    spec = str(health.get("provider") or "")
+    if spec.split(":", 1)[0].strip().lower() == "fake":
+        return
+    current = health.get("model_check")
+    fresh = (
+        isinstance(current, dict)
+        and current.get("spec") == spec
+        and current.get("ok") is True
+        and current.get("listed") is not False
+        and isinstance(current.get("at"), (int, float))
+        and not isinstance(current.get("at"), bool)
+        and 0 <= time.time() - current["at"] <= MODEL_CHECK_FRESH_S
+    )
+    if fresh:
+        return
+    checks["model"] = doctor_report.check(
+        False,
+        "stale",
+        (
+            f"Heffy uses {spec}, but the brain's last model check is stale or has no usable time, "
+            "and diagnostics export does not contact the provider."
+        ),
+        "Open Heffy, go to Settings > Models and press Check connection, then export diagnostics again.",
+        required=True,
+    )
+    _refresh_report_summary(result)
 
 
 def _windows_health(port: int, token: str) -> dict[str, Any] | None:
@@ -1182,6 +1337,7 @@ def _doctor_text(
             }
     if isinstance(result, dict):
         _offline_chatgpt_model(result, captured)
+        _offline_model_stale(result, captured)
     return _fit_json(result, max_bytes) if max_bytes is not None else _json_bytes(result)
 
 
@@ -1395,14 +1551,27 @@ def _publish_without_replacing(temp_path: Path, dest: Path) -> None:
         os.rename(temp_path, dest)
         return
     fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(fd)
+    created = os.fstat(fd)
     try:
-        os.replace(temp_path, dest)
+        target = os.fdopen(fd, "wb")
+        fd = -1
+        with target, temp_path.open("rb") as source:
+            shutil.copyfileobj(source, target)
     except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
-            dest.unlink()
+            current = dest.lstat()
         except OSError:
-            pass
+            current = None
+        if current is not None and _same_file(created, current):
+            try:
+                dest.unlink()
+            except OSError:
+                pass
         raise
 
 
