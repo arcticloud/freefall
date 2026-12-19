@@ -82,7 +82,9 @@ def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
 
     path = tmp_path_factory.mktemp("acting") / acting.FILE_NAME
     monkeypatch.setattr(acting, "lock_path", lambda: path)
-    monkeypatch.setattr(acting, "legacy_lock_path", lambda: None)
+    # The rename removed the legacy (older-build) lock from acting.py; set it
+    # only when the attribute exists, so old and new test trees both run.
+    monkeypatch.setattr(acting, "legacy_lock_path", lambda: None, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +94,8 @@ def _real_home_folder_never_moves(monkeypatch: pytest.MonkeyPatch):
     call home._migrate with a folder of their own."""
     from heffy import home
 
-    monkeypatch.setattr(home, "migrate_legacy", lambda home=None: [])
+    # The rename removed the legacy-folder move from home.py; same rule.
+    monkeypatch.setattr(home, "migrate_legacy", lambda home=None: [], raising=False)
 
 
 @pytest.fixture(autouse=True)
