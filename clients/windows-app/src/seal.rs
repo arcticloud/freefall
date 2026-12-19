@@ -96,6 +96,10 @@ pub struct Safety {
     /// from before it reads as none.
     #[serde(default)]
     pub stt_base_url: String,
+    /// 0.2.5: the acting default was applied once (see `Settings`). A record
+    /// from before reads false, so the migration runs once for it.
+    #[serde(default)]
+    pub acting_default: bool,
 }
 
 fn wake_word_default() -> String {
@@ -145,6 +149,7 @@ impl Safety {
             wake_chime: s.wake_chime,
             provider_base_url: s.provider_base_url.clone(),
             stt_base_url: s.stt_base_url.clone(),
+            acting_default: s.acting_default,
         }
     }
 
@@ -184,6 +189,7 @@ impl Safety {
             wake_chime: c.wake_chime,
             provider_base_url: c.provider_base_url,
             stt_base_url: c.stt_base_url,
+            acting_default: c.acting_default,
             ..s.clone()
         }
     }
@@ -191,6 +197,33 @@ impl Safety {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
+}
+
+/// 0.2.5: Heffy does the task by default. A profile that finished setup and
+/// agreed to screen sharing, and sits on one of the old non-acting defaults
+/// (Background with no app picked, or Dry run that was never chosen), is
+/// moved once to Drive with its consent: finishing setup earlier stands for
+/// the consent. A deliberate choice (Dry run chosen in setup, Background with
+/// an app, Guide, Drive already) stays. `None`: nothing to change. The
+/// returned settings carry `acting_default`, so it never runs again.
+pub fn acting_default(s: &Settings) -> Option<Settings> {
+    if s.acting_default {
+        return None;
+    }
+    let mut n = s.clone();
+    n.acting_default = true;
+    if s.onboarded && s.disclosure_accepted && !s.drive_consent {
+        let mode = s.mode.trim();
+        let open_background = mode == "background"
+            && !(s.capture_mode.trim() == "private" && s.private_app.as_deref().is_some_and(|a| !a.trim().is_empty()));
+        let never_chosen_dry = mode == "dry-run" && !s.start_mode_chosen;
+        if open_background || never_chosen_dry {
+            n.mode = "drive".into();
+            n.drive_consent = true;
+            n.start_mode_chosen = true;
+        }
+    }
+    Some(n)
 }
 
 /// Planners that run on this PC: kept by [`restrictive`], every other one
@@ -609,9 +642,10 @@ mod tests {
         let Start::Use { settings, write: true, .. } = start(&Settings::default(), false, Stored::Missing) else { panic!() };
         assert!(settings.wake_on);
         assert!(settings.launch_at_login, "the installer's sign-in option is on by default");
-        assert_eq!(settings.mode, "background");
+        assert_eq!(settings.mode, "drive", "Heffy acts by default; the OK comes with setup");
+        assert!(settings.acting_default && !settings.drive_consent);
         assert_eq!(
-            Settings { wake_on: false, launch_at_login: false, mode: "dry-run".into(), ..settings.clone() },
+            Settings { wake_on: false, launch_at_login: false, mode: "dry-run".into(), acting_default: false, ..settings.clone() },
             Settings::default(),
             "only the new install defaults differ"
         );

@@ -196,6 +196,11 @@ pub struct Settings {
     pub start_mode_chosen: bool,
     /// The person declined the suggestion to switch to Background.
     pub background_hint_dismissed: bool,
+    /// 0.2.5: the acting default (Heffy does the task on the whole screen) was
+    /// applied to this profile: a new install starts there, an existing one
+    /// is moved once. Sealed with the safety settings, so it is not a file
+    /// edit that can bring the migration back.
+    pub acting_default: bool,
 }
 
 pub const TEXT_SIZE_DEFAULT: &str = "default";
@@ -278,6 +283,7 @@ impl Default for Settings {
             custom_providers: Vec::new(),
             start_mode_chosen: false,
             background_hint_dismissed: false,
+            acting_default: false,
         }
     }
 }
@@ -292,7 +298,16 @@ impl Settings {
     /// the person can still uncheck the wake word (the controller's
     /// `wake_armed`).
     pub fn new_install() -> Settings {
-        Settings { mode: "background".into(), wake_on: true, launch_at_login: true, ..Settings::default() }
+        // Heffy acts by default (0.2.5): "drive" on the whole screen. The
+        // consent is the one line of setup (`choose_start_mode`), so until
+        // the person continues there, nothing acts.
+        Settings {
+            mode: "drive".into(),
+            acting_default: true,
+            wake_on: true,
+            launch_at_login: true,
+            ..Settings::default()
+        }
     }
 }
 
