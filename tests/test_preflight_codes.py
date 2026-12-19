@@ -224,7 +224,12 @@ def test_disk_probe_uses_the_bytes_available_to_the_caller(tmp_path):
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         get_free = kernel32.GetDiskFreeSpaceExW
-        get_free.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.ULARGE_INTEGER), wintypes.LPVOID, wintypes.LPVOID]
+        get_free.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(wintypes.ULARGE_INTEGER),
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+        ]
         get_free.restype = wintypes.BOOL
         available = wintypes.ULARGE_INTEGER(0)
         assert get_free(str(tmp_path), ctypes.byref(available), None, None)
@@ -258,7 +263,15 @@ def _i(n):
 
 
 def test_webview2_versions_accept_preview_channels_and_stale_ones_stay_rejected():
-    for good in ("120.0.2210.91", "1.2.3", "131.0.2903.112", "120.0.2210.91-beta", "131.0.2903.112-dev", "131.0.2903.112-canary", "131.0.2903.112-BETA"):
+    for good in (
+        "120.0.2210.91",
+        "1.2.3",
+        "131.0.2903.112",
+        "120.0.2210.91-beta",
+        "131.0.2903.112-dev",
+        "131.0.2903.112-canary",
+        "131.0.2903.112-BETA",
+    ):
         assert pc._valid_webview2_version(good), good
     for bad in (
         "",
@@ -314,8 +327,11 @@ def _fake_registry(entries):
     return read
 
 
-def _webview2_installed_from(entries):
-    return pc._webview2_installed(lambda: pc._read_webview2_registry(_fake_registry(entries)))
+def _webview2_installed_from(entries, runtime_exists=lambda _version: True):
+    return pc._webview2_installed(
+        lambda: pc._read_webview2_registry(_fake_registry(entries)),
+        runtime_exists=runtime_exists,
+    )
 
 
 def test_webview2_registry_places_are_the_documented_ones():
@@ -348,18 +364,45 @@ def test_webview2_registry_check_accepts_per_user_and_preview_only_installs():
     assert tuple(re.findall(r'"([a-z]+)"', match.group(1))) == pc.WEBVIEW2_CHANNELS
 
 
-def test_webview2_registry_check_has_no_program_files_path_check_and_empty_never_passes(monkeypatch, tmp_path):
-    empty = tmp_path / "Microsoft" / "EdgeWebView" / "Application" / "131.0.2903.112"
-    empty.mkdir(parents=True)
+def test_webview2_registry_check_requires_a_non_empty_runtime_directory(monkeypatch, tmp_path):
+    version_dir = tmp_path / "Microsoft" / "EdgeWebView" / "Application" / "131.0.2903.112"
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path))
-    # No registry value: an empty version directory (or any directory) never passes.
-    assert not _webview2_installed_from({})
+    hive, path = _webview2_places(WEBVIEW2_RUNTIME_GUID)[0]
+    entries = {(hive, path): "131.0.2903.112"}
+    # No registry value: a runtime directory alone never passes.
+    assert not _webview2_installed_from({}, runtime_exists=None)
     assert not pc._webview2_installed(lambda: [])
     assert not pc._webview2_installed(lambda: [""])
-    # The documented registry value passes even with no runtime files in Program Files.
-    hive, path = _webview2_places(WEBVIEW2_RUNTIME_GUID)[0]
-    assert _webview2_installed_from({(hive, path): "131.0.2903.112"})
+    # A numeric pv whose runtime directory is missing is not installed.
+    assert not _webview2_installed_from(entries, runtime_exists=None)
+    # A numeric pv whose runtime directory is empty is not installed either.
+    version_dir.mkdir(parents=True)
+    assert not _webview2_installed_from(entries, runtime_exists=None)
+    # The runtime directory must have at least one entry.
+    (version_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
+    assert _webview2_installed_from(entries, runtime_exists=None)
+
+
+def test_webview2_runtime_directory_uses_numeric_version_and_either_program_files_root(monkeypatch, tmp_path):
+    x86 = tmp_path / "x86"
+    native = tmp_path / "native"
+    monkeypatch.setenv("ProgramFiles(x86)", str(x86))
+    monkeypatch.setenv("ProgramFiles", str(native))
+    hive, path = _webview2_places(WEBVIEW2_PREVIEW_GUIDS["beta"])[0]
+    entries = {(hive, path): "132.0.3000.1-beta"}
+    # A preview-channel pv is registered under its numeric version, and the
+    # runtime may live under either documented Program Files root.
+    numeric_dir = native / "Microsoft" / "EdgeWebView" / "Application" / "132.0.3000.1"
+    numeric_dir.mkdir(parents=True)
+    (numeric_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
+    assert _webview2_installed_from(entries, runtime_exists=None)
+    # The channel suffix is not part of the runtime folder name.
+    channel_dir = x86 / "Microsoft" / "EdgeWebView" / "Application" / "132.0.3000.1-beta"
+    channel_dir.mkdir(parents=True)
+    (channel_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
+    x86_root = x86 / "Microsoft" / "EdgeWebView" / "Application"
+    assert not pc._webview2_runtime_exists("132.0.3000.1-beta", [x86_root])
 
 
 def test_webview2_registry_check_rejects_zero_empty_junk_and_missing():
@@ -485,13 +528,67 @@ def test_access_denied_during_path_lookups_is_no_permission_and_the_doctor_answe
     monkeypatch.setattr(Path, "is_dir", lambda self, *args, **kwargs: False)
     # The WebView2 runtime is here and readable; only the required data
     # folders are denied, so the reason must be no_permission.
-    probes = replace(pc.live_probes(), webview2=lambda: True)
+    probes = replace(
+        pc.live_probes(),
+        platform="win32",
+        windows_version=lambda: (10, 22_631),
+        webview2=lambda: True,
+    )
     facts = pc.inspect(probes)
     assert facts is not None and pc.blocker(facts) == "no_permission"
     check = doctor_report.preflight_check(probes)
     assert check["ok"] is False and check["status"] == "blocked"
     assert check["detail"].startswith("no_permission:")
     assert check["fix"] == pc.message("no_permission")[1]
+
+
+def test_denied_target_folder_is_no_permission_even_with_a_writable_ancestor(monkeypatch, tmp_path):
+    """When the data folder exists but its lookup is denied, the writable
+    parent must not mask it and make the doctor report ready."""
+    folder = tmp_path / "Heffy"
+    folder.mkdir()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    original_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        if self == folder:
+            raise PermissionError(5, "Access is denied")
+        return original_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    assert not pc._writable_folder(folder, probe=lambda _p, _r=None: True)
+    probes = replace(
+        pc.live_probes(),
+        platform="win32",
+        windows_version=lambda: (10, 22_631),
+        webview2=lambda: True,
+    )
+    facts = pc.inspect(probes)
+    assert facts is not None and not facts.can_write_data_dir and not facts.can_write_local_dir
+    assert pc.blocker(facts) == "no_permission"
+    check = doctor_report.preflight_check(probes)
+    assert check["ok"] is False and check["status"] == "blocked"
+    assert check["detail"].startswith("no_permission:")
+
+
+def test_denied_ancestor_lookup_fails_instead_of_using_a_writable_grandparent(monkeypatch, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    target = locked / "Heffy"
+    original_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError(5, "Access is denied")
+        return original_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    seen: list[tuple[Path, int | None]] = []
+    writable = pc._writable_folder(target, probe=lambda p, r: seen.append((p, r)) or True)
+    assert not writable
+    assert seen == [], "the denied ancestor must fail the check instead of probing a higher writable folder"
+    assert pc.blocker(replace(pc.Facts(), can_write_data_dir=writable)) == "no_permission"
 
 
 def test_the_minimum_build_covers_the_version_gated_apis_the_app_imports():
