@@ -113,11 +113,12 @@ const CHIME_TAIL: Duration = Duration::from_millis(150);
 const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// A request after the name with no wake.ended this long after the name
 /// ends as heard nothing (GLM W5): the brain waits 6 s for speech and cuts a
-/// request at 15 s, so only a brain that lost it (an older one swapping its
-/// detector mid-request) or hangs gets here.
-const WAKE_HEARD_MAX: Duration = Duration::from_secs(30);
+/// request at 30 s, so only a brain that lost it (an older one swapping its
+/// detector mid-request) or hangs gets here. B4: after a filler ("Okay.")
+/// the brain opens the recording again, so an episode can take longer.
+const WAKE_HEARD_MAX: Duration = Duration::from_secs(90);
 /// The longest request after the name the brain records (wake_listen.py MAX_REQUEST_S).
-const WAKE_REQUEST_S: u32 = 15;
+const WAKE_REQUEST_S: u32 = 30;
 
 /// "OpenAI (gpt-4o-mini-transcribe)" for `openai:gpt-4o-mini-transcribe` (S22).
 fn stt_company(stt: &str) -> String {
@@ -4026,6 +4027,13 @@ impl Controller {
             SessionEvent::WakeEnded(e) => {
                 self.trace(format!("wake_ended:{}", e.heard));
                 if !self.wake_word.heard {
+                    if !e.heard {
+                        // B4: a later round of the same detection (the brain
+                        // heard the name, then only a filler, and nothing real
+                        // followed) ends here too: the companion waits again
+                        // instead of staying "thinking" for nothing.
+                        self.buddy(BuddyState::Idle, None);
+                    }
                     return;
                 }
                 self.wake_word.heard = false;
