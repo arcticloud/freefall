@@ -46,6 +46,8 @@ pub struct History {
     dirty: bool,
     last_save: Option<Instant>,
     writer: Option<Writer>,
+    /// Snapshots the debounce let through (tests assert one for a burst).
+    saves: usize,
 }
 
 impl Default for History {
@@ -148,6 +150,7 @@ impl History {
             dirty: false,
             last_save: None,
             writer: None,
+            saves: 0,
         }
     }
 
@@ -209,11 +212,22 @@ impl History {
     /// Sends a snapshot to the writer thread when changed and the last save
     /// is [`SAVE_EVERY`] ago. Call often (every UI tick).
     pub fn save_due(&mut self) {
-        if !self.dirty || self.last_save.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+        self.save_due_at(Instant::now());
+    }
+
+    /// [`History::save_due`] read at the clock time `now` (tests pass a
+    /// simulated clock so debounce does not depend on the PC's speed).
+    fn save_due_at(&mut self, now: Instant) {
+        if !self.dirty
+            || self
+                .last_save
+                .is_some_and(|t| now.saturating_duration_since(t) < SAVE_EVERY)
+        {
             return;
         }
         self.dirty = false;
-        self.last_save = Some(Instant::now());
+        self.last_save = Some(now);
+        self.saves += 1;
         let snapshot = self.items.clone();
         if self.writer.is_none() {
             let (tx, rx) = channel::<Vec<HistoryItem>>();
@@ -330,12 +344,13 @@ mod tests {
     }
 
     /// M4: 2000 commands in one task are not 2000 writes, and the model's
-    /// long titles, answers and step lists are cut.
+    /// long titles, answers and step lists are cut. The clock is simulated,
+    /// so debounce does not depend on how fast this PC runs the loop.
     #[test]
     fn saves_are_debounced_and_items_bounded() {
         let dir = temp_dir("history-debounce");
         let mut h = History::load_from(&dir);
-        let t0 = Instant::now();
+        let base = Instant::now();
         let mut item = task("s/1", 1.0);
         item.title = "x".repeat(10_000);
         item.answer = Some("y".repeat(100_000));
@@ -343,11 +358,11 @@ mod tests {
             item.steps.push(format!("Clicked #{i}"));
             h.upsert(item.clone());
             h.mark();
-            h.save_due();
+            // One command every 500 microseconds: all 2000 commands fall
+            // inside a single SAVE_EVERY window.
+            h.save_due_at(base + Duration::from_micros(500 * i as u64));
         }
-        let ui = t0.elapsed();
-        println!("2000 commands: {ui:?} on the UI thread");
-        assert!(ui < Duration::from_millis(1500), "{ui:?}");
+        assert_eq!(h.saves, 1, "2000 commands inside one SAVE_EVERY window make one save");
         h.flush().unwrap();
         let back = History::load_from(&dir);
         let i = &back.items()[0];
