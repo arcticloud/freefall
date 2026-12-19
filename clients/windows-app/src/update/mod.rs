@@ -36,6 +36,9 @@
 
 pub mod folder;
 pub mod msi;
+pub mod retry;
+
+use retry::ErrorClass;
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -460,29 +463,31 @@ impl UpdateWorker {
                 while let Ok(req) = rx.recv() {
                     match req {
                         UpdateReq::Check { current } => {
-                            let o = match run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {}) {
-                                Ok(out) => parse(&out, &current),
-                                Err(e) => Outcome::Failed(e),
-                            };
+                            let o = run_update(&current, || {
+                                run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {})
+                            });
                             send(UpdateMsg::Checked(o));
                         }
                         UpdateReq::Download { current, local } => {
                             let mut last = -1.0;
                             // Held for the whole download: no folder on the way can change.
                             let o = match Folder::open(&local, true) {
-                                Ok(Some(f)) => {
-                                    match run_for(installed, &me, &download_args(&current, f.path()), DOWNLOAD_TIMEOUT, &mut |l| {
-                                        if let Some(p) = progress(l)
-                                            && p - last >= 0.01
-                                        {
-                                            last = p;
-                                            send(UpdateMsg::Progress(p));
-                                        }
-                                    }) {
-                                        Ok(out) => parse(&out, &current),
-                                        Err(e) => Outcome::Failed(e),
-                                    }
-                                }
+                                Ok(Some(f)) => run_update(&current, || {
+                                    run_for(
+                                        installed,
+                                        &me,
+                                        &download_args(&current, f.path()),
+                                        DOWNLOAD_TIMEOUT,
+                                        &mut |l| {
+                                            if let Some(p) = progress(l)
+                                                && p - last >= 0.01
+                                            {
+                                                last = p;
+                                                send(UpdateMsg::Progress(p));
+                                            }
+                                        },
+                                    )
+                                }),
                                 Ok(None) => Outcome::Failed(folder::REFUSED.into()),
                                 Err(e) => Outcome::Failed(e),
                             };
@@ -493,12 +498,15 @@ impl UpdateWorker {
                             let o = match Folder::open(&local, false) {
                                 Ok(Some(f)) => match hold_kept(&f) {
                                     // Held while the brain checks them: nobody swaps a file or points it at a link.
-                                    Ok(_held) => {
-                                        match run_for(installed, &me, &verify_args(&current, f.path()), CHECK_TIMEOUT, &mut |_| {}) {
-                                            Ok(out) => parse(&out, &current),
-                                            Err(e) => Outcome::Failed(e),
-                                        }
-                                    }
+                                    Ok(_held) => run_update(&current, || {
+                                        run_for(
+                                            installed,
+                                            &me,
+                                            &verify_args(&current, f.path()),
+                                            CHECK_TIMEOUT,
+                                            &mut |_| {},
+                                        )
+                                    }),
                                     Err(e) => Outcome::Failed(e),
                                 },
                                 Ok(None) => Outcome::Failed(GONE.into()),
@@ -515,6 +523,37 @@ impl UpdateWorker {
             can_install: installed_here(),
             elevated: folder::elevated(),
         })
+    }
+}
+
+/// One brain `update` command, retried while its failure is transient (the
+/// retry classes, backoff and injectable clock live in [`retry`]). `run` runs
+/// the brain and returns its stdout or an error; a success is turned into an
+/// [`Outcome`] here, so a brain answer of `status: error` is classified and
+/// retried the same as a command that would not run. The controller records
+/// the final outcome; the worker only retries.
+fn run_update(current: &str, mut run: impl FnMut() -> Result<String, String>) -> Outcome {
+    let result: Result<Outcome, retry::Failure> = retry::retry(
+        |_attempt| match run() {
+            Ok(out) => match parse(&out, current) {
+                Outcome::Failed(m) => Err(retry::Failure {
+                    class: retry::classify(&m),
+                    retry_after: retry::retry_after_of(&out),
+                    message: m,
+                }),
+                o => Ok(o),
+            },
+            Err(e) => Err(retry::Failure {
+                class: retry::classify(&e),
+                retry_after: None,
+                message: e,
+            }),
+        },
+        &mut retry::jittered_sleep,
+    );
+    match result {
+        Ok(o) => o,
+        Err(f) => Outcome::Failed(f.message),
     }
 }
 
@@ -988,6 +1027,18 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     let held = match check_before_install(&folder, s, f) {
         Ok(h) => h,
         Err(e) => {
+            let class = retry::classify(&e).as_str();
+            let attempt = retry::Attempt {
+                stage: retry::Stage::Install.as_str(),
+                attempt: 1,
+                error_class: class,
+                ok: false,
+                message: e.clone(),
+                current: CURRENT.to_string(),
+                version: s.version.clone(),
+                at: retry::now_unix(),
+            };
+            let _ = retry::record_update_result(&f.local, &attempt);
             log(&format!("not installed: {e}"));
             reopen(relaunch, f, &log);
             return Ok(None);
@@ -1007,6 +1058,32 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     // 0 done, 3010 done (a restart of Windows is due), 1602 the person said no;
     // anything else (policy, a failed package, no msiexec) did not install it,
     // and quitting must not start it again every time (G7).
+    let (ok, class, message) = if code == 0 || code == MSI_RESTART_DUE {
+        (true, "", format!("msiexec finished with {code}."))
+    } else if code == MSI_DECLINED {
+        (
+            false,
+            ErrorClass::UacDeclined.as_str(),
+            "The person declined Windows' permission prompt (1602).".to_string(),
+        )
+    } else {
+        (
+            false,
+            ErrorClass::MsiFailed.as_str(),
+            format!("msiexec failed with exit code {code}."),
+        )
+    };
+    let attempt = retry::Attempt {
+        stage: retry::Stage::Install.as_str(),
+        attempt: 1,
+        error_class: class,
+        ok,
+        message,
+        current: CURRENT.to_string(),
+        version: s.version.clone(),
+        at: retry::now_unix(),
+    };
+    let _ = retry::record_update_result(&f.local, &attempt);
     log(&format!("msiexec ended with {code}"));
     if code != 0 && code != MSI_RESTART_DUE {
         let _ = folder.write(

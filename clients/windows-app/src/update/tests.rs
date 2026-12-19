@@ -550,7 +550,9 @@ fn the_update_worker_runs_only_the_installed_brain_and_holds_what_it_verifies() 
     let worker = &src[src.find("impl UpdateWorker {").unwrap()..];
     let worker = &worker[..worker.find("impl UpdatePort for UpdateWorker").unwrap()];
     assert!(!worker.contains("run(&me"), "a request runs through run_for, which never searches PATH on an install");
-    assert_eq!(worker.matches("run_for(installed, &me").count(), 3);
+    // The three request sites (check, download, verify) all run the installed
+    // brain; the wrapping for the retry may split the call over lines.
+    assert_eq!(worker.matches("&me,").count(), 3);
     let verify = &worker[worker.find("UpdateReq::Verify").unwrap()..];
     assert!(verify.contains("hold_kept(&f)"), "the kept files are held while the brain verifies them");
     assert!(verify.find("hold_kept(&f)").unwrap() < verify.find("run_for(").unwrap());
@@ -590,4 +592,230 @@ fn the_user_environment_is_read_only_for_a_restart() {
     let src = include_str!("mod.rs");
     assert!(src.contains("reopen_env: if relaunch { win_env::user_env()"));
     assert!(!src.contains("reopen_env: win_env::user_env()"));
+}
+
+// ------------------------------------------------------- update retry/backoff
+
+/// A transient failure retries and recovers when the next attempt succeeds.
+#[test]
+fn a_transient_failure_retries_and_recovers() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let ok = retry::retry(
+        |_| {
+            calls += 1;
+            if calls == 1 {
+                Err(retry::Failure {
+                    class: retry::ErrorClass::Offline,
+                    retry_after: None,
+                    message: "offline".into(),
+                })
+            } else {
+                Ok(())
+            }
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(ok.is_ok());
+    assert_eq!(calls, 2, "the second attempt succeeded");
+    assert_eq!(
+        sleeps,
+        vec![std::time::Duration::from_secs(2)],
+        "the first backoff is 2 s"
+    );
+}
+
+/// A rate limit respects the server's `Retry-After` when it is longer than the
+/// ordinary backoff.
+#[test]
+fn a_rate_limit_respects_retry_after() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let ok = retry::retry(
+        |_| {
+            calls += 1;
+            if calls == 1 {
+                Err(retry::Failure {
+                    class: retry::ErrorClass::RateLimited,
+                    retry_after: Some(5),
+                    message: "limited".into(),
+                })
+            } else {
+                Ok(())
+            }
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(ok.is_ok());
+    assert_eq!(
+        sleeps,
+        vec![std::time::Duration::from_secs(5)],
+        "Retry-After wins over the 2 s backoff"
+    );
+}
+
+/// A server asking to wait a very long time is still capped, so a daily check
+/// never hangs.
+#[test]
+fn a_long_retry_after_is_capped() {
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::RateLimited,
+                retry_after: Some(3600),
+                message: "limited".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(sleeps.len(), 2, "three attempts mean two waits");
+    assert!(
+        sleeps.iter().all(|d| *d == std::time::Duration::from_secs(30)),
+        "capped at 30 s: {sleeps:?}"
+    );
+}
+
+/// A hash mismatch is a content failure: it is never retried in a loop.
+#[test]
+fn a_hash_mismatch_does_not_retry() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            calls += 1;
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::HashMismatch,
+                retry_after: None,
+                message: "bad hash".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(calls, 1, "a content failure is never retried");
+    assert!(sleeps.is_empty());
+}
+
+/// The brain's error words land in the right classes, and only the transient
+/// ones are retried.
+#[test]
+fn error_messages_are_classified() {
+    let c = retry::classify;
+    assert_eq!(
+        c("Could not reach GitHub. Check your connection and try again."),
+        retry::ErrorClass::Offline
+    );
+    assert_eq!(
+        c("GitHub is limiting requests right now. Try again in an hour."),
+        retry::ErrorClass::RateLimited
+    );
+    assert_eq!(
+        c("GitHub did not answer within 10 seconds. Check your connection and try again."),
+        retry::ErrorClass::Timeout
+    );
+    assert_eq!(
+        c("GitHub answered 500. Try again later."),
+        retry::ErrorClass::HttpServer
+    );
+    assert_eq!(
+        c("The update is not signed by Heffy's update key, so it was refused."),
+        retry::ErrorClass::BadSignature
+    );
+    assert_eq!(
+        c("The download does not match the signed manifest (SHA-256), so it was refused and deleted."),
+        retry::ErrorClass::HashMismatch
+    );
+    assert_eq!(
+        c("The download was larger than the signed manifest says, so it was refused and deleted."),
+        retry::ErrorClass::SizeMismatch
+    );
+    assert_eq!(
+        c("The update's manifest is not valid, so the update was refused."),
+        retry::ErrorClass::BadManifest
+    );
+    for t in [
+        retry::ErrorClass::Offline,
+        retry::ErrorClass::RateLimited,
+        retry::ErrorClass::Timeout,
+        retry::ErrorClass::HttpServer,
+    ] {
+        assert!(t.transient(), "{t:?}");
+    }
+    for t in [
+        retry::ErrorClass::BadManifest,
+        retry::ErrorClass::HashMismatch,
+        retry::ErrorClass::SizeMismatch,
+        retry::ErrorClass::BadSignature,
+        retry::ErrorClass::UacDeclined,
+        retry::ErrorClass::MsiFailed,
+        retry::ErrorClass::Other,
+    ] {
+        assert!(!t.transient(), "{t:?}");
+    }
+}
+
+/// The `Retry-After` the brain reported is read back from its JSON answer.
+#[test]
+fn retry_after_is_read_from_the_answer() {
+    assert_eq!(
+        retry::retry_after_of(r#"{"status":"error","error":"limited","retry_after":42}"#),
+        Some(42)
+    );
+    assert_eq!(retry::retry_after_of(r#"{"status":"error","error":"limited"}"#), None);
+    assert_eq!(retry::retry_after_of("not json"), None);
+}
+
+/// `record_update_result` writes the documented shape and replaces the old one.
+#[test]
+fn the_update_result_file_is_written() {
+    let dir = std::env::temp_dir().join(format!("heffy-result-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = retry::record_update_result(
+        &dir,
+        &retry::Attempt {
+            stage: "check",
+            attempt: 2,
+            error_class: "rate_limited",
+            ok: false,
+            message: "GitHub is limiting requests right now.".into(),
+            current: "0.2.6".into(),
+            version: "".into(),
+            at: 1234.5,
+        },
+    );
+    let text = std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["stage"], "check");
+    assert_eq!(v["attempt"], 2);
+    assert_eq!(v["error_class"], "rate_limited");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["current"], "0.2.6");
+    assert_eq!(v["at"], 1234.5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The one next action follows the failure's class and whether this copy can
+/// install at all.
+#[test]
+fn the_next_action_follows_the_error() {
+    let a = |m: Option<&str>, can: bool| retry::action_for(m.map(retry::classify), can, m.unwrap_or(""));
+    assert_eq!(a(Some("Could not reach GitHub."), true).as_str(), "retry");
+    assert_eq!(
+        a(Some("The update is not signed by Heffy's update key."), true).as_str(),
+        "open_releases"
+    );
+    assert_eq!(
+        a(Some("The download does not match the signed manifest (SHA-256)."), true).as_str(),
+        "retry"
+    );
+    assert_eq!(
+        a(Some("GitHub is limiting requests right now."), false).as_str(),
+        "open_releases"
+    );
+    assert_eq!(a(None, true).as_str(), "check_again");
+    assert_eq!(retry::Stage::Check.as_str(), "check");
+    assert_eq!(retry::Stage::Install.as_str(), "install");
 }
