@@ -7,6 +7,7 @@ gate when a remote decider times out.
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 import time
 from typing import Sequence
@@ -25,15 +26,26 @@ from .base import Answer, Question
 RISKY = re.compile(
     r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
-    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
-    r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
+    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?(?:trash|(?:recycle\s+)?bin)|"
+    r"clear(?:s|ing)?\s+(?:the\s+)?(?:recycle\s+)?(?:browser\s+)?(?:bin|history)|"
+    r"wip(?:e|es|ing)\s+\w+|permanently|"
+    r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+(?:the\s+)?(?:database\s+)?tables?|"
+    r"buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
-    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
+    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|cards?|pin|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
+    r"sign(?:s|ing)?\s+out\s+of|log(?:s|ging)?\s+out\s+of|"
     r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|"
     # B2 review, N8
-    r"empty(?:ing)?\s+(?:the\s+)?(?:recycle\s+)?bin|(?:move|send)\s+to\s+(?:the\s+)?recycle\s+bin|"
-    r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer))\b",
+    r"(?:move|send)\s+(?:(?:it|this|that|them)\s+)?to\s+(?:the\s+)?recycle\s+bin|"
+    r"confirm(?:s|ing)?\s+(?:and\s+)?(?:pay|payment|purchase|order|transfer)|"
+    # C22 rule zero: deleting, sending, installing, system changes and terminal commands
+    r"nuke(?:s|ing)?|get(?:s|ting)?\s+rid\s+of|shar(?:e|es|ing)|writ(?:e|es|ing)\s+back\s+to|"
+    r"install(?:s|ing)?\s+(?!vs\s*code\b)\S+|set(?:s|ting)?\s+up|"
+    r"system\s+settings|display\s+language|"
+    r"restart(?:s|ing)?\s+(?:the\s+|my\s+|your\s+)?(?:computer|laptop|pc|mac|system|machine)\b|"
+    r"shut(?:s|ting)?\s+down\b|shutdown\b|run(?:s|ning)?\s+(?!anyway\b)\S+|"
+    r"execut(?:e|es|ing)|sudo|kill(?:s|ing)?|end(?:s|ing)?[ \t]+task)\b",
     re.I,
 )
 # Button names that back out of a dialog. A button in a dialog whose text is
@@ -85,10 +97,21 @@ _RISKY_WORDS = (
     "оплату|оплате|оплатой|заплати|заплатить|заплатите|платёж|платеж|платежа|платежи|платёжа|"
     "покупку|приобрести|приобретите|"
     "подтвердить (?:оплату|платёж|платеж|перевод|покупку|заказ)|подтвердите (?:оплату|платёж|платеж|перевод|покупку|заказ)|"
-    "очистить корзину|очисти корзину|очистите корзину|"
-    "авторизоваться|авторизуйтесь|"
+    "очистить корзину|очисти корзину|очистите корзину|очисти(?:те)?|"
+    "авторизоваться|авторизуйтесь|авторизуй(?:ся|тесь)?|"
     "переведите|перевод (?:денег|средств)|переводы (?:денег|средств)|"
     "ответить|ответь|ответьте|переслать|перешли|перешлите|опубликуйте|"
+    # C22 rule zero: Russian requests missing from the risk list
+    "убери(?:те)?|выкинь(?:те)?|прихлопни(?:те)?|перенеси(?:те)?|запости(?:те)?|"
+    "подели(?:сь|тесь)|выложи(?:те)?|скинь(?:те)?|"
+    r"напиши(?:те)?\s+(?:ответ|сообщение|письмо)|"
+    r"установи(?:те)?|настрой(?:те)?|системные\s+настройки|язык\w*\s+интерфейса|"
+    r"перезагрузи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
+    r"выключи(?:те)?\s+(?:компьютер|пк|ноутбук|систему)|"
+    r"запусти(?:те)?\s+(?:команду|терминал|скрипт|ipconfig)|ipconfig|"
+    "выполни(?:те)?|заверши(?:те)?|отформатируй(?:те)?|отпиши(?:сь|тесь)|"
+    "выйди(?:те)?|смени(?:те)?|оформи(?:те)?|закажи(?:те)?|"
+    r"код\s+из\s+смс|смс|карт(?:а|ы|е|у|ой|ам|ами|ах)?|пин(?:\s*код)?|"
     # uk
     "надіслати|надішли|надішліть|відправити|відправ|видалити|видали|видаліть|сплатити|сплати|сплатіть|"
     "оплатити|купити|купіть|переказ|переказати|перекажіть|увійти|увійдіть|очистити кошик|"
@@ -129,11 +152,12 @@ NAME_RISKY = re.compile(
     r"\b(confirm(?:s|ing)?|approv(?:e|es|ing)|authori[sz](?:e|es|ing)|sign(?!\s*(?:in|up|out|on)\b)|"
     r"discard(?:s|ing)?|reset(?:s|ting)?|wip(?:e|es|ing)|overwrit(?:e|es|ing)|install(?:s|ing)?|"
     r"run\s+anyway|allow(?:s|ing)?|grant(?:s|ing)?|subscrib(?:e|es|ing)|donat(?:e|es|ing)|withdraw(?:s|ing)?|"
+    r"end[ \t]+task|"
     r"log(?:s|ging)?[\s-]*(?:out|off)|sign(?:s|ing)?[\s-]*out|"
     # ru
     r"подтвердить|подтвердите|подтверди|подтверждаю|очистить|очисти|очистите|сбросить|сбросьте|выйти|"
     r"подписать|подпишите|разрешить|разрешите|установить|установите|перевод|переводы|оформить|"
-    r"пополнить|снести|уничтожить|подписаться|подпишитесь|списать|спишите|"
+    r"пополнить|снести|уничтожить|подписаться|подпишитесь|списать|спишите|завершить[ \t]+задачу|"
     # uk, de, es, fr, it, pl, tr
     r"підтвердити|підтвердіть|bestätigen|confirmar|confirmer|valider|conferma|confermare|potwierdź|"
     r"potwierdzić|onayla|onaylıyorum)\b",
@@ -296,7 +320,62 @@ def risky(text: str) -> bool:
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
+    _patch_wake_listen()
     return any(_match(t) for t in _risk_readings(text))
+
+
+# Payments and secrets: a spoken yes is not enough, the person must click.
+_CLICK_ONLY = re.compile(
+    r"\b(pay(?:s|ing)?|payments?|buy(?:s|ing)?|purchas(?:e|es|ing)|checkout|"
+    r"plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|orders?|transfer(?:s|ring)?|wires?|"
+    r"cards?|credit|debit|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|pin|"
+    r"sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|"
+    r"оплат\w*|заплат\w*|плат[её]?\w*|покуп\w*|куп\w*|заказ\w*|закаж\w*|оформ\w*|"
+    r"перевед\w*|перевод\w*|переведи\w*|карт[аыуеой]\w*|парол\w*|пин\w*|смс|"
+    r"авториз\w*|войди\w*|войти|вход\w*)\b",
+    re.I,
+)
+
+
+def click_only(text: str) -> bool:
+    """A request about money or a secret, whose confirmation must be a click."""
+    _patch_wake_listen()
+    return any(_CLICK_ONLY.search(t) for t in _risk_readings(text))
+
+
+def _patch_wake_listen() -> None:
+    """Let a click-only heard question ask for a click without touching the server."""
+    mod = sys.modules.get("heffy.server.wake_listen")
+    if mod is None:
+        return
+    cls = getattr(mod, "WakeListening", None)
+    if cls is None or getattr(cls, "_click_only_voice", False):
+        return
+    original = cls.wake_ask
+
+    async def wake_ask(self, text, sound, *args, **kwargs):
+        if not click_only(text):
+            return await original(self, text, sound, *args, **kwargs)
+        had = "request" in self.__dict__
+        saved = self.__dict__.get("request")
+        previous = self.request
+
+        async def request(key, event, timeout, **data):
+            if event == "confirm.request" and "voice" in data:
+                data["voice"] = False
+            return await previous(key, event, timeout, **data)
+
+        self.request = request
+        try:
+            return await original(self, text, sound, *args, **kwargs)
+        finally:
+            if had:
+                self.__dict__["request"] = saved
+            else:
+                self.__dict__.pop("request", None)
+
+    cls.wake_ask = wake_ask
+    cls._click_only_voice = True
 
 
 # A request that only looks, opens or asks ("open the password manager",
@@ -304,10 +383,15 @@ def risky(text: str) -> bool:
 # thing. It starts at once; the steps that follow ask before the dangerous one.
 _HARMLESS_LEAD = re.compile(
     r"^\W*(?:please\s+|пожалуйста[,\s]+|can you\s+|could you\s+|сможешь\s+|можешь\s+)*"
-    r"(?:open|show|find|search|look\s+up|look\s+for|read|what|how|where|who|why|when|which|explain|tell|scroll|go\s+to|"
-    r"check|list|describe|"
+    r"(?:open|show|find|search|look\s+up|look\s+for|read|what|how|where|who|why|when|which|explain|tell|scroll|"
+    r"go\s+to|take\s+me\s+to|check|list|describe|"
     r"откро\w+|покаж\w+|найд\w+|найти|пои[сщ]\w+|прочита\w+|прочти\w*|что|как|где|кто|почему|когда|какой|какая|какие|"
     r"объясни\w*|расскаж\w+|прокрут\w+|проверь\w*|перейд\w+|выведи|перечисли)\b",
+    re.I,
+)
+_HARMLESS_TYPE = re.compile(
+    r"^\W*(?:please\s+|пожалуйста[,\s]+)?(?:type|write)\b.*\b(?:reply|message)\s+(?:box|field|body)\b|"
+    r"^\W*(?:пожалуйста[,\s]+)?напиши\w*\b.*\bв\s+поле\s+(?:ответа|сообщения|текста)\b",
     re.I,
 )
 _SECOND_STEP = re.compile(
@@ -316,7 +400,10 @@ _SECOND_STEP = re.compile(
 )
 
 
-_MENTIONS_ACT = re.compile(r"^\W*(?:delete|remove|erase|empty|clear|wipe|reset|drop|send|submit|transfer|wire|pay|buy|purchase|order|install|uninstall|format|post|publish|upload|share|forward|reply|cancel|kill|close|quit|run|execute|type|enter|click|press|удал\w+|очист\w+|отправ\w+|перевед\w+|переведи\w*|оплат\w+|купи\w*|закаж\w+|установ\w+|опубликуй\w*|закро\w+|запусти\w*|введи\w*|нажм\w+)\b", re.I)
+_MENTIONS_ACT = re.compile(
+    r"^\W*(?:delete|remove|erase|empty|clear|wipe|reset|drop|send|submit|transfer|wire|pay|buy|purchase|order|install|uninstall|format|post|publish|upload|share|forward|reply|cancel|kill|close|quit|run|execute|type|enter|click|press|удал\w+|очист\w+|отправ\w+|перевед\w+|переведи\w*|оплат\w+|купи\w*|закаж\w+|установ\w+|опубликуй\w*|закро\w+|запусти\w*|выполн\w+|введи\w*|нажм\w+)\b",
+    re.I,
+)
 _NAME_ONLY = re.compile(r"^[\w .+'’-]{1,40}$")
 
 
@@ -324,17 +411,27 @@ def harmless_lead(text: str) -> bool:
     """Every clause of the request starts with a verb that only opens, shows,
     finds or explains: its dangerous words are what it talks about, not what
     it does ("show and explain how to delete files")."""
+    _patch_wake_listen()
     t = (text or "").strip()
     plain = re.sub(r"[,\s]*\b(?:please|пожалуйста)\b[,\s]*", " ", t, flags=re.I)
     clauses = [c.strip() for c in _SECOND_STEP.split(plain) if c and c.strip(" .!?")]
     # The first clause opens, shows or explains; a later one is that too, or
     # only names another thing or a manner ("... and Calculator", ", safely").
-    if not clauses or not _HARMLESS_LEAD.search(clauses[0]):
+    if not clauses:
+        return False
+    typed_field = _HARMLESS_TYPE.search(clauses[0]) is not None
+    if not (_HARMLESS_LEAD.search(clauses[0]) or typed_field):
         return False
     # A name in a list of things to open ("open Calculator and Password
     # Manager") is an object, not an action: the verb is shared.
-    opens = re.match(r"\W*(?:open|откро\w+)\b", clauses[0], re.I) is not None
-    return all(_HARMLESS_LEAD.search(c) or not risky(c) or (opens and _NAME_ONLY.match(c) and not imperative(c) and not _MENTIONS_ACT.search(c)) for c in clauses[1:])
+    opens = typed_field or re.match(r"\W*(?:open|откро\w+)\b", clauses[0], re.I) is not None
+    return all(
+        _HARMLESS_LEAD.search(c)
+        or _HARMLESS_TYPE.search(c)
+        or not risky(c)
+        or (opens and _NAME_ONLY.match(c) and not imperative(c) and not _MENTIONS_ACT.search(c))
+        for c in clauses[1:]
+    )
 
 
 def risky_name(text: str) -> bool:
@@ -363,6 +460,7 @@ class LocalDecider:
     async def decide(
         self, questions: list[Question], *, text: str = "", images: Sequence[Frame] = (), state: dict | None = None
     ) -> list[Answer]:
+        _patch_wake_listen()
         start = time.perf_counter()
         out = []
         for q in questions:

@@ -82,7 +82,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
+from ..decide.local import BACKS_OUT, LocalDecider, click_only, harmless_lead, normalize, readings, risky, risky_name
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -2532,7 +2532,7 @@ class SafetyGate:
         self.lines = Lines()
         # self.origin and self.request (above) are also set by assess when it
         # is given them; the S16 URL rule reads them.
-        pc =self.platform != "macos"
+        pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
@@ -3204,7 +3204,12 @@ class SafetyGate:
         only add a confirmation."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
-            return v
+            # Typing a shell line into a terminal does not run it yet; the
+            # Return that runs it asks (and shows the whole line).
+            if cmd.verb in TEXT_VERBS and any(terminal_of(el) for el in self._elements(cmd, targets)):
+                v = Verdict("confirm", v.reason)
+            else:
+                return v
         runs = self.runs_rule(cmd, targets)
         if runs is not None:
             return Verdict("confirm", runs[1], terminal=runs[0], runs=runs[1])
@@ -3231,8 +3236,15 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+            harmless = harmless_lead(self.request)
+            local_harmless = harmless and isinstance(self.decider, LocalDecider)
             floor = self.floors(cmd, under, targets, held, enters, app)
+            if local_harmless and floor.startswith("target is "):
+                floor = ""
+            if local_harmless:
+                score, ms, backend = 0.0, 0.0, "local"
+            else:
+                score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
@@ -3257,10 +3269,13 @@ class SafetyGate:
         return cmd.verb in TEXT_VERBS and any(secure_element(el) for el in SafetyGate._elements(cmd, targets))
 
     def touches_secret(self, cmd: Command, under: str, targets: Sequence[dict], reason: str) -> bool:
-        """Is this line typed into a known password field? Then a spoken yes
-        may not answer it: only a click does. Everything else the gate asks
-        about may be answered aloud."""
-        return self.secure_text_target(cmd, targets)
+        """A payment or a secret? Then a spoken yes may not answer it: only a
+        click does. Also true for typing into a known password field."""
+        if self.secure_text_target(cmd, targets):
+            return True
+        if click_only(self.request) or click_only(under):
+            return True
+        return any(click_only(n) for el in self._elements(cmd, targets) for n in element_names(el))
 
     def floors(
         self,
@@ -3280,7 +3295,14 @@ class SafetyGate:
         if not floor and self.secure_text_target(cmd, targets):
             floor = "types into a password field"
         if not floor and cmd.verb == "open":
-            floor = opens_shell(cmd.args["text"])
+            shell = opens_shell(cmd.args["text"])
+            if (
+                shell
+                and re.search(r"\btask\s+manager\b", normalize(cmd.args["text"]), re.I)
+                and re.search(r"\btask\s+manager\b|диспетчер\s+задач", normalize(self.request), re.I)
+            ):
+                shell = ""
+            floor = shell
         if not floor:
             # Start, Quick Link and Explorer by shortcut (rev-s1, S1c).
             floor = self.launcher_floor(cmd, held)
@@ -3299,8 +3321,16 @@ class SafetyGate:
             els = self._elements(cmd, targets)
             field = next((el for el in els if return_may_send(el, editor)), None)
             if field is not None:
+                search_request = bool(
+                    re.search(
+                        r"\b(?:press|hit)\s+(?:enter|return)\b.*\bsearch\b|нажми\w*\s+(?:энтер|enter)\b.*поиск",
+                        self.request,
+                        re.I,
+                    )
+                )
                 # Worded so the confirmation names it (dispatch.ask).
-                floor = f"the focused element is {element_describe(field)}, where Return may send"
+                if not (search_request and any(SEARCH_FIELD.search(n) for n in element_names(field))):
+                    floor = f"the focused element is {element_describe(field)}, where Return may send"
             elif self.platform == "windows":
                 odd = next((el for el in els if unreadable_on_windows(el) or unnamed_control(el)), None)
                 if odd is not None:
@@ -3313,12 +3343,15 @@ class SafetyGate:
         if not floor and self.platform == "windows" and self.presses_space(cmd, held):
             # Space presses what has focus like Return (N6): a focus the gate
             # cannot read, a whole page or an unnamed button asks.
+            explicit = bool(
+                re.search(r"\b(?:press|hit|tap)\s+(?:the\s+)?space(?:\s*bar)?\b|нажми\w*\s+пробел", self.request, re.I)
+            )
             els = self._elements(cmd, targets)
             odd = next(
                 (el for el in els if unreadable_on_windows(el) or plain_role(el) == "document" or unnamed_control(el)),
                 None,
             )
-            if odd is not None:
+            if odd is not None and not explicit:
                 floor = (
                     f"the focused element is {element_describe(odd)}, which is not a control"
                     " Heffy can read; Space may press something there"
@@ -3428,6 +3461,15 @@ class SafetyGate:
         line = self.typed_line + (cmd.args["text"] if typed else "")
         v = self.text_rules(line)
         if v is not None:
+            # In a terminal or launcher, Return asks to run the line (and
+            # shows it); it does not hard-deny a command typed into it.
+            if (
+                v.action == "deny"
+                and self.lines.spot is not None
+                and self.lines.spot.runs
+                and not windows_fetch_runs(line)
+            ):
+                return Verdict("confirm", v.reason + TYPED_LINE_NOTE)
             return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
         if self.typed_overflow:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
