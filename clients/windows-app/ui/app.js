@@ -2047,7 +2047,8 @@
       liveSays.className = ls.ready ? 'state-ok' : 'live-unset';
       setText(liveKey, ls.button || '');
       show(liveKey, !ls.ready && !!ls.button);
-      show(liveModelRow, ls.ready || !ls.vendor);
+      // The model selector stays reachable even while the key of the chosen
+      // Live model is missing: another Live model may already have its key.
       setText(liveId, S().live_provider || '');
       /* 026-B1-messages end */
     });

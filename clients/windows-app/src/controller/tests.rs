@@ -5650,8 +5650,10 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 }
 
 /// B1 (owner bug 1): with only an Anthropic key saved (and the fake brain
-/// standing in for the provider), the panel state has no Live or Gemini
-/// notice and Do it can be chosen at once.
+/// standing in for the provider), the panel goes the whole way a person's
+/// request goes — typed, and said with the talk key — and no step shows a
+/// Live or Gemini notice, asks a question or adds a click. The mode is
+/// chosen with the action the panel's "Do it" click sends.
 #[test]
 fn only_an_anthropic_key_shows_no_live_or_gemini_notice_and_do_it_is_enabled() {
     let mut h = harness_with(Settings { provider: "anthropic:claude-haiku-5-5".into(), ..accepted() });
@@ -5659,17 +5661,66 @@ fn only_an_anthropic_key_shows_no_live_or_gemini_notice_and_do_it_is_enabled() {
     h.ctl.start();
     h.brain_ready();
     h.event(SessionEvent::Connected(created()));
-    let v = h.ctl.view().clone();
-    assert_eq!(v.connect.needed, None, "the Anthropic key is enough: {:?}", v.connect.needed);
-    assert_eq!(v.cant_think, None);
     let other_provider = |n: &str| {
         let low = n.to_lowercase();
         low.contains("live") || low.contains("gemini")
     };
-    assert!(!v.notices.iter().any(|n| other_provider(n)), "{:?}", v.notices);
+    let no_questions = |h: &mut Harness, what: &str| {
+        let v = h.ctl.view().clone();
+        assert_eq!(v.connect.needed, None, "{what}: {:?}", v.connect.needed);
+        assert_eq!(v.cant_think, None, "{what}");
+        assert_eq!(v.confirm, None, "{what}: no question waits");
+        assert!(!v.notices.iter().any(|n| other_provider(n)), "{what}: {:?}", v.notices);
+        for e in h.ctl.take_effects() {
+            assert!(!matches!(e, Effect::Overlay(OverlayCmd::Confirm { .. })), "{what}: {e:?}");
+        }
+    };
+    no_questions(&mut h, "connected");
+    // A typed request runs to the end: the task is done and the screen is
+    // free again (no task in the pill, no question, no extra click).
+    asked_local(&mut h, 1, "open the downloads folder");
+    no_questions(&mut h, "typed request");
+    assert!(!matches!(h.ctl.view().buddy, BuddyState::Thinking | BuddyState::Working), "the task ended: {:?}", h.ctl.view().buddy);
+    // A said request runs the same way: the talk key records, the fake brain
+    // answers (the test's fake voice), and nothing waits for a click.
+    h.act(UiAction::TalkDown);
+    assert!(h.ctl.view().listening, "the microphone opened for the talk key");
+    h.act(UiAction::TalkUp);
+    assert!(h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })), "the recording went to the brain");
+    h.event(local_task(2, "done", "open the downloads folder", Some("command"), false, "user"));
+    no_questions(&mut h, "said request");
+    // "Do it" is the click the panel sends (choose_start_mode): it is
+    // accepted at once, with no question and no extra click.
     h.act(UiAction::ChooseStartMode { mode: "drive".into() });
     let v = h.ctl.view();
     assert_eq!(v.mode, "drive", "Do it is enabled with the Anthropic key");
     assert!(h.ctl.settings().drive_consent);
-    assert!(!v.notices.iter().any(|n| other_provider(n)), "{:?}", v.notices);
+    no_questions(&mut h, "do it");
+}
+
+/// B1 review: a push to talk that heard nothing still ends. The brain sends
+/// its completion (`label Listening`) and the pill goes back to idle, with
+/// no error banner, because there is nothing to fix. A request after the
+/// name that turned out to say nothing ends the same way: the name-listening
+/// completion label clears the pill that waits for the request instead of
+/// hanging on "Thinking" until the watchdog.
+#[test]
+fn a_push_to_talk_that_heard_nothing_ends_quietly() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::TalkDown);
+    h.act(UiAction::TalkUp);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    h.event(SessionEvent::Label(LabelUpdated { label: "Listening".into(), detail: None }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle, "the completion event ends the push to talk");
+    assert!(h.ctl.view().notices.is_empty(), "no banner: {:?}", h.ctl.view().notices);
+
+    let mut h = Harness::listening_for_name(wake_on());
+    h.brain_listens("Heffy");
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    assert!(h.ctl.view().wake.heard);
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking, "the request after the name is being said");
+    h.event(SessionEvent::Label(LabelUpdated { label: "Listening".into(), detail: None }));
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle, "a request that said nothing ends");
+    assert!(h.ctl.view().notices.is_empty(), "no banner: {:?}", h.ctl.view().notices);
 }
