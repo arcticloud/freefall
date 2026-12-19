@@ -46,7 +46,7 @@ impl Controller {
                 };
             }
             // The person closed the Save-as dialog: nothing happened.
-            (None, None) => self.view.diag = DiagView::default(),
+            (None, None) => self.view.diag = DiagView { phase: "idle".into(), ..DiagView::default() },
         }
     }
 }
