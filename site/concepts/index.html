@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Сайт Heffy для Windows: три направления</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:Zalando;src:url(../assets/fonts/ZalandoSans-VF.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:JBM;src:url(../assets/fonts/JetBrainsMono-VF.woff2) format("woff2");font-weight:100 800;font-display:swap}
+:root{--bg:#141414;--card:#1d1d1d;--line:#2e2e2e;--ink:#f2f2f2;--sec:#a8a8a8;--pink:#ff8fab}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.5 Zalando,system-ui,sans-serif}
+a{color:inherit}
+.wrap{max-width:1280px;margin:0 auto;padding:28px 20px 80px}
+.mono{font:500 12px/1.4 Zalando,system-ui,sans-serif;text-transform:uppercase;letter-spacing:.05em;color:var(--sec)}
+h1{font-weight:600;font-size:34px;line-height:1.12;letter-spacing:-.02em;margin:14px 0 10px}
+.intro{color:var(--sec);max-width:760px;margin:0}
+.dir{margin-top:56px;padding-top:28px;border-top:1px solid var(--line)}
+.dir.rec{border-top:2px solid var(--pink)}
+.dir h2{font-weight:600;font-size:26px;line-height:1.2;margin:8px 0 6px;letter-spacing:-.01em}
+.dir p{margin:0 0 6px;color:var(--sec);max-width:780px}
+.dir .open{display:inline-flex;align-items:center;gap:8px;margin:14px 0 22px;padding:12px 20px;border-radius:99px;background:var(--pink);color:#191919;text-decoration:none;font:600 13px/1 Zalando,sans-serif;text-transform:uppercase;letter-spacing:.04em}
+.dir .open.ghost{background:#2a2a2a;color:var(--ink)}
+.badge{display:inline-block;background:var(--pink);color:#191919;border-radius:99px;padding:5px 10px;font:600 11px/1 Zalando,sans-serif;text-transform:uppercase;letter-spacing:.05em}
+.pair{display:grid;gap:16px;align-items:start}
+@media(min-width:900px){.pair{grid-template-columns:1fr 250px;gap:24px}h1{font-size:46px}}
+.frame{margin:0}
+.frame figcaption{margin-top:8px}
+.desk{border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#000}
+.desk .bar{height:26px;background:#262626;display:flex;align-items:center;gap:6px;padding:0 12px}
+.desk .bar i{width:9px;height:9px;border-radius:50%;background:#444}
+.desk img,.phone img,.inner img{display:block;width:100%;height:auto}
+.phone{border-radius:30px;overflow:hidden;border:6px solid #2a2a2a;max-width:250px}
+.inner{margin-top:16px;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.refs{margin-top:64px;padding-top:28px;border-top:1px solid var(--line)}
+.refs h2{font-weight:600;font-size:24px;margin:0 0 12px}
+.refs ul{margin:0;padding-left:20px;color:var(--sec)}
+.refs li{margin:6px 0}
+.refs b{color:var(--ink);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="mono">Сайт для Windows-версии · выбор направления</div>
+  <h1>Три направления сайта и одна собранная страница</h1>
+  <p class="intro">Во всех трёх вариантах тот же стиль, что в «Визитке 2»: серый коврик для резки, розовый, бумага и моно-кнопки. Отличаются они тем, как показан сам продукт. Каждый вариант открывается живой страницей, на телефоне тоже. Первой идёт страница, которую я собрал из лучшего: её я и советую.</p>
+
+  <section class="dir rec">
+    <span class="badge">Моя рекомендация</span>
+    <h2>Собранная страница: A, подписи из B и режимы из C</h2>
+    <p>Основа взята из A. Наверху идёт настоящая запись приложения, а наклейка с подписью и шкала под ней меняются вместе с видео. Ниже идут три шага, живой переключатель режимов, приватность, модели, честное сравнение со Skydive, вопросы и ответы.</p>
+    <a class="open" href="../">Открыть страницу</a>
+    <div class="pair">
+      <figure class="frame"><div class="desk"><div class="bar"><i></i><i></i><i></i></div><img src="shots/site-d.webp" width="1440" height="900" alt="Собранная страница на компьютере" loading="lazy"></div><figcaption class="mono">Компьютер, 1440</figcaption></figure>
+      <figure class="frame"><div class="phone"><img src="shots/site-m.webp" width="780" height="1688" alt="Собранная страница на телефоне" loading="lazy"></div><figcaption class="mono">Телефон, 390</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="dir">
+    <div class="mono">Направление A</div>
+    <h2>Живой коврик</h2>
+    <p>Это ближе всего к «Визитке 2». На коврике лежит окно, в котором крутится запись приложения, клавиши Ctrl и Space нажимаются в такт видео, а листки бумаги чуть сдвигаются за курсором.</p>
+    <a class="open ghost" href="a.html">Открыть A</a>
+    <div class="pair">
+      <figure class="frame"><div class="desk"><div class="bar"><i></i><i></i><i></i></div><img src="shots/a-d.webp" width="1440" height="900" alt="Направление A на компьютере" loading="lazy"></div></figure>
+      <figure class="frame"><div class="phone"><img src="shots/a-m.webp" width="780" height="1688" alt="Направление A на телефоне" loading="lazy"></div></figure>
+    </div>
+    <div class="inner"><img src="shots/a-inner.webp" width="1440" height="550" alt="Блок с тремя шагами в направлении A" loading="lazy"></div>
+  </section>
+
+  <section class="dir">
+    <div class="mono">Направление B</div>
+    <h2>Фильм о продукте</h2>
+    <p>Заголовок стоит по центру, под ним крупная запись на весь коврик. Дальше страница листается главами: экран слева остаётся на месте и меняется под каждую главу справа.</p>
+    <a class="open ghost" href="b.html">Открыть B</a>
+    <div class="pair">
+      <figure class="frame"><div class="desk"><div class="bar"><i></i><i></i><i></i></div><img src="shots/b-d.webp" width="1440" height="900" alt="Направление B на компьютере" loading="lazy"></div></figure>
+      <figure class="frame"><div class="phone"><img src="shots/b-m.webp" width="780" height="1688" alt="Направление B на телефоне" loading="lazy"></div></figure>
+    </div>
+    <div class="inner"><img src="shots/b-inner.webp" width="1440" height="900" alt="Главы с экраном в направлении B" loading="lazy"></div>
+  </section>
+
+  <section class="dir">
+    <div class="mono">Направление C</div>
+    <h2>Попробуй прямо здесь</h2>
+    <p>Человек зажимает кнопку «Hold to talk», и копия помощника на странице слушает вопрос «Where do I download it?», летит к кнопке загрузки и обводит её. Ниже есть мини-окно почты, где видно, как ведёт себя каждый режим.</p>
+    <a class="open ghost" href="c.html">Открыть C</a>
+    <div class="pair">
+      <figure class="frame"><div class="desk"><div class="bar"><i></i><i></i><i></i></div><img src="shots/c-d.webp" width="1440" height="900" alt="Направление C на компьютере" loading="lazy"></div></figure>
+      <figure class="frame"><div class="phone"><img src="shots/c-m.webp" width="780" height="1688" alt="Направление C на телефоне" loading="lazy"></div></figure>
+    </div>
+    <div class="inner"><img src="shots/c-inner.webp" width="1440" height="900" alt="Помощник обвёл кнопку загрузки в направлении C" loading="lazy"></div>
+  </section>
+
+  <section class="refs">
+    <h2>Откуда взяты идеи</h2>
+    <ul>
+      <li><b>nod.n8n.io</b>: живой экран продукта прямо в первом блоке.</li>
+      <li><b>Raycast</b> и <b>Linear</b>: клавиши как главная идея, отсюда нажимающиеся Ctrl и Space.</li>
+      <li><b>LocalCan</b>: настоящий интерфейс занимает больше места, чем текст.</li>
+      <li><b>Warp</b>: короткая моно-подпись под записью, отсюда подписи и шкала в B.</li>
+      <li><b>Berd</b> и <b>PostHog</b>: рабочий стол как сцена, отсюда стол с окнами в C.</li>
+      <li><b>Arc</b>: крупный рабочий интерфейс и наклейки поверх него.</li>
+      <li><b>Buddy Works</b>: миллиметровка и моно-метки.</li>
+      <li><b>Vercel</b>: сдержанность и мягкие тени у окон.</li>
+    </ul>
+  </section>
+</div>
+</body>
+</html>

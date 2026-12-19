@@ -9,7 +9,7 @@ whatever the score, like unknown focus does, unless the field is a
 single-line search or address field.
 
 Offline: the fake planner, a fake or the local decider, no API key, no real
-app. Every confirmation is refused, so a line that asks never runs. The
+app. Confirmations are refused unless the test approves the first one. The
 replays are the reporter's repro (Sachin-dev001), turned around.
 """
 
@@ -18,12 +18,12 @@ import json
 
 import pytest
 
-from freefall.brain.loop import Brain, BrainConfig, keeps_app
-from freefall.server.dispatch import SessionBrain
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import EDITOR_APPS, SafetyGate, return_may_send
+from heffy.brain.loop import Brain, BrainConfig, keeps_app
+from heffy.server.dispatch import SessionBrain
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import EDITOR_APPS, SafetyGate, return_may_send
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -41,7 +41,19 @@ SEARCH = el(5, "AXSearchField", "Search", 4, 40)
 ADDRESS = el(6, "AXTextField", "Address and search bar", 4, 10)
 
 
-async def replay(monkeypatch, elements, script, *, task, decider, risk=None, states=(), after=None, step_done=1.0):
+async def replay(
+    monkeypatch,
+    elements,
+    script,
+    *,
+    task,
+    decider,
+    risk=None,
+    states=(),
+    after=None,
+    step_done=1.0,
+    approve_first=False,
+):
     """`states`: client.state reports sent before the task, in order.
     `after`: {line: report or None}, sent once that line's result is in,
     with its focus read after it (`after_cmd`), then a new frame for the next
@@ -51,9 +63,9 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
     for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     if risk is not None:
-        monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": risk, "step_done": step_done}))
+        monkeypatch.setenv("HEFFY_FAKE_ANSWERS", json.dumps({"risk": risk, "step_done": step_done}))
     planner = FakeProvider(script=script)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     as_brain_host(monkeypatch, "macos")
     async with client(decider=decider, platform="macos") as (ws, s):
@@ -83,7 +95,8 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
                             await send(ws, "ax.elements", **payload(*elements, seq=seq[0]))
                 elif kind == "confirm.request":
                     asked.append((len(ran), data["summary"]))  # asked after len(ran) lines ran
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    approved = approve_first and len(asked) == 1
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=approved)
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked
 
@@ -323,7 +336,7 @@ def test_return_in_a_code_editors_own_text_area_runs_without_asking(monkeypatch,
 )
 def test_anything_but_the_code_editor_itself_asks_in_a_code_editor(monkeypatch, app, field):
     v = verdict(monkeypatch, "press return", field, app=app)
-    assert v.action == "confirm" and "where Return may send" in v.reason
+    assert v.action == "confirm" and ("where Return may send" in v.reason or asks_as_terminal(v))
 
 
 @pytest.mark.parametrize("app", DOCUMENT_EDITORS)
@@ -345,7 +358,14 @@ def test_a_chat_or_terminal_box_asks_in_a_document_app_too(monkeypatch, app, fie
 def test_return_in_a_browser_mail_chat_or_terminal_text_area_still_asks(monkeypatch, app, field):
     assert app.lower() not in EDITOR_APPS
     v = verdict(monkeypatch, "press return", field, app=app)
-    assert v.action == "confirm" and "where Return may send" in v.reason
+    assert v.action == "confirm" and ("where Return may send" in v.reason or asks_as_terminal(v))
+    if app.lower() in ("com.apple.terminal", "com.googlecode.iterm2"):
+        assert asks_as_terminal(v)
+
+
+def asks_as_terminal(v) -> bool:
+    """A terminal asks as one since S1: its confirmation shows the line."""
+    return bool(v.terminal) and v.reason.startswith("runs ") and "a terminal (" in v.reason
 
 
 def test_return_with_no_known_app_still_asks(monkeypatch):
@@ -416,6 +436,25 @@ def state(bundle=None, focus=FOCUS):
 
 
 NOTES_SCRIPT = ['click 20 78\ntype "milk"\npress return\ntype "eggs"\ndone "listed"\n']
+
+
+@pytest.mark.parametrize("bundle", ["com.apple.Terminal", "com.googlecode.iterm2"])
+def test_a_terminal_named_only_by_bundle_still_warns_about_paste(monkeypatch, bundle):
+    ran, asked = run(
+        monkeypatch,
+        [NOTE],
+        ['press cmd+v\npress return\ndone "ok"\n'],
+        task="Paste a line",
+        decider="fake",
+        risk=0.1,
+        states=[state(bundle)],
+        approve_first=True,
+    )
+    assert ran == ["press cmd+v"] and len(asked) == 2, (ran, asked)
+    for before, action in enumerate(("press cmd+v", "press return")):
+        count, summary = asked[before]
+        assert count == before
+        assert action in summary and bundle in summary and "pasted" in summary and "cannot read" in summary, summary
 
 
 def test_return_in_a_note_runs_when_the_client_names_notes(monkeypatch):

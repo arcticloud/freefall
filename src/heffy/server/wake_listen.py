@@ -1,0 +1,936 @@
+"""Wake word in a session: `wake.start`, `wake.stop` and the audio between them.
+
+Before the name is heard, microphone audio (media kind 2) goes to the local
+detector (audio/wake.py) and nowhere else. The detector's `local` must be
+True or `wake.start` is refused. Once it hears the name, what follows is
+recorded like push to talk until the speaker pauses (EnergyVAD, at most
+MAX_REQUEST_S), then transcribed. "Heffy, stop" stops the running task like
+the Stop button, and the client is told a spoken stop was heard.
+
+Any other request is not one the person made with a key (S17): any voice the
+microphone picks up, a video or a call included, can say the name. It becomes
+a task with origin "wake" (no instant command, confirmations always on, never
+in Memory), and only hands-free when the client says this computer was not
+playing sound meanwhile (`wake.sound` "silent"). Playing, unknown, or no
+report at all (an older client): the brain asks first ("Heard: ...",
+`confirm.request` with `wake: true`) and only a yes starts it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+import re
+import uuid
+from dataclasses import dataclass, field
+
+from ..audio import wake
+from ..audio.vad import EnergyVAD
+
+RATE = 24000
+MAX_REQUEST_S = 15.0  # a request after the name is cut here
+WAIT_S = 6.0  # the name alone, then nothing this long: no request
+HANGOVER_MS = 700  # the pause that ends a request (push to talk ends on release instead)
+JOINED_S = 0.3  # speech this soon after the name runs on from it: keep the words said with it
+WAKE_SOUND_WAIT_S = 3.0  # the client's wake.sound after the transcript; none by then: "unknown"
+WAKE_ASK_S = 30.0  # "Heard: ..." waits this long for a yes, then it is dropped
+# B2: a spoken yes or no for a confirmation counts only this long after the
+# question was heard, and only while the computer itself is silent.
+WAKE_ANSWER_S = 6.0
+# B2 re-review: after the answer audio and its transcription, wait this long
+# for a fresh silent report whose measured interval covers the answer's audio
+# timestamps. An older client without coverage times out and needs a click.
+VOICE_COVER_WAIT_S = 1.0
+VOICE_YES = frozenset({"да", "давай", "yes"})
+VOICE_NO = frozenset({"нет", "отмена", "no"})
+_WORD = re.compile(r"[a-zа-яё]+", re.I)
+SOUNDS = ("silent", "playing", "unknown")
+MAX_HEARD_CHARS = 500  # the most of a heard request the question shows
+# S22: after the name with nothing said after it (a sound-alike in a video),
+# further detections are ignored this long; longer for each such one in a row.
+COOLDOWN_S = (5.0, 15.0, 30.0, 60.0)
+_monotonic = time.monotonic
+# S23: the detector runs on a worker thread, and what it is fed is bounded: no
+# chunk over a second, and no faster than WAKE_RATE x real time after a
+# WAKE_BURST_S head start (a client that floods audio cannot spin the CPU).
+MAX_WAKE_CHUNK = RATE * 2
+WAKE_RATE = 1.25
+WAKE_BURST_S = 5.0
+# What the log may say about how the detector hears (and nothing else): at
+# most one line every DIAG_S, only after the gate was open, with the input
+# level, the gate and how close each model came to its threshold. No audio,
+# no words, no partial transcript (tests/test_wake_hear.py holds it to that).
+DIAG_S = 5.0
+# Two more lines say whether audio arrives at all (the app mutes the stream
+# while Heffy speaks, and nothing else would show a stream that stays muted):
+# once after each start, the first DIAG_S of audio even with the gate shut,
+# and a gap of WAKE_GAP_S or more between chunks when audio comes back.
+WAKE_GAP_S = 3.0
+# "Test the name" (wake.test.start): the detector listens for TEST_S of audio
+# and says whether it heard the name; nothing is kept, transcribed or started.
+TEST_S = 10.0
+TEST_WAIT_S = 5.0  # extra wall time for the microphone to open and deliver
+TEST_LEVEL_S = 0.2  # wake.test.level at most this often
+TEST_TAIL_S = 2.0  # after the result, the stream is dropped this long (or until wake.test.stop)
+QUIET_DB = -45.0  # a test whose loudest moment stays under this: too quiet
+TEST_HINTS = {
+    "quiet": "The microphone hears you very quietly. Move closer to it or turn its level up in Windows sound settings.",
+    "close": "The name was close but under the threshold. Say it a little slower, on its own. Only if that does not help, try the High sensitivity.",
+    "close_high": "The name was close but under the threshold. Say it once more, a little slower.",
+    "higher": "Say the name on its own, stressing its first syllable. Only if that does not help, try the High sensitivity.",
+    "say": "Say the name on its own, stressing its first syllable.",
+    "no_audio": "No sound came from the microphone. Check the microphone in Settings > Voice.",
+}
+
+
+def voice_answer(text: str) -> str | None:
+    """The answer a short spoken reply gives: "yes", "no", or None (not an
+    answer, or too ambiguous). Russian and English, whole words only: "да",
+    "давай", "yes" / "нет", "отмена", "no"."""
+    words = _WORD.findall(text.casefold())
+    yes = any(w in VOICE_YES for w in words)
+    no = any(w in VOICE_NO for w in words)
+    if yes and not no:
+        return "yes"
+    if no and not yes:
+        return "no"
+    return None
+
+
+def default_detector(word: str, sensitivity: str):
+    """The detector on this computer; WakeError when it cannot listen."""
+    if why := wake.problem():
+        raise wake.WakeError(why)
+    return wake.WakeDetector(word, sensitivity)
+
+
+@dataclass
+class WakeRequest:
+    word: str
+    prefix: bytes  # what the detector heard right after the name
+    vad: EnergyVAD = field(
+        default_factory=lambda: EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS, max_utterance_s=MAX_REQUEST_S)
+    )
+    heard: int = 0  # bytes since the name
+    started_at: int | None = None  # bytes since the name when speech started
+
+
+@dataclass
+class VoiceAsk:
+    """One open confirm.request the client allowed a spoken answer for."""
+
+    key: str
+    ready: bool = False
+    sound: str = "unknown"
+    phase: str = "waiting"  # waiting | ready | answering | done
+    vad: EnergyVAD = field(
+        default_factory=lambda: EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS, max_utterance_s=WAKE_ANSWER_S)
+    )
+    watch: asyncio.Task | None = None
+    run: asyncio.Task | None = None
+    deadline_set: bool = False
+    # B2: measurements belong to one answer audio attempt. Any report that
+    # loses ready/silent while that attempt is being transcribed taints it
+    # for good; a later silent report cannot bless the old audio. The
+    # measured peak intervals must also cover this attempt's media timestamps:
+    # a silent report sent before the answer audio ended is not enough.
+    attempt: int = 0
+    tainted: bool = False
+    audio_from: float | None = None  # media clock of chunks fed to the VAD
+    audio_to: float | None = None
+    answer_from: float | None = None  # the finished attempt's audio interval
+    answer_to: float | None = None
+    silent_covers: list[tuple[float, float]] = field(default_factory=list)
+    cover: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class WakeListening:
+    """Mixed into Session (server/session.py)."""
+
+    wake_factory = staticmethod(default_detector)
+
+    def init_wake(self) -> None:
+        self.wake = None  # the detector while listening for the name
+        self.wake_asked = False  # from wake.start to wake.stop: mic audio is the wake stream, kept nowhere
+        self.wake_request: WakeRequest | None = None  # recording the request after it
+        self._wake_gen = 0  # a newer wake.start or wake.stop wins over a slow one
+        self._wake_out: list = []  # what the last audio chunk has to tell, sent in order by wake_flush
+        self.wake_sound: str | None = None  # the client's wake.sound for the last request heard
+        self._wake_sound_seen = asyncio.Event()
+        self.wake_question: asyncio.Task | None = None  # "Heard: ..." waiting for the person
+        self._wake_question_key: str | None = None
+        # Brain time the last request after the name ended (wake.ended heard).
+        # A task it starts plans only on a frame shown after it: the client
+        # takes one right after wake.ended (driver.rs try_fresh).
+        self.wake_heard_t: float | None = None
+        self.wake_tasks: set = set()  # task ids heard after the wake word (origin "wake")
+        self._wake_empty = 0  # triggers in a row with nothing said after the name (S22)
+        self._wake_quiet_until = 0.0  # detections before this are ignored (S22)
+        self._wake_in: bytes | None = None  # the chunk media() took for the wake stream
+        self._wake_ts = 0.0  # that chunk's client-clock media timestamp
+        self._wake_t0 = 0.0  # last refill of the detector's input budget
+        self._wake_credit = 0.0  # seconds of real time, capped even after a long pause
+        self._wake_dropped = 0  # chunks over the bounds since
+        self._wake_diag_t = 0.0  # the last diagnostic line (DIAG_S apart)
+        self._wake_first = False  # the first line after a start is still due
+        self._wake_last_in = 0.0  # when the last chunk of the wake stream came
+        self.wake_test: NameTest | None = None  # "Test the name" while it runs
+        self._wake_test_gen = 0
+        # After a test, chunks still on their way are dropped (never kept for
+        # push to talk) until the client says its microphone closed.
+        self._wake_test_tail_until = 0.0
+        self._voice_confirm: VoiceAsk | None = None  # spoken yes/no for an open question (B2)
+        self._voice_reset_pending = False  # reset the detector after a spoken answer
+
+    async def wake_start(self, d: dict) -> None:
+        if "wake" not in self.capabilities:
+            raise ValueError("wake unavailable")
+        if self.live is not None:
+            await self.emit("wake.state", on=False, error="Stop Live before listening for the wake word.")
+            return
+        words, sensitivity = d.get("words"), d.get("sensitivity", "normal")
+        if not (isinstance(words, list) and len(words) == 1 and isinstance(words[0], str) and len(words[0]) <= 41):
+            raise ValueError("invalid wake words")
+        if sensitivity not in wake.SENSITIVITIES:
+            raise ValueError("invalid wake sensitivity")
+        self.wake_asked = True
+        self._wake_gen += 1
+        gen = self._wake_gen
+        if self.wake_request is not None:
+            # GLM W5: a new name or sensitivity drops the request being said,
+            # and says so, so the client does not stay "heard".
+            self.wake_request = None
+            self.audio.clear()
+            await self.emit("wake.ended", heard=False)
+        try:
+            word = wake.check_word(words[0])
+            detector = await asyncio.to_thread(self.wake_factory, word, sensitivity)
+            if getattr(detector, "local", False) is not True:
+                raise wake.WakeError("The wake word detector does not run on this computer.")
+            spelled = getattr(detector, "spelling", None)
+            heard_as = [s for s in (getattr(spelled, "shown_en", ""), getattr(spelled, "shown_ru", "")) if s]
+        except Exception as exc:  # S23: any failure answers off with the reason, the session lives on
+            if gen == self._wake_gen:
+                self.wake_drop()
+                await self.emit("wake.state", on=False, error=wake_error(exc))
+            return
+        if gen != self._wake_gen:
+            return
+        self.wake_drop()
+        self.wake = detector
+        self._wake_t0, self._wake_credit, self._wake_dropped = _monotonic(), WAKE_BURST_S, 0
+        self._wake_first, self._wake_last_in = True, 0.0
+        await self.emit("wake.state", on=True, word=word, heard_as=heard_as)
+
+    async def wake_stop(self) -> None:
+        self.wake_asked = False
+        self._wake_gen += 1
+        if self.wake_request is not None:
+            self.wake_drop()
+            await self.emit("wake.ended", heard=False)
+        self.wake_drop()
+        await self.emit("wake.state", on=False)
+
+    # ------------------------------------------------------------ test the name
+
+    async def wake_test_start(self, d: dict) -> None:
+        """`wake.test.start {words, sensitivity}`: listen for the name for
+        TEST_S and say whether it was heard (Settings > Voice). The same local
+        detector and the same bounds as wake listening (S23); the client
+        opens the microphone, with its red dot, on `wake.test.state {on:
+        true}`. A detection here starts nothing and nothing is kept."""
+        if "wake" not in self.capabilities:
+            raise ValueError("wake unavailable")
+        words, sensitivity = d.get("words"), d.get("sensitivity", "normal")
+        if not (isinstance(words, list) and len(words) == 1 and isinstance(words[0], str) and len(words[0]) <= 41):
+            raise ValueError("invalid wake words")
+        if sensitivity not in wake.SENSITIVITIES:
+            raise ValueError("invalid wake sensitivity")
+        await self.wake_test_end(None)
+        self._wake_test_gen += 1
+        gen = self._wake_test_gen
+        if self.live is not None:
+            await self.emit("wake.test.state", on=False, error="Stop Live before testing the name.")
+            return
+        if self.wake_request is not None:
+            await self.emit("wake.test.state", on=False, error="Heffy is hearing a request. Try again in a moment.")
+            return
+        try:
+            word = wake.check_word(words[0])
+            detector = await asyncio.to_thread(self.wake_factory, word, sensitivity)
+            if getattr(detector, "local", False) is not True:
+                raise wake.WakeError("The wake word detector does not run on this computer.")
+        except Exception as exc:  # S23: answered with the reason, the session lives on
+            if gen == self._wake_test_gen:
+                await self.emit("wake.test.state", on=False, error=wake_error(exc))
+            return
+        if gen != self._wake_test_gen:
+            return
+        test = NameTest(detector, word, sensitivity)
+        self.wake_test = test
+        if self.wake is None:
+            self._wake_t0, self._wake_credit, self._wake_dropped = _monotonic(), WAKE_BURST_S, 0
+        test.watchdog = asyncio.create_task(self._wake_test_watchdog(test))
+        log_wake(f"test the name: started ({sensitivity})")
+        await self.emit("wake.test.state", on=True, word=word, seconds=TEST_S)
+
+    async def _wake_test_watchdog(self, test: "NameTest") -> None:
+        await asyncio.sleep(TEST_S + TEST_WAIT_S)
+        if self.wake_test is test:
+            test.watchdog = None  # this task is ending: nothing to cancel
+            await self.wake_test_end(test.result())
+
+    async def wake_test_stop(self) -> None:
+        """`wake.test.stop`: the person closed the test (no result follows),
+        or the client closed its microphone after the result."""
+        await self.wake_test_end(None)
+        self._wake_test_tail_until = 0.0
+        self._voice_confirm: VoiceAsk | None = None  # spoken yes/no for an open question (B2)
+        self._voice_reset_pending = False  # reset the detector after a spoken answer
+
+    def wake_test_stream(self) -> bool:
+        """Microphone audio belongs to the test: while it runs, and its tail."""
+        return self.wake_test is not None or _monotonic() < self._wake_test_tail_until
+
+    async def wake_test_audio(self, payload: bytes) -> None:
+        test = self.wake_test
+        if not payload or len(payload) > MAX_WAKE_CHUNK or not self._wake_budget(len(payload)):
+            self._wake_dropped += 1
+            if self._wake_dropped == 1:
+                log_wake("wake: audio over the bounds, dropped")
+            return
+        try:
+            hit = await asyncio.to_thread(test.detector.feed, payload)
+        except Exception as exc:
+            if self.wake_test is test:
+                log_wake(f"test the name: detector failed: {type(exc).__name__}")
+                await self.wake_test_end(None)
+                await self.emit("wake.test.state", on=False, error=wake_error(exc))
+            return
+        if self.wake_test is not test:
+            return
+        test.add(test.detector.take_hearing(), hit)
+        now = _monotonic()
+        if hit is None and test.seconds < TEST_S:
+            if now - test.level_t >= TEST_LEVEL_S:
+                test.level_t = now
+                await self.emit("wake.test.level", db=round(test.last_db), open=test.last_open)
+            return
+        await self.wake_test_end(test.result())
+
+    def wake_test_drop(self) -> None:
+        """Closing: the test goes without a word (nothing of it is kept)."""
+        test, self.wake_test = self.wake_test, None
+        if test is not None and test.watchdog is not None:
+            test.watchdog.cancel()
+
+    async def wake_test_end(self, result: dict | None) -> None:
+        """End the running test: send its result (None: ended without one)."""
+        test, self.wake_test = self.wake_test, None
+        if test is None:
+            return
+        self._wake_test_tail_until = _monotonic() + TEST_TAIL_S
+        if test.watchdog is not None and test.watchdog is not asyncio.current_task():
+            test.watchdog.cancel()
+        if self.wake is not None:
+            # Wake listening resumes from fresh: what was said to the test
+            # never reaches it, nor starts a request.
+            await asyncio.to_thread(self.wake.reset)
+        if result is not None:
+            log_wake(
+                f"test the name: {'heard' if result['heard'] else 'not heard'}"
+                f" ({result['hint']}, peak {result['level_db']} dBFS)"
+            )
+            await self.emit("wake.test.result", **result)
+        else:
+            log_wake("test the name: stopped")
+
+    def wake_drop(self) -> None:
+        """Forget the detector and any unfinished request: nothing of it is kept."""
+        self.voice_answer_cancel()
+        while self._wake_out:
+            self._wake_out.pop().close()
+        if self.wake_request is not None:
+            self.wake_request = None
+            self.audio.clear()
+        self.wake = None
+
+    async def wake_audio(self, payload: bytes, ts: float = 0.0) -> None:
+        """One microphone chunk while wake listening is on. Before the name the
+        detector hears it on a worker thread, within the bounds (S23); any
+        failure turns listening off with the reason instead of ending the
+        session."""
+        if self.wake_test is not None and self.wake_request is None:
+            await self.wake_test_audio(payload)
+            return
+        if self.wake_request is None and self.voice_answer_audio(payload, ts):
+            return
+        # The wire has one unnumbered sound report per utterance. Leave the
+        # report and the frame timestamp with the pending transcription.
+        now = _monotonic()
+        if self.wake_request is None and self.wake is not None:
+            if self._wake_first and not self._wake_last_in:
+                self._wake_diag_t = now  # the first line comes DIAG_S after the first chunk
+            elif self._wake_last_in and now - self._wake_last_in >= WAKE_GAP_S:
+                log_wake(f"no microphone audio for {now - self._wake_last_in:.0f} s, now it comes again")
+            self._wake_last_in = now
+        if self.wake_request is None and self.transcription and not self.transcription.done():
+            return
+        if not payload or len(payload) > MAX_WAKE_CHUNK or (
+            self.wake_request is None and not self._wake_budget(len(payload))
+        ):
+            self._wake_dropped += 1
+            if self._wake_dropped == 1:
+                log_wake("audio over the bounds, dropped")
+            return
+        det = self.wake
+        try:
+            if self.wake_request is not None:
+                req = self.wake_request
+                pcm = self.wake_request_audio(payload)
+                if pcm is not None:
+                    await asyncio.to_thread(det.reset)
+                    if self.wake is det and self.wake_request is req:
+                        self.wake_finish(pcm)
+                return
+            if self._voice_reset_pending:
+                self._voice_reset_pending = False
+                await asyncio.to_thread(det.reset)
+            hit = await asyncio.to_thread(det.feed, payload)
+            if self.wake is det:
+                self.wake_diag(det, hit)
+            if hit is None or self.wake is not det or self.wake_request is not None:
+                return
+            if _monotonic() < self._wake_quiet_until:
+                # S22: cooling down after a trigger with nothing after it.
+                log_wake("the name was heard while cooling down after one with no request: ignored")
+                await asyncio.to_thread(det.reset)
+                return
+            self.wake_heard(hit)
+        except Exception as exc:
+            if self.wake is det:
+                await self.wake_broke(exc)
+
+    # ------------------------------------------------------------ spoken yes / no
+
+    def voice_answer_begin(self, key: str) -> None:
+        """A confirm.request with `voice: true` went out: open a slot for the
+        client's confirm.voice and a spoken yes/no. The window starts only
+        when the client says it is ready (after Heffy's question ended), so a
+        client that only clicks keeps its 60 s and an old client is untouched."""
+        if self._voice_confirm is not None and self._voice_confirm.phase != "done":
+            self._voice_answer_stop(self._voice_confirm)
+        self._voice_confirm = VoiceAsk(key)
+
+    def voice_answer_done(self, key: str) -> None:
+        """The request ended (click, spoken answer, timeout or withdrawal):
+        stop listening for this question's spoken answer."""
+        q = self._voice_confirm
+        if q is None or q.key != key:
+            return
+        q.phase = "done"
+        if q.watch is not None and q.watch is not asyncio.current_task() and not q.watch.done():
+            q.watch.cancel()
+        if q.run is not None and q.run is not asyncio.current_task() and not q.run.done():
+            q.run.cancel()
+        self._voice_confirm = None
+        self._voice_reset_pending = True
+
+    def _voice_answer_stop(self, q: VoiceAsk) -> None:
+        """Stop listening without ending the question: a click may still answer it."""
+        q.phase = "done"
+        if q.watch is not None and q.watch is not asyncio.current_task() and not q.watch.done():
+            q.watch.cancel()
+        if q.run is not None and q.run is not asyncio.current_task() and not q.run.done():
+            q.run.cancel()
+        q.run = None
+        self._voice_reset_pending = True
+
+    def voice_answer_cancel(self) -> None:
+        """The wake stream is going or listening broke: stop listening for a
+        spoken answer (the panel still waits for a click)."""
+        q = self._voice_confirm
+        if q is not None:
+            self._voice_answer_stop(q)
+
+    async def _voice_answer_watch(self, q: VoiceAsk) -> None:
+        try:
+            await asyncio.sleep(WAKE_ANSWER_S)
+        except asyncio.CancelledError:
+            return
+        if q is not self._voice_confirm or q.phase == "done":
+            return
+        self._voice_answer_stop(q)
+        # The question itself stays open for a click; only the spoken window ended.
+        log_wake("spoken answer window ended; waiting for a click")
+
+    def _voice_answer_ready_window(self, q: VoiceAsk) -> None:
+        if not q.deadline_set:
+            q.deadline_set = True
+            q.watch = asyncio.create_task(self._voice_answer_watch(q))
+
+    def confirm_voice_reported(self, d: dict) -> None:
+        """`confirm.voice` from the client: ready means it is listening for a
+        spoken yes/no now; sound is the real peak-meter verdict (silent,
+        playing, unknown) over the optional client-clock interval
+        `sound_from..sound_to`. A spoken answer counts only while ready and
+        silent within a few seconds after the question, and only once a
+        silent interval covers the answer audio's own media timestamps."""
+        allowed = {"confirm_id", "ready", "sound", "sound_from", "sound_to"}
+        if not {"confirm_id", "ready", "sound"} <= set(d) <= allowed:
+            raise ValueError("invalid confirm voice")
+        if not isinstance(d["confirm_id"], str) or not isinstance(d["ready"], bool) or d["sound"] not in SOUNDS:
+            raise ValueError("invalid confirm voice")
+        has_from, has_to = "sound_from" in d, "sound_to" in d
+        if has_from != has_to:
+            raise ValueError("invalid confirm voice coverage")
+        cover = None
+        if has_from:
+            a, b = d["sound_from"], d["sound_to"]
+            if (
+                type(a) not in (int, float)
+                or type(b) not in (int, float)
+                or not (math.isfinite(a) and math.isfinite(b))
+                or a < 0
+                or b < 0
+                or a > b
+            ):
+                raise ValueError("invalid confirm voice coverage")
+            cover = (float(a), float(b))
+        q = self._voice_confirm
+        if q is None or q.key != d["confirm_id"] or q.phase == "done":
+            return
+        ok = d["ready"] and d["sound"] == "silent"
+        q.ready, q.sound = d["ready"], d["sound"]
+        q.cover.set()
+        if ok:
+            if cover is not None:
+                q.silent_covers.append(cover)
+                if len(q.silent_covers) > 64:
+                    q.silent_covers = q.silent_covers[-64:]
+            self._voice_answer_ready_window(q)
+            if q.run is None and q.phase != "answering":
+                q.phase = "ready"
+        elif q.phase == "answering":
+            # B2: silence was lost during this answer's audio or its STT.
+            # Irreversible for this attempt, even if a later report is silent
+            # again before transcription finishes.
+            if not q.tainted:
+                log_wake("answer: lost ready/silent while transcribing; this attempt is dropped")
+            q.tainted = True
+            q.silent_covers.clear()
+        else:
+            # Not listening now (or this computer is playing sound): drop any
+            # half-heard answer so a later silent ready starts clean.
+            if q.run is None:
+                q.phase = "waiting"
+                if q.ready:
+                    self._voice_answer_ready_window(q)
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
+            q.audio_from = q.audio_to = None
+            q.silent_covers.clear()
+
+    def _voice_answer_covered(self, q: VoiceAsk) -> bool:
+        if q.answer_from is None or q.answer_to is None:
+            return False
+        return any(a <= q.answer_from and b >= q.answer_to for a, b in q.silent_covers)
+
+    def voice_answer_audio(self, payload: bytes, ts: float = 0.0) -> bool:
+        """Feed microphone audio to the open question's answer VAD while it is
+        ready and silent. Returns True when this audio belonged to the answer
+        (so the wake detector does not hear it)."""
+        q = self._voice_confirm
+        if q is None or q.phase not in ("ready", "answering") or not q.ready or q.sound != "silent":
+            return False
+        if q.phase == "answering" or q.run is not None:
+            return True  # still transcribing this short answer: ignore the tail
+        if not payload or len(payload) > MAX_WAKE_CHUNK:
+            return True
+        # Remember the client-clock span of the actual captured PCM. Media
+        # `ts` is when the chunk's first sample was captured (the client's
+        # media header no longer carries its later send time); the payload
+        # length gives the end of its last sample at 24 kHz mono PCM16. A
+        # later silent report must cover that whole span, not merely be the
+        # latest state.
+        end = ts + (len(payload) // 2) / RATE
+        if q.audio_from is None or ts < q.audio_from:
+            q.audio_from = ts
+        if q.audio_to is None or end > q.audio_to:
+            q.audio_to = end
+        try:
+            events = q.vad.feed(payload, emit_speech=False)
+        except Exception as exc:
+            log_wake(f"answer: vad failed: {type(exc).__name__}")
+            q.vad = VoiceAsk(q.key).vad
+            q.audio_from = q.audio_to = None
+            q.silent_covers.clear()
+            return True
+        for ev in events:
+            if ev.kind == "end":
+                q.attempt += 1
+                q.tainted = False
+                q.phase = "answering"
+                q.answer_from, q.answer_to = q.audio_from, q.audio_to
+                q.audio_from = q.audio_to = None
+                q.run = asyncio.create_task(self._voice_answer_finish(q, q.attempt, ev.pcm))
+                break
+        return True
+
+    async def _voice_answer_finish(self, q: VoiceAsk, attempt: int, pcm: bytes) -> None:
+        from ..audio.utterance import clean_transcript, heard_speech
+        from .session import make_stt
+
+        text = ""
+        try:
+            if heard_speech(pcm, RATE):
+                text = clean_transcript(await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, RATE))
+        except Exception as exc:
+            log_wake(f"answer: speech failed: {type(exc).__name__}")
+        if self._voice_confirm is not q or q.phase == "done" or q.attempt != attempt:
+            return
+        if q.tainted or q.sound != "silent" or not q.ready:
+            # Silence (or readiness) was lost during this answer's audio or
+            # transcription: not counted, even if silent again now. A retry
+            # within the window starts from fresh silence and fresh audio.
+            lost = q.tainted
+            q.run = None
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
+            if q.ready and q.sound == "silent":
+                q.phase = "ready"
+            else:
+                q.phase = "waiting"
+            log_wake("answer: not counted, " + ("sound was lost while transcribing" if lost else "sound played or listening stopped"))
+            return
+        answer = voice_answer(text)
+        if answer is None:
+            # Not a yes/no: stay ready for another short try in the window.
+            q.run = None
+            q.phase = "ready"
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
+            if text:
+                log_wake("answer: heard, but not a yes or no")
+            return
+        # B2 re-review: a stale silent from before this audio ended is not
+        # enough. Wait for a silent report whose measured interval covers the
+        # answer's media timestamps; without coverage (an older client) this
+        # times out and leaves the question click-only.
+        q.cover.clear()
+        if not self._voice_answer_covered(q) and not q.tainted and q.ready and q.sound == "silent":
+            try:
+                async with asyncio.timeout(VOICE_COVER_WAIT_S):
+                    while not self._voice_answer_covered(q) and not q.tainted and q.ready and q.sound == "silent":
+                        await q.cover.wait()
+                        q.cover.clear()
+            except TimeoutError:
+                pass
+        if self._voice_confirm is not q or q.phase == "done" or q.attempt != attempt:
+            return
+        if q.tainted or q.sound != "silent" or not q.ready or not self._voice_answer_covered(q):
+            q.run = None
+            lost = q.tainted or q.sound != "silent" or not q.ready
+            q.vad = VoiceAsk(q.key).vad
+            q.tainted = False
+            q.silent_covers.clear()
+            q.answer_from = q.answer_to = None
+            if q.ready and q.sound == "silent":
+                q.phase = "ready"
+            else:
+                q.phase = "waiting"
+            log_wake(
+                "answer: not counted, "
+                + ("sound was lost while transcribing" if lost else "silence was not confirmed for this answer")
+            )
+            return
+        q.run = None
+        q.phase = "done"
+        if q.watch is not None and q.watch is not asyncio.current_task() and not q.watch.done():
+            q.watch.cancel()
+        log_wake(f"spoken answer: {answer}")
+        approved = answer == "yes"
+        self.resolve(q.key, approved)
+        await self.emit("confirm.done", confirm_id=q.key, approved=approved)
+
+    def wake_diag(self, det, hit) -> None:
+        """The diagnostic line (DIAG_S apart, only after the gate was open):
+        level, gate, and per model how close the best match came. After a
+        start, the first one comes even with the gate shut ("first 5 s"), so
+        the log shows that audio arrives and how loud the room is."""
+        if hit is not None:
+            log_wake(f"heard the name ({hit.model} model)")
+        now = _monotonic()
+        take = getattr(det, "take_hearing", None)
+        if take is None or (hit is None and now - self._wake_diag_t < DIAG_S):
+            return
+        heard = take()
+        self._wake_diag_t = now
+        first, self._wake_first = self._wake_first, False
+        if heard.open_s > 0 or first:
+            log_wake(("first audio after the start: " if first else "") + heard.line(det.thresholds))
+
+    def _wake_budget(self, n: int) -> bool:
+        now = _monotonic()
+        self._wake_credit = min(WAKE_BURST_S, self._wake_credit + max(0, now - self._wake_t0))
+        self._wake_t0 = now
+        cost = n / (WAKE_RATE * RATE * 2)
+        if cost > self._wake_credit:
+            return False
+        self._wake_credit -= cost
+        return True
+
+    async def wake_broke(self, exc: Exception) -> None:
+        log_wake(f"wake: detector failed: {type(exc).__name__}")
+        self.wake_drop()
+        await self.emit(
+            "wake.state",
+            on=False,
+            error=f"The wake word detector stopped ({type(exc).__name__}). Turn the wake word off and on to try again.",
+        )
+
+    def wake_request_audio(self, payload: bytes) -> bytes | None:
+        """Return the finished request (possibly empty), or None while waiting."""
+        req = self.wake_request
+        req.heard += len(payload)
+        # Only this request's VAD owns wake PCM. The talk key consumes
+        # self.audio without a wake origin or a sound report.
+        for ev in req.vad.feed(payload, emit_speech=False):
+            if ev.kind == "start" and req.started_at is None:
+                req.started_at = req.heard
+            elif ev.kind == "end":
+                # Speech that ran on from the name keeps the words said with it.
+                joined = req.started_at is not None and req.started_at <= JOINED_S * RATE * 2
+                return (req.prefix if joined else b"") + ev.pcm
+        if req.started_at is None and req.heard >= WAIT_S * RATE * 2:
+            return b""
+        return None
+
+    def wake_heard(self, hit) -> None:
+        self.wake_request = WakeRequest(hit.word, bytes(hit.prefix))
+        self.audio.clear()
+        self._wake_spawn(self.emit("wake.detected", word=hit.word, at=self.clock.now()))
+
+    def wake_finish(self, pcm: bytes) -> None:
+        req, self.wake_request = self.wake_request, None
+        self.audio.clear()
+        heard = bool(pcm)
+        if heard:
+            self.wake_sound = None
+            self._wake_sound_seen.clear()
+            self._wake_empty = 0
+            self.wake_heard_t = self.clock.now()
+        else:
+            # S22: nothing said after the name: nothing goes to speech-to-text,
+            # and the next detections wait (longer for each one in a row).
+            self._wake_empty += 1
+            self._wake_quiet_until = _monotonic() + COOLDOWN_S[min(self._wake_empty, len(COOLDOWN_S)) - 1]
+        self._wake_spawn(self._wake_ended(req.word if req else "", pcm if heard else b""))
+
+    async def _wake_ended(self, word: str, pcm: bytes) -> None:
+        await self.emit("wake.ended", heard=bool(pcm))
+        if not pcm:
+            return
+        if self.transcription and not self.transcription.done():
+            await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+            return
+        self.request_pointer = None
+        self.transcription = asyncio.create_task(self.listen(pcm, None, wake_word=word))
+
+    def wake_sound_reported(self, d: dict) -> None:
+        """`wake.sound` from the client: was this computer playing sound
+        while the name and the request were heard."""
+        if set(d) != {"sound"} or d["sound"] not in SOUNDS:
+            raise ValueError("invalid wake sound")
+        if self.wake_sound is not None or not self.transcription or self.transcription.done():
+            return
+        self.wake_sound = d["sound"]
+        self._wake_sound_seen.set()
+
+    async def wake_sound_report(self) -> str:
+        """The client's report for the request just heard; "unknown" when it
+        sends none in time (an older client, or one that cannot tell)."""
+        if self.wake_sound is None:
+            try:
+                async with asyncio.timeout(WAKE_SOUND_WAIT_S):
+                    await self._wake_sound_seen.wait()
+            except TimeoutError:
+                return "unknown"
+        return self.wake_sound or "unknown"
+
+    async def _start_with_title(self, text: str, title: str | None, **kw):
+        """Start a wake task with its full heard wording as the task title."""
+        self._task_title = title or text
+        try:
+            return await self.start(text, **kw)
+        finally:
+            self._task_title = None
+
+    async def wake_heard_request(self, text: str, *, title: str | None = None) -> None:
+        """A request transcribed after the name (not a stop): hands-free only
+        when nothing played, else asked first. Busy: refused like any other
+        request (ValueError, the caller reports it)."""
+        sound = await self.wake_sound_report()
+        if self.guard_tripped():
+            return
+        self.idle()
+        await self.withdraw_wake_question()
+        # Older `open.launch` clients get a question before every spoken
+        # direct open; clients with `open.launch.direct` start it in silence.
+        if sound == "silent" and (self.launch_direct() or not self.launch_request(text)):
+            log_wake(f"request heard, nothing playing: started (origin wake, {len(text)} characters)")
+            await self._start_with_title(text, title, origin="wake")
+            return
+        log_wake(f"request heard while sound was {sound}: asked first ({len(text)} characters)")
+        self.wake_question = asyncio.create_task(self.wake_ask(text, sound, title=title))
+
+    async def wake_ask(self, text: str, sound: str, *, user: bool = False, title: str | None = None) -> None:
+        """Show "Heard: <request>" with Yes / No; only a yes starts it."""
+        key = uuid.uuid4().hex
+        self._wake_question_key = key
+        started = cancelled = False
+        try:
+            await self.label("Waiting for you")
+            from .dispatch import confirm_detail
+
+            heard, extra = text, {}
+            detail = None
+            if len(text) > MAX_HEARD_CHARS:
+                keep = (MAX_HEARD_CHARS - 3) // 2
+                heard = f"{text[:keep]} … {text[-keep:]}"
+                detail = confirm_detail(text)
+                if detail:
+                    extra["detail"] = detail
+            from ..decide.local import risky
+
+            # B2: an ordinary heard request may be answered by voice, but a
+            # question with whole text for reading (detail) needs a click.
+            voice = not risky(text) and detail is None
+            approved = await self.request(
+                key, "confirm.request", WAKE_ASK_S, confirm_id=key, summary=f"Heard: {heard}",
+                countdown_s=WAKE_ASK_S, wake=True, voice=voice, **extra,
+            )
+            self._wake_question_key = None
+            if approved is True and not self.turn_busy() and not self.guard_tripped():
+                log_wake(f"heard request approved by the person (sound was {sound})")
+                started = True
+                if user:
+                    await self._start_with_title(text, title, user=True)
+                else:
+                    await self._start_with_title(text, title, origin="wake")
+            else:
+                log_wake("heard request not started: " + ("no" if approved is False else "no answer"))
+        except asyncio.CancelledError:
+            cancelled = True  # withdrawn: whoever withdrew it tells the client
+            raise
+        except Exception as exc:  # the start failed: said like a push-to-talk failure
+            await self.wake_failed(exc)
+        finally:
+            self._wake_question_key = None
+            if self.wake_question is asyncio.current_task():
+                self.wake_question = None
+            if not started and not cancelled and not self.turn_busy():
+                await self.label("Listening")
+
+    async def wake_failed(self, exc: Exception) -> None:
+        from .dispatch import MissingKey
+
+        if isinstance(exc, MissingKey):
+            self.last_error = str(exc)
+            await self.emit("error", code="missing_key", message=str(exc))
+            return
+        await self.audio_error("Speech recognized. Task did not start.", f"{type(exc).__name__}: {exc}"[:300])
+
+    async def withdraw_wake_question(self) -> bool:
+        """The person made a request of their own, or stopped: a waiting
+        "Heard: ..." goes (the client denies it on the Listening label)."""
+        job = self.wake_question
+        if job is None or job.done() or job is asyncio.current_task():
+            return False
+        self.wake_question = None
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        try:
+            await self.label("Listening")
+        except Exception as exc:
+            # The client went away (closing): the question is gone already,
+            # and whoever withdrew it (stop, close) must still finish.
+            log_wake(f"question withdrawn, the client could not be told ({type(exc).__name__})")
+        return True
+
+    def _wake_spawn(self, work) -> None:
+        self._wake_out.append(work)
+
+    async def wake_flush(self) -> None:
+        """Send what the audio just fed made happen (wake.detected, wake.ended), in order."""
+        while self._wake_out:
+            await self._wake_out.pop(0)
+
+
+@dataclass
+class NameTest:
+    """One "Test the name" run: the detector and what it heard (levels and
+    closeness only)."""
+
+    detector: object
+    word: str
+    sensitivity: str
+    seconds: float = 0.0
+    peak_db: float = -120.0
+    open_s: float = 0.0
+    best: dict = field(default_factory=dict)
+    heard_by: str | None = None
+    last_db: float = -120.0
+    last_open: bool = False
+    level_t: float = 0.0
+    watchdog: asyncio.Task | None = None
+
+    def add(self, h, hit) -> None:
+        self.seconds += h.seconds
+        self.peak_db = max(self.peak_db, h.peak_db)
+        self.open_s += h.open_s
+        self.last_db, self.last_open = h.peak_db, h.open_s > 0
+        for k, v in h.best.items():
+            self.best[k] = max(self.best.get(k, 0), v)
+        if hit is not None:
+            self.heard_by = hit.model
+
+    def result(self) -> dict:
+        """`wake.test.result`: heard or not, and one hint for the person."""
+        if self.heard_by:
+            hint = "none"
+        elif self.seconds < 1.0:
+            hint = "no_audio"
+        elif self.peak_db < QUIET_DB or self.open_s == 0:
+            hint = "quiet"
+        elif max(self.best.values(), default=0) >= wake.NEAR:
+            hint = "close_high" if self.sensitivity == "high" else "close"
+        else:
+            hint = "say" if self.sensitivity == "high" else "higher"
+        out = {
+            "heard": bool(self.heard_by),
+            "hint": hint,
+            "message": "Heard you." if self.heard_by else "Did not hear the name.",
+            "level_db": round(max(self.peak_db, -120.0)),
+        }
+        if hint != "none":
+            out["hint_text"] = TEST_HINTS[hint]
+        return out
+
+
+def wake_error(exc: Exception) -> str:
+    """What wake.state says when the detector cannot start."""
+    if isinstance(exc, (ValueError, wake.WakeError, OSError)):
+        return str(exc)
+    return f"The wake word detector could not start ({type(exc).__name__})."
+
+
+def log_wake(line: str) -> None:
+    from .session import log
+
+    log("wake: " + line)

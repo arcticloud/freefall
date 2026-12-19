@@ -10,19 +10,21 @@ from pathlib import Path
 
 import pytest
 
-from freefall import cli
-from freefall.safety import acting
-from freefall.safety.acting import AgentActing
+from heffy import cli
+from heffy.safety import acting
+from heffy.safety.acting import AgentActing
 
 from test_brain import make
 
 real_lock_path = acting.lock_path  # before the per-test fixture swaps it
+real_legacy_lock_path = acting.legacy_lock_path
 
 HOLDER = """
 import sys
 from pathlib import Path
-from freefall.safety import acting
+from heffy.safety import acting
 acting.lock_path = lambda: Path(sys.argv[1])
+acting.legacy_lock_path = lambda: None  # never the real ~/.heffy
 with acting.acting():
     print("held", flush=True)
     sys.stdin.read()
@@ -31,7 +33,7 @@ with acting.acting():
 
 def test_a_second_holder_is_refused_and_the_lock_is_let_go():
     with acting.acting():
-        with pytest.raises(AgentActing, match="Another Freefall agent is acting"):
+        with pytest.raises(AgentActing, match="Another agent is acting"):
             with acting.acting():
                 pass
     with acting.acting():
@@ -62,7 +64,8 @@ def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    assert real_lock_path() == tmp_path / ".freefall" / "acting.lock"
+    folder = ".heffy" if sys.platform == "win32" else ".heffy"
+    assert real_lock_path() == tmp_path / folder / "acting.lock"
 
 
 def test_a_live_run_refuses_while_another_agent_acts():
@@ -139,14 +142,14 @@ def test_a_routine_replay_takes_it_before_it_dispatches():
     # A saved routine's replay dispatches lines itself, outside Brain.run.
     from types import SimpleNamespace
 
-    from freefall.server import routines
+    from heffy.server import routines
 
     dispatched = []
 
     async def dispatch(*a):
         dispatched.append(a)
 
-    brain = SimpleNamespace(acting=acting.acting, _dispatch=dispatch)
+    brain = SimpleNamespace(acting=acting.acting_async, _dispatch=dispatch)
     with acting.acting():
         with pytest.raises(AgentActing):
             asyncio.run(routines.replay(brain, SimpleNamespace(request="x", steps=[])))
@@ -160,4 +163,85 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run_async", refused)
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
-    assert "Another Freefall agent is acting" in capsys.readouterr().err
+    assert "Another agent is acting" in capsys.readouterr().err
+
+
+def test_a_held_lock_never_blocks_the_brains_event_loop(monkeypatch):
+    # L8: on Windows a held lock is retried for WINDOWS_RELEASE_S. Inside the
+    # brain that wait must yield: other sessions keep running meanwhile.
+    monkeypatch.setattr(acting, "WINDOWS_RELEASE_S", 0.4)
+
+    async def run():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        t = asyncio.create_task(ticker())
+        with acting.acting():
+            with pytest.raises(AgentActing):
+                async with acting.acting_async():
+                    pass
+        t.cancel()
+        return ticks
+
+    ticks = asyncio.run(run())
+    if acting.msvcrt is not None and acting.fcntl is None:
+        assert ticks >= 10, f"the loop ran only {ticks} times while the lock was retried"
+
+    # Free again: the async form takes it.
+    async def take():
+        async with acting.acting_async():
+            return True
+
+    assert asyncio.run(take())
+
+
+def test_an_agent_of_a_build_before_the_rename_still_excludes_this_one(tmp_path, monkeypatch):
+    """Windows builds before the Heffy rename lock ~/.heffy/acting.lock.
+    While that folder exists, a run holds that lock too, so the two still
+    exclude each other whichever starts first."""
+    legacy = tmp_path / ".heffy" / acting.FILE_NAME
+    legacy.parent.mkdir()
+    monkeypatch.setattr(acting, "legacy_lock_path", lambda: legacy)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(legacy)],  # an older agent: only the old file
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with pytest.raises(AgentActing):
+            with acting.acting():
+                pass
+        assert acting.lock_path().exists()  # and the new lock was let go: a later run gets it
+    finally:
+        holder.kill()
+        holder.wait(10)
+    with acting.acting():
+        # The other way round: this run holds both, so the older agent is refused.
+        probe = subprocess.run(
+            [sys.executable, "-c", HOLDER, str(legacy)],
+            input="",
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+            timeout=30,
+        )
+        assert "held" not in probe.stdout and "AgentActing" in probe.stderr
+
+
+def test_the_legacy_lock_only_where_the_old_folder_exists(tmp_path, monkeypatch):
+    """The old folder is never created for the lock; on macOS and Linux the
+    folder never moved, so there is no legacy lock at all."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert real_legacy_lock_path() is None
+    assert not (tmp_path / ".heffy").exists()
+    (tmp_path / ".heffy").mkdir()
+    want = tmp_path / ".heffy" / acting.FILE_NAME if sys.platform == "win32" else None
+    assert real_legacy_lock_path() == want

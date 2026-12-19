@@ -11,18 +11,18 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
-from freefall.config import Config
-from freefall.elements import ElementStore
-from freefall.live import Resolver, make_backend, match_ax
-from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
-from freefall.live.base import LiveEvent, Usage, resample_pcm16
-from freefall.live.fake import FakeLiveBackend
-from freefall.live.gemini import GeminiLiveBackend, usage_from
-from freefall.live.openai import OpenAIRealtimeBackend
-from freefall.live.openai import usage_from as oa_usage
-from freefall.live.qwen import QwenOmniBackend
-from freefall.server.session import Session
-from freefall.types import Frame
+from heffy.config import Config
+from heffy.elements import ElementStore
+from heffy.live import Resolver, make_backend, match_ax
+from heffy.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
+from heffy.live.base import LiveEvent, Usage, resample_pcm16
+from heffy.live.fake import FakeLiveBackend
+from heffy.live.gemini import GeminiLiveBackend, usage_from
+from heffy.live.openai import OpenAIRealtimeBackend
+from heffy.live.openai import usage_from as oa_usage
+from heffy.live.qwen import QwenOmniBackend
+from heffy.server.session import Session
+from heffy.types import Frame
 
 FIXTURE = [
     dict(role="AXStaticText", value="Fixture", x=907, y=526, w=54, h=20),
@@ -95,7 +95,7 @@ class StubGeminiSession:
 
     async def recv_message(self):
         if not self.msgs:
-            from freefall.providers.base import ProviderError
+            from heffy.providers.base import ProviderError
 
             raise ProviderError("closed")
         return self.msgs.pop(0)
@@ -129,25 +129,59 @@ def test_gemini_events_parsing():
 
 
 @pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
-def test_live_uses_system_socks_proxy(backend, monkeypatch):
+def test_live_ignores_the_system_proxy(backend, monkeypatch):
+    """S7a: a proxy from the system or the environment would see the key and
+    the frames (with a root it brought along); Live connects directly unless
+    Heffy's own config names a proxy."""
     from python_socks.async_.asyncio import Proxy
 
+    from heffy import net
+
+    monkeypatch.setattr(net, "_proxy", "")
     # macOS reports a system SOCKS proxy with an http:// prefix.
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
-    dial = AsyncMock(side_effect=OSError("mock SOCKS dial"))
-    monkeypatch.setattr(Proxy, "connect", dial)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1081")
+    monkeypatch.setattr(Proxy, "connect", AsyncMock(side_effect=AssertionError("dialed the system proxy")))
+    dial = AsyncMock(side_effect=OSError("direct dial"))
 
     async def run():
-        # Stay offline even if a backend stops using the system proxy.
         loop = asyncio.get_running_loop()
-        monkeypatch.setattr(loop, "create_connection", AsyncMock(side_effect=AssertionError("unexpected network")))
-        with pytest.raises(OSError, match="mock SOCKS dial"):
+        monkeypatch.setattr(loop, "create_connection", dial)
+        with pytest.raises(OSError, match="direct dial"):
             await backend(api_key="k", base_url="https://live.invalid").connect("sys", [])
 
     asyncio.run(run())
     dial.assert_awaited_once()
-    assert dial.await_args.args == ("live.invalid", 443)
+    assert _dialed(dial) == ("live.invalid", 443)
+
+
+@pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
+def test_live_uses_heffys_own_proxy(backend, monkeypatch):
+    from heffy import net
+
+    monkeypatch.setattr(net, "_proxy", "http://127.0.0.1:3128")
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    dial = AsyncMock(side_effect=OSError("proxy dial"))
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "create_connection", dial)
+        with pytest.raises(OSError, match="proxy dial"):
+            await backend(api_key="k", base_url="https://live.invalid").connect("sys", [])
+
+    asyncio.run(run())
+    dial.assert_awaited_once()
+    assert _dialed(dial) == ("127.0.0.1", 3128)
+
+
+def _dialed(dial) -> tuple:
+    """(host, port) of a loop.create_connection call, positional or keyword."""
+    a = dial.await_args
+    return (
+        a.kwargs.get("host", a.args[1] if len(a.args) > 1 else None),
+        a.kwargs.get("port", a.args[2] if len(a.args) > 2 else None),
+    )
 
 
 @pytest.mark.parametrize("site", ["gemini-live", "openai-live", "openai-realtime-planner"])
@@ -157,7 +191,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
     # must not be handed to the proxy (the httpx clients and dexter skip it too).
     from python_socks.async_.asyncio import Proxy
 
-    from freefall.providers.openai_realtime import OpenAIRealtime
+    from heffy.providers.openai_realtime import OpenAIRealtime
 
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
@@ -182,7 +216,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
 
 def test_openai_session_update_has_tools_and_vad():
     b = OpenAIRealtimeBackend(api_key="k")
-    from freefall.live import TOOLS
+    from heffy.live import TOOLS
 
     s = b.session_update("sys", TOOLS)["session"]
     assert {t["name"] for t in s["tools"]} == {"act", "find", "check", "say", "task", "draw"}
@@ -226,7 +260,7 @@ def test_qwen_dispatches_on_arguments_done():
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
 def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
-    from freefall.live.agent import LiveAgent
+    from heffy.live.agent import LiveAgent
 
     # F = full screen, C = crop. Two small changes, a new screen, then a small change.
     screen = Image.new("RGB", (320, 160))
@@ -276,7 +310,7 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     cm = AsyncMock()
     first, second = AsyncMock(), AsyncMock()
     cm.__aenter__.side_effect = [first, second]
-    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+    monkeypatch.setattr("heffy.live.openai.connect", Mock(return_value=cm))
 
     async def run():
         backend = OpenAIRealtimeBackend(api_key="k")
@@ -318,7 +352,7 @@ def local_session():
 @pytest.mark.parametrize("in_flight", [False, True])
 def test_live_wakes_on_a_matching_table_but_uses_fresh_coordinates(monkeypatch, in_flight):
     # Make polling too late to pass, without relying on sub-250 ms scheduling.
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("heffy.live.resolve.AX_POLL_S", 30)
 
     async def run():
         s, _ = local_session()
@@ -408,9 +442,9 @@ def test_provider_disconnect_releases_live_session_for_restart():
 @pytest.mark.parametrize("text", ["draft notes", "scroll down"])
 @pytest.mark.parametrize("disconnect", [False, True])
 def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
-    from freefall.providers.fake import FakeProvider
+    from heffy.providers.fake import FakeProvider
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
 
     async def run():
         s, _ = local_session()
@@ -448,7 +482,7 @@ def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
 
 
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("heffy.live.resolve.AX_POLL_S", 30)
 
     async def run():
         store = ElementStore()
@@ -689,7 +723,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     # turn's tool call runs only its own line. The act path scores every
     # command with SafetyGate.assess (check is not on that path), so the spy
     # sits on assess and the tool call runs the real Session.live_act.
-    from freefall.safety.gate import SafetyGate
+    from heffy.safety.gate import SafetyGate
 
     assessed: list[str] = []
     real_assess = SafetyGate.assess
@@ -764,7 +798,7 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
 
 
 def test_grounder_follows_the_provider_coordinate_space():
-    from freefall.live.resolve import ProviderGrounder
+    from heffy.live.resolve import ProviderGrounder
 
     class Stub:
         def __init__(self, space, reply):
@@ -819,7 +853,7 @@ def test_act_failed_reads_only_the_trailing_outcome_not_a_quoted_name():
 def test_act_failed_counts_backslashes_before_a_quote():
     # quote() writes a name ending in a backslash as two backslashes and the
     # closing quote: that quote is not escaped, so the name stays one string.
-    from freefall.commands import quote
+    from heffy.commands import quote
 
     for name in ["Send (ok) \\", "Send (ok)\\\\", "\\", '(ok) \\"']:
         line = f"press #3 (denied: risky element button {quote(name)} (not confirmed))"
@@ -975,10 +1009,10 @@ def test_live_batch_holds_the_turn_between_lines():
 def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""
-    from freefall.safety.gate import SafetyGate, Verdict
-    from freefall.server import dispatch
+    from heffy.safety.gate import SafetyGate, Verdict
+    from heffy.server import dispatch
 
-    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
@@ -1141,7 +1175,7 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
 def test_stop_does_not_wait_long_for_a_stalled_live_tool_reply(monkeypatch):
     """A cancelled Live tool lets go of the turn, then sends "stopped by the
     user"; a stalled provider socket must not hold stop for that send."""
-    from freefall.server import session as session_mod
+    from heffy.server import session as session_mod
 
     monkeypatch.setattr(session_mod, "LIVE_TOOL_STOP_WAIT_S", 0.2)
 
@@ -1298,7 +1332,7 @@ def test_gemini_backend_resamples_audio_to_16khz():
 
 
 def test_live_agent_cancels_inflight_tool_on_tool_cancel():
-    from freefall.live.agent import LiveAgent
+    from heffy.live.agent import LiveAgent
 
     started = asyncio.Event()
     cancelled = asyncio.Event()

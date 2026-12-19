@@ -3,9 +3,11 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use heffy_client_core::backend::{
+    AxAction, FOCUS_CONTEXT_CHARS, FOCUS_NAME_CHARS, FOCUS_PROGRAM_CHARS, Focused, SECURE_ROLE,
+};
+use heffy_client_core::privacy::{AxNode, TargetBinding};
+use heffy_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -280,10 +282,255 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     })
 }
 
+/// An ancestor of the focused element, nearest first, as `focus_report`
+/// reads it. `texts` (its Text controls' names, never under a password
+/// field) is read for a dialog only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FocusAncestor {
+    pub control_type: i32,
+    pub name: String,
+    /// UIA IsDialog, or the classic dialog class `#32770`.
+    pub dialog: bool,
+    pub texts: Vec<String>,
+}
+
+/// How far up the focused element's ancestors are read.
+pub const FOCUS_ANCESTORS: usize = 12;
+
+/// `client.state.ax_focus` for the focused element: its role (a password
+/// field as `SECURE_ROLE`), its name (name, help text, else the nearest
+/// named ancestor below its window, marked `named_by`) and the text of the
+/// dialog it sits in. A Text or Image inside a button, link, menu item, tab,
+/// row, cell, check box or radio button (one level of wrapper allowed) is
+/// reported as that control. Never a value: nothing here has one.
+pub fn focus_report(
+    control_type: i32,
+    is_password: bool,
+    name: &str,
+    help: &str,
+    ancestors: &[FocusAncestor],
+) -> Focused {
+    use control::*;
+    let clip = |s: &str, n: usize| -> String {
+        let one: Vec<&str> = s.split_whitespace().collect();
+        one.join(" ").chars().take(n).collect()
+    };
+    let pressable = |t: i32| {
+        matches!(
+            t,
+            BUTTON
+                | SPLIT_BUTTON
+                | HYPERLINK
+                | MENU_ITEM
+                | TAB_ITEM
+                | LIST_ITEM
+                | TREE_ITEM
+                | DATA_ITEM
+                | CHECK_BOX
+                | RADIO_BUTTON
+        )
+    };
+    let up = [TEXT, IMAGE]
+        .contains(&control_type)
+        .then(|| ancestors.iter().take(2).position(|a| pressable(a.control_type)))
+        .flatten();
+    let (control_type, names, rest) = match up {
+        Some(i) => (
+            ancestors[i].control_type,
+            [ancestors[i].name.as_str(), name, help],
+            &ancestors[i + 1..],
+        ),
+        None => (control_type, [name, help, ""], ancestors),
+    };
+    let mut title = names
+        .into_iter()
+        .find(|s| !s.trim().is_empty())
+        .map(|s| clip(s, FOCUS_NAME_CHARS))
+        .unwrap_or_default();
+    let mut named_by = None;
+    for a in rest.iter().take(FOCUS_ANCESTORS) {
+        if title.is_empty() && a.control_type != WINDOW && !a.name.trim().is_empty() {
+            title = clip(&a.name, FOCUS_NAME_CHARS);
+            named_by = Some("ancestor");
+        }
+    }
+    let mut context = None;
+    for a in ancestors.iter().take(FOCUS_ANCESTORS) {
+        if context.is_none() && a.dialog {
+            let mut parts: Vec<String> = Vec::new();
+            for t in std::iter::once(&a.name).chain(&a.texts) {
+                let t = clip(t, FOCUS_CONTEXT_CHARS);
+                if !t.is_empty() && !parts.contains(&t) {
+                    parts.push(t);
+                }
+            }
+            context = Some(clip(&parts.join(" "), FOCUS_CONTEXT_CHARS)).filter(|c| !c.is_empty());
+        }
+    }
+    Focused {
+        role: if is_password {
+            SECURE_ROLE.to_string()
+        } else {
+            role(control_type).to_string()
+        },
+        title,
+        context,
+        program: None,
+        named_by,
+    }
+}
+
+/// A bound report may name only the verified element's process. The
+/// foreground window or the window at the point can belong to another app.
+pub fn focus_program(
+    target: Option<TargetBinding>,
+    image: Option<String>,
+    window_image: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let image = if target.is_some() {
+        image
+    } else {
+        image.or_else(window_image)
+    };
+    image.as_deref().and_then(program_name)
+}
+
+/// `ax_focus.program`: the file name of the program the focused element
+/// belongs to, from its image path (`C:\...\WindowsTerminal.exe` ->
+/// `WindowsTerminal.exe`), so the brain can ask before a Return into a
+/// terminal. Never the path, which can name the user. None when empty;
+/// at most [`FOCUS_PROGRAM_CHARS`] characters, no control characters.
+pub fn program_name(image_path: &str) -> Option<String> {
+    let name = image_path.rsplit(['\\', '/']).next().unwrap_or("").trim();
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(FOCUS_PROGRAM_CHARS)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use heffy_client_core::privacy::element_table;
+
+    #[test]
+    fn a_bound_report_never_looks_up_another_windows_program() {
+        let target = Some(TargetBinding { pid: 7, start_time: 5 });
+        let fallback = || Some(String::from(r"C:\Programs\Other.exe"));
+        let bound = Some(String::from(r"C:\Windows\System32\conhost.exe"));
+        assert_eq!(focus_program(target, bound, fallback).as_deref(), Some("conhost.exe"));
+        assert_eq!(focus_program(target, None, || panic!("read outside the target")), None);
+        assert_eq!(focus_program(None, None, fallback).as_deref(), Some("Other.exe"));
+    }
+
+    #[test]
+    fn focus_program_is_the_file_name_only() {
+        assert_eq!(
+            program_name(r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21\WindowsTerminal.exe").as_deref(),
+            Some("WindowsTerminal.exe")
+        );
+        assert_eq!(
+            program_name(r"C:\Windows\System32\conhost.exe").as_deref(),
+            Some("conhost.exe")
+        );
+        assert_eq!(program_name("pwsh.exe").as_deref(), Some("pwsh.exe"));
+        assert_eq!(program_name(r"C:\Users\me\"), None);
+        assert_eq!(program_name(""), None);
+        let long = format!(r"C:\x\{}.exe", "a".repeat(200));
+        assert_eq!(program_name(&long).unwrap().chars().count(), FOCUS_PROGRAM_CHARS);
+        assert_eq!(program_name("a\u{7}b.exe").as_deref(), Some("ab.exe"));
+        // focus_report leaves it to the backend, which knows the process.
+        assert_eq!(focus_report(control::TEXT, false, "PowerShell", "", &[]).program, None);
+    }
+
+    #[test]
+    fn focus_is_named_by_itself_its_ancestor_and_its_dialog() {
+        let field = focus_report(control::EDIT, false, "Name", "", &[]);
+        assert_eq!(
+            (field.role.as_str(), field.title.as_str(), field.context),
+            ("field", "Name", None)
+        );
+        // A password field: reported as one, by its name only.
+        let secret = focus_report(control::EDIT, true, "Password", "", &[]);
+        assert_eq!((secret.role.as_str(), secret.title.as_str()), (SECURE_ROLE, "Password"));
+        // Unnamed: help text, then the nearest named ancestor (not the window).
+        assert_eq!(
+            focus_report(control::BUTTON, false, " ", "Send now", &[]).title,
+            "Send now"
+        );
+        let window = FocusAncestor {
+            control_type: control::WINDOW,
+            name: "Report.docx - Word".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            focus_report(control::BUTTON, false, "", "", std::slice::from_ref(&window)).title,
+            ""
+        );
+        let group = FocusAncestor {
+            control_type: 50026,
+            name: "Reply   box".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            focus_report(control::EDIT, false, "", "", &[group, window]).title,
+            "Reply box"
+        );
+        // The dialog around it, title first, each text once.
+        let dialog = FocusAncestor {
+            control_type: control::WINDOW,
+            name: "Delete report?".into(),
+            dialog: true,
+            texts: vec!["This cannot be undone.".into(), "Delete report?".into()],
+        };
+        let ok = focus_report(control::BUTTON, false, "OK", "", &[dialog]);
+        assert_eq!(ok.context.as_deref(), Some("Delete report? This cannot be undone."));
+        let long = focus_report(control::BUTTON, false, &"x".repeat(500), "", &[]);
+        assert_eq!(long.title.chars().count(), FOCUS_NAME_CHARS);
+    }
+
+    #[test]
+    fn a_name_from_an_ancestor_says_so_and_a_label_inside_a_control_is_the_control() {
+        // B2 review, N2: the brain reads a name the element does not own as
+        // "the target is unknown".
+        let pane = FocusAncestor {
+            control_type: 50033,
+            name: "Main content".into(),
+            ..Default::default()
+        };
+        let own = focus_report(control::BUTTON, false, "Send", "", std::slice::from_ref(&pane));
+        assert_eq!((own.title.as_str(), own.named_by), ("Send", None));
+        let borrowed = focus_report(control::BUTTON, false, "", "", std::slice::from_ref(&pane));
+        assert_eq!(
+            (borrowed.title.as_str(), borrowed.named_by),
+            ("Main content", Some("ancestor"))
+        );
+        // A link's text or a button's icon under the point is that control.
+        let link = FocusAncestor {
+            control_type: control::HYPERLINK,
+            name: "Pay now".into(),
+            ..Default::default()
+        };
+        let text = focus_report(control::TEXT, false, "Pay", "", &[link.clone(), pane.clone()]);
+        assert_eq!(
+            (text.role.as_str(), text.title.as_str(), text.named_by),
+            ("link", "Pay now", None)
+        );
+        let unnamed = FocusAncestor {
+            control_type: control::BUTTON,
+            ..Default::default()
+        };
+        let icon = focus_report(control::IMAGE, false, "Send", "", &[pane.clone(), unnamed]);
+        assert_eq!(
+            (icon.role.as_str(), icon.title.as_str(), icon.named_by),
+            ("button", "Send", None)
+        );
+        // Text in a pane stays text.
+        let label = focus_report(control::TEXT, false, "Hello", "", std::slice::from_ref(&pane));
+        assert_eq!((label.role.as_str(), label.named_by), ("text", None));
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

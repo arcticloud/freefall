@@ -1,0 +1,83 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="diag.css">
+<style>
+.lane{margin-bottom:14px}
+.lanehead{display:flex;align-items:center;gap:10px;margin:0 0 8px 2px}
+.lanehead h2{font-size:20px;line-height:1.1;letter-spacing:-.03em;font-weight:670;margin:0}
+.lanehead .tag{margin-left:0}
+.flow{display:flex;align-items:stretch;gap:8px}
+.step{flex:1;background:#fff;border:1.5px solid #191919;border-radius:14px;padding:11px 13px;box-shadow:0 6px 16px #0000000e;min-width:0}
+.step .n{font:600 9.5px/1 JBM,monospace;letter-spacing:.07em;text-transform:uppercase;color:#5c5c5c;margin-bottom:5px}
+.step h3{font-size:16.5px;line-height:1.16;letter-spacing:-.02em;font-weight:660;margin:0 0 4px}
+.step p{font-size:13.4px;line-height:1.35;color:#3c3d42;margin:0}
+.step code{font:500 10.5px JBM,monospace;color:#191919;background:#f0f0f0;border-radius:4px;padding:1px 4px}
+.arr{display:grid;place-items:center;width:18px;font:600 20px/1 Zalando,sans-serif;color:#191919;flex:none}
+.hl{background:#ffd6e0}
+.dark{background:#191919;color:#fff}
+.dark .n{color:#ff8fab}.dark h3{color:#fff}.dark p{color:#d6d6d6}.dark code{background:#2c2c2c;color:#fff}
+.outcome{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.note{font-size:13.5px;line-height:1.4}
+.foot{position:absolute;left:56px;right:56px;bottom:26px;display:flex;justify-content:space-between;font:500 11px/1.3 JBM,monospace;letter-spacing:.05em;text-transform:uppercase;color:#5c5c5c}
+.foot .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff8fab;margin-right:7px}
+</style></head>
+<body>
+<div class="hdr">
+  <div class="mark"></div><h1>Install &amp; update trust pipeline</h1>
+  <div class="pills"><span class="pill pk">Ed25519 manifest</span><span class="pill">SHA-256</span><span class="pill">Held staging</span><span class="pill">msiexec</span></div>
+</div>
+<p class="sub">Every installer byte is checked before it can run · private signing key never touches GitHub</p>
+
+<div class="lane">
+  <div class="lanehead"><h2>1 · Release (maintainer PC → GitHub)</h2><span class="tag">Offline signing</span></div>
+  <div class="flow">
+    <div class="step"><div class="n">01</div><h3>Release tag</h3><p>Version agrees in <code>pyproject.toml</code>, <code>clients/Cargo.toml</code> and the Python package version.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">02</div><h3>Build MSI yourself</h3><p>From clean tag on your PC. Optional Authenticode signs exe + MSI; <code>build-msi.ps1</code>.</p></div>
+    <div class="arr">→</div>
+    <div class="step hl"><div class="n">03</div><h3>Sign manifest</h3><p><code>heffy-update.json</code>: version, tag, MSI SHA-256 + size. Ed25519 signature → <code>.sig</code>, private key offline.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">04</div><h3>GitHub release</h3><p>Upload MSI, <code>SHA256SUMS</code>, <code>heffy-update.json</code> and <code>.sig</code>. Downloads use HTTPS to GitHub hosts only.</p></div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lanehead"><h2>2 · First install (PowerShell script or manual)</h2><span class="tag">No signed manifest yet</span></div>
+  <div class="flow">
+    <div class="step"><div class="n">01</div><h3>Read checksum</h3><p><code>scripts/install.ps1</code> takes the single <code>SHA256SUMS</code> line for <code>Heffy-windows-x64.msi</code>.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">02</div><h3>Held staging folder</h3><p>New folder, ACL: user + SYSTEM + Administrators only. No links; every redirect allow-listed.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">03</div><h3>Hold + SHA-256</h3><p>Keep file handle open from write to install; hash through that handle; mismatch deletes it and stops.</p></div>
+    <div class="arr">→</div>
+    <div class="step dark"><div class="n">04</div><h3>msiexec → Heffy</h3><p><code>System32\msiexec.exe</code> shows its own UAC prompt once. Installs <code>Program Files\Heffy</code> + Start menu, then cleans staging.</p></div>
+  </div>
+</div>
+
+<div class="lane" style="margin-bottom:0">
+  <div class="lanehead"><h2>3 · In-app update (app + brain helper)</h2><span class="tag pk">Never restarts by itself</span></div>
+  <div class="flow">
+    <div class="step"><div class="n">01</div><h3>Check now / daily opt-in</h3><p>GitHub releases API with two headers. No cookies, auth, body or machine id. Installs never check while elevated.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">02</div><h3>Prove manifest</h3><p>Verify <code>heffy-update.json.sig</code> with Ed25519 public key shipped in build (<code>update_keys.json</code>). Version must be strictly newer.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">03</div><h3>Stage + SHA-256</h3><p>Stream MSI into held <code>%LOCALAPPDATA%\Heffy\updates</code> (ACL, no links) with size cap. SHA-256 must match manifest.</p></div>
+    <div class="arr">→</div>
+    <div class="step hl"><div class="n">04</div><h3>Held staging</h3><p>Staged and re-verified on every start. Waits for <b>Quit</b> or <b>Restart</b>. Declined prompt = no repeat on quit.</p></div>
+    <div class="arr">→</div>
+    <div class="step"><div class="n">05</div><h3>Waiter re-checks</h3><p>Copy of <code>heffy.exe</code> started with minimal env holds folder + files. Brain verifies manifest again + MSI ProductVersion.</p></div>
+    <div class="arr">→</div>
+    <div class="step dark"><div class="n">06</div><h3>msiexec → app</h3><p><code>msiexec /i … /passive /norestart</code> from System32 while handles stay open. Reopens Heffy only on Restart.</p></div>
+  </div>
+</div>
+
+<div class="outcome">
+  <div class="note card" style="padding:11px 15px"><span class="tag pk">Threat model</span> &nbsp; A hijacked GitHub account or release workflow alone cannot ship an update: the release must be signed by the offline Ed25519 key. No key in build = fail closed.</div>
+  <div class="note card" style="padding:11px 15px"><span class="tag">Also true</span> &nbsp; <code>SHA256SUMS</code> and <code>gh attestation verify</code> give first-install checks; the in-app signed manifest is the stronger channel.</div>
+</div>
+
+<div class="foot">
+  <span><span class="dot"></span>Trust anchor: Ed25519 public key in build · SHA-256 of installer · held handles until msiexec exits</span>
+  <span>Details: docs/releasing-updates.md</span>
+</div>
+</body></html>

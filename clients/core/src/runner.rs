@@ -1,7 +1,7 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+//! heffy-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
 //! ```
 //!
@@ -276,6 +276,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut last_state: Option<Instant> = None;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -295,6 +296,12 @@ fn wait_for_task<T: Transport>(
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
             }
+        }
+        // client.state from the backends (the pointer, the target in front,
+        // the focused element), on change, as the app's driver sends it.
+        if last_state.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            last_state = Some(Instant::now());
+            c.report_state(None)?;
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();

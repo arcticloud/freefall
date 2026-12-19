@@ -2,18 +2,18 @@
 //! records. Pure: no Win32 calls, so it is tested on any OS.
 //!
 //! Ported from the Windows port in the aievolutionpl/Voice-control-agent fork
-//! of Freefall, file `src/freefall/act/windows.py`, MIT licensed
+//! of Heffy, file `src/heffy/act/windows.py`, MIT licensed
 //! (<https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE>):
 //! the virtual-key table, extended keys,
 //! the 65536-unit absolute pointer mapping, Unicode typing as UTF-16 units and
 //! the wheel range check.
 //!
 //! SendInput posts system input: it moves the user's pointer and goes to the
-//! foreground window. Freefall uses it only in drive mode. Background mode
+//! foreground window. Heffy uses it only in drive mode. Background mode
 //! acts through UI Automation patterns on the bound target instead.
 
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::{Held, PlannedEvent};
+use heffy_client_core::lines::Button;
+use heffy_client_core::plan::{Held, PlannedEvent};
 
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -89,6 +89,63 @@ const EXTENDED: &[&str] = &[
     "volumeup",
 ];
 
+/// The brain's other names for a key (`act/keys.py` ALIASES, S13): a new
+/// brain sends canonical names only, but a line from an older brain or one
+/// written by hand may use these, and each must mean the key the brain's
+/// gate judged. `delete` stays Backspace, as in the brain's table (the brain
+/// sends `backspace` and `forwarddelete`, never `delete`); `+` is the `=`
+/// key, as on the Mac (key code 24). `protocol/keys.v1.json` is the shared
+/// table; the test below walks every name in it.
+const ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("\u{2318}", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("rightalt", "rightoption"),
+    ("rightctrl", "rightcontrol"),
+    ("opt", "option"),
+    ("\u{2325}", "option"),
+    ("ctl", "control"),
+    ("\u{2303}", "control"),
+    ("\u{21e7}", "shift"),
+    ("ret", "return"),
+    ("\u{21a9}", "return"),
+    ("bksp", "backspace"),
+    ("del", "forwarddelete"),
+    ("pgup", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_up", "pageup"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "="),
+    ("+", "="),
+];
+
+/// The key a name stands for, lowercased, aliases resolved.
+pub fn canonical(key: &str) -> String {
+    let k = key.to_lowercase();
+    ALIASES
+        .iter()
+        .find(|(a, _)| *a == k)
+        .map_or(k, |(_, c)| (*c).to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vk {
     Code(u16),
@@ -99,7 +156,7 @@ pub enum Vk {
 }
 
 pub fn virtual_key(key: &str) -> Result<Vk, String> {
-    let k = key.to_ascii_lowercase();
+    let k = canonical(key);
     if let Some((_, vk)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(Vk::Code(*vk));
     }
@@ -110,6 +167,9 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
     }
     let mut chars = k.chars();
     match (chars.next(), chars.next()) {
+        // A control character is no key name: the layout would turn U+001B
+        // into Escape, U+0008 into Backspace (N2).
+        (Some(c), None) if c.is_control() => Err(format!("unsupported Windows key: {key:?}")),
         (Some(c), None) if c.is_ascii_alphanumeric() => Ok(Vk::Code(c.to_ascii_uppercase() as u16)),
         (Some(c), None) => Ok(Vk::NeedsLayout(c)),
         _ => Err(format!("unsupported Windows key: {key}")),
@@ -122,7 +182,7 @@ pub const EXTENDED_VKS: [u16; 16] = [
 ];
 
 pub fn is_extended(key: &str) -> bool {
-    EXTENDED.contains(&key.to_ascii_lowercase().as_str())
+    EXTENDED.contains(&canonical(key).as_str())
 }
 
 /// A global pixel to SendInput's 0..65535 absolute space over the virtual
@@ -291,7 +351,7 @@ fn buttons(b: Button) -> (u32, u32) {
 
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
-pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
+pub const EXTRA_INFO: usize = heffy_client_core::safety::EVENT_TAG as usize;
 
 /// Drive mode never starts while the user holds Shift, Ctrl, Alt or Win:
 /// plain agent input would combine with it into another shortcut.
@@ -300,7 +360,7 @@ pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
 /// ([`held_vks`]) and are left out.
 pub fn modifier_guard(is_down: &dyn Fn(u16) -> bool, agent_holds: &[u16]) -> Result<(), String> {
     if MODIFIER_VKS.iter().any(|vk| !agent_holds.contains(vk) && is_down(*vk)) {
-        return Err("bad_command: release Shift, Ctrl, Alt and Win before Freefall types".into());
+        return Err("bad_command: release Shift, Ctrl, Alt and Win before Heffy types".into());
     }
     Ok(())
 }
@@ -342,6 +402,109 @@ pub fn require_on_target(
             }
             PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if !keys_on_target => {
                 return Err("off_target_window: the target app is not in front".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// What a Private-mode drive line gets for a system shortcut (S11a).
+pub const SYSTEM_SHORTCUT: &str =
+    "off_target_window: system shortcuts (Win, Alt+Tab, Alt+Esc, Ctrl+Esc) are refused in Private mode";
+
+const VK_ESCAPE: u16 = 0x1B;
+const WIN_VKS: [u16; 2] = [0x5B, 0x5C];
+/// Left and right, and the generic VK_MENU / VK_CONTROL an alias may name.
+const ALT_VKS: [u16; 3] = [0xA4, 0xA5, 0x12];
+const CTRL_VKS: [u16; 3] = [0xA2, 0xA3, 0x11];
+
+/// Private mode in drive (S11a): SendInput goes to the whole system, so the
+/// shortcuts that start or switch to other windows are refused whatever the
+/// brain allowed: any Win key, any key, character or click while Win is
+/// held, Alt+Tab (also a typed tab under a held Alt), Alt+Esc, Ctrl+Esc and
+/// Ctrl+Shift+Esc. `held` is what the agent holds before the batch. Checked
+/// for the whole batch before anything is sent; letting go always passes.
+/// A key named by a character is judged by the key `layout` (the one the
+/// sender uses, VkKeyScanExW) makes of it; one it cannot place is refused
+/// while Ctrl, Alt or Win is down (N2).
+pub fn require_no_system_keys(
+    events: &[PlannedEvent],
+    held: &Held,
+    layout: &dyn Fn(char) -> Option<i16>,
+) -> Result<(), String> {
+    let vk = |k: &str| match virtual_key(k) {
+        Ok(Vk::Code(v)) => Some(v),
+        Ok(Vk::NeedsLayout(c)) => layout(c).and_then(|scan| layout_vk(c, scan).ok()),
+        Err(_) => None,
+    };
+    let mut down: Vec<u16> = held.keys().iter().filter_map(|k| vk(k)).collect();
+    let any = |down: &[u16], set: &[u16]| down.iter().any(|v| set.contains(v));
+    let refuse = || Err(SYSTEM_SHORTCUT.to_string());
+    for e in events {
+        match e {
+            PlannedEvent::KeyDown { key } => {
+                let Some(code) = vk(key) else {
+                    if any(&down, &WIN_VKS) || any(&down, &ALT_VKS) || any(&down, &CTRL_VKS) {
+                        return refuse();
+                    }
+                    continue;
+                };
+                if WIN_VKS.contains(&code)
+                    || any(&down, &WIN_VKS)
+                    || (code == VK_TAB && any(&down, &ALT_VKS))
+                    || (code == VK_ESCAPE && (any(&down, &ALT_VKS) || any(&down, &CTRL_VKS)))
+                {
+                    return refuse();
+                }
+                down.push(code);
+            }
+            PlannedEvent::KeyUp { key } => {
+                if let Some(code) = vk(key) {
+                    down.retain(|v| *v != code);
+                }
+            }
+            PlannedEvent::Unicode { text } => {
+                if any(&down, &WIN_VKS) || (any(&down, &ALT_VKS) && text.contains('\t')) {
+                    return refuse();
+                }
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if any(&down, &WIN_VKS) => {
+                return refuse();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Drive mode in every capture mode: no point the pointer moves to, presses
+/// or scrolls at is on Heffy's own window (`own_at`: the top-level window
+/// under the point is Heffy's, or its bundled brain's), and no key goes
+/// out while Heffy is in front (`own_front`). A page can tell the agent
+/// to open Heffy's panel and change its settings; this is what stops it.
+/// Checked for the whole batch before anything is sent. Releasing is always
+/// allowed.
+pub fn require_not_own(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    own_at: &dyn Fn(f64, f64) -> bool,
+    own_front: bool,
+) -> Result<(), String> {
+    let mut at = cursor;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                at = (*x, *y);
+                if own_at(*x, *y) {
+                    return Err(crate::winlist::OWN_WINDOW.into());
+                }
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if own_at(at.0, at.1) => {
+                return Err(crate::winlist::OWN_WINDOW.into());
+            }
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if own_front => {
+                return Err(crate::winlist::OWN_WINDOW.into());
             }
             _ => {}
         }
@@ -619,6 +782,55 @@ mod tests {
         }
     }
 
+    /// S13: every name in the shared table (`protocol/keys.v1.json`, made
+    /// from the brain's `act/keys.py`) is the key the brain means: an alias
+    /// presses what its canonical key presses, and a canonical key what its
+    /// wire name presses. `delete` and `backspace` are Backspace, `del` and
+    /// `forwarddelete` the Delete key, on both sides.
+    #[test]
+    fn every_key_name_of_the_brain_is_the_same_key_here() {
+        let t: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/keys.v1.json")).expect("keys.v1.json");
+        let keys = t["keys"].as_object().expect("keys");
+        let aliases = t["aliases"].as_object().expect("aliases");
+        let skip: Vec<&str> = t["not_on_windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let same = |a: &str, b: &str| {
+            let (va, vb) = (virtual_key(a), virtual_key(b));
+            assert!(va.is_ok(), "{a:?} is not a key here: {va:?}");
+            assert_eq!(va, vb, "{a:?} and {b:?} press different keys");
+            assert_eq!(
+                is_extended(a),
+                is_extended(b),
+                "{a:?} and {b:?} differ in the extended flag"
+            );
+        };
+        for (canonical, wire) in keys {
+            if !skip.contains(&canonical.as_str()) {
+                same(canonical, wire.as_str().unwrap());
+            }
+        }
+        for (alias, canonical) in aliases {
+            let canonical = canonical.as_str().unwrap();
+            if !skip.contains(&canonical) {
+                same(alias, keys[canonical].as_str().unwrap());
+            }
+        }
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("bksp").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("del").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("forwarddelete").unwrap(), Vk::Code(0x2E));
+        assert!(is_extended("del") && is_extended("arrowleft") && !is_extended("bksp"));
+        for k in ["ret", "opt", "super", "command", "meta", "Ctl", "PgDn"] {
+            assert!(virtual_key(k).is_ok(), "{k}");
+        }
+    }
+
     #[test]
     fn absolute_mapping_hits_the_pixel_and_refuses_outside() {
         assert_eq!(absolute(0.0, 0, 1920).unwrap(), 17);
@@ -733,7 +945,7 @@ mod tests {
             modifier_guard(&|vk| vk == 0x41, &[]).is_ok(),
             "a letter is not a modifier"
         );
-        assert_eq!(EXTRA_INFO as i64, freefall_client_core::safety::EVENT_TAG);
+        assert_eq!(EXTRA_INFO as i64, heffy_client_core::safety::EVENT_TAG);
     }
 
     #[test]
@@ -1029,7 +1241,7 @@ mod tests {
         // Notepad (1/3 at 2,000 chars). Every length up to MAX_TYPE_CHARS
         // keeps the full TYPE_GAP_MS pause. The brain sends Windows Drive at
         // most 1,000 characters in one line (dispatch.py), ~15 s of pauses.
-        use freefall_client_core::lines::MAX_TYPE_CHARS;
+        use heffy_client_core::lines::MAX_TYPE_CHARS;
         let pause_list = |text: String| -> Vec<u64> {
             let (paced, gaps) = pace_typing(&[PlannedEvent::Unicode { text }]);
             paced
@@ -1202,6 +1414,198 @@ mod tests {
                 (900.0, 0.0),
                 &on,
                 false
+            )
+            .is_ok()
+        );
+    }
+
+    /// S11a: SendInput is system-wide, so in Private mode the client itself
+    /// refuses the shortcuts that start or switch to other windows, whatever
+    /// the brain allowed: any Win key, anything while Win is held, Alt+Tab,
+    /// Alt+Esc, Ctrl+Esc and Ctrl+Shift+Esc.
+    #[test]
+    fn private_drive_refuses_system_shortcuts() {
+        let down = |k: &str| PlannedEvent::KeyDown { key: k.into() };
+        let up = |k: &str| PlannedEvent::KeyUp { key: k.into() };
+        let press = |keys: &[&str]| {
+            let mut v: Vec<PlannedEvent> = keys.iter().map(|k| down(k)).collect();
+            v.extend(keys.iter().rev().map(|k| up(k)));
+            v
+        };
+        let none = Held::default();
+        let nl = |_: char| None;
+        for combo in [
+            &["win"][..],
+            &["cmd"],
+            &["rightcmd"],
+            &["win", "e"],
+            &["win", "d"],
+            &["win", "x"],
+            &["win", "1"],
+            &["win", "v"],
+            &["alt", "tab"],
+            &["option", "tab"],
+            &["alt", "shift", "tab"],
+            &["alt", "esc"],
+            &["alt", "escape"],
+            &["control", "esc"],
+            &["ctrl", "escape"],
+            &["control", "shift", "esc"],
+            &["rightcontrol", "esc"],
+            &["rightoption", "tab"],
+        ] {
+            assert_eq!(
+                require_no_system_keys(&press(combo), &none, &nl),
+                Err(SYSTEM_SHORTCUT.to_string()),
+                "{combo:?}"
+            );
+        }
+        // `hold win` then `press r`: the key goes down while Win is held.
+        let mut held = Held::default();
+        held.apply(&down("win"));
+        assert!(require_no_system_keys(&press(&["r"]), &held, &nl).is_err());
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "r".into() }], &held, &nl).is_err());
+        assert!(
+            require_no_system_keys(&[PlannedEvent::MouseDown { button: Button::Left }], &held, &nl).is_err(),
+            "Win+click"
+        );
+        // Letting go of Win is always allowed.
+        assert!(require_no_system_keys(&[up("win")], &held, &nl).is_ok());
+        // Held Alt, then a typed tab (sent as VK_TAB) is Alt+Tab.
+        let mut alt = Held::default();
+        alt.apply(&down("alt"));
+        assert!(require_no_system_keys(&[PlannedEvent::Unicode { text: "a\tb".into() }], &alt, &nl).is_err());
+        assert!(require_no_system_keys(&press(&["tab"]), &alt, &nl).is_err());
+        // Ordinary keys and shortcuts inside the app pass.
+        for combo in [
+            &["control", "s"][..],
+            &["alt", "f4"],
+            &["alt", "f"],
+            &["tab"],
+            &["escape"],
+            &["shift", "tab"],
+            &["control", "tab"],
+            &["return"],
+        ] {
+            assert!(require_no_system_keys(&press(combo), &none, &nl).is_ok(), "{combo:?}");
+        }
+        assert!(
+            require_no_system_keys(
+                &[PlannedEvent::Unicode {
+                    text: "hi\tthere".into()
+                }],
+                &none,
+                &nl
+            )
+            .is_ok()
+        );
+    }
+
+    /// N2: a key named by a character goes through the keyboard layout, so
+    /// it is judged by the key it becomes: U+001B is Escape on every layout
+    /// (and a control character is no key name at all), so Ctrl+U+001B,
+    /// Alt+U+001B and Ctrl+Shift+U+001B are Ctrl+Esc, Alt+Esc and Task
+    /// Manager. A character the layout cannot place is refused while Ctrl,
+    /// Alt or Win is down.
+    #[test]
+    fn no_spelling_of_a_key_reaches_a_system_shortcut() {
+        let down = |k: &str| PlannedEvent::KeyDown { key: k.into() };
+        let up = |k: &str| PlannedEvent::KeyUp { key: k.into() };
+        let press = |keys: &[&str]| {
+            let mut v: Vec<PlannedEvent> = keys.iter().map(|k| down(k)).collect();
+            v.extend(keys.iter().rev().map(|k| up(k)));
+            v
+        };
+        let none = Held::default();
+        // What VkKeyScanExW answers on a US layout.
+        let us = |c: char| -> Option<i16> {
+            match c {
+                '\u{1b}' => Some(0x001B),
+                '\u{8}' => Some(0x0008),
+                '\u{3}' => Some(0x0003),
+                '\t' => Some(0x0009),
+                ';' => Some(0x00BA),
+                '`' => Some(0x00C0),
+                _ => None,
+            }
+        };
+        for c in ['\u{1b}', '\u{8}', '\u{3}', '\n', '\t', '\u{7f}', '\u{9b}'] {
+            assert!(virtual_key(&c.to_string()).is_err(), "{c:?}");
+        }
+        for combo in [
+            &["ctrl", "\u{1b}"][..],
+            &["alt", "\u{1b}"],
+            &["ctrl", "shift", "\u{1b}"],
+            &["alt", "\t"],
+        ] {
+            assert!(require_no_system_keys(&press(combo), &none, &us).is_err(), "{combo:?}");
+        }
+        let mut ctrl = Held::default();
+        ctrl.apply(&down("control"));
+        assert!(require_no_system_keys(&press(&["\u{1b}"]), &ctrl, &us).is_err());
+        // A layout that puts Escape or Tab on a printable character.
+        let odd = |c: char| -> Option<i16> { (c == '§').then_some(0x001B).or((c == '°').then_some(0x0009)) };
+        assert_eq!(
+            require_no_system_keys(&press(&["ctrl", "§"]), &none, &odd),
+            Err(SYSTEM_SHORTCUT.to_string())
+        );
+        assert!(require_no_system_keys(&press(&["alt", "°"]), &none, &odd).is_err());
+        // Not on the layout: refused under Ctrl, Alt or Win; alone it is
+        // refused later, when the keys are built.
+        assert!(require_no_system_keys(&press(&["alt", "é"]), &none, &|_| None).is_err());
+        assert!(require_no_system_keys(&press(&["ctrl", "é"]), &none, &|_| None).is_err());
+        assert!(require_no_system_keys(&press(&["é"]), &none, &|_| None).is_ok());
+        // Punctuation shortcuts inside the app still pass.
+        assert!(require_no_system_keys(&press(&["ctrl", ";"]), &none, &us).is_ok());
+        assert!(require_no_system_keys(&press(&["ctrl", "`"]), &none, &us).is_ok());
+    }
+
+    #[test]
+    fn drive_never_touches_heffy_itself() {
+        let own = |x: f64, _y: f64| x >= 1500.0; // Heffy's panel covers x >= 1500
+        let own_err = Err(crate::winlist::OWN_WINDOW.to_string());
+        let click = |x| {
+            [
+                PlannedEvent::MouseMove { x, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        };
+        assert!(require_not_own(&click(100.0), (1600.0, 0.0), &own, false).is_ok());
+        assert_eq!(require_not_own(&click(1600.0), (100.0, 0.0), &own, false), own_err);
+        // A press or scroll where the pointer already is, over the panel.
+        for e in [
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::Scroll { dx: 0, dy: 3 },
+        ] {
+            assert_eq!(require_not_own(&[e], (1600.0, 0.0), &own, false), own_err);
+        }
+        // A drag onto the panel is refused as a whole.
+        let drag = [
+            PlannedEvent::MouseMove { x: 100.0, y: 10.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 1700.0, y: 10.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        assert_eq!(require_not_own(&drag, (0.0, 0.0), &own, false), own_err);
+        // No key while Heffy is in front (its shortcut, a pasted key, a
+        // Tab to the next setting); letting go always works.
+        for e in [
+            PlannedEvent::Unicode { text: "sk-or-".into() },
+            PlannedEvent::KeyDown { key: "tab".into() },
+        ] {
+            assert_eq!(require_not_own(std::slice::from_ref(&e), (0.0, 0.0), &own, true), own_err);
+            assert!(require_not_own(&[e], (0.0, 0.0), &own, false).is_ok());
+        }
+        assert!(
+            require_not_own(
+                &[
+                    PlannedEvent::KeyUp { key: "control".into() },
+                    PlannedEvent::MouseUp { button: Button::Left }
+                ],
+                (1600.0, 0.0),
+                &own,
+                true
             )
             .is_ok()
         );

@@ -17,7 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "clients/windows/packaging/build-msi.ps1").read_text(encoding="utf-8")
-LAUNCHER = (ROOT / "clients/windows/packaging/freefall-brain.cmd").read_text(encoding="utf-8")
+LAUNCHER = (ROOT / "clients/windows/packaging/heffy-brain.cmd").read_text(encoding="utf-8")
 WORKFLOWS = {
     name: (ROOT / ".github/workflows" / name).read_text(encoding="utf-8") for name in ("ci.yml", "release.yml")
 }
@@ -64,12 +64,14 @@ def test_every_python_org_binary_needs_its_exact_signer():
     psf = re.search(r"\$PsfThumbprints = @\((.*?)\n\)", SCRIPT, re.S).group(1)
     ms = dict(re.findall(r'"([0-9A-F]+)" = "([^"]+)"', re.search(r"\$MsSigners = @\{(.*?)\n\}", SCRIPT, re.S).group(1)))
     thumbs = re.findall(r'"([0-9A-F]+)"', psf) + list(ms)
-    assert len(thumbs) == 5 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
+    assert len(thumbs) == 6 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
     # The runtime DLLs' own signature, and the Windows system catalog's that a
-    # Windows runner reported for vcruntime140_1.dll (public msi job, 49a36d7).
+    # Windows runner reported for vcruntime140_1.dll (public msi job, 49a36d7),
+    # and the catalog's newer certificate on Windows 11 build 26300.
     assert ms == {
         "2650247AC56048BC7928663C02733D25898A1D6E": "Microsoft Windows Software Compatibility Publisher",
         "AD714D3C4B2B794A95441375C954130E9109EF4C": "Microsoft Windows",
+        "667BBA1E1F478221AA65DE4F75187A751B03A453": "Microsoft Windows",
     }
     for ext in (".exe", ".dll", ".pyd"):
         assert f'"{ext}"' in SCRIPT
@@ -104,13 +106,13 @@ def test_site_packages_is_on_the_embeddable_path_and_pip_runs_on_a_matching_host
 
 
 def test_the_brain_starts_isolated():
-    assert '"%~dp0brain\\python\\python.exe" -I -B -m freefall.cli serve %*' in LAUNCHER
+    assert '"%~dp0brain\\python\\python.exe" -I -B -m heffy.cli serve %*' in LAUNCHER
 
 
 def test_ci_and_release_build_the_msi_with_a_host_python_of_the_same_minor():
     minor = ".".join(default("PythonVersion").split(".")[:2])
     for name, text in WORKFLOWS.items():
-        assert "FREEFALL_PY_URL" not in text and "FREEFALL_PY_SHA256" not in text, name
+        assert "HEFFY_PY_URL" not in text and "HEFFY_PY_SHA256" not in text, name
         job = msi_job(text)
         assert "actions/setup-python@" in job, name
         assert f'python-version: "{minor}"' in job, name
@@ -134,9 +136,13 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
     pins = dmg.check_target_lock("windows")  # raises on any difference
     lock = dmg.parse_lock(dmg.WINDOWS_LOCK.read_text())
     assert set(lock) == set(pins) and lock["pywin32"][0] == "312" and "setuptools" in lock
-    assert not any(n.startswith("pyobjc") for n in lock) and "onnxruntime" not in lock
-    # The macOS lock is unchanged: pywin32 only applies on win32.
-    assert "pywin32" not in dmg.parse_lock(dmg.LOCK.read_text())
+    assert not any(n.startswith("pyobjc") for n in lock)
+    # On-device speech ships in the MSI as in the DMG, with humanfriendly's
+    # Windows-only pyreadline3 (pip check fails without it).
+    assert {"onnxruntime", "onnx-asr", "numpy", "pyreadline3"} <= set(lock)
+    # The macOS lock is unchanged: pywin32 and pyreadline3 only apply on win32.
+    mac = dmg.parse_lock(dmg.LOCK.read_text())
+    assert "pywin32" not in mac and "pyreadline3" not in mac and "onnxruntime" in mac
     dmg.check_target_lock("macos")
 
 

@@ -20,20 +20,34 @@ from PIL import Image
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
-from freefall.cli import _key_vendor, chatgpt_plan_check
-from freefall.config import Config
-from freefall.providers import chatgpt, get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.server import Hub
-from freefall.server.session import HEADER
-from freefall.types import Frame
+from heffy.cli import _key_vendor, chatgpt_plan_check
+from heffy.config import Config
+from heffy.providers import chatgpt, get_provider
+from heffy.providers.base import Message, ProviderError
+from heffy.server import Hub
+from heffy.server.session import HEADER
+from heffy.types import Frame
 
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# These stub a POSIX `codex` (a shebang script) and change POSIX mode bits.
+# Windows trusts codex.exe or codex.cmd by owner and ACL instead: the codex
+# fixture below makes a codex.cmd there, and tests/test_codex_windows.py
+# covers the Windows lookup.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX codex stub and mode bits")
+
+
+def only_me_can_write(folder: Path) -> None:
+    """Windows: an ACL like a profile folder's (this user only), so the folder
+    is trusted. A pytest temp folder inherits %TEMP%'s ACL, which may grant
+    other local accounts write access."""
+    import subprocess
+
+    sid = chatgpt._windows_sid()
+    subprocess.run(
+        ["icacls", str(folder), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"], check=True, capture_output=True
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -47,22 +61,28 @@ def _ignore_real_codex_install(monkeypatch):
 
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
-    """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
+    """A `codex` executable that is the stub, plus its JSONL log. Heffy gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
-    if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
-    exe = tmp_path / "bin" / "codex"
+    windows = sys.platform == "win32"
+    exe = tmp_path / "bin" / ("codex.cmd" if windows else "codex")
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
+    script = (
+        "import json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
+        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n"
     )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    if windows:
+        # npm's shim does the same: cmd.exe runs a program with the arguments.
+        only_me_can_write(tmp_path)
+        wrapper = tmp_path / "bin" / "codex_stub_main.py"
+        wrapper.write_text(script, encoding="utf-8")
+        exe.write_text(f'@"{sys.executable}" "{wrapper}" %*\r\n', encoding="utf-8")
+    else:
+        exe.write_text(f"#!{sys.executable}\n" + script, encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def mode(value):
         settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": value}), encoding="utf-8")
@@ -111,7 +131,7 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     # An explicit absolute path wins and must be a trusted executable file.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=home) == str(exe)
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(tmp_path / "missing")), env={}, home=home) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
+    assert chatgpt.find_codex(None, env={"HEFFY_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
 
 
 def unexpected_status(_):
@@ -119,12 +139,14 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """No getuid and no Windows ACL check (a platform with neither). Neither
+    discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(chatgpt, "_windows_sid", lambda: None)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
-    monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
+    monkeypatch.delenv("HEFFY_CODEX_BIN", raising=False)
 
     assert chatgpt.find_codex() is None
     assert chatgpt.trusted_executable(exe) is None
@@ -153,7 +175,7 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
     # A relative explicit choice is refused too, even though ./codex exists.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin="codex"), env={}, home=nobody) is None
     assert chatgpt.find_codex(SimpleNamespace(codex_bin="./codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": "codex"}, home=nobody) is None
+    assert chatgpt.find_codex(None, env={"HEFFY_CODEX_BIN": "codex"}, home=nobody) is None
     # An absolute PATH folder that is not the current folder is fine.
     other = make_exe(tmp_path / "tools/codex")
     assert chatgpt.find_codex(None, env={"PATH": f".:{other.parent}"}, home=nobody) == str(other)
@@ -161,18 +183,18 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
 
 
 def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, capsys):
-    import freefall.config as config
+    import heffy.config as config
 
     planted = make_exe(tmp_path / "repo/tools/codex")
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path / "repo")
-    (tmp_path / "repo/freefall.toml").write_text(
+    (tmp_path / "repo/heffy.toml").write_text(
         f'codex_bin = {json.dumps(str(planted))}\ncodex_effort = "medium"\n', encoding="utf-8"
     )
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
     assert "codex_bin" in capsys.readouterr().err
-    assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
+    assert config.load_config(tmp_path / "repo/heffy.toml").codex_bin == str(planted)  # explicit --config
 
 
 @posix_only
@@ -224,7 +246,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     expected = "lookup skipped" if chatgpt.ownership_issue() else "not found"
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)
-        monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
+        monkeypatch.delenv("HEFFY_CODEX_BIN", raising=False)
         line, _ = chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status)
         assert expected in line
     assert not marker.exists()
@@ -249,6 +271,9 @@ def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
+    if sys.platform == "win32":
+        # What a Windows program needs to start and find the profile; still no keys.
+        env = {k for k in env if k.upper() not in chatgpt._WINDOWS_ENV_KEEP | {"PROMPT"}}  # cmd.exe sets PROMPT
     assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
 
 
@@ -399,7 +424,7 @@ def test_app_server_must_prove_no_mcp_server_is_on(codex, monkeypatch, mode, mat
 def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
-    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
+    monkeypatch.setenv("HEFFY_APP_KEYS", "OPENAI_API_KEY")
     monkeypatch.setenv("PATH", f".:{codex.home}/bin:/usr/bin")
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
@@ -415,7 +440,7 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     }
     assert kinds == {"features", "mcp", "app-server"}
     for e in runs:
-        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS"} & set(e["env"]), e["argv"]
+        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "HEFFY_APP_KEYS"} & set(e["env"]), e["argv"]
         assert all(os.path.isabs(d) for d in e["path"].split(os.pathsep)), e["path"]
         assert e["cwd"] in (str(Path.home().resolve()), str((codex.home / "data" / "chatgpt-workdir").resolve()))
 
@@ -506,7 +531,7 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
                 **note(
                     "item/tool/call",
                     callId="c",
-                    tool="freefall_commands",
+                    tool="heffy_commands",
                     arguments={"lines": ["press cmd+t", 'done "ok"']},
                 ),
             }
@@ -523,7 +548,7 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     assert answer["result"]["success"] is True and answer["result"]["contentItems"][0]["type"] == "inputText"
     start = next(m for m in t.sent if m.get("method") == "thread/start")["params"]
     assert start["sandbox"] == "read-only" and start["approvalPolicy"] == "never" and start["ephemeral"] is True
-    assert [tool["name"] for tool in start["dynamicTools"]] == ["freefall_commands"]
+    assert [tool["name"] for tool in start["dynamicTools"]] == ["heffy_commands"]
     init = next(m for m in t.sent if m.get("method") == "initialize")["params"]
     assert init["capabilities"] == {"experimentalApi": True}
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
@@ -577,7 +602,7 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
         await t.from_codex.put(
             {
                 "id": 7,
-                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['done "ok"']}),
+                **note("item/tool/call", callId="c", tool="heffy_commands", arguments={"lines": ['done "ok"']}),
             }
         )
 
@@ -650,7 +675,7 @@ def test_stopping_mid_turn_interrupts_codex():
         await t.from_codex.put(
             {
                 "id": 7,
-                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ["press cmd+t"]}),
+                **note("item/tool/call", callId="c", tool="heffy_commands", arguments={"lines": ["press cmd+t"]}),
             }
         )
 
@@ -686,7 +711,8 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert methods[5] == "thread/start"  # the MCP check (two pages) passes before any thread starts
     start = sent[methods.index("thread/start")]["params"]
     assert Path(start["cwd"]) == codex.home / "data" / "chatgpt-workdir"  # an empty folder, not the user's project
-    assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
+    if sys.platform != "win32":  # Windows keeps it private by the data folder's ACL, not mode bits
+        assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
     assert not list(Path(start["cwd"]).iterdir())
 
 
@@ -749,8 +775,8 @@ async def send(ws, kind, **data):
 
 
 def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
-    """The done check: speech-free text task -> Freefall brain -> chatgpt: provider ->
-    stub Codex app-server -> freefall_commands tool -> safety gate -> dry-run
+    """The done check: speech-free text task -> Heffy brain -> chatgpt: provider ->
+    stub Codex app-server -> heffy_commands tool -> safety gate -> dry-run
     command for the FixtureApp client, acknowledged, task done."""
     cfg = Config(provider="chatgpt:", decider="local", codex_bin=codex.exe, data_dir=str(codex.home / "data"))
 
@@ -808,3 +834,56 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+def test_model_list_pages_and_marks_the_default():
+    class Models(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if "id" not in msg or "method" not in msg:
+                return
+            method, rid, params = msg["method"], msg["id"], msg.get("params") or {}
+            if method == "model/list":
+                if not params.get("cursor"):
+                    result = {"data": [{"id": "a", "displayName": "Model A"}], "nextCursor": "p2"}
+                else:
+                    result = {"data": [{"model": "b", "isDefault": True}, {"id": "a"}], "nextCursor": None}
+            else:
+                result = {}
+            self.from_codex.put_nowait({"id": rid, "result": result})
+
+    async def go():
+        t = Models()
+        client = chatgpt.CodexClient(t)
+        client._reader = asyncio.create_task(client._read_loop())
+        try:
+            return await client.list_models(), t.sent
+        finally:
+            await client.close()
+
+    rows, sent = asyncio.run(go())
+    assert [row["id"] for row in rows] == ["b", "a"]
+    assert rows[0]["recommended"] is True and rows[1]["recommended"] is False
+    assert [m["method"] for m in sent if m.get("method") == "model/list"] == ["model/list", "model/list"]
+    assert next(m for m in sent if m.get("method") == "model/list")["params"]["includeHidden"] is False
+
+
+def test_connect_lists_the_codex_plan_models_live(codex):
+    from heffy import connect
+
+    cfg = Config(codex_bin=codex.exe, data_dir=str(codex.home / "data"))
+    out = connect.choices(cfg)
+    rows = out["chatgpt"]
+    assert [row["id"] for row in rows] == ["gpt-6", "gpt-6-mini"]
+    assert rows[0]["recommended"] is True and rows[0]["name"] == "GPT-6"
+    assert any(e.get("in", {}).get("method") == "model/list" for e in codex.entries())
+    assert out["codex"] == rows
+
+
+def test_connect_falls_back_to_codex_default_when_signed_out(codex):
+    from heffy import connect
+
+    codex.mode("signed-out")
+    cfg = Config(codex_bin=codex.exe, data_dir=str(codex.home / "data"))
+    rows = connect.choices(cfg)["chatgpt"]
+    assert len(rows) == 1 and rows[0]["id"] == "" and rows[0]["recommended"] is True
+    assert not any(e.get("in", {}).get("method") == "model/list" for e in codex.entries())

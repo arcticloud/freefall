@@ -5,8 +5,10 @@ the categories of Adel Dahani's (Platform) review of #332: reverse order,
 modifier orders and right-hand keys, mixed chords, splits across other
 actions, every sequence again with concurrent assess() and in-order
 finalize() (the way the brain streams lines), Windows and Linux key names,
-and controls. No real model: a fake decider scores every action 0, so only
-the combo rules can make a line ask; nobody confirms, so an ask is a deny.
+and controls. No real model: a fake decider scores every action 0 and the
+focus is a text field (where a plain Delete asks nothing, B2 review N6), so
+only the combo rules can make a line ask; nobody confirms, so an ask is a
+deny.
 """
 
 import asyncio
@@ -15,12 +17,12 @@ import pytest
 
 from brain_host import as_brain_host
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
-from freefall.server.dispatch import WireGate
-from freefall.server.session import Session
+from heffy.commands import parse_line
+from heffy.config import Config
+from heffy.decide.fake import FakeDecider
+from heffy.safety.gate import SafetyGate
+from heffy.server.dispatch import WireGate
+from heffy.server.session import Session
 
 MAC_SPLITS = [
     # public #332's own cases
@@ -55,19 +57,26 @@ PC_SPLITS = [
 ]
 
 
+FIELD = {"role": "field", "title": "Notes"}
+
+
 def gate(platform="macos", **kw):
     return SafetyGate(FakeDecider({"risk": 0}), live=True, platform=platform, **kw)
 
 
+async def in_field(g, cmd):
+    return await g.finalize(cmd, await g.assess(cmd, targets=[FIELD]))
+
+
 async def in_order(g, lines):
-    return [await g.check(parse_line(line)) for line in lines]
+    return [await in_field(g, parse_line(line)) for line in lines]
 
 
 async def streamed(g, lines):
     """Assess every line at once, before any has run, then finalize in
     order: what the brain does with a streamed turn."""
     cmds = [parse_line(line) for line in lines]
-    assessed = await asyncio.gather(*(g.assess(c) for c in cmds))
+    assessed = await asyncio.gather(*(g.assess(c, targets=[FIELD]) for c in cmds))
     return [await g.finalize(c, v) for c, v in zip(cmds, assessed)]
 
 
@@ -129,7 +138,7 @@ def wire_check(reported, lines, confirmations=True, platform="macos"):
                 return False
 
             g.confirm = confirm
-            return [await g.check(parse_line(line)) for line in lines], asked
+            return [await in_field(g, parse_line(line)) for line in lines], asked
         finally:
             s.tasks.close()
 
@@ -191,9 +200,9 @@ def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
 
     async def go():
         g = gate(platform)
-        await g.check(parse_line("hold delete"))
-        declined = await g.check(parse_line(f"hold {modifier}"))  # asks (it joins delete), nobody confirms
-        return declined, g.held, await g.check(parse_line("release delete"))
+        await in_field(g, parse_line("hold delete"))
+        declined = await in_field(g, parse_line(f"hold {modifier}"))  # asks (it joins delete), nobody confirms
+        return declined, g.held, await in_field(g, parse_line("release delete"))
 
     declined, held, _ = asyncio.run(go())
     assert declined.action == "deny" and modifier not in held

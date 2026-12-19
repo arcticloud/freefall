@@ -1,4 +1,4 @@
-"""The machine-readable protocol (protocol/freefall-protocol.v1.json) against
+"""The machine-readable protocol (protocol/heffy-protocol.v1.json) against
 the Python brain and the Swift client. No sockets, no models, no OS input.
 
 - the schema is valid and every example validates;
@@ -20,12 +20,12 @@ import pytest
 from jsonschema import Draft202012Validator
 from PIL import Image
 
-import freefall
-from freefall.config import Config
-from freefall.server import session as session_mod
-from freefall.server.session import HEADER, MODES, Session
+import heffy
+from heffy.config import Config
+from heffy.server import session as session_mod
+from heffy.server.session import HEADER, MODES, Session
 
-SPEC_NAME = "protocol/freefall-protocol.v1.json"
+SPEC_NAME = "protocol/heffy-protocol.v1.json"
 C2B, B2C = "client-to-brain", "brain-to-client"
 
 
@@ -40,7 +40,7 @@ ROOT = repo_root()
 SPEC = json.loads((ROOT / SPEC_NAME).read_text(encoding="utf-8"))
 DEFS = SPEC["$defs"]
 VALIDATOR = Draft202012Validator(SPEC)
-PKG = Path(freefall.__file__).resolve().parent
+PKG = Path(heffy.__file__).resolve().parent
 
 
 def events(direction: str) -> dict[str, str]:
@@ -96,6 +96,20 @@ def test_envelope_enum_and_dispatch_cover_every_event_once():
     assert routed == {**c2b, **b2c}
 
 
+def test_every_capability_the_brain_reads_is_in_the_spec():
+    """After merges that each added a capability (wake, ax.at, open): the
+    brain reads none the spec does not list, and the spec lists none that
+    neither the brain nor a client uses."""
+    src = ROOT / "src" / "heffy"
+    read = set()
+    for path in src.rglob("*.py"):
+        read |= set(re.findall(r'"([a-z.]+)" (?:not )?in self\.capabilities', path.read_text(encoding="utf-8")))
+    listed = set(SPEC["x-capabilities"])
+    assert read and read <= listed, sorted(read - listed)
+    # Client-side only: the brain never checks them by name.
+    assert listed - read <= {"ax.elements", "live", "voice.out"}, sorted(listed - read)
+
+
 def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
@@ -112,6 +126,16 @@ def test_bad_frames_are_rejected():
         )
     )
     assert errors({"type": "unknown.event", "data": {}})
+
+
+def test_push_to_talk_end_may_carry_the_pointer():
+    """The macOS app sends where the pointer was when the talk keys were
+    released (ClientSession.endAudio); the brain reads it (session.py)."""
+    assert not errors(envelope("input.audio.end", {}))
+    assert not errors(envelope("input.audio.end", {"pointer": {"x": 132, "y": 74.5}}))
+    assert errors(envelope("input.audio.end", {"pointer": {"x": 1}}))
+    assert errors(envelope("input.audio.end", {"text": "hi"}))
+    assert errors(envelope("live.stop", {"pointer": {"x": 1, "y": 2}}))  # live.stop stays empty
 
 
 def test_media_header_and_modes_match_the_brain():
@@ -235,8 +259,8 @@ DELETING_COMBOS = ("press cmd+delete", "press shift+del")
 
 
 def confirmed_combo(session) -> str:
-    from freefall.commands import parse_line
-    from freefall.server.dispatch import WireGate
+    from heffy.commands import parse_line
+    from heffy.server.dispatch import WireGate
 
     gate = WireGate(session, None)
     for line in DELETING_COMBOS:
@@ -253,8 +277,8 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     # client names no platform).
     from types import SimpleNamespace
 
-    from freefall import platforms
-    from freefall.act import keys
+    from heffy import platforms
+    from heffy.act import keys
 
     for module in (keys, platforms):
         monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
@@ -314,7 +338,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
 
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
-    for rel in ("app/Sources/FreefallCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
+    for rel in ("app/Sources/HeffyCore/Protocol.swift", "clients/macos/Sources/HeffyCore/Protocol.swift"):
         if (ROOT / rel).is_file():
             return (ROOT / rel).read_text(encoding="utf-8")
     pytest.skip("Swift client not in this checkout")

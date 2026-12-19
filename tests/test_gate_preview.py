@@ -1,6 +1,8 @@
 """computer.safety.started names where a line will act, so the overlay can fly
-there while the gate decides. Feedback only: a line the user declines still
-never reaches the client."""
+there. It goes out once the gate decided, and carries the point only for a
+line the gate allows unasked (S14a): a line that asks shows no point before
+the person answered, so the model cannot choose where the question appears.
+Feedback only: a line the user declines never reaches the client."""
 
 import asyncio
 import json
@@ -8,7 +10,7 @@ import json
 from brain_host import as_brain_host
 from test_server import ack, client, send
 
-from freefall.providers.fake import FakeProvider
+from heffy.providers.fake import FakeProvider
 
 
 def planner(monkeypatch, *lines):
@@ -19,7 +21,7 @@ def planner(monkeypatch, *lines):
             for line in lines:
                 yield line + "\n"
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
 
 async def run_task(mode="dry-run", approve=True, stop_when=None):
@@ -55,7 +57,7 @@ async def run_task(mode="dry-run", approve=True, stop_when=None):
         return seen, list(s.acted)
 
 
-def test_started_carries_the_target_before_the_gate_answers(monkeypatch):
+def test_started_carries_the_target_of_an_allowed_line_before_the_command(monkeypatch):
     planner(monkeypatch, "click 4 6", 'done "ok"')
     seen, acted = asyncio.run(run_task())
     kinds = [e["type"] for e in seen]
@@ -74,13 +76,13 @@ def test_lines_without_a_point_send_no_target(monkeypatch):
     assert started and all("target" not in d and "frame_seq" not in d for d in started)
 
 
-def test_a_declined_line_shows_its_target_but_never_reaches_the_client(monkeypatch):
-    from freefall.safety.gate import SafetyGate, Verdict
+def test_a_line_that_asks_shows_no_target_and_never_reaches_the_client_when_declined(monkeypatch):
+    from heffy.safety.gate import SafetyGate, Verdict
 
-    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
-    from freefall.server import dispatch
+    from heffy.server import dispatch
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
     # This planner stands in for a real model: Background asks before a
@@ -89,14 +91,35 @@ def test_a_declined_line_shows_its_target_but_never_reaches_the_client(monkeypat
     planner(monkeypatch, "click 4 6", 'done "ok"')
     seen, acted = asyncio.run(run_task("background", approve=False))
     kinds = [e["type"] for e in seen]
-    assert seen[kinds.index("computer.safety.started")]["data"]["target"]["x"] == 4
     assert "confirm.request" in kinds
+    # No point before the person answered: nothing for the overlay to fly
+    # to, and so nothing to take back.
+    assert not any("target" in e["data"] for e in seen if e["type"] == "computer.safety.started")
+    assert kinds.index("computer.safety.started") < kinds.index("confirm.request")
     assert not any(
         c["line"] == "click 4 6" for e in seen if e["type"] == "computer.commands" for c in e["data"]["cmds"]
     )
     assert not acted
-    # The brain withdraws the preview, so the overlay goes back.
-    assert withdrawn(seen) == [seen[kinds.index("computer.safety.started")]["data"]["cmd_id"]]
+    assert withdrawn(seen) == []
+
+
+def test_a_line_that_asks_shows_its_target_only_with_the_command_after_a_yes(monkeypatch):
+    from heffy.safety.gate import SafetyGate, Verdict
+    from heffy.server import dispatch
+
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
+        return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
+
+    monkeypatch.setattr(SafetyGate, "assess", risky)
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    planner(monkeypatch, "click 4 6", 'done "ok"')
+    seen, acted = asyncio.run(run_task("background", approve=True))
+    kinds = [e["type"] for e in seen]
+    asked = kinds.index("confirm.request")
+    assert not any("target" in e["data"] for e in seen[:asked] if e["type"] == "computer.safety.started")
+    sent = next(e["data"]["cmds"][0] for e in seen if e["type"] == "computer.commands")
+    assert sent["line"] == "click 4 6" and sent["target"]["x"] == 4
+    assert [a[2] for a in acted] == ["click 4 6"]
 
 
 def withdrawn(seen):
@@ -114,7 +137,7 @@ def turns(monkeypatch, *replies):
             for line in replies[len(calls) - 1] if len(calls) <= len(replies) else ['done "ok"']:
                 yield line + "\n"
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: Planner())
 
 
 def test_a_sent_line_is_never_withdrawn(monkeypatch):
@@ -124,7 +147,7 @@ def test_a_sent_line_is_never_withdrawn(monkeypatch):
 
 
 def test_an_allowed_line_dropped_as_stale_is_withdrawn(monkeypatch):
-    from freefall.server import dispatch
+    from heffy.server import dispatch
 
     monkeypatch.setattr(dispatch, "stale", lambda *a: True)  # the screen moved under the target
     turns(monkeypatch, ["click 4 6"])
@@ -136,21 +159,23 @@ def test_an_allowed_line_dropped_as_stale_is_withdrawn(monkeypatch):
     assert started["cmd_id"] not in sent and not acted
 
 
-def test_a_line_the_repeat_guard_skips_is_withdrawn(monkeypatch):
-    from freefall.brain.loop import Brain
+def test_a_line_the_repeat_guard_skips_shows_no_target(monkeypatch):
+    # The guard denies the line in the gate: no point goes out, so there is
+    # nothing to withdraw.
+    from heffy.brain.loop import Brain
 
     monkeypatch.setattr(Brain, "_repeats", lambda self, cmd: cmd.verb == "click")
     turns(monkeypatch, ["click 4 6"])
     seen, acted = asyncio.run(run_task())
-    started = next(e["data"] for e in seen if e["type"] == "computer.safety.started" and "target" in e["data"])
-    assert started["cmd_id"] in withdrawn(seen) and not acted
+    assert not any("target" in e["data"] for e in seen if e["type"] == "computer.safety.started")
+    assert withdrawn(seen) == [] and not acted
 
 
 def test_a_line_stopped_after_the_working_label_is_withdrawn(monkeypatch):
     # #168: WireSink checks the stop again after its "Working" label and posts
     # nothing; that line never went out, so its preview is taken back.
-    from freefall.brain.loop import Brain
-    from freefall.server.session import Session
+    from heffy.brain.loop import Brain
+    from heffy.server.session import Session
 
     stopped = []
     label, stopping = Session.label, Brain._stopping

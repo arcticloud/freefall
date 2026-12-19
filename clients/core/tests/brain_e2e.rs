@@ -2,7 +2,7 @@
 //! (`fake:demo`), over a loopback WebSocket. Fake OS backends: nothing on
 //! this machine is captured or touched.
 //!
-//! Runs when FREEFALL_PYTHON points at a Python with the brain installed
+//! Runs when HEFFY_PYTHON points at a Python with the brain installed
 //! (`make test-clients` sets it); skipped otherwise.
 
 use std::io::{BufRead, BufReader};
@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::fakes;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::{BrainEvent, Mode};
-use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::transport::WsTransport;
-use freefall_client_core::{Client, ClientConfig};
+use heffy_client_core::fakes;
+use heffy_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use heffy_client_core::protocol::{BrainEvent, Mode};
+use heffy_client_core::safety::ConfirmPolicy;
+use heffy_client_core::transport::WsTransport;
+use heffy_client_core::{Client, ClientConfig};
 
 const APP: TargetBinding = TargetBinding {
     pid: 4242,
@@ -48,8 +48,8 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
-    let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
-        eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
+    let Ok(python) = std::env::var("HEFFY_PYTHON") else {
+        eprintln!("skipped: set HEFFY_PYTHON to a Python with the brain installed");
         return None;
     };
     let root = repo();
@@ -107,9 +107,9 @@ fn dry_run_demo_with_the_real_brain_posts_nothing() {
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(None);
     let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
-    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), t, backends);
+    let mut c = Client::new(ClientConfig::new("heffy-test/0.1"), t, backends);
     let created = c.start(Duration::from_secs(5)).unwrap();
-    assert_eq!(created.brain, "freefall/0.2");
+    assert_eq!(created.brain, "heffy/0.2");
     run_demo(&mut c);
     let lines: Vec<&str> = c.results.iter().map(|r| r.cmd_id.as_str()).collect();
     assert!(c.results.len() >= 4, "{lines:?}");
@@ -126,11 +126,11 @@ fn dry_run_demo_with_the_real_brain_posts_nothing() {
 
 #[test]
 fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
-    use freefall_client_core::runner::{Args, parse_args, run};
+    use heffy_client_core::runner::{Args, parse_args, run};
 
     let Some(b) = brain() else { return };
     let mut args = parse_args(&["--fake".into(), "--brain".into(), b.url.clone()]).unwrap();
-    let request = |args: &Args| run("freefall-test/0.1", args, fakes::backends(None).0);
+    let request = |args: &Args| run("heffy-test/0.1", args, fakes::backends(None).0);
     args.seconds = 0;
     assert!(request(&args).is_ok());
     args.text = Some("show me a dry run".into());
@@ -147,8 +147,8 @@ fn a_bare_run_says_it_was_a_connection_check() {
     // No --text used to print only the session line and exit 0 (#793).
     let Some(b) = brain() else { return };
     let args: Vec<String> = ["--fake", "--brain", &b.url].iter().map(|s| s.to_string()).collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
-    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    let a = heffy_client_core::runner::parse_args(&args).unwrap();
+    let out = heffy_client_core::runner::run("heffy-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out.iter().any(|l| l == "no --text: connection check only"), "{out:?}");
     // The fake app's window was there, so the first frame went out.
     assert!(!out.iter().any(|l| l == "first capture sent no frame"), "{out:?}");
@@ -163,9 +163,9 @@ fn a_refused_first_capture_leaves_a_line() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let a = heffy_client_core::runner::parse_args(&args).unwrap();
     // backends(None): the bound app has no window, so the plan refuses.
-    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    let out = heffy_client_core::runner::run("heffy-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out.iter().any(|l| l == "first capture sent no frame"), "{out:?}");
     assert!(out.iter().any(|l| l == "capture: no frame: NoTargetWindow"), "{out:?}");
 }
@@ -178,9 +178,9 @@ fn runner_takes_the_largest_seconds_without_overflowing() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let mut a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let mut a = heffy_client_core::runner::parse_args(&args).unwrap();
     a.seconds = u64::MAX;
-    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    let out = heffy_client_core::runner::run("heffy-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
 }
 
@@ -199,8 +199,8 @@ fn the_binaries_runner_finishes_the_demo() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
-    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    let a = heffy_client_core::runner::parse_args(&args).unwrap();
+    let out = heffy_client_core::runner::run("heffy-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out[0].starts_with("session s_"), "{out:?}");
     assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
     assert!(
@@ -224,22 +224,22 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let a = heffy_client_core::runner::parse_args(&args).unwrap();
     // The user presses Esc twice on the monitor's second poll.
     let mut polls = 0;
-    let esc = |t| freefall_client_core::safety::UserEvent {
-        kind: freefall_client_core::safety::UserEventKind::KeyDown { escape: true },
+    let esc = |t| heffy_client_core::safety::UserEvent {
+        kind: heffy_client_core::safety::UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
     };
-    let hooks = freefall_client_core::runner::RunHooks {
-        target: freefall_client_core::runner::FAKE_TARGET,
+    let hooks = heffy_client_core::runner::RunHooks {
+        target: heffy_client_core::runner::FAKE_TARGET,
         user_events: Box::new(move || {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
     };
-    let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
+    let out = heffy_client_core::runner::run_with("heffy-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
     assert!(!out.iter().any(|l| l.contains("timed out")), "{out:?}");
 }
@@ -265,7 +265,7 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
         rect: [540, 340, 200, 40],
         ..Default::default()
     });
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    let mut cfg = ClientConfig::new("heffy-test/0.1");
     cfg.mode = Mode::Background;
     cfg.scope = CaptureScope::Private {
         display: 1,
@@ -287,4 +287,57 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+/// The app's path: the driver thread, push to talk with the brain's fake
+/// speech-to-text (`fake:search`), and the task the spoken request starts.
+#[test]
+fn push_to_talk_through_the_driver_starts_a_task() {
+    use heffy_client_core::driver::{DriverOptions, Inbound, spawn_session};
+    use heffy_client_core::protocol::{CAP_LIVE, CAP_VOICE_OUT, Point};
+    use heffy_client_core::session::SessionEvent;
+
+    let Some(b) = brain() else { return };
+    let mut cfg = ClientConfig::new("heffy-test/0.1");
+    cfg.confirm = ConfirmPolicy::Ask;
+    cfg.extra_capabilities = vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()];
+    let h = spawn_session(
+        cfg,
+        &b.url,
+        || Ok(fakes::backends(None).0),
+        || Ok(Box::new(Vec::new)),
+        DriverOptions::default(),
+    )
+    .unwrap();
+    let wait = |what: &dyn Fn(&SessionEvent) -> bool, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(100)) {
+                if what(&e) {
+                    return e;
+                }
+                seen.push(e);
+            }
+        }
+        panic!("no {label}: {seen:?}");
+    };
+    wait(&|e| matches!(e, SessionEvent::Connected(_)), "session");
+    // One second of a 220 Hz tone at about -12 dBFS, in 40 ms chunks: speech
+    // enough for the brain's silence check, words from the fake transcriber.
+    let samples: Vec<i16> = (0..24_000)
+        .map(|i| ((i as f64 * 220.0 * std::f64::consts::TAU / 24_000.0).sin() * 8_000.0) as i16)
+        .collect();
+    for chunk in samples.chunks(960) {
+        let pcm: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert!(h.send(Inbound::Audio(pcm.into())));
+    }
+    h.send(Inbound::AudioEnd {
+        pointer: Some(Point { x: 640.0, y: 400.0 }),
+    });
+    let task = wait(&|e| matches!(e, SessionEvent::Task(_)), "task.updated");
+    let SessionEvent::Task(t) = task else { unreachable!() };
+    assert_eq!(t.title, "search", "{t:?}");
+    assert_eq!(t.origin.as_deref(), Some("user"), "spoken by the user");
+    h.shutdown();
 }

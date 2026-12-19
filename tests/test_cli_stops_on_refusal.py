@@ -13,11 +13,11 @@ import time
 
 import pytest
 
-from freefall.act import windows
-from freefall.brain import loop
-from freefall.brain.loop import RETURN_KEYCODES
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from heffy.act import windows
+from heffy.brain import loop
+from heffy.brain.loop import RETURN_KEYCODES
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
 
 from coarse_clock import as_windows_clock
 from test_brain import make
@@ -27,8 +27,8 @@ def run_with_the_cli_monitor(brain, task, setup=None):
     """brain.run with the CLI's input monitor wiring (cli.watch_user_input):
     monitor events reach brain.interrupt on the loop, and a type line stops
     only on a takeover the brain did not ignore. Fake input only."""
-    from freefall.act.interrupt import UserInputMonitor
-    from freefall.cli import watch_user_input
+    from heffy.act.interrupt import UserInputMonitor
+    from heffy.cli import watch_user_input
 
     monitor = UserInputMonitor(brain.killswitch)
 
@@ -64,7 +64,7 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
 
 
 def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
-    from freefall.act.interrupt import ESC_KEYCODE
+    from heffy.act.interrupt import ESC_KEYCODE
 
     script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
@@ -86,18 +86,15 @@ def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
 
 
 def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03):
-    """
-    Return). The monitor's callback for one more key runs delay_s after the
-    prompt returned, on the tap thread as on a real Mac, while the backend
-    types 20 characters per chunk, pace_s apart (the event loop is blocked
-    while it posts one). Fake input only."""
+    """Simulate a key pressed delay_s after approval while the loop posts
+    the first 20-character chunk. Fake input only."""
     script = 'type "' + "x" * 45 + '"\n'
     brain, provider, backend, _ = make(
         script, decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
     )
     brain.executor.live = True
     brain.gate.live = True
-    timers = []
+    first_chunk = True
     holder = {}
 
     async def confirm(cmd, verdict):
@@ -105,29 +102,30 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
         # "y" while the prompt is still open.
         holder["monitor"].handle("key_down", 16, tagged=False)
         await asyncio.sleep(0.005)
-        # The key is pressed delay_s from now. The timer thread may run late on
-        # a slow machine, so the event carries its intended press time, as the
-        # monitor stamps a real key when the OS delivers it.
-        pressed = time.monotonic() + delay_s
-        timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, pressed))
-        timers.append(timer)
-        timer.start()
         return True
 
     brain.gate.confirm = confirm
     post = backend.post
 
     def paced(event):
+        nonlocal first_chunk
         post(event)
         if event.kind == "unicode":
+            if first_chunk:
+                first_chunk = False
+                # The prompt has now closed. Starting a thread inside confirm()
+                # could itself take longer than delay_s, dating the key before
+                # the close. Queue the event while the loop is still busy.
+                pressed = brain._answered_t + delay_s
+                timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, pressed))
+                timer.start()
+                time.sleep(pace_s)
+                timer.join()
+                return
             time.sleep(pace_s)
 
     backend.post = paced
-    try:
-        result, _ = run_with_the_cli_monitor(brain, "fill the field", lambda m: holder.update(monitor=m))
-    finally:
-        for timer in timers:
-            timer.join()
+    result, _ = run_with_the_cli_monitor(brain, "fill the field", lambda m: holder.update(monitor=m))
     return brain, backend, result
 
 
@@ -198,7 +196,7 @@ def test_failed_cli_open_cannot_type_in_the_previous_app():
     assert backend.posted == []
     assert result.status == "stopped" and "open" in result.summary
     assert [t.command for t in result.timings] == ['open "Example"']
-    assert "needs the Freefall app client" in result.timings[0].extra["error"]
+    assert "needs the Heffy app client" in result.timings[0].extra["error"]
 
 
 def test_declined_step_does_not_run_following_keys_or_retry():

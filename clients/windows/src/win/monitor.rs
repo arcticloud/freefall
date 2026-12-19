@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
+use heffy_client_core::safety::UserEvent;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -19,7 +19,35 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::hooks::{self, Pumped};
 
-static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
+static SINK: OnceLock<Mutex<Slot>> = OnceLock::new();
+
+/// Where the hooks send events: the newest monitor's channel, tagged with
+/// its generation, so an older monitor going away later (its session ended
+/// after a new one started) cannot unplug the new one (S14e): Esc twice
+/// keeps working in the next session.
+#[derive(Default)]
+struct Slot {
+    next: u64,
+    current: Option<(u64, Sender<UserEvent>)>,
+}
+
+impl Slot {
+    /// Plug in `tx`; returns its generation.
+    fn install(&mut self, tx: Sender<UserEvent>) -> u64 {
+        self.next += 1;
+        self.current = Some((self.next, tx));
+        self.next
+    }
+    /// Unplug the channel of generation `generation`, if it is still the one in use.
+    fn release(&mut self, generation: u64) {
+        if self.current.as_ref().is_some_and(|(g, _)| *g == generation) {
+            self.current = None;
+        }
+    }
+    fn sender(&self) -> Option<&Sender<UserEvent>> {
+        self.current.as_ref().map(|(_, tx)| tx)
+    }
+}
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -51,7 +79,7 @@ fn forward(e: Option<UserEvent>) {
     }
     if let (Some(e), Some(sink)) = (e, SINK.get())
         && let Ok(guard) = sink.lock()
-        && let Some(tx) = guard.as_ref()
+        && let Some(tx) = guard.sender()
     {
         let _ = tx.send(e);
     }
@@ -80,18 +108,19 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 pub struct Monitor {
     rx: Receiver<UserEvent>,
     thread: u32,
+    generation: u64,
 }
 
 impl Monitor {
     /// Install both hooks. One monitor per process.
     pub fn start() -> Result<Monitor, String> {
         let (tx, rx) = channel();
-        let sink = SINK.get_or_init(|| Mutex::new(None));
-        *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
+        let sink = SINK.get_or_init(|| Mutex::new(Slot::default()));
+        let generation = sink.lock().map_err(|_| "monitor: poisoned")?.install(tx);
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()
-            .name("freefall-input-monitor".into())
+            .name("heffy-input-monitor".into())
             .spawn(move || {
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
@@ -136,7 +165,7 @@ impl Monitor {
         let thread = ready_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "monitor: hook thread did not start")??;
-        Ok(Monitor { rx, thread })
+        Ok(Monitor { rx, thread, generation })
     }
 
     /// Everything the user did since the last call. If the hook thread died,
@@ -155,11 +184,34 @@ impl Drop for Monitor {
         if let Some(sink) = SINK.get()
             && let Ok(mut g) = sink.lock()
         {
-            *g = None;
+            g.release(self.generation);
         }
         // SAFETY: ends the hook thread's message loop; it unhooks itself.
         unsafe {
             let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S14e: the old session's monitor is dropped after the new one started
+    /// (its thread waited longer than the hand-over allows): the new
+    /// session still gets the events.
+    #[test]
+    fn an_old_monitor_going_away_does_not_unplug_the_new_one() {
+        let mut slot = Slot::default();
+        let (old_tx, _old_rx) = channel();
+        let (new_tx, new_rx) = channel();
+        let old = slot.install(old_tx);
+        let new = slot.install(new_tx);
+        slot.release(old);
+        let tx = slot.sender().expect("the new monitor's channel");
+        tx.send(UserEvent { kind: heffy_client_core::safety::UserEventKind::KeyDown { escape: true }, tag: 0, t: 1.0 }).unwrap();
+        assert_eq!(new_rx.try_iter().count(), 1);
+        slot.release(new);
+        assert!(slot.sender().is_none());
     }
 }

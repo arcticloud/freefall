@@ -1,0 +1,91 @@
+[package]
+name = "heffy-app"
+description = "Heffy, the Windows desktop app built on Heffy: tray, hold-to-talk voice, companion overlay, settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The app ships as Heffy (heffy.exe); the package keeps its name so
+# workspace paths and `cargo -p heffy-app` stay the same.
+[[bin]]
+name = "heffy"
+path = "src/main.rs"
+
+[dependencies]
+heffy-client-core.workspace = true
+heffy-protocol.workspace = true
+heffy-windows = { path = "../windows" }
+serde.workspace = true
+serde_json.workspace = true
+
+# build.rs reads the companion mark (companions/mark.json) to draw the .ico.
+[build-dependencies]
+serde_json.workspace = true
+
+# The same Microsoft projection the CLI client pins, with the extra features
+# the app needs (audio, tray, Direct2D overlay, Credential Manager, BCrypt,
+# WinRT speech). One version for the whole workspace.
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Core",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# WebView2 (Edge, preinstalled on Windows 11) for the panel, settings,
+# onboarding and history: Microsoft's COM API through wravery's bindings,
+# MIT, built on the same windows 0.62 line.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"

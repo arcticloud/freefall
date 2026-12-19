@@ -21,10 +21,16 @@ pub enum Incoming {
 }
 
 pub trait Transport {
+    /// Local and peer endpoints of this exact connection, if available.
+    fn endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
+        None
+    }
     fn send_text(&mut self, text: String) -> Result<(), String>;
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String>;
     /// None when nothing arrived within `timeout`.
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String>;
+    /// Hang up: the peer sees the connection end. Nothing is sent after it.
+    fn close(&mut self) {}
 }
 
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
@@ -69,6 +75,11 @@ impl WsTransport {
 }
 
 impl Transport for WsTransport {
+    fn endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
+        let stream = self.ws.get_ref();
+        Some((stream.local_addr().ok()?, stream.peer_addr().ok()?))
+    }
+
     fn send_text(&mut self, text: String) -> Result<(), String> {
         self.ws.send(Message::text(text)).map_err(|e| e.to_string())
     }
@@ -80,12 +91,21 @@ impl Transport for WsTransport {
             .get_mut()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             return match self.ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),
-                Ok(_) => continue, // ping/pong: tungstenite answers on the next write
+                Ok(_) => {
+                    // Control frames do not restart the session creation deadline.
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Ok(None);
+                    }
+                    self.ws.get_mut().set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+                    continue;
+                }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     Ok(None)
                 }
@@ -95,6 +115,9 @@ impl Transport for WsTransport {
                 Err(e) => Err(e.to_string()),
             };
         }
+    }
+    fn close(&mut self) {
+        let _ = self.ws.get_mut().shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -124,6 +147,10 @@ impl Transport for MemTransport {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Ok(Some(Incoming::Closed)),
         }
+    }
+    fn close(&mut self) {
+        // The peer's receiver sees its sender gone: `Closed`.
+        self.tx = channel().0;
     }
 }
 

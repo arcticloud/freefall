@@ -1,6 +1,9 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::time::Instant;
+
+use crate::open::{self, OpenOutcome, OpenRequest};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -25,12 +28,53 @@ pub trait Capture {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
+    /// Full screen only: the display to capture this cycle, read after
+    /// `refresh` (Windows: the monitor under the pointer, so capture follows
+    /// the user between monitors). None, the default, keeps the session's
+    /// display. Private mode never asks.
+    fn active_display(&self) -> Option<u32> {
+        None
+    }
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// A grab is about to change which of the app's own windows screen
+    /// capture may show (Windows hides them for the grab). Backends that keep
+    /// queued frames should take what they already have now.
+    fn before_affinity_change(&mut self) {}
+    /// The app's own windows (or their visibility) just changed for capture
+    /// at `since`. Backends that cache frames must only return a frame the
+    /// compositor rendered after `since`; when they cannot prove that (no new
+    /// frame, an empty frame, a read error, an unknown timestamp) the frame
+    /// is not fresh and `Guarded` holds it as `HELD` (S8/S11c).
+    fn after_affinity_change(&mut self, since: Instant) {
+        let _ = since;
+    }
+    /// Whether the last `grab` returned a frame composed after the last
+    /// `after_affinity_change`. Backends that keep no cached frames are fresh
+    /// by default; a backend whose frame could be stale returns false.
+    fn frame_fresh(&self) -> bool {
+        true
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// A line for the local log about the last grab, when there is news
+    /// (Windows: which windows the password scan blacked out).
+    fn take_note(&mut self) -> Option<String> {
+        None
+    }
+    /// The pointer in global points, for `client.state` when no UI reports
+    /// it. None (the default): the session sends no state of its own.
+    fn pointer(&self) -> Option<[f64; 2]> {
+        None
+    }
+    /// The app instance in front (the owner of the foreground window), for
+    /// `client.state.frontmost_app` when no UI reports it. Only the target's
+    /// name is ever sent (`privacy::frontmost_for_wire`).
+    fn frontmost(&self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +84,38 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The element with keyboard focus, for `client.state.ax_focus`: what Space
+/// or Return would press. Never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focused {
+    /// The role as the element table names it ("field", "button"), or
+    /// [`SECURE_ROLE`] for a password field.
+    pub role: String,
+    /// Its name (name, help text, else its nearest named ancestor), at most
+    /// [`FOCUS_NAME_CHARS`] characters; "" when it has none.
+    pub title: String,
+    /// The title and text of the dialog around it.
+    pub context: Option<String>,
+    /// The file name of the program it belongs to (`WindowsTerminal.exe`),
+    /// at most [`FOCUS_PROGRAM_CHARS`] characters, never a path; None when
+    /// the backend cannot tell.
+    pub program: Option<String>,
+    /// `Some("ancestor")` when `title` is a named ancestor's, not the
+    /// element's own name: the brain then does not know what a click there
+    /// presses (S12). None when the name is its own or empty.
+    pub named_by: Option<&'static str>,
+}
+
+/// The role a focused password field is reported with: its name is sent,
+/// its value never.
+pub const SECURE_ROLE: &str = "securefield";
+/// The longest focus name sent (as on macOS).
+pub const FOCUS_NAME_CHARS: usize = 120;
+/// The longest dialog context sent.
+pub const FOCUS_CONTEXT_CHARS: usize = 300;
+/// The longest program file name sent.
+pub const FOCUS_PROGRAM_CHARS: usize = 64;
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -48,6 +124,30 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The focused element of `target` (Private mode), or of the app in
+    /// front without one. None when another app has focus while a target is
+    /// bound (its element never leaves the client), when nothing has focus,
+    /// or when the backend cannot tell (the default).
+    fn focused(&mut self, target: Option<TargetBinding>) -> Option<Focused> {
+        let _ = target;
+        None
+    }
+    /// The control under global point `at`, reported like [`focused`]
+    /// (role, name else its nearest named ancestor, the dialog around it,
+    /// the program), never a value (S12). None on one of Heffy's own
+    /// windows, on another app than `target` when one is bound, on nothing,
+    /// or when the backend cannot tell (the default).
+    ///
+    /// [`focused`]: Accessibility::focused
+    fn at(&mut self, at: [f64; 2], target: Option<TargetBinding>) -> Option<Focused> {
+        let _ = (at, target);
+        None
+    }
+    /// Whether [`at`](Accessibility::at) can answer: the client then sends
+    /// the `ax.at` capability.
+    fn names_points(&self) -> bool {
+        false
+    }
 }
 
 pub trait Input {
@@ -80,6 +180,20 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// Whether [`Input::open`] works: the session then advertises the
+    /// `open` capability and the brain plans `open "Name"` lines.
+    fn can_open(&self) -> bool {
+        false
+    }
+    /// `open "..."`: posts no input events. Dry-run only resolves the name;
+    /// Background never brings anything forward; Drive brings what it
+    /// opened forward. With a target, only that app (or a web link in it,
+    /// when it is a browser) is opened: anything else is `off_target_app`.
+    /// Errors: `open_not_found`, `off_target_app`, `open_failed: ...`.
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        let _ = req;
+        Err(open::UNSUPPORTED.into())
     }
 }
 

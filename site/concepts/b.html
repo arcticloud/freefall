@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>B · Product film · Heffy</title>
+<link rel="preload" href="../assets/fonts/ZalandoSans-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/base.css">
+<style>
+.hero{text-align:center;padding:26px 0 0}
+.hero .h1{margin:18px auto 0;max-width:12em}
+.hero .lead{margin:16px auto 0}
+.cta{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:26px}
+.cta .btn{flex:1 1 100%}
+.meta-row{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 18px;margin-top:14px}
+.meta-row span{display:inline-flex;align-items:center;gap:6px}
+.meta-row span:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--pink)}
+
+/* cinema: one wide mat, the real app film in the middle */
+.cinema{margin-top:34px;padding:22px 12px 64px;display:grid;justify-items:center}
+.cinema .torn.wh{left:4%;top:10px;width:40%;height:56%;transform:rotate(-2.5deg)}
+.cinema .torn.pk{right:3%;bottom:18px;width:34%;height:48%;transform:rotate(2.5deg)}
+.cinema .win{width:100%;max-width:1000px}
+.cinema .win video{aspect-ratio:1232/656}
+.cinema .panel{display:none}
+.fig{position:absolute;left:0;right:0;bottom:18px;text-align:center;color:#fff;font:400 12px/1 var(--mono);text-transform:uppercase;letter-spacing:.05em}
+.fig b{font-weight:500;color:var(--ink);background:var(--pink);border-radius:99px;padding:3px 7px;margin-right:4px}
+.prog{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);display:flex;gap:6px}
+.prog i{width:22px;height:4px;border-radius:2px;background:#ffffff40;overflow:hidden;position:relative}
+.prog i.on{background:var(--pink)}
+
+/* scroll story */
+.story{display:grid;gap:0}
+.story .h2{margin-bottom:8px}
+.story-wrap{display:grid;gap:24px;margin-top:28px}
+.screen{position:sticky;top:12px;z-index:2;padding:12px;border-radius:16px}
+.screen .win{border-radius:8px}
+.screen .frames{position:relative;aspect-ratio:1232/656}
+.screen .frames img{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s var(--ease),transform .8s var(--ease);transform:scale(1.015)}
+.screen .frames img.on{opacity:1;transform:none}
+.chap{color:var(--sec);min-height:58vh;display:flex;flex-direction:column;justify-content:center;padding:8px 2px;transition:color .4s}
+.chap h3{color:var(--sec);transition:color .4s}
+.chap.on h3{color:var(--ink)}
+.chap.on{opacity:1}
+.chap .n{font:500 12px/1 var(--mono);color:var(--sec);text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:10px}
+.chap .n:before{content:"";width:10px;height:10px;border-radius:50%;border:1.5px solid var(--ink)}
+.chap.on .n:before{background:var(--pink);border-color:var(--pink)}
+.chap h3{margin-top:10px}
+.chap p{color:var(--sec);margin-top:6px;max-width:26em}
+@media(min-width:620px){.cta .btn{flex:0 0 auto}}
+@media(min-width:900px){
+  .hero{padding-top:44px}
+  .hero .h1{font-size:76px;line-height:78px}
+  .cinema{margin-top:52px;padding:56px 48px 92px}
+  .cinema .panel{display:block;position:absolute;right:4%;bottom:70px;width:21%;max-width:250px;transform:rotate(2deg)}
+  .cinema .win{width:82%;margin-right:12%}
+  .story-wrap{grid-template-columns:7fr 5fr;gap:56px;align-items:start}
+  .screen{top:calc(50vh - 230px);padding:26px}
+  .chap{min-height:72vh;padding-left:8px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hdr">
+    <span class="logo"><i></i>Heffy</span>
+    <span class="right"><a class="btn sm" href="https://github.com/arcticloud/heffy"><svg class="i"><use href="#i-gh"/></svg>GitHub</a></span>
+  </header>
+
+  <section class="hero">
+    <div class="tags c"><span class="tag o">Windows preview</span><span class="tag">Open source</span></div>
+    <h1 class="h1">Talk to your PC, and it <span class="hl">clicks</span> for you</h1>
+    <p class="lead">Hold Ctrl+Space, say what you need, and watch it happen in your apps.</p>
+    <div class="cta">
+      <a class="btn pri" href="https://github.com/arcticloud/heffy/releases"><svg class="i"><use href="#i-down"/></svg>Download for Windows</a>
+      <a class="btn" href="https://github.com/arcticloud/heffy"><svg class="i"><use href="#i-star"/></svg>Star on GitHub</a>
+    </div>
+    <div class="meta-row note"><span>Early preview</span><span>Installer not signed yet</span><span>MIT license</span></div>
+  </section>
+</div>
+
+<div class="wrap">
+  <div class="mat cinema">
+    <div class="torn wh"></div><div class="torn pk"></div>
+    <div class="win" data-impeccable-ignore="cramped-padding">
+      <div class="bar"><b></b>Documents<span class="ctl"><svg viewBox="0 0 42 30"><path d="M16 15h10"/></svg><svg viewBox="0 0 42 30"><rect x="16" y="10" width="10" height="10"/></svg><svg viewBox="0 0 42 30"><path d="M16 10l10 10M26 10 16 20"/></svg></span></div>
+      <video id="film" autoplay muted loop playsinline preload="auto" poster="../assets/img/screen-found-1232.webp" aria-label="The real app at work: it hears the request, finds the quarterly report and asks before sending the email">
+        <source src="../assets/video/hero.webm" type="video/webm"><source src="../assets/video/hero.mp4" type="video/mp4">
+      </video>
+    </div>
+    <div class="panel"><img src="../assets/img/panel-working-374.webp" width="374" height="645" alt="The app's panel with a task running"></div>
+    <div class="prog" id="prog" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="fig" id="fig" aria-live="polite"><b>Recorded demo</b> · Hold Ctrl + Space</p>
+  </div>
+</div>
+
+<div class="wrap">
+  <section class="sec story">
+    <h2 class="h2">Here's what happens after you press the keys</h2>
+    <div class="story-wrap">
+      <div class="mat screen">
+        <!-- impeccable: the hidden frames are the scroll-story states; each one becomes visible on its chapter -->
+        <div class="win" data-impeccable-ignore="cramped-padding"><div class="frames" id="frames" data-impeccable-ignore="buried-raster">
+          <img class="on" src="../assets/img/screen-listen-1232.webp" srcset="../assets/img/screen-listen-800.webp 800w,../assets/img/screen-listen-1232.webp 1232w" sizes="(min-width:900px) 640px,100vw" alt="Listening: the words appear as you speak">
+          <img src="../assets/img/screen-think-1232.webp" srcset="../assets/img/screen-think-800.webp 800w,../assets/img/screen-think-1232.webp 1232w" sizes="(min-width:900px) 640px,100vw" alt="Thinking about the request" loading="lazy">
+          <img src="../assets/img/screen-found-1232.webp" srcset="../assets/img/screen-found-800.webp 800w,../assets/img/screen-found-1232.webp 1232w" sizes="(min-width:900px) 640px,100vw" alt="It outlines the quarterly report and draws an arrow to it" loading="lazy">
+          <img src="../assets/img/screen-confirm-1232.webp" srcset="../assets/img/screen-confirm-800.webp 800w,../assets/img/screen-confirm-1232.webp 1232w" sizes="(min-width:900px) 640px,100vw" alt="It asks: Send the email to Anna? No or Yes" loading="lazy">
+          <img src="../assets/img/screen-done-1232.webp" srcset="../assets/img/screen-done-800.webp 800w,../assets/img/screen-done-1232.webp 1232w" sizes="(min-width:900px) 640px,100vw" alt="Done" loading="lazy">
+        </div></div>
+      </div>
+      <div class="chaps">
+        <div class="chap on"><span class="n">Hold Ctrl+Space</span><h3 class="h3">You say it the way you'd say it to a person</h3><p>The words show up next to your cursor while you talk.</p></div>
+        <div class="chap"><span class="n">Let go</span><h3 class="h3">It reads what's on your screen</h3><p>It sees the open app and plans the steps.</p></div>
+        <div class="chap"><span class="n">It works</span><h3 class="h3">It shows you where it's going to click</h3><p>Boxes and arrows appear right on your screen.</p></div>
+        <div class="chap"><span class="n">Risky step</span><h3 class="h3">It asks before it sends, deletes or pays</h3><p>If you don't answer, the answer is no.</p></div>
+        <div class="chap"><span class="n">Done</span><h3 class="h3">You can keep working the whole time</h3><p>Esc twice stops everything at once.</p></div>
+      </div>
+    </div>
+  </section>
+  <footer class="ft"><span>Heffy</span><span>Concept B · Product film</span></footer>
+</div>
+<div class="concept-tag">Concept B<a href="./">All concepts</a></div>
+<script src="../assets/base.js"></script>
+<script src="../assets/film.js"></script>
+<script>
+(function(){
+ const v=document.getElementById('film'),fig=document.getElementById('fig'),bars=[...document.querySelectorAll('#prog i')];
+ const order=['hold','listen','think','work','ask','done'];
+ bindFilm(v,p=>{fig.innerHTML='<b>Recorded demo</b> · '+p.cap;const i=Math.max(0,order.indexOf(p.k)-1);bars.forEach((b,j)=>b.classList.toggle('on',p.k!=='hold'&&j<=i))});
+ const ch=[...document.querySelectorAll('.chap')],fr=[...document.querySelectorAll('#frames img')];
+ const io=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;const i=ch.indexOf(e.target);
+  ch.forEach((c,j)=>c.classList.toggle('on',j===i));fr.forEach((f,j)=>f.classList.toggle('on',j===i))}),{rootMargin:'-45% 0px -45% 0px'});
+ ch.forEach(c=>io.observe(c));
+})();
+</script>
+</body>
+</html>

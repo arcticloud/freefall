@@ -1,0 +1,184 @@
+{
+  "lang": "fr",
+  "about": "Commandes en français sans modèle. Les accents sont facultatifs.",
+  "fold": "accents",
+  "with": ["avec"],
+  "commands": {
+    "scroll_down": [
+      "(fais défiler|défile|descends|descend|va|scrolle|scroll|déroule) (vers le bas|en bas)",
+      "fais défiler [la page] vers le bas",
+      "(descends|vers le bas|plus bas)"
+    ],
+    "scroll_up": [
+      "(fais défiler|défile|monte|remonte|va|scrolle|scroll) (vers le haut|en haut)",
+      "fais défiler [la page] vers le haut",
+      "(monte|remonte|vers le haut|plus haut)"
+    ],
+    "scroll_down_bit": [
+      "descends un peu [(vers le bas|plus bas)]",
+      "(défile|fais défiler) un peu (vers le bas|plus bas)",
+      "un peu plus bas"
+    ],
+    "scroll_up_bit": [
+      "(monte|remonte) un peu [(vers le haut|plus haut)]",
+      "(défile|fais défiler) un peu (vers le haut|plus haut)",
+      "un peu plus haut"
+    ],
+    "scroll_down_lot": [
+      "descends beaucoup [vers le bas]",
+      "(défile|fais défiler) beaucoup vers le bas",
+      "beaucoup plus bas"
+    ],
+    "scroll_up_lot": [
+      "(monte|remonte) beaucoup [vers le haut]",
+      "(défile|fais défiler) beaucoup vers le haut",
+      "beaucoup plus haut"
+    ],
+    "page_down": [
+      "page vers le bas",
+      "une page (plus bas|vers le bas)",
+      "(descends|défile) d'une page"
+    ],
+    "page_up": [
+      "page vers le haut",
+      "une page (plus haut|vers le haut)",
+      "(monte|remonte|défile vers le haut) d'une page"
+    ],
+    "again": [
+      "encore",
+      "encore une fois",
+      "de nouveau"
+    ],
+    "little_more": [
+      "[encore] un (peu|petit peu) plus",
+      "encore un peu"
+    ],
+    "another_page": [
+      "une autre page",
+      "encore une page"
+    ],
+    "next_tab": [
+      "[(va|passe) à l'] onglet suivant"
+    ],
+    "prev_tab": [
+      "[(va|passe|reviens) à l'] onglet précédent"
+    ],
+    "new_tab": [
+      "[(ouvre|ouvrir)] [un] nouvel onglet"
+    ],
+    "back": [
+      "retour",
+      "(reviens|revenir|va|retourne|recule) en arrière",
+      "en arrière",
+      "reviens"
+    ],
+    "forward": [
+      "(va|aller) en avant",
+      "(avance|avancer)"
+    ],
+    "reload": [
+      "(actualise|actualiser|recharge|recharger|rafraîchis|rafraîchir) [la page]"
+    ],
+    "find": [
+      "(cherche|chercher|recherche|rechercher) dans (la|cette) page",
+      "(ouvre|affiche) la (recherche|barre de recherche)"
+    ],
+    "undo": [
+      "(annule|annuler) la dernière action",
+      "(défais|défaire) [ça]"
+    ],
+    "zoom_in": [
+      "(zoome|zoomer|agrandis|agrandir) [la page]",
+      "zoom avant"
+    ],
+    "zoom_out": [
+      "(dézoome|dézoomer|réduis|réduire) [la page]",
+      "zoom arrière"
+    ],
+    "click": [
+      "(clique|cliquer|clic|appuie) [(ici|là|dessus)]"
+    ],
+    "double_click": [
+      "(double-clic|double clic|double-clique|double clique) [(ici|là|dessus)]"
+    ],
+    "right_click": [
+      "(clic droit|clique droit|clique avec le bouton droit) [(ici|là|dessus)]"
+    ],
+    "screenshot": [
+      "[(fais|prends)] une capture [d'écran]",
+      "capture d'écran"
+    ],
+    "help": [
+      "qu'est-ce que je peux dire",
+      "que puis-je dire",
+      "quelles (commandes|sont les commandes)",
+      "aide"
+    ],
+    "routines": [
+      "[(affiche|montre|liste)] [(mes|les)] routines",
+      "liste des routines"
+    ]
+  },
+  "args": {
+    "run_named": ["(lance|exécute|démarre) [la] routine {x}"],
+    "run": ["exécute {x}"],
+    "save_hint": [
+      "(enregistre|sauvegarde) les (1|2|3|4|5|6|7|8|deux|trois|quatre|cinq|six|sept|huit) dernières [(commandes|étapes) ](comme|sous) {x}",
+      "(enregistre|sauvegarde) les dernières (commandes|étapes) (comme|sous) {x}",
+      "(supprime|efface) la routine {x}"
+    ],
+    "label": ["(étiquette|libellé|affiche le texte) {x}"],
+    "type": ["(tape|écris|saisis) {x}"],
+    "press": ["(appuie sur|presse) [la touche] {x}"],
+    "open": ["(ouvre|ouvrir|lance|lancer|démarre) {x}"]
+  },
+  "polite": {
+    "lead": ["s'il te plaît", "s'il vous plaît", "hé heffy", "heffy", "peux-tu", "pourrais-tu"],
+    "trail": ["s'il te plaît", "s'il vous plaît", "stp", "svp"]
+  },
+  "tasky": ["et", "ou", "puis", "ensuite", "dans", "avec", "pour", "sur", "à", "au", "aux", "de", "du", "des", "en", "que", "si", "après", "quand", "où", "comment", "mais", "comme", "ce", "cette", "ces"],
+  "strip": {
+    "lead": ["le dossier des", "le dossier", "dossier", "le", "la", "les", "l'", "mon", "ma", "mes", "l'application", "le programme"],
+    "trail": []
+  },
+  "names": {
+    "téléchargements": "Downloads",
+    "documents": "Documents",
+    "bureau": "Desktop",
+    "images": "Pictures",
+    "photos": "Pictures",
+    "musique": "Music",
+    "vidéos": "Videos",
+    "explorateur de fichiers": "File Explorer",
+    "explorateur": "File Explorer",
+    "bloc-notes": "Notepad",
+    "bloc notes": "Notepad",
+    "calculatrice": "Calculator",
+    "paramètres": "Settings",
+    "réglages": "Settings",
+    "gestionnaire des tâches": "Task Manager",
+    "panneau de configuration": "Control Panel",
+    "terminal": "Terminal"
+  },
+  "help": [
+    "Heffy fait ceci tout seul, sans modèle :",
+    "Défiler : « descends », « monte un peu », « page vers le bas », « encore », « un peu plus »",
+    "Onglets : « onglet suivant », « onglet précédent », « nouvel onglet »",
+    "Dans le navigateur : « retour », « avance », « actualise la page », « cherche dans cette page »",
+    "Zoom : « zoome », « dézoome »",
+    "Souris, là où est le pointeur : « clique », « double-clic », « clic droit »",
+    "Ouvrir : « ouvre téléchargements », « ouvre le bloc-notes »",
+    "Touches et texte : « appuie sur ctrl+t », « tape “bonjour” », « annule la dernière action »",
+    "Écran : « capture d'écran » copie ce que voit Heffy, et « étiquette Regarde ici » affiche une note",
+    "Routines : « mes routines » les liste, « lance la routine NOM » en lance une",
+    "Tout le reste part vers ton modèle d'IA."
+  ],
+  "text": {
+    "routines_title": "Tes routines :",
+    "routines_none": "Tu n'as pas encore de routine. Lance quelques commandes, par exemple « descends » ou « onglet suivant », puis tape « save last 2 as NOM » dans le panneau de Heffy.",
+    "save_hint": "Les routines s'enregistrent et se suppriment seulement dans le panneau de Heffy : tapes-y « save last 2 as NOM » ou « delete routine NOM ». À la voix, tu peux les lancer : « lance la routine NOM ».",
+    "blank": "tes mots",
+    "routine_unknown": "Aucune routine ne s’appelle « {name} ». Dis « mes routines » pour entendre la liste.",
+    "routine_needs_words": "« {name} » tape les mots que tu ajoutes : dis « exécute {name} avec… » et les mots."
+  }
+}

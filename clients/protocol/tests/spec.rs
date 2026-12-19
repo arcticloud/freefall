@@ -1,4 +1,4 @@
-//! The brain side of the protocol against `protocol/freefall-protocol.v1.json`:
+//! The brain side of the protocol against `protocol/heffy-protocol.v1.json`:
 //! every client-to-brain example decodes through `ClientEvent::decode` (for
 //! each of its events) and round-trips, each received type accepts an object
 //! with every property of its schema (the types reject unknown fields, so a
@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use freefall_protocol::brain::*;
-use freefall_protocol::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN};
+use heffy_protocol::brain::*;
+use heffy_protocol::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -15,11 +15,11 @@ use serde_json::{Map, Value, json};
 fn spec() -> Value {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     loop {
-        let p = dir.join("protocol/freefall-protocol.v1.json");
+        let p = dir.join("protocol/heffy-protocol.v1.json");
         if p.is_file() {
             return serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
         }
-        assert!(dir.pop(), "protocol/freefall-protocol.v1.json not found");
+        assert!(dir.pop(), "protocol/heffy-protocol.v1.json not found");
     }
 }
 
@@ -165,11 +165,13 @@ fn client_payloads_round_trip_with_every_field() {
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
     check::<Empty>(&s, "Empty");
+    check::<InputAudioEnd>(&s, "InputAudioEnd");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
     check::<InputNack>(&s, "InputNack");
     check::<TaskAction>(&s, "TaskAction");
     check::<ConfirmReply>(&s, "ConfirmReply");
+    check::<ConfirmVoice>(&s, "ConfirmVoice");
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");
     check::<LiveStart>(&s, "LiveStart");
@@ -178,10 +180,16 @@ fn client_payloads_round_trip_with_every_field() {
     check::<AxResult>(&s, "AXResult");
     check::<MemorySet>(&s, "MemorySet");
     check::<RoutinesSet>(&s, "RoutinesSet");
+    check::<LocalRoutinesSet>(&s, "LocalRoutinesSet");
     check::<RoutinePlan>(&s, "RoutinePlan");
     check::<RoutineStep>(&s, "RoutineStep");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
+    check::<WakeStart>(&s, "WakeStart");
+    check::<Empty>(&s, "WakeStop");
+    check::<WakeSound>(&s, "WakeSound");
+    check::<WakeTestStart>(&s, "WakeTestStart");
+    check::<Empty>(&s, "WakeTestStop");
 }
 
 #[test]
@@ -193,6 +201,13 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+    check::<WakeState>(&s, "WakeState");
+    check::<WakeDetected>(&s, "WakeDetected");
+    check::<WakeEnded>(&s, "WakeEnded");
+    check::<WakeTestState>(&s, "WakeTestState");
+    check::<WakeTestLevel>(&s, "WakeTestLevel");
+    check::<WakeTestResult>(&s, "WakeTestResult");
+    check::<ConfirmDone>(&s, "ConfirmDone");
 }
 
 #[test]
@@ -205,6 +220,15 @@ fn unknown_fields_and_wrong_directions_are_refused() {
     assert!(ClientEvent::decode("say", json!({"text": "hi"})).is_err());
     assert!(ClientEvent::decode("no.such.event", json!({})).is_err());
     assert!(ClientEvent::decode("live.stop", json!({"x": 1})).is_err());
+    // Swift sends the pointer with input.audio.end, and the brain reads it.
+    let end = ClientEvent::decode("input.audio.end", json!({"pointer": {"x": 1, "y": 2.5}})).unwrap();
+    assert_eq!(
+        end,
+        ClientEvent::InputAudioEnd(InputAudioEnd {
+            pointer: Some(Point { x: 1.0, y: 2.5 })
+        })
+    );
+    assert!(ClientEvent::decode("input.audio.end", json!({"pointer": {"x": 1}})).is_err());
     let task = ClientEvent::decode("task.finish", json!({"task_id": "7"})).unwrap();
     assert_eq!(
         task,

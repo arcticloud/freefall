@@ -10,10 +10,10 @@ import asyncio
 
 import pytest
 
-from freefall.act.executor import ExecResult
-from freefall.config import Config
-from freefall.decide import get_decider
-from freefall.point.dexter import PointResult
+from heffy.act.executor import ExecResult
+from heffy.config import Config
+from heffy.decide import get_decider
+from heffy.point.dexter import PointResult
 
 from test_brain import make
 

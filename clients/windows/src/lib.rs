@@ -1,10 +1,10 @@
-//! Freefall client for Windows.
+//! Heffy client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `heffy-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
-//!   monitor item. Private mode (opt-in): one item per top-level window of
+//!   monitor item, the monitor under the pointer. Private mode (opt-in): one item per top-level window of
 //!   the bound process (pid plus creation time), composited on black; no
 //!   window, no frame ([`frame`], [`winlist`], `win::capture`).
 //! - accessibility: UI Automation, one cache request on the target's own
@@ -20,22 +20,35 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod agent;
 pub mod background;
 pub mod brain;
+pub mod datadir;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod open;
+pub mod pillguard;
+pub mod secure;
+pub mod trust;
 pub mod uia;
 pub mod winlist;
 
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::fakes;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use heffy_client_core::fakes;
+use heffy_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+
+/// The window class of Heffy's own overlay windows (click-through,
+/// top-most, one per monitor, drawn by the app). The backends never treat
+/// them as content: window lists leave them out and the background and drive
+/// hit tests look through them, so an overlay over the target never turns
+/// an action into `off_target_window`.
+pub use winlist::OVERLAY_CLASS;
 
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-windows/",
+    "heffy-windows/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -45,12 +58,12 @@ pub const CLIENT_NAME: &str = concat!(
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => "your full screen (the monitor under the pointer, following it between monitors)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Heffy is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         Esc twice may not reach Heffy while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
     )
@@ -59,9 +72,29 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
+    // The current folder is System32 before anything else runs (S2).
+    #[cfg(windows)]
+    if let Err(e) = win::harden_process() {
+        eprintln!("{e}");
+        return 1;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `mcp` and `doctor`: Heffy for coding agents (agent.rs).
+    if let Some(command) = agent::parse(&args) {
+        return match command {
+            Ok(command) => agent::run(command, &std::env::current_exe().unwrap_or_default()),
+            Err(e) => {
+                eprintln!("{e}\nusage: {}", agent::USAGE.trim_start());
+                2
+            }
+        };
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
+        Err(e) if e.starts_with("usage:") || e.contains("\nusage:") => {
+            eprintln!("{e}\n{}", agent::USAGE);
+            return 2;
+        }
         Err(e) => {
             eprintln!("{e}");
             return 2;
@@ -115,7 +148,7 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == heffy_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -141,7 +174,7 @@ mod tests {
 
     #[test]
     fn client_name_reports_the_package_release() {
-        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        let release = CLIENT_NAME.strip_prefix("heffy-windows/").unwrap();
         assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
     }
 
@@ -163,7 +196,7 @@ mod tests {
         let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
         let explained = explain(refused.clone());
         assert!(explained.starts_with(&refused));
-        assert!(explained.contains("freefall-brain.cmd"), "{explained}");
+        assert!(explained.contains("heffy-brain.cmd"), "{explained}");
         assert!(explained.contains("--port"), "{explained}");
         let other = "handshake failed: bad response".to_string();
         assert_eq!(explain(other.clone()), other);

@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use heffy_client_core::privacy::{TargetBinding, WindowInfo};
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -22,6 +22,85 @@ pub fn stale_monitor_keys(old: &[(isize, [i32; 4])], new: &[(isize, [i32; 4])]) 
         }
     }
     stale
+}
+
+/// The monitor a global point is on (index into `rects`, each
+/// `[left, top, right, bottom]`, right and bottom exclusive). A point in a
+/// gap between monitors, or off every one, goes to the nearest monitor.
+/// Full-screen capture follows the pointer with this.
+pub fn display_at(point: (i32, i32), rects: &[[i32; 4]]) -> Option<usize> {
+    let (x, y) = (point.0 as i64, point.1 as i64);
+    if let Some(i) = rects
+        .iter()
+        .position(|r| (r[0] as i64..r[2] as i64).contains(&x) && (r[1] as i64..r[3] as i64).contains(&y))
+    {
+        return Some(i);
+    }
+    let gap = |lo: i32, hi: i32, v: i64| {
+        let (lo, hi) = (lo as i64, (hi as i64 - 1).max(lo as i64));
+        if v < lo {
+            lo - v
+        } else if v > hi {
+            v - hi
+        } else {
+            0
+        }
+    };
+    rects
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, r)| {
+            let (dx, dy) = (gap(r[0], r[2], x), gap(r[1], r[3], y));
+            dx * dx + dy * dy
+        })
+        .map(|(i, _)| i)
+}
+
+/// The window class of Heffy's own overlay windows (the companion, ink,
+/// the confirmation pill): click-through, top-most, drawn by the app on
+/// every monitor. They are never content: window lists leave them out, and
+/// the hit test that checks a point is on the target looks through them.
+pub const OVERLAY_CLASS: &str = "HeffyOverlay";
+
+/// A window of `pid` with class `class` is one of our overlays: the class
+/// matches exactly (as GetClassNameW reports it) and the window is this
+/// process's, which draws them. Any program can register the class name, and
+/// a Heffy left running from before the rename uses it too: in another
+/// process it is an ordinary window, listed, hit and masked (S11f).
+pub fn is_overlay(class: &str, pid: u32) -> bool {
+    class == OVERLAY_CLASS && pid == std::process::id()
+}
+
+/// Whether `image` is the same program file as `exe` (both full paths, any
+/// case or slash, with or without the `\\?\` prefix): another file of the
+/// same name elsewhere is not (S11f).
+pub fn same_program(image: &str, exe: &str) -> bool {
+    let norm = |p: &str| {
+        let p = p.replace('/', "\\").to_lowercase();
+        p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p)
+    };
+    let (image, exe) = (norm(image), norm(exe));
+    !image.is_empty() && image == exe
+}
+
+/// The top-level window a point hits, topmost first, looking through any
+/// click-through window (WS_EX_LAYERED plus WS_EX_TRANSPARENT, which mouse
+/// input passes through too) and, with `all_overlays`, through every
+/// Heffy overlay window, also one that takes clicks (the confirmation
+/// pill). Background mode posts messages to the window it finds, so it looks
+/// through all of them; drive mode sends real input, which a pill would
+/// catch, so it looks through click-through ones only. Both check the result
+/// against the target, so an overlay over the target never turns an action
+/// into `off_target_window`.
+pub fn hit_top_level(windows: &[RawWindow], point: (i32, i32), all_overlays: bool) -> Option<isize> {
+    windows
+        .iter()
+        .filter(|w| w.on_screen() && !w.click_through && !(all_overlays && is_overlay(&w.class, w.pid)))
+        .find(|w| {
+            let [l, t, r, b] = w.bounds;
+            (l..r).contains(&point.0) && (t..b).contains(&point.1)
+        })
+        .map(|w| w.hwnd)
 }
 
 /// A FILETIME (100 ns ticks since 1601) as one number: the process creation
@@ -53,6 +132,22 @@ pub struct RawWindow {
     /// The window's own process image is ApplicationFrameHost.exe (read only
     /// for windows of FRAME_HOST_CLASS).
     pub frame_host: bool,
+    /// WS_EX_LAYERED plus WS_EX_TRANSPARENT: mouse input passes through it
+    /// (an overlay), so a hit test looks below it.
+    pub click_through: bool,
+    /// WS_EX_LAYERED: it may be translucent (alpha, a color key).
+    pub layered: bool,
+    /// WS_EX_NOREDIRECTIONBITMAP: drawn by DirectComposition, may be see-through.
+    pub no_redirect: bool,
+    /// It has a window region (a shaped window shows what is around the shape).
+    pub shaped: bool,
+    /// `bounds` are DWMWA_EXTENDED_FRAME_BOUNDS, not GetWindowRect's (which
+    /// takes in the invisible resize borders).
+    pub exact: bool,
+    /// This process's window has WDA_EXCLUDEFROMCAPTURE: clean screenshots
+    /// show it, but Heffy's own frames do not, so it need not be scanned nor
+    /// hold a frame when it opens or closes between checks.
+    pub excluded_from_capture: bool,
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to
@@ -100,6 +195,14 @@ impl RawWindow {
             && self.bounds[2] > self.bounds[0]
             && self.bounds[3] > self.bounds[1]
     }
+    /// Whether it hides what lies wholly under it in a frame, so that need
+    /// not be scanned for password fields (N3): only a plain window on screen
+    /// whose real bounds are known. Anything that may be see-through or
+    /// shaped covers nothing.
+    pub fn covers(&self) -> bool {
+        self.on_screen() && self.exact && !self.layered && !self.no_redirect && !self.shaped
+    }
+
     pub fn rect(&self) -> [f64; 4] {
         let [l, t, r, b] = self.bounds;
         [l as f64, t as f64, (r - l) as f64, (b - t) as f64]
@@ -108,10 +211,11 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding), and so are Heffy's own overlay
+/// windows ([`OVERLAY_CLASS`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !is_overlay(&w.class, w.pid))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -212,6 +316,36 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
+/// The error for a point, key or `open` that lands on Heffy itself.
+pub const OWN_WINDOW: &str = "off_target_window: Heffy's own window";
+
+/// Program files that are Heffy: `exe` (this process's own file), any
+/// heffy (the Windows app), heffy-app or heffy-brain, and anything under the install's brain
+/// folder (`<install>\bin\heffy-app.exe` next to
+/// `<install>\brain\python\python.exe`, the bundled brain). The agent never
+/// clicks, types into, opens or brings forward any of them.
+pub fn is_own_image(image: &str, exe: &str) -> bool {
+    let norm = |p: &str| p.replace('/', "\\").to_lowercase();
+    let (image, exe) = (norm(image), norm(exe));
+    if image.is_empty() {
+        return false;
+    }
+    if image == exe
+        || exe_matches(&image, "heffy")
+        || exe_matches(&image, "heffy-app")
+        || exe_matches(&image, "heffy-brain")
+    {
+        return true;
+    }
+    let mut parts: Vec<&str> = exe.split('\\').collect();
+    parts.truncate(parts.len().saturating_sub(2)); // the file and its bin folder
+    if parts.is_empty() || parts.iter().all(|p| p.is_empty()) {
+        return false;
+    }
+    let brain = format!("{}\\brain\\", parts.join("\\"));
+    image.starts_with(&brain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +358,62 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    /// S11f: a second launch hands over only to a running copy of this very
+    /// program file, never to another heffy.exe or a heffy-app.exe.
+    #[test]
+    fn the_running_instance_is_this_very_program() {
+        let exe = r"C:\Program Files\Heffy\bin\heffy.exe";
+        assert!(same_program(exe, exe));
+        assert!(same_program(r"\\?\c:/program files/heffy/bin/HEFFY.EXE", exe));
+        for other in [
+            r"C:\Users\x\AppData\Local\Temp\heffy.exe",
+            r"C:\Program Files\Heffy\bin\heffy-app.exe",
+            r"C:\Program Files\Heffy\bin\heffy.exe.bak",
+            "",
+        ] {
+            assert!(!same_program(other, exe), "{other}");
+        }
+        assert!(!same_program("", ""));
+    }
+
+    #[test]
+    fn heffy_and_its_bundled_brain_are_own_images() {
+        let exe = r"C:\Program Files\Heffy\bin\heffy-app.exe";
+        for own in [
+            exe,
+            r"c:\program files\heffy\bin\HEFFY-APP.EXE",
+            r"C:\Program Files\Heffy\brain\python\python.exe",
+            r"C:\Program Files\Heffy\brain\python\pythonw.exe",
+            r"D:\elsewhere\heffy-app.exe",
+            r"D:\dev\heffy-brain.exe",
+            r"D:\elsewhere\heffy.exe",
+        ] {
+            assert!(is_own_image(own, exe), "{own}");
+        }
+        let heffy = r"C:\Program Files\Heffy\bin\heffy.exe";
+        for own in [
+            heffy,
+            r"c:\program files\heffy\bin\HEFFY.EXE",
+            r"C:\Program Files\Heffy\brain\python\python.exe",
+            r"C:\Program Files\Heffy\bin\heffy-app.exe",
+        ] {
+            assert!(is_own_image(own, heffy), "{own}");
+        }
+        assert!(!is_own_image(r"C:\Program Files\Heffy\brainy\x.exe", heffy));
+        for other in [
+            r"C:\Program Files\Heffy\bin\..\..\notepad.exe",
+            r"C:\Windows\System32\notepad.exe",
+            r"C:\Python312\python.exe",
+            r"C:\Program Files\Heffy\brainy\x.exe",
+            "",
+        ] {
+            assert!(!is_own_image(other, exe), "{other}");
+        }
+        // A dev build (no install layout) is still its own file.
+        assert!(is_own_image(r"C:\ft-fix\debug\heffy-app.exe", r"C:\ft-fix\debug\heffy-app.exe"));
+        assert!(!is_own_image(r"C:\x.exe", "heffy-app.exe"));
     }
 
     #[test]
@@ -373,7 +563,7 @@ mod tests {
     #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
-        assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
+        assert!(exe_matches(r"C:\x\heffy-fixture.exe", "heffy-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));
         assert!(!exe_matches(r"C:\x\a.exe", ""));
         let a = TargetBinding { pid: 1, start_time: 5 };
@@ -479,6 +669,137 @@ mod tests {
         };
         assert_eq!(find_target(&list, "powershell", &image).unwrap(), shell);
         assert_eq!(find_target(&list, "PowerShell.exe", &image).unwrap(), shell);
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
+        RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            bounds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn overlays_are_never_listed_as_windows() {
+        let mut overlay = raw(1, std::process::id(), [-2560, 0, 2560, 1440]);
+        overlay.class = OVERLAY_CLASS.into();
+        overlay.click_through = true;
+        let app = raw(2, 10, [100, 100, 500, 400]);
+        let list = window_infos(&[overlay, app], &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![2]);
+        let me = std::process::id();
+        assert!(!is_overlay("HeffyOverlayX", me) && !is_overlay("heffyoverlay", me));
+        // The class of builds before the rename is not ours any more.
+        assert!(!is_overlay("HeffyOverlay", me));
+    }
+
+    /// S11f: an overlay is a window of this very process with the overlay
+    /// class. The same class in another process (a Heffy left running
+    /// from before the rename, or any program that registers the name) is an
+    /// ordinary window: listed, hit, masked.
+    #[test]
+    fn only_this_process_draws_overlays() {
+        let me = std::process::id();
+        assert!(is_overlay(OVERLAY_CLASS, me));
+        assert!(!is_overlay(OVERLAY_CLASS, me.wrapping_add(1)));
+        let mut squatter = raw(1, me.wrapping_add(1), [0, 0, 800, 800]);
+        squatter.class = OVERLAY_CLASS.into();
+        let target = raw(2, 10, [100, 100, 500, 400]);
+        let z = [squatter, target];
+        assert_eq!(hit_top_level(&z, (150, 150), true), Some(1), "not looked through");
+        let list = window_infos(&z, &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), vec![1, 2], "listed");
+    }
+
+    /// N3: only a plain window hides what lies under it from the password
+    /// scan. A layered one (a translucent overlay, a screen dimmer), one
+    /// drawn without a redirection bitmap (DirectComposition, may be
+    /// see-through), one with a window region, one whose real frame bounds
+    /// could not be read, a cloaked or a minimized one covers nothing.
+    #[test]
+    fn only_a_plain_opaque_window_covers_what_is_under_it() {
+        let mut plain = raw(1, 10, [0, 0, 2560, 1440]);
+        plain.exact = true;
+        assert!(plain.covers());
+        let variants: [(&str, fn(&mut RawWindow)); 7] = [
+            ("layered", |w| w.layered = true),
+            ("no redirection bitmap", |w| w.no_redirect = true),
+            ("window region", |w| w.shaped = true),
+            ("bounds from GetWindowRect", |w| w.exact = false),
+            ("cloaked", |w| w.cloaked = true),
+            ("minimized", |w| w.iconic = true),
+            ("hidden", |w| w.visible = false),
+        ];
+        for (why, change) in variants {
+            let mut w = plain.clone();
+            change(&mut w);
+            assert!(!w.covers(), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_hit_test_looks_through_overlays_and_click_through_windows() {
+        let mut overlay = raw(1, std::process::id(), [0, 0, 2560, 1440]);
+        overlay.class = OVERLAY_CLASS.into();
+        overlay.click_through = true;
+        // The confirmation pill takes clicks (not click-through) but is ours.
+        let mut pill = raw(2, std::process::id(), [200, 200, 300, 240]);
+        pill.class = OVERLAY_CLASS.into();
+        let mut ghost = raw(3, 55, [0, 0, 800, 800]);
+        ghost.click_through = true;
+        let mut hidden = raw(4, 56, [0, 0, 800, 800]);
+        hidden.visible = false;
+        let mut minimized = raw(5, 57, [0, 0, 800, 800]);
+        minimized.iconic = true;
+        let target = raw(6, 10, [100, 100, 500, 400]);
+        let below = raw(7, 11, [0, 0, 2560, 1440]);
+        let z = [overlay, pill, ghost, hidden, minimized, target, below];
+        assert_eq!(
+            hit_top_level(&z, (250, 220), true),
+            Some(6),
+            "under the pill: the target"
+        );
+        assert_eq!(
+            hit_top_level(&z, (250, 220), false),
+            Some(2),
+            "drive: a real click would land on the pill, so it stays in the way"
+        );
+        assert_eq!(
+            hit_top_level(&z, (150, 150), false),
+            Some(6),
+            "the click-through overlay never blocks drive"
+        );
+        assert_eq!(hit_top_level(&z, (100, 100), true), Some(6), "top-left edge is inside");
+        assert_eq!(
+            hit_top_level(&z, (500, 400), true),
+            Some(7),
+            "right and bottom edges are outside"
+        );
+        assert_eq!(hit_top_level(&z, (-5, 0), true), None, "off every window");
+    }
+
+    #[test]
+    fn the_pointer_picks_its_monitor_on_this_three_monitor_layout() {
+        // Primary 2560x1440 at (0,0), one to its left, a 1920x1080 below
+        // both (the developer's desk): negative origins included.
+        let rects = [[0, 0, 2560, 1440], [-2560, 0, 0, 1440], [-1265, 1440, 655, 2520]];
+        assert_eq!(display_at((10, 10), &rects), Some(0));
+        assert_eq!(display_at((-1, 0), &rects), Some(1), "one pixel left of the primary");
+        assert_eq!(display_at((-1265, 1440), &rects), Some(2));
+        assert_eq!(display_at((654, 2519), &rects), Some(2), "the last pixel");
+        assert_eq!(display_at((2559, 1439), &rects), Some(0));
+        // In a gap (below the primary's right part) or far off: the nearest.
+        assert_eq!(display_at((2000, 1500), &rects), Some(0));
+        assert_eq!(display_at((700, 2000), &rects), Some(2));
+        assert_eq!(display_at((-9000, 100), &rects), Some(1));
+        assert_eq!(display_at((0, 0), &[]), None);
     }
 }
 

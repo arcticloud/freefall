@@ -9,9 +9,9 @@ import pytest
 from brain_host import as_brain_host
 from test_instant import NoNetwork, ack, client, send, until
 
-from freefall import instant
-from freefall.commands import parse_line
-from freefall.safety.gate import SafetyGate, Verdict
+from heffy import instant
+from heffy.commands import parse_line
+from heffy.safety.gate import SafetyGate, Verdict
 
 MAC = {
     "find": ("cmd", "f"),
@@ -137,7 +137,7 @@ def test_a_denied_shortcut_posts_nothing(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     NoNetwork(monkeypatch)
 
-    async def deny(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+    async def deny(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None, recent=()):
         return Verdict("deny", "test: denied", 1.0)
 
     monkeypatch.setattr(SafetyGate, "assess", deny)

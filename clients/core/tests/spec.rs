@@ -1,23 +1,23 @@
-//! The Rust protocol against protocol/freefall-protocol.v1.json: the same
+//! The Rust protocol against protocol/heffy-protocol.v1.json: the same
 //! events in each direction, client payloads with only spec keys and every
 //! required key, and every brain example parses.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use freefall_client_core::media::HEADER_BYTES;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding, element_table};
-use freefall_client_core::protocol::*;
+use heffy_client_core::media::HEADER_BYTES;
+use heffy_client_core::privacy::{AxNode, CaptureScope, TargetBinding, element_table};
+use heffy_client_core::protocol::*;
 use serde_json::{Value, json};
 
 fn spec() -> Value {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     loop {
-        let p = dir.join("protocol/freefall-protocol.v1.json");
+        let p = dir.join("protocol/heffy-protocol.v1.json");
         if p.is_file() {
             return serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
         }
-        assert!(dir.pop(), "protocol/freefall-protocol.v1.json not found");
+        assert!(dir.pop(), "protocol/heffy-protocol.v1.json not found");
     }
 }
 
@@ -68,8 +68,10 @@ fn same_events_media_header_and_modes() {
         .collect();
     assert_eq!(s["x-modes"], json!(modes));
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
-    for cap in CAPABILITIES {
-        assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)));
+    // Every capability a Rust client can send, the ones merged in from
+    // separate branches included (wake: S20, ax.at: S12, open).
+    for cap in CAPABILITIES.into_iter().chain([CAP_LIVE, CAP_VOICE_OUT, CAP_OPEN, CAP_WAKE, CAP_AX_AT]) {
+        assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)), "{cap}");
     }
 }
 
@@ -88,7 +90,7 @@ fn client_payloads_fit_the_spec() {
         &s,
         "SessionCreate",
         &SessionCreate {
-            client: "freefall-windows/0.1".into(),
+            client: "heffy-windows/0.1".into(),
             displays: vec![display],
             modes: vec![Mode::DryRun, Mode::Background],
             mode: Mode::Background,
@@ -97,6 +99,26 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            capture: Some("app".into()),
+            confirmations: Some(true),
+            app_notes: Some(false),
+            owner_nonce: Some("n".repeat(32)),
+            owner_proof: Some("0".repeat(64)),
+        },
+    );
+    keys_fit(
+        &s,
+        "WakeStart",
+        &WakeStart {
+            words: vec!["Heffy".into()],
+            sensitivity: Some(WakeSensitivity::Low),
+        },
+    );
+    keys_fit(
+        &s,
+        "InputAudioEnd",
+        &InputAudioEnd {
+            pointer: Some(Point { x: 1.0, y: 2.0 }),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]
@@ -152,12 +174,33 @@ fn client_payloads_fit_the_spec() {
     );
     keys_fit(
         &s,
+        "ConfirmVoice",
+        &ConfirmVoice {
+            confirm_id: "c".into(),
+            ready: true,
+            sound: Sound::Silent,
+            sound_from: Some(1.0),
+            sound_to: Some(2.0),
+        },
+    );
+    keys_fit(
+        &s,
         "ClientState",
         &ClientState {
             held: vec![],
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            ax_focus: Some(heffy_client_core::protocol::brain::AxFocus {
+                role: "field".into(),
+                title: "Name".into(),
+                context: Some("Sign in".into()),
+                after_cmd: Some("c_000000000001".into()),
+                program: Some("WindowsTerminal.exe".into()),
+                named_by: None,
+            }),
+            frames_held: Some("a password field without bounds".into()),
+            frames_held_since: Some(12.5),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };
@@ -191,6 +234,14 @@ fn client_payloads_fit_the_spec() {
             app: None,
             elements: els,
             frame: Some([10, 10]),
+            at: Some(brain::AxFocus {
+                role: "button".into(),
+                title: "Send".into(),
+                context: Some("Reply".into()),
+                after_cmd: None,
+                program: Some("olk.exe".into()),
+                named_by: Some("ancestor".into()),
+            }),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

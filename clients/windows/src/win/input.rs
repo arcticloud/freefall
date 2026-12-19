@@ -8,10 +8,11 @@
 
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::plan::{Held, PlannedEvent};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use heffy_client_core::backend::Input;
+use heffy_client_core::open::{OpenOutcome, OpenRequest};
+use heffy_client_core::plan::{Held, PlannedEvent};
+use heffy_client_core::privacy::TargetBinding;
+use heffy_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -20,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use super::{monitor, probe};
@@ -33,6 +34,18 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// Where `open` looks for apps; None: this backend does not open.
+    pub opener: Option<super::open::OpenConfig>,
+}
+
+impl WinInput {
+    /// Input that also opens apps, folders and links (`open` lines).
+    pub fn with_open(cfg: super::open::OpenConfig) -> WinInput {
+        WinInput {
+            opener: Some(cfg),
+            ..Default::default()
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -91,8 +104,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
+                // Through Heffy's own overlay; checked before use.
+                let h = probe::window_at(screen.x, screen.y, true);
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -108,8 +121,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
+                let h = probe::window_at(screen.x, screen.y, true);
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -214,35 +226,30 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            (cursor, GetForegroundWindow())
+        };
+        let cursor = (cursor.x as f64, cursor.y as f64);
+        // The window under each point, through Heffy's click-through
+        // overlay (a real click passes through it; its confirm pill does not).
+        let at = |x: f64, y: f64| probe::window_at(x.floor() as i32, y.floor() as i32, false);
+        // Every mode: never Heffy's own windows or its brain's (H1), nor
+        // on or near a waiting confirmation pill, click-through or not (U3-4).
+        let own_at = |x: f64, y: f64| probe::is_own_window(at(x, y)) || crate::pillguard::covers(x, y);
+        keys::require_not_own(events, cursor, &own_at, probe::is_own_window(front))?;
+        let (screen, layout) = screen_and_layout();
         if let Some(target) = target {
+            // Private mode: no system shortcut leaves the bound app (S11a),
+            // keys judged on the layout they are sent with (N2).
+            keys::require_no_system_keys(events, &self.held, &layout_fn(layout))?;
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
+            let on_target = |x: f64, y: f64| owned_by(at(x, y), target);
+            keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         }
-        let (screen, layout) = screen_and_layout();
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
@@ -252,7 +259,11 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        // Typing stops the moment Heffy itself comes to the front.
+        let on_target = |w: isize| {
+            let h = HWND(w as *mut _);
+            !probe::is_own_window(h) && target.is_none_or(|t| owned_by(h, t))
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         keys::drive(
             events,
@@ -298,6 +309,17 @@ impl Input for WinInput {
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
+    }
+
+    fn can_open(&self) -> bool {
+        self.opener.is_some()
+    }
+
+    fn open(&mut self, req: &OpenRequest) -> Result<OpenOutcome, String> {
+        match &self.opener {
+            Some(cfg) => super::open::open(cfg, req),
+            None => Err(heffy_client_core::open::UNSUPPORTED.into()),
+        }
     }
 }
 

@@ -2,19 +2,20 @@
 
 Typed and spoken requests get error `missing_key` with "No key for <provider>." in the
 first 40 characters the Mac overlay shows; doctor reports it as FAIL and as a fix, for
-the terminal's model and for the model picked in Freefall.app.
+the terminal's model and for the model picked in Heffy.app.
 """
 
 import asyncio
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
 from test_firstrun import ALL_OK, _clear_keys, _send, _session
 
-from freefall.audio.stt import make_stt, missing_key
-from freefall.cli import _voice_start, doctor_fixes, selected_key_report
-from freefall.config import Config
+from heffy.audio.stt import make_stt, missing_key
+from heffy.cli import _voice_start, doctor_fixes, selected_key_report
+from heffy.config import Config
 
 SPEECH = b"\x00\x10\x00\xf0" * 80
 
@@ -87,10 +88,11 @@ def test_doctor_marks_the_selected_model_without_key_as_fail(monkeypatch):
 def test_doctor_says_the_terminal_fix_does_not_apply_to_the_app(monkeypatch):
     """The reporter's case: the terminal default is OpenRouter, the app uses Local."""
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")  # the app picked in Settings is the macOS app
     cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("Local", None))
     assert len(fixes) == 1
-    assert fixes[0].endswith("This is only for a brain you start in this terminal: Freefall.app uses Local.")
+    assert fixes[0].endswith("This is only for a brain you start in this terminal: Heffy.app uses Local.")
     # Same provider in the app and here: the fix applies to both, no note.
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("OpenRouter", False))
     assert "only for a brain you start in this terminal" not in fixes[0]
@@ -99,15 +101,16 @@ def test_doctor_says_the_terminal_fix_does_not_apply_to_the_app(monkeypatch):
 def test_doctor_fails_when_the_app_model_has_no_saved_key(monkeypatch):
     """A key in this terminal must not hide that the app's own model has none: never "All good"."""
     _clear_keys(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")  # the app picked in Settings is the macOS app
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
     cfg = Config(provider="openrouter:x/y", decider="local")
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Anthropic", True)) == []
     fixes = doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Anthropic", False))
     assert len(fixes) == 1
-    assert "Freefall.app uses Anthropic, which needs ANTHROPIC_API_KEY, but none is saved" in fixes[0]
+    assert "Heffy.app uses Anthropic, which needs ANTHROPIC_API_KEY, but none is saved" in fixes[0]
     assert "pick Local" in fixes[0]
     line = selected_key_report(cfg, "Anthropic", False)[1]
-    assert line.startswith("FAIL: Freefall.app uses Anthropic")
+    assert line.startswith("FAIL: Heffy.app uses Anthropic")
     # Keyless app models are never a fix.
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Local", None)) == []
 

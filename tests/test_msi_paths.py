@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from msi_cargo_fixture import cargo_messages
 
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 
@@ -18,38 +19,38 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     script = root / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    exe = root / "clients/target/release/freefall-windows.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"fixture")
     stage = script.parent / "out/stage"
-    stage.mkdir(parents=True)
     stale = stage / "stale.txt"
-    stale.touch()
 
     command = r"""
     $ErrorActionPreference = 'Stop'
     function cargo {
         $global:LASTEXITCODE = 0
-        $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
-            ConvertTo-Json -Compress
+        Get-Content -LiteralPath $env:CARGO_MESSAGES
     }
     function Invoke-WebRequest { throw 'stopped before download' }
-    try {
-        $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
-    } catch {
-        if ($_.Exception.Message -ne 'stopped before download') { throw }
-        exit 0
+    $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
+    # Let the first pass create the private output directory. The second
+    # must remove the stale staging file even under a bracketed checkout.
+    foreach ($pass in 1, 2) {
+        try {
+            & $script -PythonSha256 ('0' * 64)
+            throw 'expected to stop before download'
+        } catch {
+            if ($_.Exception.Message -ne 'stopped before download') { throw }
+        }
+        if ($pass -eq 1) { [IO.File]::WriteAllText($env:STALE, 'stale') }
     }
-    exit 1
+    exit 0
     """
     subprocess.run(
         [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         cwd=tmp_path,
-        env={**os.environ, "CHECKOUT": str(root)},
+        env={**os.environ, "CHECKOUT": str(root), "CARGO_MESSAGES": str(cargo_messages(root)), "STALE": str(stale)},
         check=True,
         timeout=30,
     )
     assert not stale.exists()
-    assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    # The client is installed under Heffy's name, next to the app.
+    for name in ("heffy-cli.exe", "heffy.exe"):
+        assert (stage / "bin" / name).read_bytes() == b"fixture"

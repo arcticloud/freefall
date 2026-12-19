@@ -19,20 +19,20 @@ import time
 
 import pytest
 
-from freefall.act.executor import Executor, ExecResult
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
+from heffy.act.executor import Executor, ExecResult
+from heffy.act.quartz import DryRunBackend
+from heffy.brain import Brain, BrainConfig
+from heffy.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
+from heffy.capture.ring import FrameRing
+from heffy.clock import SessionClock
+from heffy.commands import parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.elements import parse_table
 from coarse_clock import as_windows_clock
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import AX_FOCUS_FAILED, SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import Frame
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import AX_FOCUS_FAILED, SafetyGate
+from heffy.safety.killswitch import KillSwitch
+from heffy.types import Frame
 
 from brain_host import as_brain_host
 from test_brain import DISPLAY
@@ -157,7 +157,7 @@ def test_the_recheck_gets_the_same_plan_keywords():
     first, again = gate.calls
     assert again.pop("allow_fast") is False
     assert len(planned) == 1 and first == again == planned[0]
-    assert set(first) == {"targets", "held", "app"}
+    assert set(first) == {"targets", "held", "app", "recent"}
 
 
 # ------------------------------------------------ the normal path
@@ -497,7 +497,7 @@ class LabelSession:
 
 @pytest.mark.parametrize("how", [None, "stop", "interrupt"])
 def test_a_stop_while_the_label_goes_out_posts_nothing(how):
-    from freefall.server.dispatch import WireSink
+    from heffy.server.dispatch import WireSink
 
     holder = {}
     brain, gate, _, ks = build()
@@ -517,8 +517,8 @@ def test_a_stop_while_the_label_goes_out_posts_nothing(how):
 
 
 def test_the_session_brain_gives_its_sink_the_stop_check():
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from heffy.config import Config
+    from heffy.server.session import Session
 
     b = Session(Config(provider="fake", decider="fake")).brain()
     assert b.executor.stopping == b._stopping

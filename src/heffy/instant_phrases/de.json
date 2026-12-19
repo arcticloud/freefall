@@ -1,0 +1,213 @@
+{
+  "lang": "de",
+  "about": "Deutsche Befehle ohne Modell. Umlaute dürfen fehlen.",
+  "fold": "accents",
+  "with": ["mit"],
+  "commands": {
+    "scroll_down": [
+      "(scroll|scrolle|scroll mal|scrolle mal|roll|rolle|blätter|blättere|geh|gehe|fahr|fahre) (nach unten|runter)",
+      "(nach unten|weiter nach unten|runter|weiter runter) [(scrollen|blättern)]",
+      "runterscrollen"
+    ],
+    "scroll_up": [
+      "(scroll|scrolle|scroll mal|scrolle mal|roll|rolle|blätter|blättere|geh|gehe|fahr|fahre) (nach oben|hoch|rauf)",
+      "(nach oben|weiter nach oben|hoch|rauf|weiter hoch) [(scrollen|blättern)]",
+      "hochscrollen"
+    ],
+    "scroll_down_bit": [
+      "(scroll|scrolle|geh|gehe|blätter|blättere) (ein bisschen|ein wenig|etwas|ein stück) (nach unten|runter)",
+      "(ein bisschen|ein wenig|etwas|ein stück) (nach unten|runter|weiter runter)"
+    ],
+    "scroll_up_bit": [
+      "(scroll|scrolle|geh|gehe|blätter|blättere) (ein bisschen|ein wenig|etwas|ein stück) (nach oben|hoch|rauf)",
+      "(ein bisschen|ein wenig|etwas|ein stück) (nach oben|hoch|rauf|weiter hoch)"
+    ],
+    "scroll_down_lot": [
+      "(scroll|scrolle|geh|gehe|blätter|blättere) (weit|viel|ganz weit) (nach unten|runter)"
+    ],
+    "scroll_up_lot": [
+      "(scroll|scrolle|geh|gehe|blätter|blättere) (weit|viel|ganz weit) (nach oben|hoch|rauf)"
+    ],
+    "page_down": [
+      "[eine] seite (nach unten|runter|weiter)",
+      "(scroll|scrolle|blätter|blättere|geh|gehe) eine seite (nach unten|runter|weiter)",
+      "bild (ab|runter)"
+    ],
+    "page_up": [
+      "[eine] seite (nach oben|hoch|rauf)",
+      "(scroll|scrolle|blätter|blättere|geh|gehe) eine seite (nach oben|hoch|rauf)",
+      "bild (auf|hoch)"
+    ],
+    "again": [
+      "nochmal",
+      "noch mal",
+      "noch einmal",
+      "nochmals"
+    ],
+    "little_more": [
+      "(ein bisschen|ein wenig|etwas|ein stück) (mehr|weiter)",
+      "noch (ein bisschen|ein wenig|etwas|ein stück)"
+    ],
+    "another_page": [
+      "noch eine seite",
+      "eine weitere seite"
+    ],
+    "next_tab": [
+      "[(geh|gehe|wechsel|wechsle|spring|springe) zum] nächsten tab",
+      "nächster tab"
+    ],
+    "prev_tab": [
+      "[(geh|gehe|wechsel|wechsle|spring|springe) zum] vorherigen tab",
+      "vorheriger tab"
+    ],
+    "new_tab": [
+      "neuer tab",
+      "[(öffne|mach)] [einen] neuen tab [auf]",
+      "neuen tab öffnen"
+    ],
+    "back": [
+      "zurück",
+      "(geh|gehe) zurück",
+      "eine seite zurück",
+      "zurückgehen"
+    ],
+    "forward": [
+      "vorwärts",
+      "(geh|gehe) vorwärts",
+      "eine seite vor"
+    ],
+    "reload": [
+      "(neu laden|aktualisieren|aktualisiere|lade neu|lad neu)",
+      "seite (neu laden|aktualisieren)",
+      "(lade|lad) die seite neu",
+      "aktualisiere die seite"
+    ],
+    "find": [
+      "auf der seite suchen",
+      "(such|suche) auf (der|dieser) seite",
+      "(öffne|zeig|zeige) die (suche|suchleiste)"
+    ],
+    "undo": [
+      "rückgängig [machen]",
+      "mach das rückgängig"
+    ],
+    "zoom_in": [
+      "(vergrößern|vergrößere|reinzoomen|hineinzoomen|zoom rein|zoome rein|größer)",
+      "(vergrößere|vergrößer) die (seite|ansicht)"
+    ],
+    "zoom_out": [
+      "(verkleinern|verkleinere|rauszoomen|herauszoomen|zoom raus|zoome raus|kleiner)",
+      "(verkleinere|verkleiner) die (seite|ansicht)"
+    ],
+    "click": [
+      "(klick|klicke|klicken) [(hier|da|dort|darauf|drauf)]",
+      "(drück|drücke) (hier|da|drauf)"
+    ],
+    "double_click": [
+      "doppelklick [(hier|da|drauf)]",
+      "(doppelklicke|doppelt klicken|zweimal klicken|klick zweimal|klicke zweimal) [(hier|da|drauf)]"
+    ],
+    "right_click": [
+      "rechtsklick [(hier|da|drauf)]",
+      "(rechtsklicke|rechts klicken|klick mit rechts|klicke mit rechts|klicke mit der rechten maustaste) [(hier|da|drauf)]"
+    ],
+    "screenshot": [
+      "(screenshot|bildschirmfoto)",
+      "(mach|mache|nimm) (einen screenshot|ein bildschirmfoto)",
+      "screenshot machen"
+    ],
+    "help": [
+      "was kann ich sagen",
+      "welche befehle gibt es",
+      "(hilfe|befehle)",
+      "zeig die befehle"
+    ],
+    "routines": [
+      "[(zeig|zeige)] [(meine|die)] routinen",
+      "liste der routinen"
+    ]
+  },
+  "args": {
+    "run_named": ["(führe|führ) [die] routine {x} aus", "starte [die] routine {x}", "start die routine {x}"],
+    "run": ["(führe|führ) {x} aus"],
+    "save_hint": [
+      "(speichere|speicher) die letzten (1|2|3|4|5|6|7|8|zwei|drei|vier|fünf|sechs|sieben|acht) [(befehle|schritte)] als {x}",
+      "(speichere|speicher) die letzten (befehle|schritte) als {x}",
+      "(lösche|lösch) [die] routine {x}"
+    ],
+    "label": ["(beschriftung|label|zeig den text|zeige den text|notiz) {x}"],
+    "type": ["(tippe|tipp|schreib|schreibe) {x}", "gib {x} ein"],
+    "press": ["(drück|drücke) [die taste] {x}"],
+    "open": ["(öffne|öffnen|starte|starten) {x}", "(mach|mache) {x} auf", "{x} (öffnen|starten)"]
+  },
+  "polite": {
+    "lead": ["bitte", "hey heffy", "heffy", "kannst du", "könntest du"],
+    "trail": ["bitte"]
+  },
+  "tasky": ["und", "oder", "dann", "danach", "in", "im", "mit", "für", "auf", "an", "am", "zu", "zum", "zur", "von", "vom", "aus", "nach", "dass", "wenn", "über", "wo", "wie", "aber", "als", "diese", "dieses", "diesen", "diesem", "dieser"],
+  "strip": {
+    "lead": ["den ordner", "der ordner", "ordner", "den", "die", "das", "der", "dem", "mein", "meine", "meinen", "die app", "das programm"],
+    "trail": ["ordner"]
+  },
+  "names": {
+    "downloads": "Downloads",
+    "dokumente": "Documents",
+    "desktop": "Desktop",
+    "schreibtisch": "Desktop",
+    "bilder": "Pictures",
+    "fotos": "Pictures",
+    "musik": "Music",
+    "videos": "Videos",
+    "explorer": "File Explorer",
+    "datei-explorer": "File Explorer",
+    "dateiexplorer": "File Explorer",
+    "editor": "Notepad",
+    "rechner": "Calculator",
+    "taschenrechner": "Calculator",
+    "einstellungen": "Settings",
+    "task-manager": "Task Manager",
+    "taskmanager": "Task Manager",
+    "systemsteuerung": "Control Panel",
+    "terminal": "Terminal",
+    "chrome": "Chrome",
+    "google chrome": "Google Chrome",
+    "firefox": "Firefox",
+    "edge": "Microsoft Edge",
+    "microsoft edge": "Microsoft Edge",
+    "word": "Word",
+    "excel": "Excel",
+    "powerpoint": "PowerPoint",
+    "outlook": "Outlook",
+    "teams": "Microsoft Teams",
+    "spotify": "Spotify",
+    "telegram": "Telegram",
+    "whatsapp": "WhatsApp",
+    "discord": "Discord",
+    "zoom": "Zoom",
+    "slack": "Slack",
+    "paint": "Paint",
+    "steam": "Steam",
+    "vlc": "VLC"
+  },
+  "help": [
+    "Das macht Heffy selbst, ohne Modell:",
+    "Scrollen: „scroll nach unten“, „ein bisschen hoch“, „seite nach unten“, „nochmal“, „ein bisschen mehr“",
+    "Tabs: „nächster tab“, „vorheriger tab“, „neuer tab“",
+    "Im Browser: „zurück“, „vorwärts“, „seite neu laden“, „auf der seite suchen“",
+    "Zoom: „vergrößern“, „verkleinern“",
+    "Maus, dort wo der Zeiger ist: „klick“, „doppelklick“, „rechtsklick“",
+    "Öffnen: „öffne downloads“, „öffne den editor“",
+    "Tasten und Text: „drück ctrl+t“, „tippe »hallo«“, „rückgängig“",
+    "Bildschirm: „screenshot“ kopiert, was Heffy sieht, und „notiz Schau hier“ zeigt eine Notiz",
+    "Routinen: „meine routinen“ listet sie auf, „starte die routine NAME“ führt eine aus",
+    "Alles andere geht an dein KI-Modell."
+  ],
+  "text": {
+    "routines_title": "Deine Routinen:",
+    "routines_none": "Du hast noch keine Routinen. Führe ein paar Befehle aus, etwa „scroll nach unten“ oder „nächster tab“, und tippe dann im Heffy-Fenster „save last 2 as NAME“.",
+    "save_hint": "Routinen werden nur im Heffy-Fenster gespeichert und gelöscht: Tippe dort „save last 2 as NAME“ oder „delete routine NAME“. Per Stimme kannst du sie starten: „starte die routine NAME“.",
+    "blank": "deine Wörter",
+    "routine_unknown": "Es gibt keine Routine „{name}“. Sag „meine Routinen“, um die Liste zu hören.",
+    "routine_needs_words": "„{name}“ tippt die Wörter, die du dazusagst: sag „führe {name} mit … aus“."
+  }
+}

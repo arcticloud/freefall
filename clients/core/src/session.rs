@@ -4,8 +4,13 @@
 //! Defaults are the safe ones: dry-run mode (plan, post nothing), full-screen
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
+//!
+//! The CLI reads what happened from `said`, `labels`, `results` and `log`
+//! at exit. A long-lived app sets an event sink instead
+//! ([`Client::set_event_sink`]): every brain event it needs arrives there as
+//! a [`SessionEvent`] while it happens, and nothing piles up in those lists.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -13,16 +18,226 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
-use crate::media::{self, MediaKind};
+use crate::media::{self, CapturedAudio, MediaKind};
+use crate::open;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::protocol::brain::{AnswerInsert, LiveStart, LocalRoutine, LocalRoutinesSet, MemorySet, TaskAction};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
+/// The owner proof of one connection. The app that started the brain holds
+/// its owner token and computes both HMACs (core has no crypto); the session
+/// sends `nonce` and `app_proof` and refuses a brain whose `owner_proof` is
+/// not `expected_brain_proof`. The brain accepts a nonce once, so every
+/// connection needs a fresh one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnerAuth {
+    /// 32-128 ASCII letters and digits, fresh per connection.
+    pub nonce: String,
+    /// hex HMAC-SHA256(token, "heffy owner app\n" + nonce).
+    pub app_proof: String,
+    /// hex HMAC-SHA256(token, "heffy owner brain\n" + nonce).
+    pub expected_brain_proof: String,
+}
+
+/// Proofs stay out of logs and debug output.
+impl std::fmt::Debug for OwnerAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnerAuth { .. }")
+    }
+}
+
+/// Equal strings in a time that does not depend on where they differ.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A confirmation the UI must answer (`ConfirmPolicy::Ask`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmAsk {
+    pub confirm_id: String,
+    pub cmd_id: Option<String>,
+    /// What the line will do, for the confirmation pill.
+    pub summary: String,
+    /// Seconds before the session denies it by itself.
+    pub seconds: f64,
+    /// Not a command: a request heard after the wake word (S17). Asked even
+    /// after a stop; a yes means the person resumes first.
+    pub wake: bool,
+    /// The brain allows a spoken yes or no for this question (B2). False
+    /// for the most dangerous ones (send, delete, pay, password) and from
+    /// older brains: click only.
+    pub voice: bool,
+    /// The whole text when `summary` shows it clipped (`confirm.request`
+    /// `detail`, N4), as the brain sent it; the UI shows it through
+    /// `safety::detail_text`.
+    pub detail: Option<String>,
+}
+
+/// Task controls the app sends (`task.activate`, `task.dismiss`, `task.finish`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskOp {
+    Activate,
+    Dismiss,
+    Finish,
+}
+
+impl TaskOp {
+    fn event(self) -> &'static str {
+        match self {
+            TaskOp::Activate => ev::TASK_ACTIVATE,
+            TaskOp::Dismiss => ev::TASK_DISMISS,
+            TaskOp::Finish => ev::TASK_FINISH,
+        }
+    }
+}
+
+/// What the session tells a UI, in the order it happens. Points are global
+/// screen points (already mapped from frame pixels), so the overlay needs no
+/// frame geometry; `mapping` is there for ink and drawings that need more.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionEvent {
+    /// The brain answered `session.create` (and proved it is the owner's
+    /// brain, when the app asked).
+    Connected(SessionCreated),
+    /// The driver is connecting; `attempt` counts from 1 since the last success.
+    Connecting {
+        attempt: u32,
+    },
+    /// The connection is gone. `retry_in` is when the driver tries again
+    /// (None: it will not, the session is over).
+    Disconnected {
+        reason: String,
+        retry_in: Option<Duration>,
+    },
+    /// The driver thread ended (shutdown or a fatal start-up error).
+    Closed,
+    Label(LabelUpdated),
+    Say(String),
+    /// Heffy's own words (`say` with `local: true`): written on this
+    /// computer with no model. Only these may be shown as Heffy's answer.
+    HeffySaid(String),
+    Task(TaskUpdated),
+    /// A command is about to run. `at` is its target in global points.
+    Command {
+        cmd: WireCommand,
+        at: Option<[f64; 2]>,
+        mapping: Option<Mapping>,
+    },
+    CommandDone {
+        cmd_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    Ink {
+        ink: InkDraw,
+        mapping: Option<Mapping>,
+    },
+    /// Show the confirmation pill; answer with `Client::answer_confirm`.
+    ConfirmAsk(ConfirmAsk),
+    /// The request was answered (by the user, the countdown or a stop): hide the pill.
+    ConfirmDone {
+        confirm_id: String,
+        approved: bool,
+    },
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
+    /// The brain's wake word detector is on or off (and why), with how it spells the name.
+    WakeState(WakeState),
+    /// The name was heard: show Listening; the request follows.
+    WakeDetected(WakeDetected),
+    /// The request after the name ended (`heard`: a transcript and task follow).
+    WakeEnded(WakeEnded),
+    /// A verified local voice request to switch to Background.
+    VoiceActNow,
+    /// "Test the name": the brain's answer to `wake.test.start` for the name
+    /// this client asked for (on: open the microphone for the test).
+    WakeTestState(WakeTestState),
+    /// The test's meter, only while the brain said the test is on.
+    WakeTestLevel(WakeTestLevel),
+    /// The test's result. It starts nothing: no transcript, no task.
+    WakeTestResult(WakeTestResult),
+    /// The safety gate is checking a line; `at` is where it would act.
+    SafetyStarted {
+        event: SafetyEvent,
+        at: Option<[f64; 2]>,
+    },
+    SafetyFinished(SafetyEvent),
+    Clock(ClockReport),
+    Error {
+        code: String,
+        message: String,
+    },
+    /// Commands withdrawn because the user took over or stopped.
+    Nack {
+        scope: NackScope,
+        cmd_ids: Vec<String>,
+        released: Vec<String>,
+    },
+    /// Frames have been held for about 2 s (S8): why, or None once a frame
+    /// went out again. Set by the driver.
+    FramesHeld(Option<String>),
+    /// Esc twice or Stop: nothing runs until `resume` (or a new request).
+    Stopped,
+    Resumed,
+    /// A local diagnostic line (never sent to the brain or a model).
+    Log(String),
+    /// The launch step opened something for real (`WireCommand::launch`):
+    /// what (`name`: the app's description, the folder or the link) and,
+    /// for an app whose window came up, its program file's name (`exe`).
+    Opened {
+        kind: open::OpenKind,
+        name: String,
+        exe: Option<String>,
+    },
+}
+
+/// Receives [`SessionEvent`]s on the session thread.
+pub type EventSink = Box<dyn FnMut(SessionEvent)>;
+/// Receives the brain's voice: PCM16 24 kHz mono (media kind 3).
+pub type VoiceSink = Box<dyn FnMut(&[u8])>;
+
+/// What a [`LineHook`] gets with a command: the mapping of its frame and, for
+/// a `#N` line, the element's frame-pixel rectangle `[x, y, w, h]` from the
+/// table the command names. A hook runs before the session's own mode check,
+/// so it gets what that check needs: a hook line that acts on this computer
+/// (the clipboard) calls [`LineContext::may_act`] first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineContext {
+    pub mapping: Option<Mapping>,
+    pub element: Option<[i64; 4]>,
+    /// The mode this session runs in (the person's choice, not the brain's).
+    pub session_mode: Mode,
+    pub drive_consent: bool,
+    /// Background has a target app bound.
+    pub bound: bool,
+}
+
+impl LineContext {
+    /// The session's mode check for a line in `cmd_mode`: Err in a dry run
+    /// asked to act, in Guide, in Background with no app, in Drive without
+    /// consent ([`safety::check_mode`]).
+    pub fn may_act(&self, cmd_mode: Option<Mode>) -> Result<(), String> {
+        safety::check_mode(self.session_mode, cmd_mode, self.drive_consent, self.bound)
+    }
+}
+
+/// Lines the client handles itself (the app's `x-draw` lines). Called on the
+/// session thread before the line is parsed as input; `None` leaves the
+/// line to the session, `Some` is its result (`observed` or the error).
+pub type LineHook = Box<dyn FnMut(&WireCommand, &LineContext) -> Option<Result<Value, String>> + Send>;
+
+/// The memory the brain keeps at most, in characters (`memory.set`).
+pub const MAX_MEMORY_CHARS: usize = 2000;
+/// The longest answer the brain types (`answer.insert`).
+pub const MAX_INSERT_CHARS: usize = 2000;
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.2".
+    /// `client` in session.create, e.g. "heffy-windows/0.2".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -31,6 +246,21 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Added to [`CAPABILITIES`] in session.create. The app adds `live` and
+    /// `voice.out`; the CLI adds nothing.
+    pub extra_capabilities: Vec<String>,
+    /// `confirmations` in session.create. None leaves it out (the brain
+    /// asks); only the owner app may turn confirmations off.
+    pub confirmations: Option<bool>,
+    /// `app_notes` in session.create. None leaves it out (notes on).
+    pub app_notes: Option<bool>,
+    /// The longest an asked confirmation waits before it denies, in seconds.
+    pub confirm_countdown: f64,
+    /// The owner proof for the next connection (see [`OwnerAuth`]).
+    pub owner: Option<OwnerAuth>,
+    /// Offer the one-use launcher for the person's own open requests.
+    /// Only a connection with owner proof and a backend that can open.
+    pub open_launch: bool,
 }
 
 impl ClientConfig {
@@ -42,6 +272,12 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            extra_capabilities: Vec::new(),
+            confirmations: None,
+            app_notes: None,
+            confirm_countdown: 12.0,
+            owner: None,
+            open_launch: false,
         }
     }
 }
@@ -49,6 +285,8 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Global points beyond this are on no screen (the overlay's limit too).
+pub const MAX_GLOBAL: f64 = 1.0e6;
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -85,6 +323,8 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
+    /// The frame hold `client.state` reports (S8): reason, session time it began.
+    pub frames_held: Option<(String, f64)>,
     t: T,
     b: Backends,
     started: Instant,
@@ -101,6 +341,31 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// This client asked the brain to listen for the name on this
+    /// connection (wake.start, no wake.stop since). Wake events count only
+    /// then (S19).
+    wake_name: Option<String>,
+    wake_listen: bool, // the brain acknowledged this name
+    /// A detection was taken; its wake.ended is awaited.
+    wake_heard: bool,
+    /// When detections were taken, for the rate limit (S19).
+    wake_hits: VecDeque<Instant>,
+    /// wake.ended {heard: true} was taken and the driver has not seen it yet.
+    wake_request: bool,
+    /// How many wake.ended {heard: true} this client took, ever: the driver
+    /// marks each new one as waiting for a frame taken after the name.
+    wake_requests: u64,
+    /// The brain said in session.created that it listens for a name (S20).
+    brain_wake: bool,
+    /// The brain said in session.created that it takes `local_routines.set`.
+    brain_local_routines: bool,
+    /// ... and that it can test the name (`wake_test`).
+    brain_wake_test: bool,
+    /// The name this client asked the brain to test (wake.test.start, no
+    /// wake.test.stop since): test events count only then.
+    wake_test_name: Option<String>,
+    /// The brain said the test is on for that name: test audio goes out.
+    wake_test_on: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -115,12 +380,74 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// Where events go in a long-lived app; None in the CLI.
+    events: Option<EventSink>,
+    voice: Option<VoiceSink>,
+    /// Lines the client handles itself (see [`LineHook`]).
+    line_hook: Option<LineHook>,
+    /// Asked confirmations not answered yet, with when each one denies.
+    confirms: Vec<(String, Instant)>,
+    /// Microphone frames have their own sequence (media kind 2).
+    audio_seq: u32,
+    /// The brain's last `live.state`.
+    live: bool,
+    /// Tasks the brain reports as active or queued (frames go on meanwhile).
+    tasks: HashSet<String>,
+    /// One local request, then one matched active task, then one launch.
+    /// Neither a task update nor a launch flag can mint this permission.
+    launch_request: Option<(String, &'static str, bool)>,
+    launch_task: Option<(String, String, &'static str)>,
+    /// Origin, expiry, and whether local evidence permits a direct request.
+    /// Wake starts with no permission until the app reports silence.
+    launch_voice: Option<(&'static str, Instant, bool)>,
+    launch_heard: Option<(String, String, &'static str)>,
+    talk_audio: bool,
+    /// The transport failed: the connection is gone, not just one command.
+    broken: bool,
+    /// The last command run (not withdrawn), and when it finished: a focus
+    /// report names it (`ax_focus.after_cmd`).
+    last_ran: Option<(String, Instant)>,
+    /// What the last `client.state` from [`Client::report_state`] said, and when.
+    state_sent: Option<(StateKey, Instant)>,
 }
+
+/// `client.state` as compared between reports: the pointer only coarsely.
+#[derive(Debug, Clone, PartialEq)]
+struct StateKey {
+    held: Vec<String>,
+    pointer: (i64, i64),
+    frontmost: Option<String>,
+    focus: Option<brain::AxFocus>,
+    frames_held: Option<String>,
+}
+
+impl StateKey {
+    fn of(s: &ClientState) -> Self {
+        let coarse = |v: f64| ((v / 50.0).round() * 50.0) as i64;
+        StateKey {
+            held: s.held.clone(),
+            pointer: (coarse(s.pointer.x), coarse(s.pointer.y)),
+            frontmost: s.frontmost_app.clone(),
+            focus: s.ax_focus.clone(),
+            frames_held: s.frames_held.clone(),
+        }
+    }
+}
+
+/// The brain trusts a focus report only once it arrives a while (1.2 s)
+/// after the line that may have moved focus: one more report goes out this
+/// long after every command, even when nothing changed.
+const FOCUS_SETTLE: Duration = Duration::from_millis(1500);
+
+/// B2: media `ts` for audio whose capture timestamp is missing or errored.
+/// Well beyond any session clock silence interval, so it cannot be covered.
+const UNRELIABLE_AUDIO_TS: f64 = 1.0e12;
 
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
         Client {
+            frames_held: None,
             cfg,
             t,
             b,
@@ -136,6 +463,17 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            wake_name: None,
+            wake_listen: false,
+            wake_heard: false,
+            wake_hits: VecDeque::new(),
+            wake_request: false,
+            wake_requests: 0,
+            brain_wake: false,
+            brain_local_routines: false,
+            brain_wake_test: false,
+            wake_test_name: None,
+            wake_test_on: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -144,11 +482,167 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            events: None,
+            voice: None,
+            line_hook: None,
+            confirms: Vec::new(),
+            audio_seq: 0,
+            live: false,
+            tasks: HashSet::new(),
+            launch_request: None,
+            launch_task: None,
+            launch_voice: None,
+            launch_heard: None,
+            talk_audio: false,
+            broken: false,
+            last_ran: None,
+            state_sent: None,
         }
+    }
+
+    /// Hand every [`SessionEvent`] to `sink` from now on. The CLI lists
+    /// (`said`, `labels`, `results`, `log`) then stay empty, so a session
+    /// that runs for days keeps no history.
+    pub fn set_event_sink(&mut self, sink: EventSink) {
+        self.events = Some(sink);
+    }
+
+    /// Play the brain's voice (Live with `speak`) through `sink`.
+    pub fn set_voice_sink(&mut self, sink: VoiceSink) {
+        self.voice = Some(sink);
+    }
+
+    /// Let `hook` answer the lines the client handles itself (drawing).
+    pub fn set_line_hook(&mut self, hook: LineHook) {
+        self.line_hook = Some(hook);
+    }
+
+    /// The hook's result for `c`, when it handles the line.
+    fn client_line(&mut self, c: &WireCommand) -> Option<Result<Value, String>> {
+        self.line_hook.as_ref()?;
+        let mapping = self.mapping_for(c.frame_seq.or(c.seq));
+        let element = c.element.as_ref().and_then(|r| {
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let e = table.iter().find(|e| e.n == Some(r.n))?;
+            Some([e.x, e.y, e.w, e.h])
+        });
+        let ctx = LineContext {
+            mapping,
+            element,
+            session_mode: self.cfg.mode,
+            drive_consent: self.cfg.drive_consent,
+            bound: self.binding().is_some(),
+        };
+        self.line_hook.as_mut().and_then(|h| h(c, &ctx))
+    }
+
+    fn emit(&mut self, e: SessionEvent) {
+        if let Some(sink) = self.events.as_mut() {
+            sink(e);
+        }
+    }
+
+    /// A local note: the log list in the CLI, a `Log` event in the app.
+    fn note(&mut self, line: String) {
+        if self.events.is_some() {
+            self.emit(SessionEvent::Log(line));
+        } else {
+            self.log.push(line);
+        }
+    }
+
+    /// True once the transport failed: the connection is gone. Other errors
+    /// (a capture that failed, a malformed event) leave the session usable.
+    pub fn link_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Whether the brain reports a task that is active or queued.
+    pub fn task_running(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// Whether the brain's last `live.state` said Live is on.
+    pub fn live_on(&self) -> bool {
+        self.live
+    }
+
+    /// What the agent holds down now (for `client.state`).
+    pub fn held(&self) -> Vec<String> {
+        self.b.input.held()
+    }
+
+    /// Whether commands are queued or running (`client.state` waits then, as on macOS).
+    pub fn busy(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// A new connection to the brain (the driver's reconnect), after
+    /// [`Client::link_lost`]. Call [`Client::start`] next.
+    pub fn replace_transport(&mut self, t: T) {
+        self.link_lost();
+        self.t = t;
+        self.broken = false;
+    }
+
+    /// The connection is gone. What belonged to it goes too: its frames and
+    /// tables, queued commands (never run), held input, asked confirmations
+    /// (the pill is withdrawn; the brain's side ended with the socket), Live
+    /// and tasks. A stop stays a stop. Safe to call more than once.
+    pub fn link_lost(&mut self) {
+        self.broken = true;
+        self.session = None;
+        self.wake_name = None;
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
+        self.brain_wake = false;
+        self.brain_local_routines = false;
+        self.brain_wake_test = false;
+        self.wake_test_name = None;
+        self.wake_test_on = false;
+        self.frames.clear();
+        self.tables.clear();
+        self.last_table = None;
+        self.wake = None;
+        self.queue.clear();
+        self.finished.clear();
+        let released = self.release_input();
+        if !released.is_empty() {
+            self.note(format!("released when the brain went away: {released:?}"));
+        }
+        for (confirm_id, _) in std::mem::take(&mut self.confirms) {
+            self.emit(SessionEvent::ConfirmDone {
+                confirm_id,
+                approved: false,
+            });
+        }
+        if self.live {
+            self.live = false;
+            self.emit(SessionEvent::LiveState(LiveState {
+                on: false,
+                provider: None,
+                fps: None,
+                audio_rate: None,
+                error: Some("disconnected".into()),
+            }));
+        }
+        self.tasks.clear();
+        self.clear_launch();
+        self.talk_audio = false;
+        // A new session numbers its commands afresh and gets a full report.
+        self.last_ran = None;
+        self.state_sent = None;
     }
 
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// A wall-clock instant on this session's `now` clock. Media headers,
+    /// envelopes and command result `at` values use the same clock.
+    pub fn timestamp_at(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.started).as_secs_f64()
     }
 
     pub fn stopped(&self) -> bool {
@@ -156,9 +650,25 @@ impl<T: Transport> Client<T> {
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+        // After a lost link nothing goes out until a new transport: the old
+        // socket may be another program that answered on the brain's port.
+        if self.broken {
+            return Err(NOT_CONNECTED.into());
+        }
         self.ids += 1;
         let text = encode(kind, self.session.as_deref(), self.now(), self.ids, data);
-        self.t.send_text(text)
+        let sent = self.t.send_text(text);
+        self.broken |= sent.is_err();
+        sent
+    }
+
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        if self.broken {
+            return Err(NOT_CONNECTED.into());
+        }
+        let sent = self.t.send_binary(bytes);
+        self.broken |= sent.is_err();
+        sent
     }
 
     fn binding(&self) -> Option<TargetBinding> {
@@ -167,6 +677,16 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        let started = self.create_session(timeout);
+        if started.is_err() && self.unproven() {
+            // Do not retain a half-open handshake during reconnect backoff.
+            self.broken = true;
+            self.t.close();
+        }
+        started
+    }
+
+    fn create_session(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
@@ -179,6 +699,22 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.b.input.can_open() {
+            capabilities.push(CAP_OPEN.to_string());
+            if self.launch_step() {
+                capabilities.push(CAP_OPEN_LAUNCH.to_string());
+                capabilities.push(CAP_OPEN_LAUNCH_DIRECT.to_string());
+            }
+        }
+        if self.b.ax.names_points() {
+            capabilities.push(CAP_AX_AT.to_string());
+        }
+        for c in &self.cfg.extra_capabilities {
+            if !capabilities.contains(c) {
+                capabilities.push(c.clone());
+            }
+        }
+        let owner = self.cfg.owner.as_ref();
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -201,6 +737,11 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            capture: None,
+            confirmations: self.cfg.confirmations,
+            app_notes: self.cfg.app_notes,
+            owner_nonce: owner.map(|o| o.nonce.clone()),
+            owner_proof: owner.map(|o| o.app_proof.clone()),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -212,8 +753,390 @@ impl<T: Transport> Client<T> {
         Err("no session.created from the brain".into())
     }
 
+    /// A typed request. It resumes a stopped session first, as on macOS:
+    /// asking again is the user's way back after Esc twice.
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
-        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+        self.resume();
+        self.clear_launch();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))?;
+        if self.launch_step() && !self.live_on() {
+            self.launch_request = Some((text.to_string(), "user", false));
+        }
+        Ok(())
+    }
+
+    /// A History replay: the brain starts it as a model task (its title may
+    /// be model text) and never remembers it.
+    pub fn send_replay(&mut self, text: &str) -> Result<(), String> {
+        self.resume();
+        self.clear_launch();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+    }
+
+    /// Do it for real on the Dry-run result of a request heard after the
+    /// name: a replay the brain starts with origin wake again.
+    pub fn send_heard_replay(&mut self, text: &str) -> Result<(), String> {
+        self.resume();
+        self.clear_launch();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true, "wake": true }))?;
+        if self.launch_step() && !self.live_on() {
+            self.launch_request = Some((text.to_string(), "wake", false));
+        }
+        Ok(())
+    }
+
+    /// Esc twice (or Stop) is over: commands run again. Like Swift
+    /// `resumeInput`, also the Esc counter starts afresh.
+    pub fn resume(&mut self) {
+        self.arbiter.kill.reset();
+        if self.stopped {
+            self.stopped = false;
+            self.emit(SessionEvent::Resumed);
+        }
+    }
+
+    /// The Stop button: like Esc twice. What is queued is withdrawn, held
+    /// input released, asked confirmations denied, and the brain stops the
+    /// task and Live (`computer.input.nack` scope escape).
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        self.stop_all()
+    }
+
+    /// Esc twice and Stop. Stopped is said even when the brain cannot be
+    /// told (the link is gone): locally everything stopped all the same.
+    fn stop_all(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.clear_launch();
+        self.talk_audio = false;
+        let told = self.halt(NackScope::Escape).and_then(|_| self.deny_confirms());
+        if told.is_err() {
+            self.confirms.clear();
+        }
+        self.emit(SessionEvent::Stopped);
+        told
+    }
+
+    /// One microphone chunk: PCM16 24 kHz mono, media kind 2, with its own
+    /// sequence. An odd trailing byte is dropped (the brain refuses odd PCM16
+    /// and would throw the whole recording away).
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.send_audio_at(&CapturedAudio::from_pcm_now(pcm.to_vec()))
+    }
+
+    /// B2: send captured PCM with the media `ts` set to the capture time of
+    /// its first sample (not the later send time), so silence coverage proves
+    /// the audio itself and not when it happened to leave the queue.
+    pub fn send_audio_at(&mut self, audio: &CapturedAudio) -> Result<(), String> {
+        let pcm = &audio.pcm[..audio.pcm.len() & !1];
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        if !self.wake_listen && !self.live_on() && !self.talk_audio {
+            self.clear_launch();
+            self.talk_audio = true;
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        // B2: an unreliable capture clock must not fall inside a measured
+        // silent interval and approve a spoken yes. A far-future media ts
+        // keeps it outside every client-clock silence cover, so the server
+        // leaves the answer click-only.
+        let ts = if audio.reliable {
+            self.timestamp_at(audio.from)
+        } else {
+            UNRELIABLE_AUDIO_TS
+        };
+        let frame = media::encode(MediaKind::AudioIn, ts, self.audio_seq, pcm);
+        self.send_binary(frame)
+    }
+
+    /// Push to talk released: the brain transcribes what came since the last
+    /// end. `pointer` (global points) is where a spoken "click" lands.
+    pub fn end_audio(&mut self, pointer: Option<Point>) -> Result<(), String> {
+        self.resume();
+        self.clear_launch();
+        if std::mem::take(&mut self.talk_audio) && (self.launch_step() || self.voice_act_now()) && !self.live_on() {
+            self.launch_voice = Some(("user", Instant::now() + VOICE_REQUEST_WINDOW, true));
+        }
+        self.send(ev::INPUT_AUDIO_END, &InputAudioEnd { pointer })
+    }
+
+    /// Start Live (voice and screen). `speak`: play the Live model's voice.
+    pub fn start_live(&mut self, provider: Option<String>, speak: bool) -> Result<(), String> {
+        self.resume();
+        self.clear_launch();
+        self.talk_audio = false;
+        self.send(
+            ev::LIVE_START,
+            &LiveStart {
+                provider,
+                speak: Some(speak),
+            },
+        )
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Listen for the name; the microphone chunks sent from now on go to the
+    /// brain's local wake word detector until it hears it.
+    /// Refused, with nothing sent, to a brain that did not say in
+    /// session.created that it listens for a name (S20).
+    pub fn start_wake(&mut self, wake: &WakeStart) -> Result<(), String> {
+        if !self.brain_wake {
+            return Err("this brain does not listen for a name".into());
+        }
+        self.send(ev::WAKE_START, wake)?;
+        self.wake_name = wake.words.first().map(|s| s.trim().to_lowercase());
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
+        Ok(())
+    }
+
+    /// A chunk from an earlier connection must never turn into talk-key or
+    /// Live input: it goes out only while this connection's brain listens for
+    /// the name or tests it, and never while Live is on.
+    pub fn send_wake_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.send_wake_audio_at(&CapturedAudio::from_pcm_now(pcm.to_vec()))
+    }
+
+    pub fn send_wake_audio_at(&mut self, audio: &CapturedAudio) -> Result<(), String> {
+        if (self.wake_listen || self.wake_test_on) && !self.live_on() {
+            self.send_audio_at(audio)?;
+        }
+        Ok(())
+    }
+
+    /// "Test the name": listen for the name for a few seconds and say whether
+    /// it was heard. Refused, with nothing sent, to a brain that did not say
+    /// `wake` and `wake_test` in session.created (S20). The microphone opens
+    /// only on this connection's `wake.test.state {on: true}`.
+    pub fn start_wake_test(&mut self, test: &WakeTestStart) -> Result<(), String> {
+        if self.session.is_none() || !self.brain_wake_test {
+            return Err("this brain cannot test the name".into());
+        }
+        self.send(ev::WAKE_TEST_START, test)?;
+        self.wake_test_name = test.words.first().map(|s| s.trim().to_lowercase());
+        self.wake_test_on = false;
+        Ok(())
+    }
+
+    /// The test is over (result, cancel, closed): no more test audio goes out.
+    pub fn stop_wake_test(&mut self) -> Result<(), String> {
+        self.wake_test_name = None;
+        self.wake_test_on = false;
+        self.send(ev::WAKE_TEST_STOP, &json!({}))
+    }
+
+    pub fn stop_wake(&mut self) -> Result<(), String> {
+        self.clear_launch();
+        self.wake_name = None;
+        self.wake_listen = false;
+        self.wake_heard = false;
+        self.wake_request = false;
+        self.send(ev::WAKE_STOP, &json!({}))
+    }
+
+    /// True once after a request heard after the name ended on the brain's
+    /// side (a wake.ended {heard: true} this client took): the app's sound
+    /// report for it is sent, with a fresh frame first. It never clears a
+    /// stop by itself (S19).
+    pub fn take_wake_request(&mut self) -> bool {
+        let heard = std::mem::take(&mut self.wake_request);
+        if heard && (self.launch_step() || self.voice_act_now()) && !self.live_on() {
+            self.clear_launch();
+            self.launch_voice = Some(("wake", Instant::now() + VOICE_REQUEST_WINDOW, false));
+        }
+        heard
+    }
+
+    /// How many requests heard after the name this client has taken
+    /// (each wake.ended {heard: true}), whether or not the app reports
+    /// their sound.
+    pub fn wake_requests(&self) -> u64 {
+        self.wake_requests
+    }
+
+    /// A wake.detected counts only from a proven brain, while this client
+    /// listens for the name, and within the rate (S19).
+    fn take_wake_detected(&mut self, word: &str, now: Instant) -> bool {
+        if self.session.is_none() || !self.wake_listen || self.live_on()
+            || !self.wake_name.as_ref().is_some_and(|name| *name == word.trim().to_lowercase())
+        {
+            return false;
+        }
+        if !wake_rate_ok(&mut self.wake_hits, now) {
+            return false;
+        }
+        self.wake_heard = true;
+        true
+    }
+
+    /// After `wake.ended {heard: true}`: whether this computer was playing
+    /// sound while the name and the request were heard (S17).
+    pub fn send_wake_sound(&mut self, sound: Sound) -> Result<(), String> {
+        if let Some((origin, until, direct)) = self.launch_voice.as_mut() && *origin == "wake" {
+            *direct = sound == Sound::Silent && Instant::now() < *until;
+        }
+        self.send(ev::WAKE_SOUND, &WakeSound { sound })
+    }
+
+    /// B2: whether this client is listening for a spoken yes/no for an open
+    /// question, the real output-level verdict, and the client-clock interval
+    /// over which that verdict was measured.
+    pub fn send_confirm_voice(
+        &mut self,
+        confirm_id: &str,
+        ready: bool,
+        sound: Sound,
+        sound_from: Option<f64>,
+        sound_to: Option<f64>,
+    ) -> Result<(), String> {
+        self.send(
+            ev::CONFIRM_VOICE,
+            &ConfirmVoice {
+                confirm_id: confirm_id.to_string(),
+                ready,
+                sound,
+                sound_from,
+                sound_to,
+            },
+        )
+    }
+
+    /// Planner context from the local memory; "" clears it on the brain.
+    /// Cut to [`MAX_MEMORY_CHARS`] (the brain refuses longer).
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(MAX_MEMORY_CHARS).collect();
+        self.send(ev::MEMORY_SET, &MemorySet { text })
+    }
+
+    /// The routines of instant commands the app saved. Not sent (and Ok) to a
+    /// brain that did not say in session.created that it takes them.
+    pub fn set_local_routines(&mut self, routines: &[LocalRoutine]) -> Result<(), String> {
+        if !self.brain_local_routines {
+            return Ok(());
+        }
+        self.send(ev::LOCAL_ROUTINES_SET, &LocalRoutinesSet { routines: routines.to_vec() })
+    }
+
+    /// Activate, dismiss or finish a task by the brain's id.
+    pub fn task_action(&mut self, op: TaskOp, task_id: &Value) -> Result<(), String> {
+        self.clear_launch();
+        let task_id = match task_id {
+            Value::Number(n) => n.as_i64().map(brain::TaskId::Int),
+            Value::String(s) => Some(brain::TaskId::Str(s.clone())),
+            _ => None,
+        }
+        .ok_or("task id must be a number or a string")?;
+        if op == TaskOp::Activate {
+            self.resume();
+        }
+        self.send(op.event(), &TaskAction { task_id })
+    }
+
+    /// Ask the brain to type an answer into the focused field (one `type`
+    /// line through the safety gate). Whitespace is collapsed and control
+    /// characters dropped, as on macOS. False when nothing is left to type.
+    pub fn insert_answer(&mut self, text: &str) -> Result<bool, String> {
+        self.clear_launch();
+        let clean: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control() && !is_format_char(*c))
+            .take(MAX_INSERT_CHARS)
+            .collect();
+        let clean = clean.trim();
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        self.resume();
+        self.send(ev::ANSWER_INSERT, &AnswerInsert { text: clean.into() })?;
+        Ok(true)
+    }
+
+    /// The user's answer to an asked confirmation. False when it is no
+    /// longer pending (answered, timed out or withdrawn): nothing is sent.
+    /// A stopped session never approves.
+    pub fn answer_confirm(&mut self, confirm_id: &str, ok: bool) -> Result<bool, String> {
+        let Some(i) = self.confirms.iter().position(|(id, _)| id == confirm_id) else {
+            return Ok(false);
+        };
+        let (_, deadline) = self.confirms.remove(i);
+        self.reply_confirm(confirm_id.to_string(), ok && !self.stopped && Instant::now() < deadline)?;
+        Ok(true)
+    }
+
+    /// Asked confirmations still waiting for the user.
+    pub fn pending_confirms(&self) -> Vec<String> {
+        self.confirms.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    fn reply_confirm(&mut self, confirm_id: String, approved: bool) -> Result<(), String> {
+        if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &confirm_id) {
+            let (_, text, origin) = self.launch_heard.take().unwrap();
+            if approved {
+                self.launch_request = Some((text, origin, true));
+            }
+        }
+        self.emit(SessionEvent::ConfirmDone {
+            confirm_id: confirm_id.clone(),
+            approved,
+        });
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved })
+    }
+
+    /// Deny every asked confirmation (a stop, the end of the task).
+    fn deny_confirms(&mut self) -> Result<(), String> {
+        for (id, _) in std::mem::take(&mut self.confirms) {
+            self.reply_confirm(id, false)?;
+        }
+        Ok(())
+    }
+
+    /// Deny the asked confirmations whose countdown ran out.
+    fn expire_confirms(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.confirms)
+            .into_iter()
+            .partition(|(_, deadline)| *deadline <= now);
+        self.confirms = keep;
+        for (id, _) in due {
+            self.note(format!("confirmation {id} timed out: denied"));
+            self.reply_confirm(id, false)?;
+        }
+        Ok(())
+    }
+
+    /// The mapping of frame `seq` (the newest frame without one).
+    fn mapping_for(&self, seq: Option<u32>) -> Option<Mapping> {
+        match seq {
+            Some(s) => self.frames.iter().find(|(f, _)| *f == s).map(|(_, m)| *m),
+            None => self.frames.back().map(|(_, m)| *m),
+        }
+    }
+
+    /// Frame pixels to global points. A point from the brain is only a
+    /// hint for the overlay: one that is not finite, or far outside any
+    /// screen (|v| > [`MAX_GLOBAL`]), is dropped rather than drawn.
+    pub(crate) fn to_global(m: &Mapping, x: f64, y: f64) -> Option<[f64; 2]> {
+        let [w, h] = m.frame;
+        if w == 0 || h == 0 || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let at = [
+            m.region[0] + x * m.region[2] / w as f64,
+            m.region[1] + y * m.region[3] / h as f64,
+        ];
+        at.iter().all(|v| v.is_finite() && v.abs() <= MAX_GLOBAL).then_some(at)
+    }
+
+    /// The sequence number of the last frame sent (U3-7: the driver's gate).
+    pub fn frame_seq(&self) -> u32 {
+        self.seq
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -225,30 +1148,39 @@ impl<T: Transport> Client<T> {
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
-        let display = self.cfg.scope.display();
+        // Full screen follows the display the user works on when the
+        // backend reports one; frame metadata names it, so the brain maps
+        // through that display's origin.
+        let display = match self.cfg.scope {
+            CaptureScope::FullScreen { display } => self.b.capture.active_display().unwrap_or(display),
+            CaptureScope::Private { display, .. } => display,
+        };
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
-                self.log.push(format!("no frame: {why:?}"));
+                self.note(format!("no frame: {why:?}"));
                 return Ok(false);
             }
         };
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = self.b.capture.grab(display, &plan);
+        if let Some(note) = self.b.capture.take_note() {
+            self.note(note);
+        }
+        let frame = frame?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
-            self.log
-                .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
+            let why = format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard"));
+            self.note(why);
             return Ok(false);
         }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
-        self.t
-            .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        self.send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
@@ -320,47 +1252,231 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.expire_confirms()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
-        let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
-        let text = match self.t.recv(timeout)? {
+        let mut timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        if let Some(first) = self.confirms.iter().map(|(_, d)| *d).min() {
+            timeout = timeout.min(left(first));
+        }
+        let received = self.t.recv(timeout);
+        self.broken |= received.is_err();
+        let text = match received? {
             // Only when nothing has arrived: a stop already sent comes first.
-            None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
-            Some(Incoming::Closed) => return Err("brain closed the session".into()),
+            None => {
+                self.expire_confirms()?;
+                return self.run_queue().map(|_| None);
+            }
+            Some(Incoming::Binary(_)) if self.unproven() => return self.cut_off(),
+            Some(Incoming::Binary(b)) => {
+                self.media_in(&b);
+                return Ok(None);
+            }
+            Some(Incoming::Closed) => {
+                self.broken = true;
+                return Err("brain closed the session".into());
+            }
             Some(Incoming::Text(t)) => t,
         };
-        let event = BrainEvent::parse(&text)?;
+        let event = BrainEvent::parse(&text);
+        if self.unproven() && !matches!(event, Ok(BrainEvent::SessionCreated(_))) {
+            return self.cut_off();
+        }
+        let event = event?;
         self.handle(&event)?;
         Ok(Some(event))
     }
 
+    /// The app started this brain (an owner is set) and no `session.created`
+    /// has proven it yet: whoever answers may be another program on the port.
+    fn unproven(&self) -> bool {
+        self.cfg.owner.is_some() && self.session.is_none()
+    }
+
+    /// A peer that has not proven it is our brain sent something else, or a
+    /// wrong proof: none of it runs, the link is closed and counts as lost
+    /// (S5). The driver reconnects with a fresh nonce.
+    fn cut_off<R>(&mut self) -> Result<R, String> {
+        self.broken = true;
+        self.t.close();
+        self.emit(SessionEvent::Error {
+            code: "unverified_brain".into(),
+            message: UNVERIFIED_BRAIN.into(),
+        });
+        Err(UNVERIFIED_BRAIN.into())
+    }
+
+    /// A binary frame from the brain: the Live model's voice goes to the
+    /// voice sink unless the user stopped everything.
+    fn media_in(&mut self, frame: &[u8]) {
+        match media::decode(frame) {
+            Ok((MediaKind::VoiceOut, _, _, pcm)) => {
+                if !self.stopped
+                    && let Some(play) = self.voice.as_mut()
+                {
+                    play(pcm);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.note(format!("bad media from the brain: {e}")),
+        }
+    }
+
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                // The brain the app started must prove it holds the owner
+                // token before anything else goes out.
+                if let Some(o) = &self.cfg.owner
+                    && !c
+                        .owner_proof
+                        .as_deref()
+                        .is_some_and(|p| same_secret(p, &o.expected_brain_proof))
+                {
+                    return self.cut_off();
+                }
+                self.session = Some(c.session.clone());
+                self.brain_wake = c.wake == Some(true);
+                self.brain_local_routines = c.local_routines == Some(true);
+                self.brain_wake_test = self.brain_wake && c.wake_test == Some(true);
+                self.emit(SessionEvent::Connected(c.clone()));
+            }
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
+                    self.clear_launch();
                     self.wake = None;
                     self.release_input();
+                    self.deny_confirms()?;
                 }
-                self.labels.push(l.label.clone());
+                if self.events.is_none() {
+                    self.labels.push(l.label.clone());
+                }
+                self.emit(SessionEvent::Label(l.clone()));
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Say(s) => {
+                if self.events.is_none() {
+                    self.said.push(s.text.clone());
+                }
+                self.emit(if s.local == Some(true) {
+                    SessionEvent::HeffySaid(s.text.clone())
+                } else {
+                    SessionEvent::Say(s.text.clone())
+                });
+            }
+            BrainEvent::Error(e) => {
+                self.clear_launch();
+                if self.events.is_none() {
+                    self.log.push(format!("brain error {}: {}", e.code, e.message));
+                }
+                self.emit(SessionEvent::Error {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            // A heard request is asked even after a stop: only the person's
+            // own yes may start it (and clear the stop, S17/S19).
+            BrainEvent::ConfirmRequest(r)
+                if self.cfg.confirm == ConfirmPolicy::Ask && (!self.stopped || r.wake == Some(true)) =>
+            {
+                let detail = r.detail.as_deref().is_some_and(|d| !d.is_empty());
+                let seconds = safety::confirm_wait_detail(r.countdown_s, self.cfg.confirm_countdown, detail);
+                let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+                self.confirms.retain(|(id, _)| *id != r.confirm_id);
+                self.confirms.push((r.confirm_id.clone(), deadline));
+                if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &r.confirm_id) {
+                    self.launch_heard = None;
+                }
+                if r.wake == Some(true) && r.cmd_id.is_none() {
+                    if let Some((origin, until, _)) = self.launch_voice.take() {
+                        if let Some(text) = r.summary.strip_prefix("Heard: ").filter(|_| r.detail.is_none() && Instant::now() < until) {
+                            self.launch_heard = Some((r.confirm_id.clone(), text.to_string(), origin));
+                        }
+                    }
+                }
+                self.emit(SessionEvent::ConfirmAsk(ConfirmAsk {
+                    confirm_id: r.confirm_id.clone(),
+                    cmd_id: r.cmd_id.clone(),
+                    summary: r.summary.clone(),
+                    seconds,
+                    wake: r.wake == Some(true),
+                    voice: r.voice == Some(true),
+                    detail: r.detail.clone(),
+                }));
+            }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                // A heard request always needs the person's own answer.
+                let approved = r.wake != Some(true) && self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // The id and size only: the summary can hold typed text (U3-15).
+                self.note(format!("confirm {:?}: {} ({} characters)", approved, r.confirm_id, r.summary.chars().count()));
+                if self.events.is_some() {
+                    self.emit(SessionEvent::ConfirmDone {
+                        confirm_id: r.confirm_id.clone(),
+                        approved,
+                    });
+                }
                 self.send(
                     ev::CONFIRM_REPLY,
                     &ConfirmReply {
                         confirm_id: r.confirm_id.clone(),
                         approved,
+                    },
+                )?;
+            }
+            BrainEvent::ConfirmDone(d) => {
+                // B2: the brain answered its own question by voice. The local
+                // click path sent confirm.reply already, so this one only
+                // closes the ask (and lets a wake launch step follow it).
+                let known = self.confirms.iter().any(|(id, _)| id == &d.confirm_id);
+                self.confirms.retain(|(id, _)| id != &d.confirm_id);
+                if self.launch_heard.as_ref().is_some_and(|(id, _, _)| id == &d.confirm_id) {
+                    let (_, text, origin) = self.launch_heard.take().unwrap();
+                    if d.approved {
+                        // A spoken yes is the person's yes: grant the same
+                        // one-use launch authority as a click.
+                        self.launch_request = Some((text, origin, true));
+                    }
+                }
+                if d.approved && self.stopped {
+                    self.resume();
+                }
+                if known || self.events.is_some() {
+                    self.emit(SessionEvent::ConfirmDone {
+                        confirm_id: d.confirm_id.clone(),
+                        approved: d.approved,
+                    });
+                }
+            }
+            BrainEvent::AxQuery(q) if q.at.is_some() => {
+                // S12: the control under the point of a pixel click, for the
+                // gate (never a value; only the target's when one is bound).
+                let p = q.at.unwrap();
+                let at = self
+                    .mapping_for(Some(p.frame_seq))
+                    .and_then(|m| Self::to_global(&m, p.x, p.y))
+                    .and_then(|g| self.b.ax.at(g, self.binding()))
+                    .filter(|f| !(f.role.is_empty() && f.title.is_empty()))
+                    .map(|f| brain::AxFocus {
+                        role: f.role,
+                        title: f.title,
+                        context: f.context.filter(|c| !c.is_empty()),
+                        after_cmd: None,
+                        program: f.program.filter(|p| !p.is_empty()),
+                        named_by: f.named_by.map(str::to_string),
+                    });
+                self.send(
+                    ev::AX_RESULT,
+                    &AxResult {
+                        query_id: q.query_id.clone(),
+                        app: None,
+                        elements: Vec::new(),
+                        frame: None,
+                        at,
                     },
                 )?;
             }
@@ -384,10 +1500,152 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        at: None,
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => {
+                let key = t.task_id.to_string();
+                if matches!(t.state.as_str(), "active" | "queued") {
+                    self.tasks.insert(key.clone());
+                } else {
+                    self.tasks.remove(&key);
+                }
+                if t.state == "active" {
+                    let builtin = t.planned_by.as_deref() == Some("builtin");
+                    let direct = builtin && self.launch_step() && t.local.as_deref() == Some("command")
+                        && self.launch_voice.is_some_and(|(origin, until, direct)| {
+                            direct && t.origin.as_deref() == Some(origin) && Instant::now() < until
+                        });
+                    // B3: a heard task keeps the full wording in its title,
+                    // wake name included; the confirmed request has the name
+                    // stripped off.
+                    let heard = without_wake_name(&t.title, self.wake_name.as_deref());
+                    if direct {
+                        let (origin, _, _) = self.launch_voice.take().unwrap();
+                        self.launch_task = Some((key.clone(), t.title.clone(), origin));
+                    } else if let Some((request, origin, _)) = self.launch_request.take() {
+                        let matches = builtin
+                            && t.origin.as_deref() == Some(origin)
+                            && (t.title == request || heard == request);
+                        self.launch_task = matches.then_some((key.clone(), t.title.clone(), origin));
+                    } else if !builtin || self.launch_task.as_ref().is_some_and(|(id, title, origin)| id != &key || title != &t.title || t.origin.as_deref() != Some(*origin)) {
+                        self.launch_task = None;
+                    }
+                } else if self.launch_task.as_ref().is_some_and(|(id, _, _)| id == &key) {
+                    self.launch_task = None;
+                }
+                self.emit(SessionEvent::Task(t.clone()));
+            }
+            BrainEvent::SafetyStarted(s) => {
+                let at = s.target.as_ref().and_then(|t| {
+                    let m = self.mapping_for(s.frame_seq)?;
+                    Self::to_global(&m, t.x, t.y)
+                });
+                self.emit(SessionEvent::SafetyStarted { event: s.clone(), at });
+            }
+            BrainEvent::SafetyFinished(s) => self.emit(SessionEvent::SafetyFinished(s.clone())),
+            BrainEvent::Ink(i) => {
+                let mapping = self.mapping_for(None);
+                self.emit(SessionEvent::Ink {
+                    ink: i.clone(),
+                    mapping,
+                });
+            }
+            BrainEvent::Clock(c) => self.emit(SessionEvent::Clock(c.clone())),
+            BrainEvent::LiveState(l) => {
+                self.live = l.on;
+                if l.on {
+                    self.clear_launch();
+                }
+                self.emit(SessionEvent::LiveState(l.clone()));
+            }
+            BrainEvent::LiveTranscript(l) => self.emit(SessionEvent::LiveTranscript(l.clone())),
+            BrainEvent::LiveActivity(l) => self.emit(SessionEvent::LiveActivity(l.clone())),
+            BrainEvent::WakeState(w) => {
+                if self.session.is_some() {
+                    if !w.on || w.error.is_some() {
+                        self.wake_listen = false;
+                        self.wake_heard = false;
+                        self.wake_request = false;
+                    } else if let (Some(name), Some(word)) = (&self.wake_name, &w.word)
+                        && *name == word.trim().to_lowercase()
+                    {
+                        self.wake_listen = true;
+                    }
+                    self.emit(SessionEvent::WakeState(w.clone()));
+                }
+            }
+            // S19: what the brain says it heard counts only while this client
+            // listens for the name, after the proof, paired and rate limited.
+            BrainEvent::WakeDetected(w) => {
+                if self.take_wake_detected(&w.word, Instant::now()) {
+                    self.emit(SessionEvent::WakeDetected(w.clone()));
+                } else {
+                    self.note("wake: a detection this client did not listen for, dropped".into());
+                }
+            }
+            BrainEvent::VoiceActNow(request) => {
+                if self.voice_act_now() && !self.stopped && !self.live_on() && self.confirms.is_empty()
+                    && voice_act_phrase(&request.text)
+                {
+                    let direct = self.launch_voice.take().is_some_and(|(origin, until, direct)| {
+                        direct && origin == request.origin && Instant::now() < until
+                    });
+                    let approved = self.launch_request.take().is_some_and(|(text, origin, approved)| {
+                        approved && origin == request.origin && text == request.text
+                    });
+                    if direct || (approved && request.origin == "wake") {
+                        self.emit(SessionEvent::VoiceActNow);
+                    }
+                }
+            }
+            BrainEvent::WakeEnded(w) => {
+                if self.session.is_some() && self.wake_listen && std::mem::take(&mut self.wake_heard) {
+                    self.wake_request = w.heard;
+                    if w.heard {
+                        self.wake_requests += 1;
+                    }
+                    self.emit(SessionEvent::WakeEnded(*w));
+                } else {
+                    self.note("wake: an end with no detection taken, dropped".into());
+                }
+            }
+            // "Test the name" (wake.test.*): an answer counts only from a
+            // proven brain, for the name this client asked it to test (S20).
+            BrainEvent::WakeTestState(t) => {
+                let asked = self.session.is_some()
+                    && self.wake_test_name.as_ref().is_some_and(|name| {
+                        !t.on || t.word.as_deref().is_some_and(|w| *name == w.trim().to_lowercase())
+                    });
+                if asked {
+                    self.wake_test_on = t.on && t.error.is_none();
+                    self.emit(SessionEvent::WakeTestState(t.clone()));
+                } else {
+                    self.note("wake test: a state for a test this client did not ask for, dropped".into());
+                }
+            }
+            BrainEvent::WakeTestLevel(l) => {
+                if self.session.is_some() && self.wake_test_on {
+                    self.emit(SessionEvent::WakeTestLevel(*l));
+                }
+            }
+            // A result follows the brain's on for this very ask: one still
+            // on its way from an earlier test is dropped.
+            BrainEvent::WakeTestResult(r) => {
+                if self.session.is_some() && self.wake_test_on {
+                    // The test is over on the brain's side: its audio stops here.
+                    self.wake_test_on = false;
+                    self.emit(SessionEvent::WakeTestResult(r.clone()));
+                } else {
+                    self.note("wake test: a result for a test this client did not ask for, dropped".into());
+                }
+            }
+            BrainEvent::Other(kind) => {
+                if self.events.is_some() {
+                    self.note(format!("skipped a malformed {kind} from the brain"));
+                }
+            }
         }
         Ok(())
     }
@@ -410,7 +1668,24 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
+            if self.events.is_some() {
+                let mapping = self.mapping_for(c.frame_seq.or(c.seq));
+                let at = c
+                    .target
+                    .and_then(|t| mapping.as_ref().and_then(|m| Self::to_global(m, t.x, t.y)));
+                self.emit(SessionEvent::Command {
+                    cmd: c.clone(),
+                    at,
+                    mapping,
+                });
+            }
             let result = self.execute(&c);
+            self.emit(SessionEvent::CommandDone {
+                cmd_id: result.cmd_id.clone(),
+                ok: result.ok,
+                error: result.error.clone(),
+            });
+            self.last_ran = Some((result.cmd_id.clone(), Instant::now()));
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -422,7 +1697,9 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         let results = std::mem::take(&mut self.finished);
-        self.results.extend(results.iter().cloned());
+        if self.events.is_none() {
+            self.results.extend(results.iter().cloned());
+        }
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
 
@@ -451,9 +1728,18 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        if let Some(r) = self.client_line(c) {
+            return r;
+        }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
+        }
+        if c.launch == Some(true) && let Line::Open { target } = &line {
+            if c.mode != Some(self.cfg.mode) {
+                return Err(open::LAUNCH_REFUSED.into());
+            }
+            return self.open(target, true);
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
@@ -469,7 +1755,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target);
+            return self.open(target, false);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -490,7 +1776,7 @@ impl<T: Transport> Client<T> {
                 // the agent still holds before reporting the failure.
                 let released = self.release_input();
                 if !released.is_empty() {
-                    self.log.push(format!("released after a failed post: {released:?}"));
+                    self.note(format!("released after a failed post: {released:?}"));
                 }
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
@@ -526,7 +1812,7 @@ impl<T: Transport> Client<T> {
         match res {
             Ok(names) => names,
             Err(e) => {
-                self.log.push(format!("release failed: {e}"));
+                self.note(format!("release failed: {e}"));
                 Vec::new()
             }
         }
@@ -556,20 +1842,108 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
+    /// `open "..."`: an app, a folder, a web link or a mail draft; no input
+    /// events. Links are checked here (only http, https and mailto). A
+    /// session with a target app opens only that app, or a web link in it
+    /// when it is a browser: never a mail draft or a folder. The backend
+    /// resolves the rest: dry-run only resolves, Background brings nothing
+    /// forward, Drive brings what it opened forward and names it
+    /// (`opened_app`, which the brain checks against the app in front).
+    fn open(&mut self, text: &str, launch: bool) -> Result<Value, String> {
+        let text = text.trim();
+        let link = open::link(text)?;
+        let target = match &self.cfg.scope {
+            CaptureScope::Private { binding, name, .. } => Some((*binding, name.as_str())),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        if launch {
+            return self.launch(text, link.as_ref());
+        }
+        if target.is_some() && link.as_ref().is_some_and(|l| l.mailto) {
+            return Err(open::OFF_TARGET.into());
+        }
+        if !self.b.input.can_open() {
+            // No launcher: only the target's own name may even be planned.
+            let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+            if let Some((_, t)) = target
+                && (link.is_some() || app(text) != app(t))
+            {
+                return Err(open::OFF_TARGET.into());
+            }
+            if self.cfg.mode == Mode::DryRun {
+                return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+            }
+            return Err(open::UNSUPPORTED.into());
+        }
+        let out = self.b.input.open(&open::OpenRequest {
+            text,
+            link: link.as_ref(),
+            mode: self.cfg.mode,
+            target,
+            launch: false,
+        })?;
+        let mut observed = json!({ "via": out.via, "open": out.kind.as_str() });
+        if self.cfg.mode == Mode::Drive
+            && let Some(app) = out.opened_app
         {
-            return Err("off_target_app".into());
+            observed["opened_app"] = json!(app);
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        Ok(observed)
+    }
+
+    /// This session is the launch step: offered `open.launch`, may launch.
+    fn launch_step(&self) -> bool {
+        self.cfg.open_launch && self.cfg.owner.is_some() && self.b.input.can_open()
+    }
+
+    fn voice_act_now(&self) -> bool {
+        self.cfg.owner.is_some() && self.cfg.extra_capabilities.iter().any(|cap| cap == ev::VOICE_ACT_NOW)
+    }
+
+    fn clear_launch(&mut self) {
+        self.launch_request = None;
+        self.launch_task = None;
+        self.launch_voice = None;
+        self.launch_heard = None;
+    }
+
+    /// A real open with one-use authority tied to the person's own request.
+    /// Only an installed app by name, a home folder or an HTTP(S) link can
+    /// reach the launcher. Other commands still use the usual mode and scope.
+    fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
+        let wake = self.wake_name.as_deref();
+        let allowed = self.launch_task.as_ref().is_some_and(|(_, request, _)| {
+            open::launch_matches(without_wake_name(request, wake), text)
+        });
+        if !self.launch_step() || self.live_on() || !allowed {
+            return Err(open::LAUNCH_REFUSED.into());
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let ok = match link {
+            Some(l) => !l.mailto,
+            None => open::launch_name(text),
+        };
+        if !ok {
+            return Err(open::LAUNCH_REFUSED.into());
+        }
+        self.launch_task = None;
+        let out = self.b.input.open(&open::OpenRequest {
+            text,
+            link,
+            mode: Mode::DryRun,
+            target: None,
+            launch: true,
+        })?;
+        let launched = out.via != "dry-run";
+        if launched {
+            let name = out.opened_app.clone().unwrap_or_else(|| text.to_string());
+            self.note(format!("launch step: opened {} {name:?}", out.kind.as_str()));
+            self.emit(SessionEvent::Opened {
+                kind: out.kind,
+                name,
+                exe: out.exe.clone(),
+            });
+        }
+        Ok(json!({ "via": out.via, "open": out.kind.as_str(), "launched": launched }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -654,14 +2028,17 @@ impl<T: Transport> Client<T> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
-        let scope = match d {
-            Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
-            Decision::KillAll => {
-                self.stopped = true;
-                NackScope::Escape
-            }
-        };
+        match d {
+            Decision::Ignore => {}
+            Decision::Interrupt => self.halt(NackScope::UserInput)?,
+            Decision::KillAll => self.stop_all()?,
+        }
+        Ok(d)
+    }
+
+    /// Withdraw what is queued, let go of held input, and tell the brain.
+    fn halt(&mut self, scope: NackScope) -> Result<(), String> {
+        self.clear_launch();
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -673,14 +2050,18 @@ impl<T: Transport> Client<T> {
             error: Some("bad_command: interrupted by the user".into()),
             observed: None,
         }));
+        self.emit(SessionEvent::Nack {
+            scope,
+            cmd_ids: cmd_ids.clone(),
+            released: released.clone(),
+        });
         let nack = InputNack {
             scope,
             cmd_ids,
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -691,13 +2072,72 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
-        let state = ClientState {
+        let state = self.state(held, pointer, frontmost);
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// `client.state` now: held keys, the pointer, the target's name when it
+    /// is in front, and the focused element (`ax_focus`) of the target, or
+    /// of the app in front without one, with the last command that had run
+    /// when it was read.
+    fn state(&mut self, held: Vec<String>, pointer: Point, frontmost: Option<TargetBinding>) -> ClientState {
+        let after_cmd = self.last_ran.as_ref().map(|(id, _)| id.clone());
+        let ax_focus = self.b.ax.focused(self.binding()).map(|f| brain::AxFocus {
+            role: f.role,
+            title: f.title,
+            context: f.context.filter(|c| !c.is_empty()),
+            after_cmd,
+            program: f.program.filter(|p| !p.is_empty()),
+            named_by: None,
+        });
+        ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
+            frames_held: self.frames_held.as_ref().map(|(why, _)| why.clone()),
+            frames_held_since: self.frames_held.as_ref().map(|(_, t)| *t),
+        }
+    }
+
+    /// Send `client.state` when it changed, as on macOS: the pointer only
+    /// coarsely. `ui` is the pointer and front app instance a UI reports;
+    /// None reads them from the capture backend (no state when it cannot
+    /// tell where the pointer is). Nothing while commands are queued. Also
+    /// once more [`FOCUS_SETTLE`] after a command ran, so the brain gets a
+    /// focus report it trusts. Returns whether one went out.
+    pub fn report_state(&mut self, ui: Option<(Point, Option<TargetBinding>)>) -> Result<bool, String> {
+        if self.busy() {
+            return Ok(false);
+        }
+        let (pointer, frontmost) = match ui {
+            Some(v) => v,
+            None => match self.b.capture.pointer() {
+                Some([x, y]) => (Point { x, y }, self.b.capture.frontmost()),
+                None => return Ok(false),
+            },
         };
-        self.send(ev::CLIENT_STATE, &state)
+        let pointer = Point {
+            x: pointer.x.round(),
+            y: pointer.y.round(),
+        };
+        let held = self.held();
+        let state = self.state(held, pointer, frontmost);
+        let key = StateKey::of(&state);
+        let now = Instant::now();
+        let sent_at = self.state_sent.as_ref().map(|(_, t)| *t);
+        let changed = self.state_sent.as_ref().is_none_or(|(k, _)| *k != key);
+        let settle = self.last_ran.as_ref().is_some_and(|(_, ran)| {
+            let due = *ran + FOCUS_SETTLE;
+            now >= due && sent_at.is_none_or(|t| t < due)
+        });
+        if !changed && !settle {
+            return Ok(false);
+        }
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.state_sent = Some((key, now));
+        Ok(true)
     }
 
     /// The CLI prints these once at exit, after releasing input.
@@ -706,6 +2146,21 @@ impl<T: Transport> Client<T> {
     }
 }
 
+/// Unicode format characters (Cf) the brain strips from an inserted answer:
+/// bidi controls, zero-width marks, the BOM, invisible operators.
+pub fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Sending after the link was lost.
+pub const NOT_CONNECTED: &str = "not connected to the brain";
+
+/// What the app shows when another program answers on the brain's port.
+pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's port and could not prove it is the brain this app started. Nothing was sent to it.";
+
 /// Exit, an error or a panic: never leave a key or button down.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
@@ -713,9 +2168,85 @@ impl<T: Transport> Drop for Client<T> {
     }
 }
 
+/// Strip the configured wake name and punctuation said with it from the
+/// title of a heard task, leaving the request as the person said it.
+fn without_wake_name<'a>(title: &'a str, name: Option<&str>) -> &'a str {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return title.trim();
+    };
+    let head = title.trim_start();
+    let count = name.chars().count();
+    let prefix: String = head.chars().take(count).collect();
+    if prefix.to_lowercase() != name.to_lowercase() {
+        return head;
+    }
+    let rest = head.char_indices().nth(count).map_or("", |(i, _)| &head[i..]);
+    rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '\u{2014}' | '.' | '!')
+    })
+    .trim()
+}
+
+/// A new spoken request can authorize only the immediate transcription.
+const VOICE_REQUEST_WINDOW: Duration = Duration::from_secs(30);
+
+/// The words "Heffy, do it right away", with or without the name.
+fn voice_act_phrase(text: &str) -> bool {
+    let mut phrase = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', '…'])
+        .trim()
+        .to_lowercase();
+    let prefixes = [
+        "hey heffy,", "hey heffy ", "heffy,", "heffy ",
+        "хэй хеффи,", "хэй хеффи ", "хэй хэффи,", "хэй хэффи ",
+        "хеффи,", "хеффи ", "хэффи,", "хэффи ",
+    ];
+    if let Some(prefix) = prefixes.iter().find(|p| phrase.starts_with(**p)) {
+        phrase = phrase[prefix.len()..].trim().to_string();
+    }
+    matches!(phrase.as_str(), "делай сразу" | "do it right away")
+}
+
+/// Detections closer than this are not taken (S19).
+const WAKE_MIN_GAP: Duration = Duration::from_secs(1);
+/// At most this many detections a minute are taken (S19).
+const WAKE_MAX_PER_MINUTE: usize = 10;
+
+/// Takes a detection at `now` when it keeps to the rate, and records it.
+fn wake_rate_ok(hits: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while hits
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(60))
+    {
+        hits.pop_front();
+    }
+    if hits.len() >= WAKE_MAX_PER_MINUTE
+        || hits.back().is_some_and(|t| now.saturating_duration_since(*t) < WAKE_MIN_GAP)
+    {
+        return false;
+    }
+    hits.push_back(now);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_detections_keep_to_the_rate() {
+        let mut hits = VecDeque::new();
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        assert!(wake_rate_ok(&mut hits, at(0.0)));
+        assert!(!wake_rate_ok(&mut hits, at(0.5)), "closer than a second");
+        for i in 1..10 {
+            assert!(wake_rate_ok(&mut hits, at(i as f64 * 1.5)), "{i}");
+        }
+        assert!(!wake_rate_ok(&mut hits, at(20.0)), "ten a minute");
+        assert!(wake_rate_ok(&mut hits, at(60.5)), "the first one aged out");
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

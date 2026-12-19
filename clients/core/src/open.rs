@@ -1,0 +1,508 @@
+//! `open "..."`: an app, a folder, a web link or a mail draft.
+//!
+//! Links are checked here, OS-neutral, with the brain's rules
+//! (`heffy/open_links.py`) and the macOS client's (`OpenTarget.linkURL`):
+//! only http, https and mailto, never a user name or password in a link, a
+//! mail draft with only a subject and a body. Everything else with a
+//! `scheme:` (file:, javascript:, ms-settings:, shell:) is refused before a
+//! backend sees it, so no app lookup ever turns it into a launch. Apps and
+//! folders are the backend's to resolve (`Input::open`).
+
+use crate::privacy::TargetBinding;
+use crate::protocol::Mode;
+
+pub const REFUSED: &str = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft";
+pub const INVALID: &str = "open_invalid_url: check the address and encode spaces as %20";
+pub const NOT_FOUND: &str = "open_not_found";
+pub const OFF_TARGET: &str = "off_target_app";
+/// What a backend without a launcher says when asked to act.
+pub const UNSUPPORTED: &str = "bad_command: this client cannot open apps or folders yet";
+/// The longest `open` text (the line grammar allows 200 characters).
+pub const MAX_CHARS: usize = 200;
+/// A launch the launch step does not allow (`OpenRequest::launch`).
+pub const LAUNCH_REFUSED: &str = "open_launch_refused: with no app picked, Heffy opens only an installed app by its \
+     name, a home folder or a web link, and only when you ask for it yourself";
+/// The longest app or folder name the launch step looks up.
+pub const MAX_LAUNCH_NAME: usize = 60;
+
+/// What an `open` line opened, as `observed.open` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    App,
+    Folder,
+    Url,
+    /// A mailto link: a draft, never sent.
+    Draft,
+}
+
+impl OpenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenKind::App => "app",
+            OpenKind::Folder => "folder",
+            OpenKind::Url => "url",
+            OpenKind::Draft => "draft",
+        }
+    }
+}
+
+/// A checked link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub url: String,
+    pub mailto: bool,
+}
+
+/// One `open` line as the session hands it to the backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRequest<'a> {
+    /// The text between the quotes, trimmed.
+    pub text: &'a str,
+    /// Some when the text is a link (already checked).
+    pub link: Option<&'a Link>,
+    /// Dry-run resolves only; Background never brings anything forward;
+    /// Drive brings what it opened forward.
+    pub mode: Mode,
+    /// The Private-mode target and its name: only that app may be opened
+    /// (or, when it is a browser, a web link in it).
+    pub target: Option<(TargetBinding, &'a str)>,
+    /// The launch step (dry-run session, no target): open it for real, but
+    /// only an installed app by its name, a home folder or a web link
+    /// ([`launch_name`] and an http or https [`Link`]), never a path, a file
+    /// or a mail draft. The session checks this before a backend sees it.
+    pub launch: bool,
+}
+
+/// What the backend did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenOutcome {
+    pub kind: OpenKind,
+    /// `observed.via`: "dry-run" when nothing was opened.
+    pub via: &'static str,
+    /// The opened app's name, for the brain to check that it came forward
+    /// (Drive only).
+    pub opened_app: Option<String>,
+    /// A launch only: the program file's name without `.exe` of the window
+    /// that came up (`msedge`), the name Private mode picks an app by.
+    pub exe: Option<String>,
+}
+
+/// A name the launch step may look up (TASK-OPEN-APP): an app or a home
+/// folder by its plain name. Never a path (`C:\...`, `\\server`, `~`), a
+/// scheme, a file with a program or shortcut suffix, a switch (`-x`, `/x`)
+/// or anything with quotes, wildcards, `%` or control characters.
+pub fn launch_name(text: &str) -> bool {
+    const SUFFIXES: [&str; 23] = [
+        "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msc",
+        "msp", "scr", "pif", "cpl", "lnk", "url", "reg", "appref-ms",
+    ];
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > MAX_LAUNCH_NAME || t.starts_with(['-', '.']) || t.ends_with('.') || !printable(t) {
+        return false;
+    }
+    if t.chars().any(|c| {
+        c.is_control() || matches!(c, '\\' | '/' | ':' | '~' | '"' | '<' | '>' | '|' | '*' | '?' | '%' | '^' | '`' | '$' | ';' | '=' | ',')
+    }) {
+        return false;
+    }
+    let lower = t.to_lowercase();
+    let first = lower.split('.').next().unwrap_or_default().trim_end();
+    if matches!(first, "con" | "prn" | "aux" | "nul") ||
+        ["com", "lpt"].iter().any(|prefix| first.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))) {
+        return false;
+    }
+    !SUFFIXES.iter().any(|s| lower.ends_with(&format!(".{s}")))
+}
+
+/// Same root-zone list and bare-domain exclusions as heffy/open_links.py.
+/// An app name must not be turned into an address by the brain.
+fn bare_web_name(name: &str) -> bool {
+    let host = name.split(['/', '?', '#']).next().unwrap_or_default();
+    let (domain, port) = host.split_once(':').unwrap_or((host, ""));
+    let domain = domain.to_ascii_lowercase();
+    let Some((_, tld)) = domain.rsplit_once('.') else { return false };
+    if ["com.", "org.", "net.", "io."].iter().any(|p| domain.starts_with(p)) && domain.matches('.').count() >= 2
+        || [".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"].iter().any(|s| domain.ends_with(s))
+        || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let tlds = include_str!("../../../src/heffy/tlds.py").split("\"\"\"").nth(3).unwrap_or_default();
+    tld.bytes().all(|b| b.is_ascii_alphabetic()) && tlds.split_ascii_whitespace().any(|t| t == tld)
+        && domain.split('.').all(|label| !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// Check the actual words the client sent (or showed for a spoken request)
+/// against the one open the brain asks it to run. Never infer a different
+/// site, a second command or a target from the task's metadata.
+pub fn launch_matches(request: &str, target: &str) -> bool {
+    let mut request = request.trim();
+    loop {
+        let lower = request.to_lowercase();
+        let prefix = ["please ", "can you ", "could you ", "hey heffy ", "heffy ",
+            "hey heffy,", "heffy,", "пожалуйста ", "пожалуйста, ",
+            "хеффи ", "хэффи ", "хеффи,", "хэффи,"]
+            .iter().find(|p| lower.starts_with(**p));
+        match prefix {
+            Some(p) => request = request[p.len()..].trim_start(),
+            None => break,
+        }
+    }
+    let Some((verb, words)) = request.split_once(char::is_whitespace) else { return false };
+    let russian = matches!(verb.to_lowercase().as_str(), "открой" | "открыть" | "запусти" | "запустить");
+    if !verb.eq_ignore_ascii_case("open") && !russian {
+        return false;
+    }
+    let mut words = words.trim();
+    let polite = words.trim_end_matches(['.', '!']);
+    if polite.to_ascii_lowercase().ends_with(" please") {
+        words = polite[..polite.len() - " please".len()].trim_end_matches(',').trim_end();
+    }
+    if russian && polite.to_lowercase().ends_with(" пожалуйста") {
+        words = polite[..polite.len() - " пожалуйста".len()].trim_end_matches(',').trim_end();
+    }
+    if let Ok(Some(link)) = link(target) {
+        if link.mailto {
+            return false;
+        }
+        let quoted = [("\"", "\""), ("'", "'"), ("“", "”")].iter()
+            .find_map(|(a, b)| words.strip_prefix(a)?.strip_suffix(b));
+        let name = quoted.unwrap_or(words);
+        return target == name || target.strip_prefix("https://").is_some_and(|host| {
+            bare_web_name(host) && (host == name || (quoted.is_none() && !name.contains(['/', '?', '#']) && name.strip_suffix('.') == Some(host)))
+        });
+    }
+    let mut name = words.trim_end_matches(['.', '!']).trim_end();
+    if russian {
+        return launch_name(target) && russian_open_name(name, target);
+    }
+    for prefix in ["the ", "my "] {
+        if name.to_ascii_lowercase().starts_with(prefix) {
+            name = name[prefix.len()..].trim_start();
+            break;
+        }
+    }
+    for suffix in [" app", " application", " folder"] {
+        if name.to_ascii_lowercase().ends_with(suffix) {
+            name = name[..name.len() - suffix.len()].trim_end();
+            break;
+        }
+    }
+    launch_name(target) && name.replace('’', "'").eq_ignore_ascii_case(target)
+}
+
+/// Use the Russian aliases the instant parser uses. An alias authorizes
+/// just its fixed target; an unlisted name must match the person's words.
+fn russian_open_name(name: &str, target: &str) -> bool {
+    static PHRASES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let phrases = PHRASES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../src/heffy/instant_phrases/ru.json"))
+            .expect("bundled Russian instant phrases")
+    });
+    let mut name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().replace('ё', "е");
+    if let Some(prefixes) = phrases["strip"]["lead"].as_array() {
+        for prefix in prefixes.iter().filter_map(|p| p.as_str()) {
+            if let Some(rest) = name.strip_prefix(&prefix.replace('ё', "е")).and_then(|s| s.strip_prefix(' ')) {
+                name = rest.to_string();
+            }
+        }
+    }
+    phrases["names"][&name].as_str().map_or_else(
+        || name == target.to_lowercase().replace('ё', "е"),
+        |alias| alias == target,
+    )
+}
+
+/// The link `text` names, None for a plain app or folder name, or why it is
+/// refused ([`REFUSED`], [`INVALID`]).
+pub fn link(text: &str) -> Result<Option<Link>, &'static str> {
+    let text = text.trim();
+    let Some(colon) = scheme_end(text) else {
+        return Ok(None);
+    };
+    let scheme = text[..colon].to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        return Err(REFUSED);
+    }
+    if text.chars().count() > MAX_CHARS || has_bad_char(text) || !printable(&unquote(text)) {
+        return Err(INVALID);
+    }
+    let rest = &text[colon + 1..];
+    let ok = if scheme == "mailto" {
+        mailto_ok(rest)
+    } else {
+        web_ok(rest)
+    };
+    if !ok {
+        return Err(INVALID);
+    }
+    Ok(Some(Link {
+        url: text.to_string(),
+        mailto: scheme == "mailto",
+    }))
+}
+
+/// `^[a-zA-Z][a-zA-Z0-9+.-]*:`: the index of the colon. A drive path
+/// (`C:\Users`) is not a scheme: one letter then `:\` or `:/`.
+fn scheme_end(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    if !b.first()?.is_ascii_alphabetic() {
+        return None;
+    }
+    let i = 1 + b[1..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    if i == 1 && matches!(b.get(2), None | Some(b'\\' | b'/')) {
+        return None; // C:\ or C:/ or C:
+    }
+    Some(i)
+}
+
+/// Whitespace, `\`, `"`, `<`, `>`, or a `%` not followed by two hex digits.
+fn has_bad_char(text: &str) -> bool {
+    let b = text.as_bytes();
+    text.char_indices().any(|(i, c)| {
+        c.is_whitespace()
+            || matches!(c, '\\' | '"' | '<' | '>')
+            || c == '%'
+                && !(b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    })
+}
+
+/// %XX escapes decoded (invalid UTF-8 becomes U+FFFD, as in Python).
+fn unquote(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let (Some(h), Some(l)) = (b.get(i + 1).and_then(hex), b.get(i + 2).and_then(hex))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: &u8) -> Option<u8> {
+    (*b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// No control or format characters and no whitespace but the plain space.
+fn printable(s: &str) -> bool {
+    s.chars().all(|c| {
+        !(c.is_control()
+            || (c.is_whitespace() && c != ' ')
+            || crate::session::is_format_char(c)
+            || crate::safety::is_blank_char(c))
+    })
+}
+
+/// `//host[:port][/path][?query][#fragment]` with a host, no user name or
+/// password, no `%` in the host and a port of 1-65535.
+fn web_ok(rest: &str) -> bool {
+    let Some(after) = rest.strip_prefix("//") else {
+        return false;
+    };
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let netloc = &after[..end];
+    if netloc.is_empty() || netloc.contains(['@', '%']) || netloc.ends_with(':') {
+        return false;
+    }
+    let (host, port) = if let Some(inner) = netloc.strip_prefix('[') {
+        // [IPv6]: hex digits, colons and dots only.
+        let Some((h, after)) = inner.split_once(']') else {
+            return false;
+        };
+        if h.matches(':').count() < 2 || !h.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return false;
+        }
+        match after {
+            "" => (h, ""),
+            p => match p.strip_prefix(':') {
+                Some(p) => (h, p),
+                None => return false,
+            },
+        }
+    } else {
+        if netloc.contains([']', '[']) {
+            return false;
+        }
+        netloc.split_once(':').unwrap_or((netloc, ""))
+    };
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'))
+    {
+        return false;
+    }
+    port.is_empty()
+        || (port.len() <= 5
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (1..=65535).contains(&port.parse::<u32>().unwrap_or(0)))
+}
+
+/// `user@host[?subject=...&body=...]`: one address, only a subject and a body.
+fn mailto_ok(rest: &str) -> bool {
+    if rest.starts_with("//") || rest.contains('#') {
+        return false;
+    }
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let Some((user, host)) = path.split_once('@') else {
+        return false;
+    };
+    let user_ok = !user.is_empty() && !user.contains(['@', '/', ':', ',', ';', '?', '&', '%']);
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !user_ok || !host_ok {
+        return false;
+    }
+    query.is_empty()
+        || query.split('&').all(|f| {
+            f.split_once('=')
+                .is_some_and(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "subject" | "body"))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_names_and_drive_paths_are_not_links() {
+        for name in [
+            "Notepad",
+            "Downloads",
+            r"C:\Users",
+            "C:/Users",
+            "C:",
+            "Google Chrome",
+            "~",
+        ] {
+            assert_eq!(link(name), Ok(None), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_http_https_and_mail_drafts() {
+        for ok in [
+            "https://example.com",
+            "https://example.org/a?b=c#d",
+            "HTTP://example.org:8080",
+            "https://[::1]/",
+            "https://example.org/%C3%A9",
+            "mailto:a@example.org",
+            "mailto:a@example.org?subject=Hi%20there&body=x",
+        ] {
+            let l = link(ok).unwrap().unwrap();
+            assert_eq!(l.mailto, ok.starts_with("mailto"), "{ok}");
+        }
+        for (bad, why) in [
+            ("file:///C:/Windows/System32/calc.exe", REFUSED),
+            ("javascript:alert(1)", REFUSED),
+            ("ms-settings:display", REFUSED),
+            ("shell:AppsFolder", REFUSED),
+            ("ms-msdt:/id", REFUSED),
+            ("https://a b", INVALID),
+            ("https://example.org/%zz", INVALID),
+            ("https://example.org/%00", INVALID),
+            ("https://example.org/%E2%80%AE", INVALID),
+            ("https://", INVALID),
+            ("https:example.org", INVALID),
+            ("https://u@example.org", INVALID),
+            ("https://u:p@example.org", INVALID),
+            ("https://example.org:0", INVALID),
+            ("https://example.org:65536", INVALID),
+            ("https://example.org:", INVALID),
+            ("https://ex\\ample.org", INVALID),
+            ("https://[1.2.3.4/", INVALID),
+            ("mailto://a@example.org", INVALID),
+            ("mailto:a@example.org#x", INVALID),
+            ("mailto:a@example.org?cc=b@example.org", INVALID),
+            ("mailto:a@example.org?subject", INVALID),
+            ("mailto:a,b@example.org", INVALID),
+            ("mailto:example.org", INVALID),
+        ] {
+            assert_eq!(link(bad), Err(why), "{bad}");
+        }
+        let long = format!("https://example.org/{}", "a".repeat(200));
+        assert_eq!(link(&long), Err(INVALID));
+    }
+
+    #[test]
+    fn kinds_have_the_wire_names() {
+        let names: Vec<_> = [OpenKind::App, OpenKind::Folder, OpenKind::Url, OpenKind::Draft]
+            .map(OpenKind::as_str)
+            .to_vec();
+        assert_eq!(names, ["app", "folder", "url", "draft"]);
+    }
+
+    #[test]
+    fn the_launch_step_looks_up_plain_names_only() {
+        for ok in ["Microsoft Edge", "Notepad", "Notepad++", "Paint.NET", "Visual Studio Code", "Downloads"] {
+            assert!(launch_name(ok), "{ok}");
+        }
+        for bad in [
+            "notepad.exe",
+            "NOTEPAD.EXE",
+            "notepad.exe.",
+            "notepad.exe\u{200b}",
+            "NUL",
+            "COM1.txt",
+            "setup.lnk",
+            "run.bat",
+            "x.cmd",
+            "script.ps1",
+            "app.appref-ms",
+            "C:\\Windows\\notepad.exe",
+            "\\\\server\\share",
+            "~",
+            "~/Documents",
+            "notepad /p secret.txt",
+            "-s",
+            ".hidden",
+            "ms-settings:",
+            "a\"b",
+            "%windir%",
+            "x*",
+            "",
+            &"x".repeat(61),
+        ] {
+            assert!(!launch_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn launch_matches_preserves_the_actual_request() {
+        for (request, target) in [
+            ("Please open the Downloads folder!", "Downloads"),
+            ("open example.com.", "https://example.com"),
+            ("open \"https://example.com/A?a=B\"", "https://example.com/A?a=B"),
+        ] {
+            assert!(launch_matches(request, target), "{request} {target}");
+        }
+        for (request, target) in [
+            ("open Notepad", "https://Notepad"),
+            ("open notepad.exe", "https://notepad.exe"),
+            ("open Browser\u{061c}", "Browser\u{061c}"),
+            ("open https://example.com/\u{2800}", "https://example.com/\u{2800}"),
+            ("open https://example.com/A", "https://example.com/a"),
+            ("open Edge", "Notepad"),
+            ("search for example.com", "https://example.com"),
+        ] {
+            assert!(!launch_matches(request, target), "{request} {target}");
+        }
+    }
+}

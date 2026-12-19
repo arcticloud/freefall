@@ -1,0 +1,464 @@
+<!--
+  Heffy, the Windows voice and screen assistant: the desktop app
+  (heffy.exe), the command-line client (heffy-cli.exe) and the bundled
+  brain (python.org's signed embeddable CPython with the brain and its pinned
+  dependencies, on-device speech included). WiX Toolset 5 with its UI and Util
+  extensions, built by build-msi.ps1, which stages the files and passes the
+  four variables below. Per-machine install into Program Files\Heffy; bin\
+  goes on PATH. A Start menu entry "Heffy" opens the app, which starts its own
+  brain. The installer shows the license, an options page (start with Windows,
+  desktop shortcut, Start menu shortcut, open after install), progress, and a
+  last page that says where Heffy went and how to start it. Apps and features
+  lists it with the Drop icon.
+
+  Heffy is its own product: its UpgradeCode and component GUIDs are its own,
+  so this MSI upgrades Heffy in place. The license page shows LICENSE.txt
+  (Heffy's), and THIRD-PARTY-NOTICES.txt next to it carries the notices of
+  what Heffy includes.
+
+  The options page answers three questions on a new install (all checked by
+  default): start Heffy when the user signs in to Windows, add a desktop
+  shortcut, add a Start menu shortcut, and open Heffy after installation.
+  Their answers are stored per user under HKCU\Software\Heffy\Installer (the
+  app also updates StartWithWindows when its own setting changes), so an
+  upgrade finds the same answers through RegistrySearch and keeps them. For
+  the app's trust boundary, the elevated installer also writes one atomic
+  per-user value under HKLM\Software\Heffy\Installer\Users\<UserSID>
+  with the sign-in choice, a per-run stamp and whether the options page was
+  confirmed; an unconfirmed /passive upgrade keeps the app's sealed choice.
+  The sign-in value is written to HKCU\...\Run as the user, never as SYSTEM.
+  Open Heffy runs from the last page through WixUnelevatedShellExec, so it
+  starts without administrator rights. An uninstall removes the Run value and
+  the installer's choices, and an install, upgrade or uninstall first ends a
+  running heffy.exe of this install, found by its full path (its brain ends
+  with it). All run through the Util extension's WixQuietExec, so no console
+  window opens.
+
+  The install folder is always Program Files\Heffy: its directory ids are
+  private properties (InstallDir, BinDir), which msiexec does not take from
+  a command line, and a launch condition refuses a per-user install, whose
+  "Program Files" is a folder in the profile. So the folder keeps Program
+  Files' permissions: only administrators can change the files the app and
+  its brain run.
+
+  Built on the public msi job, which also installs it, checks the Start menu
+  entry, the desktop shortcut, the sign-in value and the Apps and features
+  entry, and removes it (check-msi.ps1).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+      Name="Heffy"
+      Manufacturer="Heffy"
+      Version="$(var.Version)"
+      UpgradeCode="59AA94A3-7C72-4B4E-AF03-707EBF9E72F8"
+      Scope="perMachine"
+      Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Heffy is already installed." />
+
+    <!-- S4c, U3 N3: a folder outside Program Files may be writable by
+         ordinary users, and whoever can write there can replace heffy.exe or
+         the brain's Python. The install and bin folders have private ids
+         (InstallDir, BinDir): Windows Installer ignores them on a command
+         line, also in maintenance mode, so they are always
+         [ProgramFiles64Folder]Heffy\. A per-user install (ALLUSERS=2 with
+         MSIINSTALLPERUSER=1) would turn ProgramFiles64Folder into a folder in
+         the profile: refused, as is any ALLUSERS other than 1. -->
+    <Launch Condition="Installed OR (ALLUSERS = 1 AND NOT MSIINSTALLPERUSER)"
+            Message="Heffy installs only for all users, under Program Files, so that only administrators can change its files." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- The options page's answers. Each defaults to "1" and is replaced by
+         the stored answer on an upgrade (or in maintenance mode), so an
+         install over an existing one keeps the choices already made. They are
+         Secure because a per-machine UI runs in a different process from the
+         execute sequence. -->
+    <Property Id="STARTWITHWINDOWS" Value="1" Secure="yes">
+      <RegistrySearch Id="SearchStartWithWindows" Root="HKCU" Key="Software\Heffy\Installer" Name="StartWithWindows" Type="raw" />
+    </Property>
+    <!-- Set to 1 only when the person clicks Next on the options page.
+         /passive and /silent skip that page and leave it 0, so an upgrade
+         does not silently overwrite the app's sealed sign-in choice. -->
+    <Property Id="CHOICECONFIRMED" Value="0" Secure="yes" />
+    <Property Id="DESKTOPSHORTCUT" Value="1" Secure="yes">
+      <RegistrySearch Id="SearchDesktopShortcut" Root="HKCU" Key="Software\Heffy\Installer" Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <Property Id="STARTMENUSHORTCUT" Value="1" Secure="yes">
+      <RegistrySearch Id="SearchStartMenuShortcut" Root="HKCU" Key="Software\Heffy\Installer" Name="StartMenuShortcut" Type="raw" />
+    </Property>
+    <Property Id="OPENHEFFY" Value="1" Secure="yes">
+      <RegistrySearch Id="SearchOpenHeffy" Root="HKCU" Key="Software\Heffy\Installer" Name="OpenAfterInstall" Type="raw" />
+    </Property>
+
+    <!-- Apps and features: links and the icon. No Modify button (there is
+         one feature): the custom UI below sets ARPNOMODIFY itself. -->
+    <Property Id="ARPURLINFOABOUT" Value="https://heffy.dev" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/arcticloud/heffy/issues" />
+    <Icon Id="Heffy.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="Heffy.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="InstallDir" Name="Heffy">
+        <Directory Id="BinDir" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Everything build-msi.ps1 staged: bin\ (heffy.exe, heffy-cli.exe,
+         heffy-brain.cmd), brain\, heffy-brain.cmd, LICENSE.txt,
+         THIRD-PARTY-NOTICES.txt, fonts\ (three OFL faces with their licences). -->
+    <ComponentGroup Id="Staged" Directory="InstallDir">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="PathEntry" Directory="InstallDir" Guid="A9AAEFB6-AA03-42CA-9E3C-FFD895D33988">
+      <Environment Id="HeffyPath" Name="PATH" Value="[InstallDir]bin" Permanent="no" Part="last" Action="set" System="yes" />
+    </Component>
+
+    <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
+         Start menu in a per-machine install): the desktop app, with the icon
+         built into the exe. A shortcut's component needs a registry key path
+         under HKCU (ICE43), as in WiX's own Start menu example. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry" Guid="7E76148C-D4FD-4BE6-8E7B-56CB001125D9" Condition="STARTMENUSHORTCUT = 1">
+        <Shortcut Id="HeffyStart"
+                  Name="Heffy"
+                  Description="Voice and screen agent: hold Ctrl+Space and say what to do"
+                  Target="[BinDir]heffy.exe"
+                  WorkingDirectory="BinDir" />
+        <RegistryValue Root="HKCU" Key="Software\Heffy" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- The desktop shortcut, on by default, removable from the options page.
+         Its component also needs a registry key path under HKCU. -->
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopEntry" Guid="FBA879B9-7E78-4961-B9B3-2B2DEE2CDCFE" Condition="DESKTOPSHORTCUT = 1">
+        <Shortcut Id="HeffyDesktop"
+                  Name="Heffy"
+                  Description="Voice and screen agent: hold Ctrl+Space and say what to do"
+                  Target="[BinDir]heffy.exe"
+                  WorkingDirectory="BinDir" />
+        <RegistryValue Root="HKCU" Key="Software\Heffy" Name="DesktopEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Heffy" Level="1">
+      <ComponentGroupRef Id="Staged" />
+      <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="DesktopEntry" />
+    </Feature>
+
+    <!-- A running app holds its exe and the brain's files: end it before
+         Windows Installer looks for files in use (InstallValidate), so
+         neither a silent nor a full-UI install, upgrade or uninstall stops at
+         "close these apps" or needs a restart. On an upgrade this runs before
+         the old version is removed. The app hides its windows on WM_CLOSE (it
+         lives in the tray), so it is ended rather than asked; its brain runs
+         in a kill-on-close job object and ends with it.
+         Heffy keeps no unsaved work: settings and history are written when
+         they change. util:CloseApplication cannot do this: its action always
+         schedules a deferred one, which Windows Installer refuses before
+         InstallInitialize (error 2762), and after InstallValidate is too late.
+         Only a heffy.exe of this install is ended, found by its full path
+         (S15): taskkill /IM by name, run elevated, also ended other users'
+         apps and any portable copy of the same name. Windows PowerShell
+         limits the search to its own session and reads the machine's
+         Program Files path as data. No MSI directory is interpolated into
+         the script. The brain ends with the app through its job object.
+         Each WMI call gives up after 20 seconds, so a stopped or
+         stuck WMI cannot hang the install (U3 N7). The script has no braces and no brackets of its own, which
+         Windows Installer would read as its own syntax. A process that
+         cannot be ended is left (Return="ignore"): Windows Installer then
+         asks to close it. WixQuietExec runs it with no console window. -->
+    <SetProperty Id="WixQuietExecCmdLine"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-CimInstance Win32_Process -Filter 'Name=''heffy.exe''' -OperationTimeoutSec 20 | Where-Object SessionId -eq (Get-Process -Id $PID -ErrorAction Stop).SessionId | Where-Object ExecutablePath -eq (Join-Path (Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion' -Name ProgramFilesDir -ErrorAction Stop) 'Heffy\bin\heffy.exe') | Invoke-CimMethod -MethodName Terminate -OperationTimeoutSec 20&quot;"
+                 Before="EndHeffyApp"
+                 Sequence="execute" />
+    <CustomAction Id="EndHeffyApp"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="immediate"
+                  Return="ignore" />
+
+    <!-- Save the options page's answers to HKCU\Software\Heffy\Installer (the
+         user who installs; these feed the installer's upgrade page), then set
+         or remove the Run value for this user. One elevated, non-impersonated
+         SaveMachineChoice action writes one atomic value for this user's SID
+         under HKLM: choice + per-run stamp + options-page confirmation. A
+         normal-user process can read it but not change it, and because it is
+         one registry value a failed write cannot pair a new stamp with an old
+         choice. The Run value is written with the quoted exe path, because the
+         app's own setting uses the same value; an upgrade keeps the choice,
+         and a full uninstall removes both the value and the saved choices. All
+         are deferred, impersonated where they write HKCU, so HKCU is the
+         user's, not SYSTEM's. A missing Run value is fine. Windows Installer
+         gives a deferred action the property named after the action itself, so
+         each SetProperty below sets that action's Id rather than a shared
+         CustomActionData property. A cleared check box leaves its property
+         empty (null), so normalize every option to an explicit 0 or 1 before
+         its command is built; a saved 0 from an earlier install is kept as 0
+         on an upgrade. -->
+    <SetProperty Id="STARTWITHWINDOWS"
+                 Action="SetNormalizeStartWithWindows"
+                 Value="0"
+                 Before="SetSaveStartWithWindowsData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="DESKTOPSHORTCUT"
+                 Action="SetNormalizeDesktopShortcut"
+                 Value="0"
+                 Before="SetSaveDesktopShortcutData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND DESKTOPSHORTCUT &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="STARTMENUSHORTCUT"
+                 Action="SetNormalizeStartMenuShortcut"
+                 Value="0"
+                 Before="SetSaveStartMenuShortcutData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTMENUSHORTCUT &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="OPENHEFFY"
+                 Action="SetNormalizeOpenAfterInstall"
+                 Value="0"
+                 Before="SetSaveOpenAfterInstallData"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND OPENHEFFY &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="SaveStartWithWindows"
+                 Action="SetSaveStartWithWindowsData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartWithWindows /t REG_SZ /d [STARTWITHWINDOWS] /f"
+                 Before="SaveStartWithWindows"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveStartWithWindows"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="SaveMachineChoice"
+                 Action="SetSaveMachineChoiceData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKLM\Software\Heffy\Installer\Users\[UserSID]&quot; /v Choice /t REG_SZ /d &quot;v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]&quot; /f"
+                 Before="SaveMachineChoice"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveMachineChoice"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+    <SetProperty Id="SaveDesktopShortcut"
+                 Action="SetSaveDesktopShortcutData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v DesktopShortcut /t REG_SZ /d [DESKTOPSHORTCUT] /f"
+                 Before="SaveDesktopShortcut"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveDesktopShortcut"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="SaveStartMenuShortcut"
+                 Action="SetSaveStartMenuShortcutData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v StartMenuShortcut /t REG_SZ /d [STARTMENUSHORTCUT] /f"
+                 Before="SaveStartMenuShortcut"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveStartMenuShortcut"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="SaveOpenAfterInstall"
+                 Action="SetSaveOpenAfterInstallData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Heffy\Installer&quot; /v OpenAfterInstall /t REG_SZ /d [OPENHEFFY] /f"
+                 Before="SaveOpenAfterInstall"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    <CustomAction Id="SaveOpenAfterInstall"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="WriteRunValue"
+                 Action="SetWriteRunData"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /t REG_SZ /d &quot;\&quot;[InstallDir]bin\heffy.exe\&quot;&quot; /f"
+                 Before="WriteRunValue"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
+    <CustomAction Id="WriteRunValue"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="DeleteRunValue"
+                 Action="SetDeleteRunData"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /f"
+                 Before="DeleteRunValue"
+                 Sequence="execute"
+                 Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
+    <CustomAction Id="DeleteRunValue"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <!-- A full uninstall removes the app's Run value and the installer's own
+         saved choices for the user who uninstalls (impersonated, so HKCU is
+         theirs). An upgrade removes neither, since the old version's files
+         run while UPGRADINGPRODUCTCODE is set. -->
+    <SetProperty Id="RemoveRunValue"
+                 Action="SetRemoveRunValueData"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Heffy /f"
+                 Before="RemoveRunValue"
+                 Sequence="execute"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveRunValue"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <SetProperty Id="RemoveOptions"
+                 Action="SetRemoveOptionsData"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Heffy\Installer&quot; /f"
+                 Before="RemoveOptions"
+                 Sequence="execute"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveOptions"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="EndHeffyApp" Before="InstallValidate" />
+      <Custom Action="SaveStartWithWindows" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveMachineChoice" After="SaveStartWithWindows" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveDesktopShortcut" After="SaveMachineChoice" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveStartMenuShortcut" After="SaveDesktopShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SaveOpenAfterInstall" After="SaveStartMenuShortcut" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="WriteRunValue" After="SaveOpenAfterInstall" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS = &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
+      <Custom Action="DeleteRunValue" After="WriteRunValue" Condition="NOT REMOVE~=&quot;ALL&quot; AND STARTWITHWINDOWS &lt;&gt; &quot;1&quot; AND (CHOICECONFIRMED = &quot;1&quot; OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE))" />
+      <Custom Action="RemoveRunValue" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveOptions" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!-- Launch the installed app from the last page without administrator
+         rights (WixUnelevatedShellExec uses the user's desktop shell). Only
+         after a new install, and only when the box was left checked. -->
+    <SetProperty Id="WixUnelevatedShellExecTarget"
+                 Value="[BinDir]heffy.exe"
+                 After="CostFinalize"
+                 Sequence="ui" />
+    <CustomAction Id="LaunchHeffy"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixUnelevatedShellExec"
+                  Execute="immediate"
+                  Return="ignore" />
+
+    <!-- Our own UI: welcome, license, the options page, a confirmation page
+         that starts the install, progress, and the last page. The last page
+         names the folder, set at run time so [InstallDir] is the real one,
+         and offers to start Heffy (not an administrator). -->
+    <ui:WixUI Id="HeffySetup" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+                 Value="Heffy is installed in [InstallDir]. Open it from the Start menu: Heffy."
+                 After="CostFinalize"
+                 Sequence="ui" />
+  </Package>
+
+  <!-- The options page, after the license. The checkbox properties are
+       already seeded from the registry by the searches above. -->
+  <Fragment>
+    <UI>
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="Heffy setup options">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+        <Control Id="Description" Type="Text" X="25" Y="25" Width="320" Height="30" Transparent="yes" NoPrefix="yes" Text="Choose how Heffy starts and which shortcuts it adds. You can change the sign-in setting later in Heffy." />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose your options" />
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="StartWithWindows" Type="CheckBox" X="25" Y="70" Width="320" Height="18" Property="STARTWITHWINDOWS" CheckBoxValue="1" Text="Start Heffy when I sign in to Windows." />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="25" Y="96" Width="320" Height="18" Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="Add a Heffy shortcut to the desktop." />
+        <Control Id="StartMenuShortcut" Type="CheckBox" X="25" Y="122" Width="320" Height="18" Property="STARTMENUSHORTCUT" CheckBoxValue="1" Text="Add Heffy to the Start menu." />
+        <Control Id="OpenAfterInstall" Type="CheckBox" X="25" Y="148" Width="320" Height="18" Property="OPENHEFFY" CheckBoxValue="1" Text="Open Heffy after installation finishes." />
+        <Control Id="Hint" Type="Text" X="25" Y="180" Width="320" Height="30" Transparent="yes" NoPrefix="yes" Text="Heffy starts with the option you choose here. An upgrade keeps your choices." />
+      </Dialog>
+    </UI>
+  </Fragment>
+
+  <?foreach WIXUIARCH in X86;X64;A64 ?>
+  <Fragment>
+    <UI Id="HeffySetup_$(WIXUIARCH)">
+      <Publish Dialog="LicenseAgreementDlg" Control="Print" Event="DoAction" Value="WixUIPrintEula_$(WIXUIARCH)" />
+    </UI>
+
+    <UIRef Id="HeffySetup" />
+  </Fragment>
+  <?endforeach?>
+
+  <Fragment>
+    <UI Id="file HeffySetup">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="CancelDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="ExitDialog" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="LicenseAgreementDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="WelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchHeffy" Order="1" Condition="OPENHEFFY = &quot;1&quot; AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Property="CHOICECONFIRMED" Value="1" Order="1" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Property Id="ARPNOMODIFY" Value="1" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

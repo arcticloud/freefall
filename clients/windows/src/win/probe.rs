@@ -4,16 +4,19 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use heffy_client_core::privacy::{ProcessProbe, WindowInfo};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR, ScreenToClient};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumChildWindows, EnumWindows,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -102,12 +105,22 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
 
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
+    try_raw_windows().unwrap_or_default()
+}
+
+/// [`raw_windows`], or None when the list could not be read.
+pub fn try_raw_windows() -> Option<Vec<RawWindow>> {
     let mut hwnds: Vec<HWND> = Vec::new();
     // SAFETY: the callback only pushes into `hwnds`, which outlives the call.
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
-        return Vec::new();
+        return None;
     }
-    hwnds.into_iter().map(raw_window).collect()
+    Some(hwnds.into_iter().map(raw_window).collect())
+}
+
+/// The class name of a window (empty when it is gone).
+pub fn class_of(raw: isize) -> String {
+    class_name(hwnd(raw))
 }
 
 fn class_name(h: HWND) -> String {
@@ -161,19 +174,25 @@ fn raw_window(h: HWND) -> RawWindow {
         let cloaked =
             DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4).is_ok() && cloaked != 0;
         let mut r = RECT::default();
-        if DwmGetWindowAttribute(
+        let exact = DwmGetWindowAttribute(
             h,
             DWMWA_EXTENDED_FRAME_BOUNDS,
             &mut r as *mut RECT as *mut c_void,
             size_of::<RECT>() as u32,
         )
-        .is_err()
-        {
+        .is_ok();
+        if !exact {
             let _ = GetWindowRect(h, &mut r);
         }
+        let mut region = RECT::default();
+        let shaped = GetWindowRgnBox(h, &mut region) != RGN_ERROR;
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let class = class_name(h);
         let pid = pid_of(h);
+        let mut affinity = 0u32;
+        let excluded_from_capture = pid == std::process::id()
+            && GetWindowDisplayAffinity(h, &mut affinity).is_ok()
+            && affinity == WDA_EXCLUDEFROMCAPTURE.0;
         RawWindow {
             hwnd: h.0 as isize,
             pid,
@@ -184,14 +203,126 @@ fn raw_window(h: HWND) -> RawWindow {
             cloaked,
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
+            click_through: ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0,
+            layered: ex & WS_EX_LAYERED.0 != 0,
+            no_redirect: ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0,
+            shaped,
+            exact,
             bounds: [r.left, r.top, r.right, r.bottom],
+            excluded_from_capture,
         }
     }
+}
+
+/// The window under a global point, as `WindowFromPoint` answers it, but
+/// looking through Heffy's own overlay windows ([`winlist::OVERLAY_CLASS`]),
+/// which sit top-most over every monitor. When the point lands on an overlay
+/// the input would pass through (`all_overlays`: background mode, which
+/// posts messages; otherwise only a click-through one), the first other
+/// top-level window under it in z-order is taken ([`winlist::hit_top_level`])
+/// and walked down to its deepest visible, enabled child, as
+/// `WindowFromPoint` does.
+pub fn window_at(x: i32, y: i32, all_overlays: bool) -> HWND {
+    let p = POINT { x, y };
+    // SAFETY: plain queries; a null or stale handle fails harmlessly.
+    let (h, root) = unsafe {
+        let h = WindowFromPoint(p);
+        (h, GetAncestor(h, GA_ROOT))
+    };
+    if h.0.is_null() || !winlist::is_overlay(&class_name(root), pid_of(root)) {
+        return h;
+    }
+    if !all_overlays && !raw_window(root).click_through {
+        return h; // a real click would land on it
+    }
+    let Some(top) = winlist::hit_top_level(&raw_windows(), (x, y), all_overlays) else {
+        return HWND::default();
+    };
+    let mut at = hwnd(top);
+    // Down the child chain, as WindowFromPoint does (bounded, so a window
+    // tree changing under the walk cannot spin).
+    for _ in 0..64 {
+        let mut local = p;
+        // SAFETY: a window handle and an out pointer; a failed call ends the walk.
+        let child = unsafe {
+            if !ScreenToClient(at, &mut local).as_bool() {
+                break;
+            }
+            ChildWindowFromPointEx(at, local, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT)
+        };
+        if child.0.is_null() || child == at {
+            break;
+        }
+        at = child;
+    }
+    at
 }
 
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// Processes that are Heffy although their program file says nothing
+/// (a brain started from a development Python): pid and start time.
+static PROTECTED: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Count `pid` (a brain this app started) as Heffy's own from now on:
+/// the agent never clicks, types into, opens or brings forward its windows.
+pub fn protect(pid: u32) {
+    if let Some(t) = start_time(pid) {
+        let mut list = PROTECTED.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(p, t)| start_time(*p) == Some(*t));
+        list.push((pid, t));
+    }
+}
+
+/// Heffy itself: this process, a protected brain, or a process whose
+/// program file is Heffy's ([`winlist::is_own_image`]).
+pub fn is_own_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let protected = PROTECTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(p, t)| *p == pid && start_time(pid) == Some(*t));
+    if protected {
+        return true;
+    }
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    image_path(pid).is_some_and(|image| winlist::is_own_image(&image, &exe))
+}
+
+/// A window of Heffy: its top-level window (GA_ROOT) or the window
+/// itself belongs to [`is_own_pid`]. A WebView2 page's child window runs in
+/// msedgewebview2.exe, but its top-level window is Heffy's.
+pub fn is_own_window(h: HWND) -> bool {
+    if h.0.is_null() {
+        return false;
+    }
+    // SAFETY: a plain query; a stale handle yields null.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let pid = pid_of(h);
+    let root_pid = if root.0.is_null() { pid } else { pid_of(root) };
+    is_own_pid(root_pid) || (pid != root_pid && is_own_pid(pid)) || shows_data_folder(if root.0.is_null() { h } else { root })
+}
+
+/// S14c, U3-3: a window showing Heffy's data folder or a folder that holds
+/// it (File Explorer on it, by the folder the shell says it shows; a file
+/// dialog of any app in it or with a path into it typed; a terminal in it)
+/// is as untouchable as Heffy's own windows.
+fn shows_data_folder(h: HWND) -> bool {
+    let mut buf = [0u16; 512];
+    // SAFETY: InternalGetWindowText reads the caption without sending a
+    // message, so a hung window cannot block here.
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::InternalGetWindowText(h, &mut buf) };
+    (n > 0 && crate::datadir::is_data_title(&String::from_utf16_lossy(&buf[..n as usize]), &crate::datadir::dirs()))
+        || super::shellview::shows_guarded(h)
 }
 
 /// The real process probe for the frame guard.
@@ -224,6 +355,24 @@ mod tests {
         // the exited process must answer None anyway. (From public #75.)
         assert_eq!(start_time(pid), None);
         assert_eq!(start_time(0), None);
+    }
+
+    #[test]
+    fn this_process_and_a_protected_child_are_own_and_others_are_not() {
+        assert!(is_own_pid(std::process::id()));
+        assert!(!is_own_pid(0));
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(!is_own_pid(pid), "an unrelated cmd.exe");
+        protect(pid);
+        assert!(is_own_pid(pid), "a protected brain");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!is_own_pid(pid), "gone: a reused pid is not ours");
+        assert!(!is_own_window(HWND::default()));
     }
 
     #[test]

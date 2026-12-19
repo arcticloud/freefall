@@ -20,12 +20,12 @@ import json
 
 import pytest
 
-from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.decide.local import risky
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from heffy.commands import Command, parse_line
+from heffy.decide.fake import FakeDecider
+from heffy.decide.local import risky
+from heffy.elements import parse_table
+from heffy.providers.fake import FakeProvider
+from heffy.safety.gate import SafetyGate
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -66,9 +66,9 @@ async def replay(
     task. `on_cmd(ws, cmd, ran)` runs after each command is acknowledged.
     Returns (lines run, confirmations); every confirmation is refused. With
     `until_ran`, returns as soon as that line ran."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
+    monkeypatch.setenv("HEFFY_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
     planner = FakeProvider(script=script, delay_s=delay_s)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
@@ -109,7 +109,7 @@ def run(monkeypatch, *args, **kw):
 def lag(monkeypatch, seconds=0.0):
     """The report lag only hides timing races here; these tests are about
     which report counts, so they set it to 0."""
-    monkeypatch.setattr("freefall.server.dispatch.FOCUS_REPORT_LAG_S", seconds)
+    monkeypatch.setattr("heffy.server.dispatch.FOCUS_REPORT_LAG_S", seconds)
 
 
 # ------------------------------------------------ F2: a newer report beats the plan
@@ -165,7 +165,9 @@ def test_a_lone_modifier_does_not_move_focus(monkeypatch):
 # ------------------------------------------------ F4: typed text with unknown focus
 def test_tab_then_typing_with_a_space_asks(monkeypatch):
     ran, asked = run(monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD)
-    assert asked == ['type "Bob Smith" (the focused element is unknown)'] and 'type "Bob Smith"' not in ran
+    assert (
+        asked == ['type (the focused element is unknown): 9 characters, "Bob Smith"'] and 'type "Bob Smith"' not in ran
+    )
 
 
 def test_typing_into_a_known_field_runs(monkeypatch):

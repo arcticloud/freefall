@@ -13,13 +13,13 @@ import re
 
 import pytest
 
-from freefall.brain.prompt import DRAW_IN_APP, system_prompt
-from freefall.commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import Session
-from freefall.types import Frame
-from freefall.decide.fake import FakeDecider
+from heffy.brain.prompt import DRAW_IN_APP, system_prompt
+from heffy.commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from heffy.config import Config
+from heffy.providers.fake import FakeProvider
+from heffy.server.session import Session
+from heffy.types import Frame
+from heffy.decide.fake import FakeDecider
 from test_brain import _live as _brain_live
 from test_brain import _screen_moves_after_each_action
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Heffy
+Comment=Open-source computer-use agent: full screen by default, Private mode for one app
+Exec=heffy
+Icon=heffy
+Terminal=true
+Categories=Utility;

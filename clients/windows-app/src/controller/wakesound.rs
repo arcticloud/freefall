@@ -1,0 +1,216 @@
+//! Was this computer playing sound while the name and the request after it
+//! were heard? (S17) The answer goes to the brain as `wake.sound`: silent
+//! starts the request hands-free, playing or unknown makes the brain ask
+//! "Heard: ..." first.
+//!
+//! The readings are the loudest output peak every 25 ms (`audio::meter`).
+//! Readings taken while the stream was muted for Heffy's own voice do not
+//! count: the detector heard nothing then. A hole in the readings (the
+//! meter not running yet, a device that could not be read) is "cannot
+//! tell", never "silent".
+
+use std::time::{Duration, Instant};
+
+use heffy_client_core::protocol::Sound;
+
+/// A peak at or above this (about -48 dBFS) is sound playing.
+pub const PLAYING_PEAK: f32 = 0.004;
+/// The name was said before `wake.detected` arrived: look back this far.
+pub const LOOKBACK: Duration = Duration::from_millis(2500);
+/// Readings further apart than this leave a hole.
+pub const MAX_GAP: Duration = Duration::from_millis(300);
+/// B2: a spoken answer to a question looks at the real output level over
+/// this recent window (the meter itself, not that the stream is open).
+pub const NOW_WINDOW: Duration = Duration::from_millis(500);
+
+/// The output meter as the controller uses it.
+pub trait SoundMeter {
+    /// The wake stream opened: start reading. Err: it cannot ("unknown").
+    fn start(&mut self) -> Result<(), String>;
+    fn stop(&mut self);
+    /// (when, loudest peak) since `since`; None when it is not reading.
+    fn readings(&self, since: Instant) -> Option<Vec<(Instant, f32)>>;
+}
+
+/// Spans the stream was muted for Heffy's own voice (end None: still muted).
+pub type Muted = [(Instant, Option<Instant>)];
+
+/// The verdict over `[from, to]`.
+pub fn verdict(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant, muted: &Muted) -> Sound {
+    let Some(all) = readings else { return Sound::Unknown };
+    let heard = |t: Instant| !muted.iter().any(|(a, b)| t >= *a && b.is_none_or(|b| t <= b));
+    let inside: Vec<(Instant, f32)> = all.iter().copied().filter(|(t, _)| *t >= from && *t <= to).collect();
+    if inside.iter().any(|(t, p)| heard(*t) && (PLAYING_PEAK..=1.0).contains(p)) {
+        return Sound::Playing;
+    }
+    // Windows reports peaks in [0, 1]. A failed sample or a change of
+    // endpoints is explicit, even if the next poll succeeds within MAX_GAP.
+    if inside.iter().any(|(_, p)| !(0.0..=1.0).contains(p)) {
+        return Sound::Unknown;
+    }
+    let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+        return Sound::Unknown;
+    };
+    let covered = first.0.saturating_duration_since(from) <= MAX_GAP
+        && to.saturating_duration_since(last.0) <= MAX_GAP
+        && inside.windows(2).all(|w| w[1].0.saturating_duration_since(w[0].0) <= MAX_GAP);
+    if covered { Sound::Silent } else { Sound::Unknown }
+}
+
+/// The latest actual meter reading inside `[from, to]`. This is the real
+/// limit of what a verdict can certify: `now` may be up to `MAX_GAP` after
+/// the last poll, and the brain must not treat the unreported gap as
+/// measured silence.
+pub fn measure_end(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant) -> Option<Instant> {
+    readings?
+        .iter()
+        .filter(|(t, _)| *t >= from && *t <= to)
+        .map(|(t, _)| *t)
+        .max()
+}
+
+/// What the panel says about the sound with the heard request.
+pub fn said(s: Sound) -> &'static str {
+    match s {
+        Sound::Silent => "nothing was playing on this computer",
+        Sound::Playing => "this computer was playing sound",
+        Sound::Unknown => "Heffy could not tell whether this computer was playing sound",
+    }
+}
+
+/// The real meter (Windows): a thread while the wake stream is open.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct OutputMeterPort {
+    meter: Option<crate::audio::OutputMeter>,
+}
+
+#[cfg(windows)]
+impl SoundMeter for OutputMeterPort {
+    fn start(&mut self) -> Result<(), String> {
+        if self.meter.is_none() {
+            self.meter = Some(crate::audio::OutputMeter::start()?);
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.meter = None;
+    }
+    fn readings(&self, since: Instant) -> Option<Vec<(Instant, f32)>> {
+        self.meter.as_ref().map(|m| m.since(since))
+    }
+}
+
+/// No meter: every request is "cannot tell" (asked first).
+pub struct NoMeter;
+impl SoundMeter for NoMeter {
+    fn start(&mut self) -> Result<(), String> {
+        Err("no output meter".into())
+    }
+    fn stop(&mut self) {}
+    fn readings(&self, _: Instant) -> Option<Vec<(Instant, f32)>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steady(from: Instant, secs: f64, peak: f32) -> Vec<(Instant, f32)> {
+        (0..=(secs * 40.0) as u64).map(|i| (from + Duration::from_millis(25 * i), peak)).collect()
+    }
+
+    #[test]
+    fn quiet_throughout_is_silent_and_any_sound_is_playing() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(4);
+        let mut r = steady(t0, 4.0, 0.0);
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Silent);
+        r[60].1 = 0.2; // a video, 1.5 s in
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing);
+        // Below the threshold: dither, a fan in the DAC.
+        r[60].1 = 0.001;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Silent);
+        r[60].1 = f32::NAN;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Unknown);
+    }
+
+    #[test]
+    fn even_one_failed_poll_means_the_meter_cannot_certify_silence() {
+        let t = Instant::now();
+        let mut r = steady(t, 1.0, 0.0);
+        for bad in [f32::NAN, -0.1, 1.1] {
+            r[20].1 = bad;
+            assert_eq!(verdict(Some(&r), t, t + Duration::from_secs(1), &[]), Sound::Unknown);
+        }
+        r[10].1 = 0.2;
+        assert_eq!(verdict(Some(&r), t, t + Duration::from_secs(1), &[]), Sound::Playing);
+    }
+
+    #[test]
+    fn coverage_ends_at_the_last_actual_reading() {
+        let t0 = Instant::now();
+        let readings = steady(t0, 1.0, 0.0);
+        let now = t0 + Duration::from_millis(1250);
+        assert_eq!(verdict(Some(&readings), t0, now, &[]), Sound::Silent);
+        assert_eq!(measure_end(Some(&readings), t0, now), Some(t0 + Duration::from_millis(1000)));
+        assert_eq!(measure_end(Some(&[]), t0, now), None);
+    }
+
+    #[test]
+    fn heffys_own_voice_while_muted_does_not_count() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(4);
+        let mut r = steady(t0, 4.0, 0.0);
+        for x in &mut r[40..80] {
+            x.1 = 0.5; // Heffy speaking, 1 s to 2 s
+        }
+        let muted = [(t0 + Duration::from_millis(990), Some(t0 + Duration::from_millis(2010)))];
+        assert_eq!(verdict(Some(&r), t0, to, &muted), Sound::Silent);
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing);
+        let still = [(t0 + Duration::from_millis(990), None)];
+        assert_eq!(verdict(Some(&r), t0, to, &still), Sound::Silent);
+    }
+
+    #[test]
+    fn the_threshold_looks_at_the_real_peak_not_at_an_open_stream() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(1);
+        // A quiet browser stream, Heffy's own monitor, a notification: below
+        // the peak threshold is silent; one real sample at the threshold is playing.
+        let mut r = steady(t0, 1.0, 0.0);
+        r[20].1 = PLAYING_PEAK * 0.9;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Silent);
+        r[20].1 = PLAYING_PEAK;
+        assert_eq!(verdict(Some(&r), t0, to, &[]), Sound::Playing);
+        // A current window works the same as the wake lookback.
+        let mut now = steady(t0, 1.0, 0.0);
+        let to = t0 + Duration::from_millis(1000);
+        let from = to - NOW_WINDOW;
+        assert_eq!(verdict(Some(&now), from, to, &[]), Sound::Silent);
+        now[39].1 = 0.02;
+        assert_eq!(verdict(Some(&now), from, to, &[]), Sound::Playing);
+    }
+
+    #[test]
+    fn a_hole_or_no_meter_is_unknown_never_silent() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(4);
+        assert_eq!(verdict(None, t0, to, &[]), Sound::Unknown);
+        assert_eq!(verdict(Some(&[]), t0, to, &[]), Sound::Unknown);
+        // The meter started 1 s late (the name came right after the stream opened).
+        let late = steady(t0 + Duration::from_secs(1), 3.0, 0.0);
+        assert_eq!(verdict(Some(&late), t0, to, &[]), Sound::Unknown);
+        // A device could not be read for half a second.
+        let mut gap = steady(t0, 4.0, 0.0);
+        gap.drain(40..60);
+        assert_eq!(verdict(Some(&gap), t0, to, &[]), Sound::Unknown);
+        // Readings stopped before the request ended.
+        let short = steady(t0, 3.0, 0.0);
+        assert_eq!(verdict(Some(&short), t0, to, &[]), Sound::Unknown);
+        // A hole, but sound where it read: playing.
+        gap[10].1 = 0.3;
+        assert_eq!(verdict(Some(&gap), t0, to, &[]), Sound::Playing);
+    }
+}

@@ -1,0 +1,115 @@
+Heffy: open-source licences
+
+Heffy is free and open-source software under the MIT licence. Its own
+licence is in LICENSE.txt, in the same folder as this file.
+
+Heffy includes software written by others. Their licences follow, and they
+apply to those parts.
+
+
+1. Upstream project by Walid Boulanouar
+
+Heffy started as a fork of the upstream project by Walid Boulanouar and
+contributors. Its licence:
+
+MIT License
+
+Copyright (c) 2026 Walid Boulanouar and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+2. Python
+
+The brain runs on the official Windows embeddable Python from python.org,
+in the folder brain\python. Its licence (the Python Software Foundation
+License and the licences of what Python includes) is in
+brain\python\LICENSE.txt.
+
+
+3. Python packages
+
+The brain uses open-source Python packages, installed in
+brain\python\Lib\site-packages. Each one keeps its licence in its own
+<name>.dist-info folder there, in a file named LICENSE, LICENCE, COPYING or
+NOTICE, or in its METADATA file.
+
+
+4. Microsoft Visual C++ runtime
+
+brain\python\msvcp140.dll and brain\python\msvcp140_1.dll are Microsoft's
+Visual C++ runtime, redistributed under the Microsoft Visual Studio license
+terms for redistributable code.
+
+
+5. Fonts
+
+The question pill and the panel can use three typefaces besides the Windows
+system font (Settings > Appearance > Font). They are free fonts under the
+SIL Open Font License, Version 1.1. Each one is in the folder fonts\<name>
+with its licence in OFL.txt next to it. heffy.exe carries the same files for
+the question pill, and smaller cuts of them for the panel and Settings pages:
+weights 400 to 700 and only the characters the pages use, saved as WOFF2.
+
+- Atkinson Hyperlegible Next, in fonts\atkinson-hyperlegible.
+  Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors
+  (https://github.com/googlefonts/atkinson-hyperlegible-next).
+
+- Lexend, in fonts\lexend.
+  Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend),
+  with Reserved Font Name "RevReading Lexend".
+
+- Source Sans 3, in fonts\source-sans-3.
+  Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name
+  'Source'. Source is a trademark of Adobe in the United States and/or other
+  countries.
+  The WOFF2 cut of Source Sans 3 in heffy.exe is a subset, so as the OFL
+  requires for a modified version it is renamed "Heffy Sans Narrow".
+
+The files in fonts\ are the ones Google Fonts publishes
+(https://github.com/google/fonts), unchanged.
+
+
+6. llama.cpp
+
+The model that Heffy runs on this PC is served by llama.cpp's llama-server
+and its libraries (release b13368, from https://github.com/ggml-org/llama.cpp),
+in the folder brain\runner. llama.cpp is distributed under the MIT License:
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

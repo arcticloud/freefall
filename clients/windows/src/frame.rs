@@ -181,9 +181,32 @@ pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
     (stride as u32, out)
 }
 
+/// What capture needs from the thread's DPI awareness (a `DPI_AWARENESS`
+/// value): per-monitor (2), so every window rectangle, monitor bound and
+/// mask is in the same physical pixels the duplicated frame is in. Under
+/// system or no awareness Windows scales those numbers, and a password
+/// field's black box lands beside the field (S11e).
+pub fn require_per_monitor(awareness: i32) -> Result<(), String> {
+    if awareness == 2 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the screen cannot be shared: Windows did not make this app per-monitor DPI aware (awareness {awareness}), so masks would not line up"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_needs_per_monitor_dpi_awareness() {
+        assert!(require_per_monitor(2).is_ok());
+        for a in [-1, 0, 1, 3] {
+            assert!(require_per_monitor(a).is_err(), "{a}");
+        }
+    }
 
     #[test]
     fn empty_capture_frames_have_no_pixels() {
