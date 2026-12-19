@@ -912,6 +912,72 @@ pub fn clamp_answer(text: &str) -> String {
     format!("{head} \u{2026} [{} characters not shown]", n - keep)
 }
 
+/// 026-B1-messages: the companion's pill shows an error too. It shows the
+/// same sentence the panel's notice table (`NOTICE_TABLE` in ui/app.js)
+/// shows, matched by prefix — never a traceback, an exception name or an
+/// internal word. An error the table does not know passes through as it
+/// came, which is what the pill showed before the table existed.
+pub fn person_text(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with("Task failed: ") || t.starts_with("Model call failed (") {
+        return if t.starts_with("Model call failed (") {
+            "The model could not answer, so the task stopped.".into()
+        } else {
+            "The task failed before it finished.".into()
+        };
+    }
+    if t.starts_with("Task exceeded its time limit") {
+        return "The task took too long and stopped.".into();
+    }
+    if t.starts_with("Stopped after ") {
+        return "Heffy stopped after many steps without finishing.".into();
+    }
+    if t.contains("the same actions kept repeating") {
+        return "Heffy stopped because the same steps kept repeating.".into();
+    }
+    if t.starts_with("Task ended without verification") {
+        return "Heffy could not confirm the task finished, so it stopped.".into();
+    }
+    if t.starts_with("Stop the task first: ") {
+        return "Stop the running task first, then try again.".into();
+    }
+    if t.starts_with("Heffy is not taking screenshots: ") {
+        return "Heffy stopped clicking and typing because it cannot see the screen safely.".into();
+    }
+    if let Some(rest) = t.strip_prefix("Heffy has no ").filter(|r| r.contains(" key yet.")) {
+        let name = rest.split(" key yet.").next().unwrap_or("").trim();
+        if !name.is_empty() && !name.contains('\n') {
+            let article = if ['A', 'E', 'I', 'O', 'U'].contains(&name.chars().next().unwrap_or(' ')) { "an" } else { "a" };
+            return format!("Heffy needs {article} {name} key to use this model.");
+        }
+    }
+    if let Some(rest) = t.strip_prefix("Live could not start: ") {
+        return if ["python-socks", "InvalidProxy", "ImportError", "ConnectError", "ConnectionError", "TimeoutError", "proxy"]
+            .iter()
+            .any(|w| rest.contains(w))
+        {
+            "Live could not start because its connection did not work. Check the network or the Live key in Settings.".into()
+        } else if rest.contains("not allowed") {
+            "Live is not allowed with this brain's settings.".into()
+        } else {
+            "Live could not start. Check the Live model and its key in Settings.".into()
+        };
+    }
+    if t == "Invalid event or busy session" {
+        return "Something went wrong.".into();
+    }
+    if t == "Microphone stopped: no sound" {
+        return "Your microphone stopped, so Heffy cannot hear you.".into();
+    }
+    if t.starts_with("Microphone unavailable") || t.starts_with("Could not start the microphone") {
+        return "Heffy could not open your microphone.".into();
+    }
+    if t.starts_with("Voice stays on this computer: Live is off") {
+        return "Live is off while your voice stays on this PC.".into();
+    }
+    raw.to_string()
+}
+
 /// The start-up question about the safety settings (U3-2): why, and each
 /// field with its value in the file and the safer value used until then.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1171,6 +1237,57 @@ pub trait VoiceSink: Send {
 /// channels on the UI thread. Implemented by `ui` (a posted window message).
 pub trait Waker: Send + Sync {
     fn wake(&self);
+}
+
+#[cfg(test)]
+mod notice_text_tests {
+    use super::person_text;
+
+    /// 026-B1-messages: the pill says what the panel's notice table says,
+    /// never a traceback or an exception name.
+    #[test]
+    fn the_pill_says_what_the_panel_says() {
+        assert_eq!(person_text("Task failed: ValueError: boom at line 3"), "The task failed before it finished.");
+        assert_eq!(person_text("Model call failed (gpt-4o-mini): HTTP 503"), "The model could not answer, so the task stopped.");
+        assert_eq!(person_text("Task exceeded its time limit"), "The task took too long and stopped.");
+        assert_eq!(person_text("Stopped after 12 turns without finishing"), "Heffy stopped after many steps without finishing.");
+        assert_eq!(person_text("Stopped: the same actions kept repeating without progress"), "Heffy stopped because the same steps kept repeating.");
+        assert_eq!(person_text("Task ended without verification: no check ran"), "Heffy could not confirm the task finished, so it stopped.");
+        assert_eq!(person_text("Stop the task first: Heffy does not change the app while the agent acts"), "Stop the running task first, then try again.");
+        assert_eq!(
+            person_text("Heffy is not taking screenshots: the desktop is switched to another user. Until it can see the screen safely it refuses every click"),
+            "Heffy stopped clicking and typing because it cannot see the screen safely."
+        );
+        assert_eq!(person_text("Heffy has no Anthropic key yet. Add it in Settings > Models."), "Heffy needs an Anthropic key to use this model.");
+        assert_eq!(person_text("Heffy has no OpenAI key yet. Add it in Settings > Models."), "Heffy needs an OpenAI key to use this model.");
+        assert_eq!(
+            person_text("Live could not start: httpx.ConnectError: refused by the proxy"),
+            "Live could not start because its connection did not work. Check the network or the Live key in Settings."
+        );
+        assert_eq!(
+            person_text("Live could not start: live provider 'openai-realtime:gpt-realtime' is not allowed while Heffy runs its model on this PC"),
+            "Live is not allowed with this brain's settings."
+        );
+        assert_eq!(
+            person_text("Live could not start: ProviderError: no Gemini API key (set GEMINI_API_KEY)"),
+            "Live could not start. Check the Live model and its key in Settings."
+        );
+        assert_eq!(person_text("Invalid event or busy session"), "Something went wrong.");
+        assert_eq!(person_text("Microphone stopped: no sound"), "Your microphone stopped, so Heffy cannot hear you.");
+        assert_eq!(person_text("Microphone unavailable"), "Heffy could not open your microphone.");
+        assert_eq!(person_text("Voice stays on this computer: Live is off"), "Live is off while your voice stays on this PC.");
+        // What is already a sentence for the person passes through as it came.
+        for plain in [
+            "Stopped: \u{201c}stop\u{201d} was heard after the name. This computer was playing sound at the time, so it may have come from a video or a call. That is 3 spoken stops in the last 10 minutes.",
+            "Heffy could not hear you.",
+            "Heffy is still finishing that request.",
+            "Hold the talk keys while you speak.",
+            "Speech recognized. Task did not start.",
+            "Heffy has no key to check this model.",
+        ] {
+            assert_eq!(person_text(plain), plain, "{plain}");
+        }
+    }
 }
 
 #[cfg(test)]

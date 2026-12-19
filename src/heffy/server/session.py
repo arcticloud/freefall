@@ -1800,8 +1800,11 @@ class Session(WakeListening):
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
                 log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
-                raise LiveStartError(str(exc)) from None
+                # Every Live failure leads with "Live could not start:", so the
+                # app's notice table can tell it from a task failure.
+                reason = f"Live could not start: {exc}"
+                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=reason)
+                raise LiveStartError(reason) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -1831,7 +1834,10 @@ class Session(WakeListening):
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
-            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            # Every Live failure leads with "Live could not start:", so the
+            # app's notice table can tell it from a task failure.
+            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:277]
+            reason = f"Live could not start: {reason}"
             print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
             if backend is not None:
                 with suppress(Exception):  # keep the original startup error

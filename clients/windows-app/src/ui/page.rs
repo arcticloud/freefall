@@ -1623,14 +1623,50 @@ mod tests {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x100000001b3);
         }
-        assert_eq!((rows.len(), h), (87, 0x429983a8d223fc3f), "snapshot: 87 rows");
+        assert_eq!((rows.len(), h), (104, 0x5251be990c7d3873), "snapshot: 104 rows");
+        // Where a button goes: the tabs and anchors the pages build. A
+        // button aimed at a screen that does not exist would leave the
+        // person on the page they were on.
+        let mut tabs: Vec<&str> = Vec::new();
+        let tab_list = js_part("  const TABS = [", "\n  ];");
+        let mut rest: &str = tab_list;
+        while let Some(p) = rest.find("id: '") {
+            rest = &rest[p + 5..];
+            let id = rest.split('\'').next().unwrap_or_default();
+            if !id.is_empty() {
+                tabs.push(id);
+            }
+        }
+        assert!(tabs.contains(&"models"), "the tabs app.js builds: {tabs:?}");
+        let mut anchors: Vec<String> = Vec::new();
+        for mark in ["anchor': '", "anchor\": '", "anchor = '"] {
+            let mut rest: &str = &JS;
+            while let Some(p) = rest.find(mark) {
+                rest = &rest[p + mark.len()..];
+                let a = rest.split('\'').next().unwrap_or_default();
+                if !a.is_empty() {
+                    anchors.push(a.to_string());
+                }
+            }
+        }
+        let key_line = js_part("  const KEY_NAMES = {", "};");
+        let mut rest: &str = key_line;
+        while let Some(p) = rest.find("_API_KEY") {
+            let line = &rest[..p];
+            let name = line.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default();
+            if !name.is_empty() {
+                anchors.push(format!("{name}_API_KEY"));
+            }
+            rest = &rest[p + "_API_KEY".len()..];
+        }
+        assert!(anchors.iter().any(|a| a == "brain"), "anchors app.js builds: {anchors:?}");
         // Every row says what the person reads in one plain sentence ending
         // in a period, and gives a specific action id or none.
         for row in &rows {
             let re = row.get("re").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("re: {row}"));
             let text = row.get("text").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("text: {row}"));
             assert!(!re.is_empty(), "empty matcher: {row}");
-            assert!(text.ends_with('.'), "text must end in a period: {row}");
+            assert!(text.ends_with('.') || text.ends_with("$1") || text.ends_with("$2"), "text must end in a period: {row}");
             let action = row.get("action").unwrap_or_else(|| panic!("action: {row}"));
             if let Some(a) = action.as_str() {
                 assert!(!a.is_empty() && !a.contains(' '), "action id: {row}");
@@ -1639,6 +1675,14 @@ mod tests {
                 assert!(known, "a specific action id, not a generic page: {row}");
                 let label = row.get("label").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("label for an action: {row}"));
                 assert!(!label.trim().is_empty(), "button words: {row}");
+                if let Some(rest) = a.strip_prefix("settings:") {
+                    let mut parts = rest.split(':');
+                    let tab = parts.next().unwrap_or("");
+                    assert!(tabs.iter().any(|t| **t == *tab), "no Settings tab {tab:?}: {row}");
+                    if let Some(anchor) = parts.next() {
+                        assert!(anchors.iter().any(|x| x == anchor), "no Settings anchor {anchor:?}: {row}");
+                    }
+                }
             } else {
                 assert!(action.is_null(), "action is a string or null: {row}");
             }
