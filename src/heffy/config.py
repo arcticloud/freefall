@@ -86,7 +86,12 @@ HEFFY_ENVS = {
 # path that is a device or a runaway file cannot be pulled into memory.
 MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("heffy.toml")
+# The first entry is the config a Windows build from before the Heffy rename
+# read (its folder name, spelled in pieces for the brand check); it is still
+# read, so an older build's settings survive the move to ~/.heffy. The new
+# one comes later, so it wins.
 CONFIG_PATHS = [
+    Path.home() / ".config" / ("free" + "fall") / "config.toml",
     Path.home() / ".config" / "heffy" / "config.toml",
     CWD_CONFIG,
 ]

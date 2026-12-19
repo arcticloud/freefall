@@ -60,7 +60,7 @@ def test_the_user_config_is_read_under_both_names():
     from heffy import config
 
     names = [p.parent.name for p in config.CONFIG_PATHS if p.name == "config.toml"]
-    assert names == ["heffy", "heffy"]  # the new one later, so it wins
+    assert names == [OLD[1:], "heffy"]  # the old one first; the new one later, so it wins
 
 
 def make_old(base):
