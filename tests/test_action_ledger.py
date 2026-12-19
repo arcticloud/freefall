@@ -23,6 +23,7 @@ from heffy.commands import parse_line
 from heffy.providers.fake import FakeProvider
 from heffy.server.dispatch import RECOVERY_HINTS, WireSink, recoverable
 
+from brain_host import as_brain_host
 from test_server import client, send
 
 
@@ -125,6 +126,9 @@ async def finish(ws, s, applied_status=False, uncertain=False):
 
 
 def test_a_repeated_step_is_sent_once(monkeypatch):
+    # The gate is built for the session's platform; the brain host is
+    # pinned too, so the test runs the same on every runner.
+    as_brain_host(monkeypatch, "macos")
     send_script(monkeypatch, Scripted(["click 4 6\nclick 4 6\n", 'done "ok"']))
 
     async def run():
@@ -144,6 +148,9 @@ def test_a_repeated_step_is_sent_once(monkeypatch):
 
 
 def test_an_already_applied_answer_stops_the_step(monkeypatch):
+    # The gate is built for the session's platform; the brain host is
+    # pinned too, so the test runs the same on every runner.
+    as_brain_host(monkeypatch, "macos")
     send_script(monkeypatch, Scripted(["click 4 6\nclick 4 6\n", 'done "ok"']))
 
     async def run():
@@ -159,6 +166,9 @@ def test_an_already_applied_answer_stops_the_step(monkeypatch):
 
 
 def test_an_uncertain_answer_recovers_and_does_not_repeat_blindly(monkeypatch):
+    # The gate is built for the session's platform; the brain host is
+    # pinned too, so the test runs the same on every runner.
+    as_brain_host(monkeypatch, "macos")
     send_script(monkeypatch, Scripted(["click 4 6\n", 'done "ok"']))
 
     async def run():
