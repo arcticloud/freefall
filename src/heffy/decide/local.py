@@ -29,6 +29,9 @@ _CREDENTIAL_EN = (
     r"(?:credit|debit|bank|payment|gift|store|membership)\s+cards?|"
     r"cards?\s+(?:number|numbers|details?|data|info(?:rmation)?|holder|expir(?:y|ation)|pin|code)\b|"
     r"(?:enter|type|paste|input|fill(?:\s+in)?|provide|give|use)\s+(?:\w+\s+){0,2}cards?\b|"
+    r"cvv2?|cvc2?|otp|2fa|"
+    r"(?:one[-\s]?time|verification|security|confirmation|authentication|auth|sms|text)\s+(?:code|pin|number)|"
+    r"code\s+from\s+(?:sms|text|message)|"
     r"pin\s+(?:code|number)|"
     r"(?:enter|type|paste|input|provide|give|confirm|reset|change|set|create|save)\s+(?:\w+\s+){0,2}pin|"
     r"(?:your|my|the|card|atm|bank|sim|security|verification)\s+pin|"
@@ -47,7 +50,10 @@ _PAYMENT_WORDS = (
     + r"zap[łl]a[ćc]|zap[łl]aci[ćc]|kup|kupi[ćc]|kup teraz|przelew|przelej|"  # pl
     + r"öde|ödeme|sat[ıi]n al|havale|"  # tr
     + r"оплат\w*|оплач\w*|заплат\w*|плат(?:а|ы|е|у|ой|ам|ами|ах|и\w*|еж\w*|ёж\w*)|"
-    + r"покуп\w*|приобрет\w*|приобрест\w*|куп\w*|заказ\w*|закаж\w*|оформ\w*|перевед\w*|перевод\w*|переведи\w*|перевести|"
+    + r"покуп\w*|приобрет\w*|приобрест\w*|куп\w*|заказ\w*|закаж\w*|"
+    + r"оформ\w*\s+(?:заказ\w*|покупк\w*|подписк\w*|доставк\w*|оплат\w*|платеж\w*|платёж\w*|сч[её]т\w*|"
+    + r"заявк\w*|брони\w*|билет\w*|кредит\w*|рассрочк\w*)|"
+    + r"перевед\w*|перевод\w*|переведи\w*|перевести|"
     + r"подтвердить\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"
     + r"подтвердите\s+(?:оплату|платёж|платеж|перевод|покупку|заказ)|"  # ru
     + r"сплатити|сплати|сплатіть|оплатити|купити|купіть|переказ|переказати|перекажіть"  # uk
@@ -68,7 +74,8 @@ _CREDENTIAL_WORDS = (
     + r"kart(?:a|y|ę|ą|cie|ach)?\s+(?:p[łl]atnicz\w*|kredytow\w*|debetow\w*|numer|dane)|"
     + r"(?:kredytow\w*|debetow\w*|p[łl]atnicz\w*)\s+kart\w*|"  # pl
     + r"şifre|giriş yap|kredi\s+kart[ıi]?|banka\s+kart[ıi]?|kart\s*(?:numaras[ıi]|bilgi)|kartla\s+öde|"  # tr
-    + r"парол\w*|пин\w*|код\s+из\s+смс|смс|авториз\w*|войди\w*|войти|вход(?:а|у|ом|е|ы|ов)?|"
+    + r"парол\w*|пин\w*|код\s+из\s+смс|смс|cvv|cvc|одноразов\w*\s+код\w*|код\w*\s+подтверждения|"
+    + r"авториз\w*|войди\w*|войти|вход(?:а|у|ом|е|ы|ов)?|"
     + r"(?:данные|номер|срок|код|пин)\s+карт\w*|"
     + r"карт(?:а|ы|е|у|ой|ам|ами|ах)?\s+(?:данные|номер|срок|код|пин)|"
     + r"(?:банковск|кредитн|дебетов|платежн)\w*\s+карт\w*|"  # ru
@@ -405,6 +412,26 @@ _CLICK_ONLY_PLAIN = re.compile("|".join((_PAYMENT_PLAIN, _CREDENTIAL_PLAIN)), re
 def click_only(text: str) -> bool:
     """A request about money or a secret, whose confirmation must be a click."""
     return any(_CLICK_ONLY.search(t) or _CLICK_ONLY_PLAIN.search(t) for t in _risk_readings(text))
+
+
+_SECRET_ENTRY = re.compile(
+    r"\b(?:passwords?|passcodes?|passphrases?|pins?|cvv2?|cvc2?|otp|2fa|"
+    r"(?:credit|debit|bank|payment|gift|store|membership)\s+cards?|"
+    r"cards?\s+(?:number|numbers|details?|data|info(?:rmation)?|holder|expir(?:y|ation)|pin|code)|"
+    r"(?:one[-\s]?time|verification|security|confirmation|authentication|auth|sms|text)\s+(?:code|pin|number)|"
+    r"code\s+from\s+(?:sms|text|message)|(?:api|secret|private)\s+keys?|"
+    r"contrase[ñn]as?|mots?\s+de\s+passe|mdp|passw(?:ort|örter)|kennw(?:ort|örter)|senhas?|"
+    r"parola|has[łl]o|şifre|"
+    r"парол\w*|пин\w*|cvv|cvc|одноразов\w*\s+код\w*|код\w*\s*(?:из\s+смс|подтверждения)|"
+    r"(?:данные|номер|срок|код)\s+карт\w*|карт[аы]?\s+(?:данные|номер|срок|код))\b",
+    re.I,
+)
+
+
+def explicit_credential(text: str) -> bool:
+    """The request names an explicit secret to enter: password, card number,
+    CVV, PIN, one-time code and the like."""
+    return any(_SECRET_ENTRY.search(t) for t in _risk_readings(text))
 
 
 # A request that only looks, opens or asks ("open the password manager",

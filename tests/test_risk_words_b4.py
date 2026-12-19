@@ -75,7 +75,6 @@ TEXT = [
     "Перешлите",
     "Опубликовать",
     "Оформить заказ",
-    "Оформить",
     "Перевод",
     # Ukrainian
     "Надіслати",
@@ -135,6 +134,7 @@ NAMES = [
     "Withdraw",
     "Log out",
     "Sign out",
+    "Оформить",
     "Подтвердить",
     "Подтвердите",
     "Подтверждаю",
@@ -315,3 +315,26 @@ def test_ordinary_card_and_window_moves_stay_unscored_while_russian_forms_are_re
         "очисти окно",
     ]:
         assert not risky(text), text
+
+
+def test_russian_format_document_is_not_payment_or_click_only_but_order_is():
+    from heffy.decide.local import click_only
+
+    for text in ["оформи документ", "оформить текст красиво", "оформить документ"]:
+        assert not risky(text) and not click_only(text), text
+    for text in ["оформить заказ", "оформи подписку", "оформить доставку"]:
+        assert click_only(text), text
+
+
+def test_cvv_pin_one_time_code_and_card_number_are_click_only_secrets():
+    from heffy.decide.local import click_only, explicit_credential
+
+    for text in [
+        "type the CVV",
+        "enter my card number",
+        "type my PIN",
+        "enter the one-time code",
+        "type the verification code",
+        "введи код из смс",
+    ]:
+        assert click_only(text) and explicit_credential(text), text

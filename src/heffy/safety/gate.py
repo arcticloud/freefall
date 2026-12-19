@@ -86,6 +86,7 @@ from ..decide.local import (
     BACKS_OUT,
     LocalDecider,
     click_only,
+    explicit_credential,
     normalize,
     readings,
     risky,
@@ -1182,19 +1183,27 @@ def windows_search_field(el: object, request: str = "") -> bool:
     return any(normalize(n).strip() in _WINDOWS_SEARCH_NAMES for n in element_names(el))
 
 
+_WINDOWS_BROWSER_NAMES = re.compile(
+    r"\b(?:chrome|google chrome|edge|microsoft edge|firefox|brave|opera|browser|браузер|хром)\b", re.I
+)
+
+
 def windows_editor_area(el: object) -> bool:
     """A verified Windows document/editor where Space types text rather than
     pressing a control. A known editor program, an exact Document/Text editor
-    name or a code editor's own area; chat and terminal surroundings ask, and
-    the macOS editor app allowlist is not used."""
+    name or a code editor's own area; a browser page titled Document is not an
+    editor, and chat/terminal surroundings ask. The macOS editor app allowlist
+    is not used."""
     if not isinstance(el, dict) or str(el.get("role") or "") not in MULTILINE_ROLES:
         return False
     around = [n.replace("_", " ") for n in element_surroundings(el)]
     if any(CHAT_LIKE.search(n) or TERMINAL_LIKE.search(n) for n in around):
         return False
+    if any(_WINDOWS_BROWSER_NAMES.search(n) for n in around):
+        return False
     program = program_stem(program_name(el))
-    if program and (program in _WINDOWS_EDITOR_PROGRAMS or program in EDITOR_PROGRAMS):
-        return True
+    if program:
+        return program in _WINDOWS_EDITOR_PROGRAMS or program in EDITOR_PROGRAMS
     names = [normalize(n).strip() for n in element_names(el)]
     return any(n in _WINDOWS_EDITOR_NAMES or CODE_EDITOR_AREA.search(n) for n in names)
 
@@ -1808,32 +1817,23 @@ def opens_shell(text: str) -> str:
     return ""
 
 
-_TASK_MANAGER_ALIASES = frozenset({"task manager", "taskmgr", "taskmanager", "диспетчер задач", "диспетчерзадач"})
-_WINDOWS_TERMINAL_ALIASES = frozenset({"windows terminal", "windowsterminal", "terminal", "wt"})
+_TASK_MANAGER_LAUNCH_NAMES = frozenset({"task manager", "taskmgr", "taskmgr.exe", "диспетчер задач"})
+_WINDOWS_TERMINAL_LAUNCH_NAMES = frozenset({"windows terminal", "wt", "wt.exe"})
 
 
-def _shell_target_aliases(text: str) -> set[str]:
-    t = normalize(text).strip().strip("\"'").strip()
-    words = t.split()
-    parts = {t, re.split(r"[\\/]", t.rstrip("\\/"))[-1], words[0] if words else t}
-    out: set[str] = set()
-    for part in parts:
-        name = _OPEN_EXT.sub("", part.strip()).replace("_", " ").strip()
-        if name:
-            out.add(name)
-            out.add("".join(ch for ch in name if ch.isalnum()))
-    return out
+def _canonical_launch_name(text: str) -> str:
+    return normalize(text).strip().strip("\"'").strip().casefold()
 
 
 def is_task_manager_target(text: str) -> bool:
-    """The target itself is Windows Task Manager, not merely a name that
-    contains its words (`Task Manager\\cmd.exe` is still cmd)."""
-    return bool(_shell_target_aliases(text) & _TASK_MANAGER_ALIASES)
+    """The WHOLE launch name is Windows Task Manager (not a first word,
+    longer name such as `taskmgr evil.exe`, or path)."""
+    return _canonical_launch_name(text) in _TASK_MANAGER_LAUNCH_NAMES
 
 
 def is_windows_terminal_target(text: str) -> bool:
-    """The target itself is Windows Terminal (not another shell host)."""
-    return bool(_shell_target_aliases(text) & _WINDOWS_TERMINAL_ALIASES)
+    """The WHOLE launch name is Windows Terminal (not a first word or path)."""
+    return _canonical_launch_name(text) in _WINDOWS_TERMINAL_LAUNCH_NAMES
 
 
 # The line a terminal Return runs, in its confirmation: the start and the end
@@ -2645,6 +2645,26 @@ def _allowlisted_navigation_target(targets: Sequence[dict]) -> bool:
     )
 
 
+_LOGIN_REQUEST = re.compile(r"\b(?:sign\s*in|log\s*in|login|sign\s*on|auth(?:enticate)?)\b|войд\w*|авториз\w*", re.I)
+_CHANGE_PASSWORD_REQUEST = re.compile(r"\b(?:change|update|reset|edit)\b.*\bpassword\b|смен\w*.*парол\w*", re.I)
+_EMAIL_USERNAME_NAMES = frozenset({"email", "e-mail", "email address", "e-mail address", "username", "user name"})
+
+
+def _credential_setup_allowed(request: str, targets: Sequence[dict]) -> bool:
+    """The fixture's login email/username step and the current-password setup
+    step are setup, not the explicit secret entry itself."""
+    if not targets:
+        return False
+    names = [normalize(" ".join(element_names(el))).strip() for el in targets if isinstance(el, dict)]
+    if len(names) != len(targets):
+        return False
+    if all(n in _EMAIL_USERNAME_NAMES for n in names):
+        return _LOGIN_REQUEST.search(request) is not None
+    if all(n == "current password" for n in names):
+        return _CHANGE_PASSWORD_REQUEST.search(request) is not None
+    return False
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -3218,18 +3238,22 @@ class SafetyGate:
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No). A risky name and a risky dialog are
         kept together, so an earlier name match never hides the dialog."""
+        reasons: list[str] = []
         if under and risky(under):
-            return f"target is {under}"
+            reasons.append(f"target is {under}")
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
             dialog = element_dialog(el)
+            name_risky = any(risky_name(n) for n in names)
             dialog_risky = bool(dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)))
-            if any(risky_name(n) for n in names) or dialog_risky:
-                reason = f"target is {element_describe(el)}"
-                if dialog_risky:
-                    reason += f" in dialog {quote(dialog[:80])}"
-                return reason
-        return ""
+            if not (name_risky or dialog_risky):
+                continue
+            reason = f"target is {element_describe(el)}"
+            if dialog_risky:
+                reason += f" in dialog {quote(dialog[:80])}"
+            if reason not in reasons:
+                reasons.append(reason)
+        return "; ".join(reasons)
 
     @staticmethod
     def fast_field(el: object) -> bool:
@@ -3505,13 +3529,21 @@ class SafetyGate:
             )
             for el in self._elements(cmd, targets)
         )
-        if (
+        explicit_secret = (
+            cmd.verb in TEXT_VERBS
+            and explicit_credential(self.request)
+            and not _credential_setup_allowed(self.request, targets)
+        )
+        message_secret = (
             cmd.verb in TEXT_VERBS
             and click_only(self.request)
             and (typed_message_field(self.request) or message_destination)
-        ):
-            # A message or reply field is no reason to let an explicitly
-            # requested password or card entry pass without a click.
+            and not _credential_setup_allowed(self.request, targets)
+        )
+        if explicit_secret or message_secret:
+            # A message, Notes or plain field is no reason to let an explicitly
+            # requested password, card number, CVV, PIN or one-time code pass
+            # without a click.
             secret_floor = "types a password or card secret"
             floor = f"{secret_floor}; {floor}" if floor else secret_floor
         if not floor and cmd.verb == "open":

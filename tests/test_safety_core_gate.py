@@ -435,3 +435,131 @@ def test_a_securefield_named_credit_card_in_a_click_only_request_still_asks(monk
         )
     )
     assert v.action == "confirm" and v.secret is True, v
+
+
+def test_a_later_targets_risky_dialog_is_not_hidden_by_an_earlier_harmless_name(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    targets = [
+        {"role": "link", "title": "Next"},
+        {"role": "button", "title": "OK", "dialog": "Delete report 12?"},
+    ]
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=targets,
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", v
+    floor = SafetyGate.floor(parse_line("click 4 6"), "", targets)
+    assert 'in dialog "Delete report 12?"' in floor, floor
+
+
+def test_a_later_targets_dialog_and_an_earlier_risky_name_are_both_kept(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    targets = [
+        {"role": "button", "title": "Send"},
+        {"role": "button", "title": "OK", "dialog": "Delete report 12?"},
+    ]
+    v = asyncio.run(
+        gate.assess(
+            parse_line("click 4 6"),
+            context="Task: open the page",
+            targets=targets,
+            request="open the page",
+        )
+    )
+    assert v.action == "confirm", v
+    floor = SafetyGate.floor(parse_line("click 4 6"), "", targets)
+    assert 'target is button "Send"' in floor and 'in dialog "Delete report 12?"' in floor, floor
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"role": "document", "title": "Notes"},
+        {"role": "document", "title": "Message body"},
+        {"role": "field", "title": "Text field"},
+        {"role": "field", "title": "Search"},
+    ],
+)
+def test_explicit_credential_entry_is_click_only_at_any_destination(target, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line('type "hunter2"'),
+            context="Task: type my password",
+            targets=[target],
+            request="type my password",
+        )
+    )
+    assert v.action == "confirm" and v.secret is True, (target, v)
+
+
+@pytest.mark.parametrize(
+    ("wording", "line", "target"),
+    [
+        ("type my password", 'type "1234"', {"role": "document", "title": "Notes"}),
+        ("type the CVV", 'type "123"', {"role": "field", "title": "Notes"}),
+        ("enter the one-time code", 'type "654321"', {"role": "document", "title": "Message body"}),
+        ("enter my card number", 'type "4242 4242 4242 4242"', {"role": "field", "title": "Text field"}),
+    ],
+)
+def test_explicit_credential_entry_does_not_depend_on_destination_name(wording, line, target, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(
+        gate.assess(
+            parse_line(line),
+            context=f"Task: {wording}",
+            targets=[target],
+            request=wording,
+        )
+    )
+    assert v.action == "confirm" and v.secret is True, (wording, target, v)
+
+
+@pytest.mark.parametrize(
+    ("line", "wording", "expected"),
+    [
+        ('open "Task Manager"', "open Task Manager", "allow"),
+        ('open "taskmgr"', "open taskmgr", "allow"),
+        ('open "taskmgr.exe"', "open taskmgr.exe", "allow"),
+        ('open "Windows Terminal"', "open Windows Terminal", "allow"),
+        ('open "wt"', "open wt", "allow"),
+        ('open "wt.exe"', "open wt.exe", "allow"),
+        ('open "Task Manager Pro"', "open Task Manager Pro", "confirm"),
+        ('open "taskmgr evil.exe"', "open taskmgr evil.exe", "confirm"),
+        ('open "Task Manager\\cmd.exe"', "open Task Manager", "confirm"),
+        ('open "cmd"', "open Task Manager", "confirm"),
+        ('open "wt.exe -- cmd /k x"', "open Windows Terminal", "confirm"),
+    ],
+)
+def test_shell_exceptions_match_only_whole_canonical_launch_names(line, wording, expected, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(gate.assess(parse_line(line), context=f"Task: {wording}", request=wording))
+    assert v.action == expected, (line, v)
+
+
+def test_a_chrome_page_titled_document_is_not_a_verified_editor(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    request = "press the space bar"
+    for target in [
+        {"role": "document", "title": "Document", "program": "chrome.exe"},
+        {"role": "document", "title": "Document", "ancestor": "Google Chrome"},
+    ]:
+        v = asyncio.run(
+            gate.assess(
+                parse_line("press space"),
+                context=f"Task: {request}",
+                targets=[target],
+                request=request,
+            )
+        )
+        assert v.action == "confirm" and "Space may press" in v.reason, (target, v)
