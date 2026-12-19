@@ -645,21 +645,34 @@ def brain_start_hint() -> str:
 
 
 def cmd_diagnostics_export(args) -> int:
-    from datetime import datetime
-
     from .diagnostics_export import export_bundle
 
     cfg = _config_from_args(args)
     out = Path(args.out).expanduser() if args.out else None
+
+    def save_unique(folder: Path) -> Path:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{NAME}-diagnostics-{stamp}"
+        for number in range(1, 1000):
+            name = f"{base}.zip" if number == 1 else f"{base}-{number}.zip"
+            try:
+                return export_bundle(folder / name, {}, cfg=cfg)
+            except FileExistsError:
+                continue
+        raise FileExistsError(f"no free diagnostics file name for {base} in {folder}")
+
     if out is None:
         downloads = Path.home() / "Downloads"
         folder = downloads if downloads.is_dir() else Path.home()
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        out = folder / f"{NAME}-diagnostics-{stamp}.zip"
+        saved = save_unique(folder)
     elif out.is_dir():
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        out = out / f"{NAME}-diagnostics-{stamp}.zip"
-    saved = export_bundle(out, {}, cfg=cfg)
+        saved = save_unique(out)
+    else:
+        try:
+            saved = export_bundle(out, {}, cfg=cfg)
+        except FileExistsError:
+            print(f"error: {out} already exists; choose another --out path", file=sys.stderr)
+            return 1
     print(saved)
     return 0
 

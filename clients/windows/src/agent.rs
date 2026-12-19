@@ -10,6 +10,8 @@
 //!   absolute path. Prints only; reads no settings and starts nothing.
 //! - `heffy-cli doctor [--json]`: the brain's `doctor --json` (schema 1, in
 //!   SKILL.md), or the same facts as plain lines.
+//! - `heffy-cli diagnostics export [--out PATH]`: the brain's redacted
+//!   diagnostics zip, saved via the same isolated bundled Python.
 //!
 //! What an agent can do through MCP is what the brain's control channel
 //! allows: look, run a task, act through safety, stop. It cannot answer a
@@ -53,12 +55,15 @@ pub enum Agent {
         json: bool,
         port: Option<u16>,
     },
+    /// Run the bundled brain's command with these arguments (`diagnostics export ...`).
+    Diagnostics(Vec<String>),
 }
 
 pub const USAGE: &str = "\
        heffy-cli mcp [--http 127.0.0.1:8766]      Heffy's MCP server for a coding agent
        heffy-cli mcp --print-config [--client claude|codex|cursor|opencode]
-       heffy-cli doctor [--json] [--port N]       is Heffy ready (the running app's brain)";
+       heffy-cli doctor [--json] [--port N]       is Heffy ready (the running app's brain)
+       heffy-cli diagnostics export [--out PATH]  save a redacted diagnostics zip";
 
 /// `None`: not an agent command (the session client's own flags follow).
 pub fn parse(args: &[String]) -> Option<Result<Agent, String>> {
@@ -66,6 +71,7 @@ pub fn parse(args: &[String]) -> Option<Result<Agent, String>> {
     match first.as_str() {
         "mcp" => Some(parse_mcp(rest)),
         "doctor" => Some(parse_doctor(rest)),
+        "diagnostics" => Some(parse_diagnostics(rest)),
         _ => None,
     }
 }
@@ -96,6 +102,51 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
         }
     }
     Ok(Agent::PrintConfig(client))
+}
+
+fn parse_diagnostics(rest: &[String]) -> Result<Agent, String> {
+    let Some((command, arguments)) = rest.split_first() else {
+        return Err("diagnostics needs a command: export".into());
+    };
+    if command != "export" {
+        return Err(format!("unknown diagnostics command {command}: use export"));
+    }
+    let mut args = vec!["diagnostics".to_string(), "export".to_string()];
+    args.extend(arguments.iter().cloned());
+    Ok(Agent::Diagnostics(args))
+}
+
+/// Resolve a relative `--out` path against the folder the program started in.
+/// Windows startup hardening changes the current folder to System32, so
+/// `heffy-cli diagnostics export --out FILE` resolves `FILE` from the saved
+/// starting folder before the bundled Python runs.
+pub fn absolute_out_args(args: Vec<String>, cwd: Option<&Path>) -> Vec<String> {
+    let Some(cwd) = cwd else {
+        return args;
+    };
+    let mut out = args;
+    let mut index = 0;
+    while index < out.len() {
+        let arg = out[index].clone();
+        if arg == "--out" {
+            if let Some(value) = out.get_mut(index + 1) {
+                let path = Path::new(value);
+                if !value.is_empty() && !path.is_absolute() {
+                    *value = cwd.join(path).to_string_lossy().into_owned();
+                }
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--out=") {
+            let path = Path::new(value);
+            if !value.is_empty() && !path.is_absolute() {
+                out[index] = format!("--out={}", cwd.join(path).display());
+            }
+        }
+        index += 1;
+    }
+    out
 }
 
 fn parse_doctor(rest: &[String]) -> Result<Agent, String> {
@@ -171,11 +222,11 @@ pub fn print_config(client: Client, exe: &Path) -> String {
 }
 
 /// Why the agent commands cannot run from this copy of the program.
-pub const NOT_INSTALLED: &str = "This heffy-cli has no Heffy brain next to it, so mcp and doctor cannot run. \
+pub const NOT_INSTALLED: &str = "This heffy-cli has no Heffy brain next to it, so mcp, doctor and diagnostics cannot run. \
      Install Heffy (scripts/install.ps1 or the MSI from the releases page) and use the heffy-cli in \
-     C:\\Program Files\\Heffy\\bin. In a source checkout, install the Python package with pip install -e . and run its command with mcp or doctor --json instead.";
+     C:\\Program Files\\Heffy\\bin. In a source checkout, install the Python package with pip install -e . and run its command with mcp, doctor --json or diagnostics export instead.";
 
-/// The bundled brain's command for `args` (`mcp ...`, `doctor --json`),
+/// The bundled brain's command for `args` (`mcp ...`, `doctor --json`, `diagnostics export ...`),
 /// started as `heffy-brain.cmd` starts the brain: isolated, no owner token.
 pub fn brain_command(python: &Path, args: &[String]) -> Command {
     let mut cmd = Command::new(python);
@@ -323,6 +374,13 @@ pub fn run(agent: Agent, exe: &Path) -> i32 {
                 1
             }
         },
+        Agent::Diagnostics(args) => match python_for(exe).and_then(|p| run_inherited(&p, &args)) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
         Agent::Doctor { json, port } => {
             let (text, report, code) = match python_for(exe).and_then(|p| doctor_json(&p, port)) {
                 Ok(r) => r,
@@ -390,6 +448,17 @@ mod tests {
         assert!(parse(&s(&["mcp", "--print-config", "--http", "x"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--client", "codex"])).unwrap().is_err());
         assert_eq!(
+            parse(&s(&["diagnostics", "export", "--out", "bundle.zip"])),
+            Some(Ok(Agent::Diagnostics(s(&[
+                "diagnostics",
+                "export",
+                "--out",
+                "bundle.zip"
+            ]))))
+        );
+        assert!(parse(&s(&["diagnostics"])).unwrap().is_err());
+        assert!(parse(&s(&["diagnostics", "nope"])).unwrap().is_err());
+        assert_eq!(
             parse(&s(&["doctor"])),
             Some(Ok(Agent::Doctor {
                 json: false,
@@ -410,6 +479,65 @@ mod tests {
         ] {
             assert!(parse(&s(bad)).unwrap().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn relative_diagnostics_out_paths_are_resolved_before_startup_hardening() {
+        let cwd = std::env::temp_dir().join("heffy-diagnostics-start-folder");
+        let expected_file = cwd.join("bundle.zip").to_string_lossy().into_owned();
+        assert_eq!(
+            absolute_out_args(s(&["diagnostics", "export", "--out", "bundle.zip"]), Some(&cwd)),
+            s(&["diagnostics", "export", "--out", expected_file.as_str()])
+        );
+        let expected_equals = format!("--out={}", cwd.join("nested/bundle.zip").display());
+        assert_eq!(
+            absolute_out_args(s(&["diagnostics", "export", "--out=nested/bundle.zip"]), Some(&cwd)),
+            s(&["diagnostics", "export", expected_equals.as_str()])
+        );
+        let absolute = std::env::temp_dir().join("already.zip").to_string_lossy().into_owned();
+        assert_eq!(
+            absolute_out_args(s(&["diagnostics", "export", "--out", absolute.as_str()]), Some(&cwd)),
+            s(&["diagnostics", "export", "--out", absolute.as_str()])
+        );
+        assert_eq!(
+            absolute_out_args(s(&["diagnostics", "export", "--out", "bundle.zip"]), None),
+            s(&["diagnostics", "export", "--out", "bundle.zip"])
+        );
+    }
+
+    #[test]
+    fn the_installed_layout_launches_diagnostics_through_the_bundled_python() {
+        let dir = std::env::temp_dir().join(format!("heffy-agent-installed-{}", std::process::id()));
+        let bin = dir.join("bin");
+        let python = dir.join("brain").join("python").join("python.exe");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"stub").unwrap();
+        let exe = bin.join("heffy-cli.exe");
+        let found = brain::trusted_bundled_python(&exe, true, &|_| true).unwrap();
+        assert_eq!(found, Some(python.clone()));
+        let parsed = parse(&s(&["diagnostics", "export", "--out", "relative.zip"]))
+            .unwrap()
+            .unwrap();
+        let Agent::Diagnostics(args) = parsed else {
+            panic!("expected diagnostics dispatch");
+        };
+        let cmd = brain_command(&python, &args);
+        let command_args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            command_args,
+            s(&[
+                "-I",
+                "-B",
+                "-m",
+                "heffy.cli",
+                "diagnostics",
+                "export",
+                "--out",
+                "relative.zip"
+            ])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -563,6 +691,7 @@ mod tests {
         assert_eq!(python_for(&exe).unwrap_err(), NOT_INSTALLED);
         assert_eq!(run(Agent::Mcp(s(&["mcp"])), &exe), 1);
         assert_eq!(run(Agent::Doctor { json: true, port: None }, &exe), 1);
+        assert_eq!(run(Agent::Diagnostics(s(&["diagnostics", "export"])), &exe), 1);
         assert_eq!(
             run(Agent::PrintConfig(Client::Codex), &exe),
             0,

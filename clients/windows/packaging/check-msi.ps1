@@ -138,6 +138,19 @@ try {
   $Help = & cmd.exe /d /c "heffy-brain.cmd --help" | Out-String
   if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "heffy-brain.cmd --help by name failed: $Help" }
   Write-Host "heffy-brain.cmd by name: starts the brain"
+  # The installed heffy-cli.exe diagnostics export dispatches through the
+  # bundled Python and keeps a relative --out in the folder it was started in
+  # (not System32), across Windows startup hardening.
+  $DiagName = "heffy-cli-diag-check.zip"
+  $DiagPath = Join-Path $env:TEMP $DiagName
+  Remove-Item -LiteralPath $DiagPath -Force -ErrorAction SilentlyContinue
+  $DiagOutput = & cmd.exe /d /c "heffy-cli.exe diagnostics export --out $DiagName" | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "heffy-cli.exe diagnostics export failed: $DiagOutput" }
+  if (-not (Test-Path -LiteralPath $DiagPath)) {
+    throw "heffy-cli.exe diagnostics export did not write relative --out to $DiagPath (output: $DiagOutput)"
+  }
+  Remove-Item -LiteralPath $DiagPath -Force -ErrorAction SilentlyContinue
+  Write-Host "heffy-cli.exe diagnostics export: relative --out stays in the starting folder"
 } finally {
   $env:Path = $OldPath
   Pop-Location

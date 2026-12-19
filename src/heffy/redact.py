@@ -108,16 +108,25 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
     # Quoted and unquoted password values (logs and settings can echo them).
+    # Escaped quotes are consumed whole so no tail after a \" survives.
     (
-        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")([^"]*)(")', re.I),
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")((?:[^"\\]|\\.)*)(")', re.I),
         r"\1" + MARK + r"\3",
     ),
     (
-        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')([^']*)(')", re.I),
+        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')((?:[^'\\]|\\.)*)(')", re.I),
         r"\1" + MARK + r"\3",
     ),
     (
-        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*)[^\s"\',;&}]+', re.I),
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)*)(?=\r?$)', re.I | re.M),
+        r"\1" + MARK + r'"',
+    ),
+    (
+        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)*)(?=\r?$)", re.I | re.M),
+        r"\1" + MARK + r"'",
+    ),
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*)(?:\\[^\r\n]|[^\s"\',;&}])+\\?', re.I),
         r"\1" + MARK,
     ),
     # Payment card numbers: 16 digits, in groups or as one run.

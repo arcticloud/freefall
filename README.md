@@ -102,7 +102,7 @@ heffy-cli --brain ws://127.0.0.1:8799/v1/session --text "open Notepad"
 
 `heffy-cli` runs in Dry-run unless you ask for another mode. The options are in [`clients/windows/README.md`](clients/windows/README.md).
 
-`heffy-cli doctor` tells you whether Heffy is ready and what to fix if it isn't, and `heffy-cli doctor --json` prints the same for scripts. `heffy-cli mcp` is Heffy's MCP server for coding agents, and `heffy-cli mcp --print-config --client claude` (or `codex`, `cursor`, `opencode`) prints the entry to add to the agent's config. [`skills/heffy/SKILL.md`](skills/heffy/SKILL.md) walks an agent through all of it.
+`heffy-cli doctor` tells you whether Heffy is ready and what to fix if it isn't, and `heffy-cli doctor --json` prints the same for scripts. `heffy-cli mcp` is Heffy's MCP server for coding agents, and `heffy-cli mcp --print-config --client claude` (or `codex`, `cursor`, `opencode`) prints the entry to add to the agent's config. `heffy-cli diagnostics export [--out PATH]` saves a redacted diagnostics zip (facts, settings, doctor output and logs) for support. [`skills/heffy/SKILL.md`](skills/heffy/SKILL.md) walks an agent through all of it.
 
 ## How it is put together
 

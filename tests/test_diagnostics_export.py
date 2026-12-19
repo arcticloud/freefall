@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
+import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -22,21 +25,32 @@ FAKE_BEARER = "tok" + "en1234567890abcdefABCDEF"
 FAKE_PASSWORD = "S3cr3tPassw0rd"
 FAKE_CARD = "4111111111111111"
 FAKE_CARD_GROUPED = "4111 1111 1111 1111"
+FAKE_VERCEL = "v" + "ck_" + "AbCdEfGhIjKlMnOpQrStUvWx"
+FAKE_OPENROUTER = "s" + "k-or-v1-" + "QrStUvWxYz0123456789AbCd"
+FAKE_JWT = "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "AbCdEfGhIjKlMnOpQrStUv"
 
 
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
+    from heffy import config as config_module
+
     home = tmp_path / "home"
     local = tmp_path / "local"
     (local / "Heffy" / "logs").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("HEFFY_DATA_DIR", str(home / ".heffy"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     for name in list(os.environ):
-        if name.startswith("HEFFY_") and name != "HEFFY_DATA_DIR":
+        if name.startswith("HEFFY_"):
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HEFFY_DATA_DIR", str(home / ".heffy"))
+    cwd_config = tmp_path / "heffy.toml"
+    user_config = home / ".config" / "heffy" / "config.toml"
+    monkeypatch.setattr(config_module, "CWD_CONFIG", cwd_config)
+    monkeypatch.setattr(config_module, "CONFIG_PATHS", [user_config, cwd_config])
     return local / "Heffy", tmp_path
 
 
@@ -46,6 +60,23 @@ def block_network(monkeypatch):
 
     monkeypatch.setattr(socket, "socket", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+def make_directory_link(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(f"could not create Windows junction: {result.stdout} {result.stderr}")
+    else:
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            raise AssertionError(f"could not create directory symlink: {exc}") from exc
 
 
 def zip_text(path: Path) -> dict[str, str]:
@@ -83,17 +114,27 @@ def test_export_bundle_writes_facts_settings_doctor_and_logs(fake_home, monkeypa
 def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, monkeypatch):
     local, tmp = fake_home
     block_network(monkeypatch)
+    for name in list(os.environ):
+        if name.endswith(("_API_KEY", "_KEY", "_TOKEN", "_SECRET")):
+            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI)
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC)
     monkeypatch.setenv("GEMINI_API_KEY", FAKE_GOOGLE)
+    monkeypatch.setenv("VERCEL_API_KEY", FAKE_VERCEL)
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OPENROUTER)
     log_text = "\n".join(
         [
             "app started",
             f"openai key {FAKE_OPENAI}",
             f"anthropic key {FAKE_ANTHROPIC}",
             f"google key {FAKE_GOOGLE}",
+            f"vercel gateway {FAKE_VERCEL}",
+            f"openrouter gateway {FAKE_OPENROUTER}",
+            f"session jwt {FAKE_JWT}",
             f"Authorization: Bearer {FAKE_BEARER}",
             f"login password{chr(61)}{FAKE_PASSWORD}",
+            f'quoted password{chr(61)}"abc\\"tail"',
+            f'broken password{chr(61)}"unclosed-fragment',
             f"paid with card {FAKE_CARD}",
             f"grouped card {FAKE_CARD_GROUPED}",
             "",
@@ -124,7 +165,12 @@ def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, mon
         FAKE_ANTHROPIC,
         FAKE_GOOGLE,
         FAKE_BEARER,
+        FAKE_VERCEL,
+        FAKE_OPENROUTER,
+        FAKE_JWT,
         FAKE_PASSWORD,
+        'abc\\"tail',
+        "unclosed-fragment",
         FAKE_CARD,
         FAKE_CARD_GROUPED,
         FAKE_CARD_GROUPED.replace(" ", "-"),
@@ -213,24 +259,50 @@ def test_total_size_is_capped_and_keeps_the_newest_log_lines(fake_home, monkeypa
         assert "brain line 0099" in z.read("logs/brain.txt").decode("utf-8")
 
 
-def test_a_symlink_pointing_outside_the_data_folder_is_skipped(fake_home, monkeypatch):
+def test_a_junction_to_an_outside_folder_with_same_named_files_is_skipped(fake_home, monkeypatch):
     local, tmp = fake_home
     block_network(monkeypatch)
-    outside = tmp / "outside.txt"
-    outside.write_text("OUTSIDE-SECRET-LINE " + FAKE_OPENAI + "\n", encoding="utf-8")
-    (local / "logs" / "brain.log").write_text("inside line\n", encoding="utf-8")
-    try:
-        (local / "logs" / "app.log").symlink_to(outside)
-        (local / "update-result.json").symlink_to(outside)
-    except OSError:
-        pytest.skip("symlinks are not available to this user")
-    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+    outside = tmp / "outside-heffy"
+    (outside / "logs").mkdir(parents=True)
+    (outside / "logs" / "app.log").write_text("OUTSIDE-SECRET-LINE " + FAKE_OPENAI + "\n", encoding="utf-8")
+    (outside / "logs" / "brain.log").write_text("OUTSIDE-BRAIN-LINE\n", encoding="utf-8")
+    (outside / "update-result.json").write_text(json.dumps({"note": "OUTSIDE-UPDATE"}), encoding="utf-8")
+    safe_data = tmp / "home" / ".heffy"
+    (safe_data / "logs").mkdir(parents=True)
+    (safe_data / "logs" / "brain.log").write_text("inside line\n", encoding="utf-8")
+    shutil.rmtree(local)
+    make_directory_link(local, outside)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(safe_data))
 
-    out = export_bundle(tmp / "symlink.zip", {}, cfg=cfg)
+    out = export_bundle(tmp / "junction-root.zip", {}, cfg=cfg)
 
     files = zip_text(out)
     assert "inside line" in files["logs/brain.txt"]
+    assert not any(name.startswith("logs/update") for name in files)
     assert "update-result.json" not in files
+    for name, content in files.items():
+        assert "OUTSIDE-SECRET-LINE" not in content, name
+        assert "OUTSIDE-BRAIN-LINE" not in content, name
+        assert "OUTSIDE-UPDATE" not in content, name
+        assert FAKE_OPENAI not in content, name
+
+
+def test_a_junction_logs_folder_with_same_named_files_is_skipped(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    outside_logs = tmp / "outside-logs"
+    outside_logs.mkdir()
+    (outside_logs / "app.log").write_text("OUTSIDE-SECRET-LINE " + FAKE_OPENAI + "\n", encoding="utf-8")
+    shutil.rmtree(local / "logs")
+    make_directory_link(local / "logs", outside_logs)
+    (local / "update-result.json").write_text(json.dumps({"note": "INSIDE-UPDATE"}), encoding="utf-8")
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "junction-logs.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    assert "update-result.json" in files and "INSIDE-UPDATE" in files["update-result.json"]
+    assert not any(name.startswith("logs/") for name in files)
     for name, content in files.items():
         assert "OUTSIDE-SECRET-LINE" not in content, name
         assert FAKE_OPENAI not in content, name
@@ -378,10 +450,11 @@ def test_oversized_update_result_above_the_total_cap_is_a_valid_stub(fake_home, 
     assert FAKE_PASSWORD not in files["update-result.json"]
 
 
-def test_a_hardlink_alias_to_private_history_is_skipped(fake_home, monkeypatch):
+@pytest.mark.parametrize("private_name", ["history.json", "history.json.bad", "settings.json.bad"])
+def test_a_hardlink_alias_to_private_history_is_skipped(fake_home, monkeypatch, private_name):
     local, tmp = fake_home
     block_network(monkeypatch)
-    history = local / "history.json"
+    history = local / private_name
     history.write_text('{"private": "HARDLINK-HISTORY"}', encoding="utf-8")
     try:
         os.link(history, local / "logs" / "app.log")
@@ -454,7 +527,10 @@ def test_a_symlink_alias_to_private_history_inside_the_folder_is_skipped(fake_ho
 
 def test_cli_diagnostics_export_prints_the_saved_path(fake_home, monkeypatch, capsys):
     local, tmp = fake_home
+    from heffy import doctor_report
+
     block_network(monkeypatch)
+    monkeypatch.setattr(doctor_report, "_elevated", lambda: False)
     (local / "logs" / "app.log").write_text("app started\n", encoding="utf-8")
     out = tmp / "from-cli.zip"
 
@@ -464,6 +540,158 @@ def test_cli_diagnostics_export_prints_the_saved_path(fake_home, monkeypatch, ca
     assert Path(printed) == out
     assert out.is_file()
     assert "facts.json" in zip_text(out)
+
+
+def test_cli_default_names_are_unique_and_never_replace_an_existing_file(fake_home, monkeypatch, capsys):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    monkeypatch.setattr(cli.time, "strftime", lambda _fmt: "20260102-030405")
+    out_dir = tmp / "exports"
+    out_dir.mkdir()
+    existing = out_dir / "manual.zip"
+    existing.write_bytes(b"keep me")
+
+    assert cli.main(["diagnostics", "export", "--out", str(out_dir)]) == 0
+    first = Path(capsys.readouterr().out.strip())
+    assert cli.main(["diagnostics", "export", "--out", str(out_dir)]) == 0
+    second = Path(capsys.readouterr().out.strip())
+    assert first != second and first.is_file() and second.is_file()
+
+    assert cli.main(["diagnostics", "export", "--out", str(existing)]) == 1
+    assert existing.read_bytes() == b"keep me"
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_export_uses_redacted_desktop_settings_and_the_app_selected_port(fake_home, monkeypatch):
+    local, tmp = fake_home
+    from heffy import doctor_report
+
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    settings = {
+        "provider": "openrouter:secret-model",
+        "decider": "openai:decider",
+        "brain_url": "ws://127.0.0.1:8799/v1/session",
+        "voice_local": True,
+        "speech_model": "parakeet:v3",
+        "api_key": FAKE_OPENAI,
+        "unknown_secret": FAKE_PASSWORD,
+        "custom_providers": [
+            {
+                "name": "mine",
+                "base_url": f"https://api.example/v1?key={FAKE_OPENAI}",
+                "model": "m",
+                "token": FAKE_BEARER,
+            }
+        ],
+    }
+    (app_folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True)
+    (heffy_home / "control-9001.json").write_text(json.dumps({"port": 9001, "token": "local"}), encoding="utf-8")
+    seen: list[tuple[str, int]] = []
+    real_report = doctor_report.report
+
+    def spy(cfg, port=8765, **kwargs):
+        seen.append((cfg.provider, port))
+        return real_report(cfg, port, **kwargs)
+
+    monkeypatch.setattr(doctor_report, "report", spy)
+    cfg = Config(provider="fake:standalone", decider="local", stt="off", data_dir=str(heffy_home))
+
+    out = export_bundle(tmp / "desktop.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    snapshot = json.loads(files["settings-redacted.json"])
+    assert snapshot["settings_source"] == "desktop_app"
+    assert snapshot["provider"] == "openrouter:secret-model"
+    assert snapshot["brain_url"] == "ws://127.0.0.1:8799/v1/session"
+    assert snapshot["effective_stt"] == "parakeet:v3"
+    assert "api_key" not in snapshot and "unknown_secret" not in snapshot
+    assert snapshot["custom_providers"][0]["base_url"] == "https://api.example/v1?key=[redacted]"
+    assert seen and seen[0] == ("openrouter:secret-model", 9001)
+    for name, content in files.items():
+        assert FAKE_OPENAI not in content, name
+        assert FAKE_PASSWORD not in content, name
+        assert FAKE_BEARER not in content, name
+
+
+def test_doctor_uses_the_actual_moved_brain_port_when_available(fake_home, monkeypatch):
+    local, tmp = fake_home
+    from heffy import doctor_report
+
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    (app_folder / "settings.json").write_text(
+        json.dumps({"brain_url": "ws://127.0.0.1:8799/v1/session"}), encoding="utf-8"
+    )
+    (local / "logs" / "brain.log").write_text(
+        "Port 8799 is used, so my brain runs elsewhere\n--- the brain listens on port 9022\n",
+        encoding="utf-8",
+    )
+    seen: list[int] = []
+    real_report = doctor_report.report
+
+    def spy(cfg, port=8765, **kwargs):
+        seen.append(port)
+        return real_report(cfg, port, **kwargs)
+
+    monkeypatch.setattr(doctor_report, "report", spy)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    export_bundle(tmp / "moved-port.zip", {}, cfg=cfg)
+
+    assert seen == [9022]
+
+
+def test_export_does_not_launch_subprocess_and_reports_unknown_chatgpt_sign_in(fake_home, monkeypatch):
+    local, tmp = fake_home
+    from heffy import doctor_report
+
+    block_network(monkeypatch)
+    monkeypatch.setattr(diagnostics_export, "_sockets_available", lambda: True)
+    health = {
+        "value": {
+            "version": __version__,
+            "provider": "chatgpt:gpt-5",
+            "provider_key": "present",
+            "speech": {"stt": "off", "where": "off", "ready": False},
+            "mode": "background",
+            "modes": ["background"],
+            "confirmations": True,
+            "drive_consent": False,
+            "screen": {"frames": True, "held": None},
+        }
+    }
+    monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health)
+
+    def no_process(*args, **kwargs):
+        raise AssertionError("diagnostics export launched a subprocess")
+
+    monkeypatch.setattr(subprocess, "run", no_process)
+    monkeypatch.setattr(subprocess, "Popen", no_process)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "no-subprocess.zip", {}, cfg=cfg)
+
+    doctor = json.loads(zip_text(out)["doctor.txt"])
+    assert doctor["checks"]["model"]["status"] == "unknown"
+    assert "sign-in state is unknown" in doctor["checks"]["model"]["detail"]
+
+
+def test_installed_bundled_cpython_layout_reports_installed_mode(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    installed_python = tmp / "Program Files" / "Heffy" / "brain" / "python" / "python.exe"
+    monkeypatch.setattr(sys, "executable", str(installed_python))
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "installed.zip", {}, cfg=cfg)
+
+    facts = json.loads(zip_text(out)["facts.json"])
+    assert facts["install_mode"] == "installed"
 
 
 def test_export_with_default_config_and_no_provider_configured(fake_home, monkeypatch):
@@ -476,5 +704,8 @@ def test_export_with_default_config_and_no_provider_configured(fake_home, monkey
 
     files = zip_text(out)
     assert json.loads(files["facts.json"])["app_version"] == __version__
-    assert json.loads(files["settings-redacted.json"])["provider"]
+    settings = json.loads(files["settings-redacted.json"])
+    assert settings["provider"]
+    assert settings["settings_source"] == "standalone_python"
+    assert "not the desktop app" in settings["note"]
     assert files["doctor.txt"]

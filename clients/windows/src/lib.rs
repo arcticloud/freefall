@@ -72,14 +72,16 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    // The current folder is System32 before anything else runs (S2).
+    // Save the folder the person started in before hardening moves us to System32 (S2).
+    let started_in = std::env::current_dir().ok();
     #[cfg(windows)]
     if let Err(e) = win::harden_process() {
         eprintln!("{e}");
         return 1;
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    // `mcp` and `doctor`: Heffy for coding agents (agent.rs).
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let args = agent::absolute_out_args(raw_args, started_in.as_deref());
+    // `mcp`, `doctor` and `diagnostics export`: Heffy for coding agents (agent.rs).
     if let Some(command) = agent::parse(&args) {
         return match command {
             Ok(command) => agent::run(command, &std::env::current_exe().unwrap_or_default()),

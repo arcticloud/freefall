@@ -57,6 +57,23 @@ def test_heffy_cli_mcp_speaks_mcp_over_stdio(tmp_path):
     asyncio.run(run())
 
 
+def test_heffy_cli_diagnostics_export_without_a_brain(tmp_path):
+    out = tmp_path / "bundle.zip"
+    env = private_env(tmp_path)
+    env.update(APPDATA=str(tmp_path / "appdata"), LOCALAPPDATA=str(tmp_path / "local"))
+    result = subprocess.run(
+        [*BRAIN, "diagnostics", "export", "--out", str(out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(out)
+    assert out.is_file()
+
+
 def test_heffy_cli_doctor_json_without_a_brain(tmp_path):
     port = free_port()
     out = subprocess.run(
