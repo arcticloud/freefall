@@ -780,9 +780,16 @@ impl Controller {
             &mut |s: &Settings| ports.keys.safety_write(s),
         );
         let mut settings = boot.settings;
-        // 026-L8-crash-client: remember the sealed crash-reports choice and
-        // apply it to waiting reports (off clears them, on retries them).
-        crate::crash_report::start(&ports.local_dir, settings.crash_reports);
+        // 026-L8-crash-client: a revocation marker in the data dir forces
+        // crash reports off at this start, whatever the protected copy still
+        // says, until the next successful protected opt-in removes it.
+        if crate::crash_report::revocation_marked(&ports.data_dir) {
+            settings.crash_reports = false;
+        }
+        // The sender reads only the in-process switch and the in-memory
+        // "Keep it on this PC" choice the UI shows, never a saved provider.
+        crate::crash_report::set_offline(super::offline::on_this_pc(&settings.provider));
+        crate::crash_report::start(&ports.local_dir, &ports.data_dir, settings.crash_reports);
         let settings_ask = boot.ask;
         let seal_notice = boot.notice;
         let settings_read_only = boot.read_only;
@@ -1231,6 +1238,7 @@ impl Controller {
     fn refresh_view(&mut self) {
         self.view.settings = self.settings.clone();
         self.view.on_this_pc.active = super::offline::on_this_pc(&self.settings.provider);
+        crate::crash_report::set_offline(self.view.on_this_pc.active);
         let keys = &self.view.keys;
         self.view.speech_by_model =
             crate::brainhost::speech_by_model(&self.settings, |env| keys.iter().any(|k| k.env == env && k.set));
@@ -2497,19 +2505,31 @@ impl Controller {
             new.font = self.settings.font.clone();
         }
         let old = std::mem::replace(&mut self.settings, new);
+        // 026-L8-crash-client: revocation takes effect immediately, before
+        // any protected write is attempted: the switch turns off, an
+        // in-flight POST is cancelled and the marker makes the next start
+        // stay off even if the protected write fails or is skipped.
+        let revoked = old.crash_reports && !self.settings.crash_reports;
+        if revoked {
+            crate::crash_report::revoke(&self.ports.local_dir, &self.ports.data_dir);
+        }
         let protected_written = self.persist();
-        if old.crash_reports != self.settings.crash_reports {
+        if old.crash_reports != self.settings.crash_reports && !revoked {
             if protected_written {
-                // 026-L8-crash-client: off clears waiting reports; on retries them.
-                crate::crash_report::setting_changed(&self.ports.local_dir, self.settings.crash_reports);
+                // 026-L8-crash-client: only a successful protected opt-in
+                // write arms uploads in this session; it also removes the
+                // revocation marker.
+                crate::crash_report::arm(&self.ports.local_dir, &self.ports.data_dir);
             } else {
                 // 026-L8-crash-client: the protected write failed or was
                 // skipped, so the stored copy still has the old choice. Keep
-                // the UI and runtime on that stored choice rather than
-                // showing a value the next launch would not keep.
+                // the UI and runtime on that stored choice.
                 self.settings.crash_reports = old.crash_reports;
             }
         }
+        // 026-L8-crash-client: the offline switch follows the in-memory
+        // value the UI shows, never the previously saved provider.
+        crate::crash_report::set_offline(super::offline::on_this_pc(&self.settings.provider));
         let s = self.settings.clone();
         // 026-B2: the notice goes with the mode and with the app it names.
         // A mode that stayed can still change what it is true for: another

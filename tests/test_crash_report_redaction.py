@@ -12,6 +12,7 @@ privacy URL allowlist and the onboarding/settings controls.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from heffy.safety import egress
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "clients" / "windows-app" / "src" / "crash_report.rs"
+EGRESS_PY = ROOT / "src" / "heffy" / "safety" / "egress.py"
+HOSTS_JSON = ROOT / "src" / "heffy" / "safety" / "egress_hosts.json"
 README = ROOT / "server" / "crash-reports" / "README.md"
 APP_JS = ROOT / "clients" / "windows-app" / "ui" / "app.js"
 STYLE_CSS = ROOT / "clients" / "windows-app" / "ui" / "style.css"
@@ -34,12 +37,25 @@ def _rust() -> str:
     return RUST.read_text(encoding="utf-8")
 
 
-def test_one_crash_host_in_server_readme_rust_and_egress_allowlist() -> None:
+def _production() -> str:
+    """The module without its `#[cfg(test)] mod tests` block."""
+    rust = _rust()
+    marker = "\n#[cfg(test)]\nmod tests {"
+    assert marker in rust, "the tests module marker exists"
+    return rust.split(marker, 1)[0]
+
+
+def test_one_crash_host_in_server_readme_and_the_shared_json_allowlist() -> None:
     readme = README.read_text(encoding="utf-8")
     match = re.search(r"CRASH_HOST=([A-Za-z0-9_.-]+)", readme)
     assert match, "the server README names CRASH_HOST"
     host = match.group(1)
-    assert re.search(r'pub const CRASH_HOST: &str = "([^"]+)";', _rust()).group(1) == host
+    # One authoritative allowlist file in the repo: Python's egress module
+    # reads it and the Rust app embeds the same file with include_str!.
+    assert HOSTS_JSON.is_file(), "the shared egress allowlist JSON exists"
+    shared = json.loads(HOSTS_JSON.read_text(encoding="utf-8"))
+    assert shared == {"crash_reports": [host]}, "one crash host, matching the server README"
+    assert egress.EGRESS_HOSTS_FILE.resolve() == HOSTS_JSON.resolve()
     assert egress.CRASH_HOST == host
     assert egress.CRASH_ALLOWED_HOSTS == frozenset({host}), "exactly one allowed crash host"
     assert egress.crash_host_allowed(host)
@@ -52,17 +68,22 @@ def test_one_crash_host_in_server_readme_rust_and_egress_allowlist() -> None:
     assert egress.crash_send_allowed(host, online)
     assert not egress.crash_send_allowed(host, on_this_pc), "Keep it on this PC blocks crash reports"
     assert not egress.crash_send_allowed("evil.example", online)
-    # The Rust endpoint builder uses the constant and the one path only, and
-    # the Windows transport enforces no proxy, no redirects and TLS 1.2/1.3.
+    # Rust embeds the same JSON file and has no second hard-coded host list.
     rust = _rust()
+    assert 'include_str!("../../../src/heffy/safety/egress_hosts.json")' in rust
+    production = _production()
+    assert not re.search(r'const CRASH_HOST\s*:', production), "no separate Rust host constant"
+    assert 'EGRESS_HOSTS_JSON: &str = include_str!("../../../src/heffy/safety/egress_hosts.json")' in production
+    # The Rust endpoint builder uses the shared allowlist and the one path
+    # only, and the Windows transport enforces no proxy, no redirects and
+    # TLS 1.2/1.3.
     assert 'pub const CRASH_PATH: &str = "/v1/crash";' in rust
-    assert "allowed_host(host)" in rust and "host.eq_ignore_ascii_case(CRASH_HOST)" in rust
+    assert "pub fn allowed_host(host: &str) -> bool" in rust and "crash_hosts()" in rust
     assert "WINHTTP_FLAG_SECURE" in rust, "the crash report goes over HTTPS"
     assert "WINHTTP_ACCESS_TYPE_NO_PROXY" in rust, "no environment or system proxy"
     assert "WINHTTP_OPTION_REDIRECT_POLICY" in rust
     assert "WINHTTP_OPTION_REDIRECT_POLICY_NEVER" in rust
     assert "WINHTTP_OPTION_SECURE_PROTOCOLS" in rust
-    production = rust.split("#[cfg(test)]", 1)[0]
     assert not re.search(r"https?://[A-Za-z0-9]", production), "no second hard-coded network host in the module"
 
 
@@ -94,10 +115,27 @@ def test_report_struct_has_exactly_the_six_allowed_fields() -> None:
     ):
         assert needle in rust, needle
     assert "info.payload()" not in rust and "panic_stack" not in rust
-    # Consent and strict offline are read from the protected copy at dispatch.
-    assert "sealed_consent" in rust
-    assert "on_this_pc(&safety.provider)" in rust
+    # Consent is one controller-owned in-process AtomicBool switch and one
+    # in-memory "Keep it on this PC" flag; the sender never reads the vault
+    # or a saved provider at dispatch.
+    production = _production()
+    assert "AtomicBool" in production
+    assert "pub fn set_offline" in production
+    assert "crash-reports.revoked" in production and "REVOKED_MARKER" in production
+    assert "pub fn revocation_marked" in production
+    assert "pub fn arm(" in production and "pub fn revoke(" in production
+    assert "sealed_consent" not in production, "no vault read at dispatch"
+    assert "safety.crash_reports" not in production, "the sender never reads the protected copy"
+    assert "on_this_pc(&safety.provider)" not in production, "offline is the in-memory UI value"
+    # Revocation cancels an in-flight request, closing the WinHTTP handle.
+    assert "WinHttpCloseHandle" in rust
+    assert "cancel.cancel()" in production
+    assert "current_state().allowed()" in production
     assert "pending.attempts >= MAX_ATTEMPTS" in rust
+    # One claim per report id per session: the startup flush and the crash
+    # job cannot both POST the same report.
+    assert "claimed" in production and "report.report_id" in production
+    assert "wait_cancelled" in rust
 
 
 def test_redaction_covers_keys_and_user_names_and_stays_readable() -> None:

@@ -8,29 +8,39 @@
 //!
 //! Reports are sent only after the person turns crash reports on in setup or
 //! in Settings > Privacy (off by default, sealed in the protected copy).
-//! Consent and the strict offline promise ("Keep it on this PC") are read
-//! from the protected copy at dispatch. A single background queue thread
-//! owns every send. Before a POST the attempt count is persisted, so a fatal
-//! exit after a POST never loses it. Off: a crash writes only a local
-//! redacted report under `%LOCALAPPDATA%\Heffy\crash-reports\local.json` and
-//! makes no request. On: the report is written under `crash-reports\pending\`
-//! and one POST goes to `https://<CRASH_HOST>/v1/crash` (HTTPS only, no
-//! proxy, no redirects, TLS 1.2/1.3). A failed send is silent and retried at
-//! the next start, at most [`MAX_ATTEMPTS`] tries in all, then dropped.
-//! Turning the switch off clears waiting reports and stops any queued send.
+//! The controller owns one in-process switch (`AtomicBool`): the sender reads
+//! only that switch and the in-memory "Keep it on this PC" choice the UI
+//! shows. The switch turns on only after a successful protected opt-in write
+//! in this session; revoking turns it off at once, writes an unsealed
+//! `crash-reports.revoked` marker in the data dir so the next start stays off
+//! even when the protected write fails or is skipped, and cancels any
+//! request in flight (closing its WinHTTP request handle on Windows).
+//! A single background queue thread owns every send, and one claim per
+//! report id per session keeps the startup flush and a crash job from both
+//! POSTing the same report. Before a POST the attempt count is persisted, so
+//! a fatal exit after a POST never loses it. Off: a crash writes only a
+//! local redacted report under `%LOCALAPPDATA%\Heffy\crash-reports\local.json`
+//! and makes no request. On: the report is written under
+//! `crash-reports\pending\` and one POST goes to `https://<CRASH_HOST>/v1/crash`
+//! (HTTPS only, no proxy, no redirects, TLS 1.2/1.3). A failed send is silent
+//! and retried at the next start, at most [`MAX_ATTEMPTS`] tries in all, then
+//! dropped. Turning the switch off clears waiting reports and stops any
+//! queued or in-flight send.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-/// The crash-report host from `server/crash-reports/README.md`; the only
-/// host this module ever connects to. `src/heffy/safety/egress.py` carries the
-/// same single allowlist entry (`CRASH_HOST`).
-pub const CRASH_HOST: &str = "REPLACE_WITH_WORKER_HOSTNAME";
+/// The authoritative host allowlist shared with `src/heffy/safety/egress.py`:
+/// one JSON file in the repo, read by Python and embedded here.
+pub const EGRESS_HOSTS_JSON: &str = include_str!("../../../src/heffy/safety/egress_hosts.json");
 /// The one endpoint path of the crash-report Worker.
 pub const CRASH_PATH: &str = "/v1/crash";
+/// Unsealed marker in the data dir making the next start stay off after a
+/// revocation, even when the protected copy still says on.
+pub const REVOKED_MARKER: &str = "crash-reports.revoked";
 /// Tries in all (the send on the crash plus retries at the next starts).
 pub const MAX_ATTEMPTS: u32 = 3;
 /// The server refuses bodies over 64 KB; the serialized body stays under it.
@@ -65,79 +75,225 @@ struct Pending {
     attempts: u32,
 }
 
-/// What the protected settings copy allows right now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Consent {
-    pub opted_in: bool,
-    pub strict_offline: bool,
+/// One HTTP attempt's cancellation token. Revocation cancels it: an injected
+/// transport sees the flag through [`wait_cancelled`](Cancel::wait_cancelled)
+/// and the Windows transport closes the attached in-flight WinHTTP request
+/// handle so a POST already underway is aborted.
+pub(crate) struct Cancel {
+    state: Mutex<CancelState>,
+    signal: Condvar,
 }
 
-impl Consent {
-    fn allowed(self) -> bool {
-        self.opted_in && !self.strict_offline
+struct CancelState {
+    cancelled: bool,
+    /// The attached request handle as an address (`*mut c_void` is not Send).
+    #[cfg(windows)]
+    handle: Option<usize>,
+}
+
+impl Cancel {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(CancelState {
+                cancelled: false,
+                #[cfg(windows)]
+                handle: None,
+            }),
+            signal: Condvar::new(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        lock(&self.state).cancelled
+    }
+
+    /// Blocks the calling transport until revocation cancels this attempt or
+    /// `timeout` passes; true when it was cancelled.
+    #[cfg(test)]
+    fn wait_cancelled(&self, timeout: std::time::Duration) -> bool {
+        let mut state = lock(&self.state);
+        let deadline = std::time::Instant::now() + timeout;
+        while !state.cancelled {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (guard, result) = self.signal.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner());
+            state = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        state.cancelled
+    }
+
+    fn cancel(&self) {
+        let mut state = lock(&self.state);
+        state.cancelled = true;
+        #[cfg(windows)]
+        let handle = state.handle.take();
+        self.signal.notify_all();
+        drop(state);
+        #[cfg(windows)]
+        if let Some(handle) = handle {
+            // SAFETY: the handle was attached to this attempt and is not closed elsewhere.
+            unsafe { close_win_handle(handle as WinHandle) };
+        }
+    }
+
+    #[cfg(windows)]
+    fn attach(&self, handle: WinHandle) -> bool {
+        let mut state = lock(&self.state);
+        if state.cancelled {
+            return false;
+        }
+        state.handle = Some(handle as usize);
+        true
+    }
+
+    #[cfg(windows)]
+    fn take_handle(&self) -> Option<WinHandle> {
+        lock(&self.state).handle.take().map(|handle| handle as WinHandle)
     }
 }
 
-type TransportFn = Arc<dyn Fn(&str) -> Result<u16, String> + Send + Sync>;
-type ConsentFn = Arc<dyn Fn() -> Consent + Send + Sync>;
+#[derive(Deserialize)]
+struct EgressHosts {
+    crash_reports: Vec<String>,
+}
+
+/// The crash-report hosts from the one shared allowlist file
+/// (`src/heffy/safety/egress_hosts.json`, embedded above).
+pub fn crash_hosts() -> Vec<String> {
+    serde_json::from_str::<EgressHosts>(EGRESS_HOSTS_JSON)
+        .map(|hosts| {
+            hosts
+                .crash_reports
+                .into_iter()
+                .filter(|host| !host.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The single crash-report host from the shared allowlist, if there is one.
+pub fn crash_host() -> Option<String> {
+    let mut hosts = crash_hosts();
+    if hosts.len() == 1 { hosts.pop() } else { None }
+}
+
+/// True only for a host in the one shared allowlist (case-insensitive).
+pub fn allowed_host(host: &str) -> bool {
+    !host.is_empty() && crash_hosts().iter().any(|listed| host.eq_ignore_ascii_case(listed))
+}
+
+/// The controller-owned in-process consent switch and the in-memory
+/// "Keep it on this PC" choice the UI shows. The sender reads only these.
+struct SwitchState {
+    opted_in: AtomicBool,
+    keep_on_pc: AtomicBool,
+    /// Serializes the final consent check and in-flight registration against
+    /// revocation (which clears the switch and cancels the registered try).
+    gate: Mutex<()>,
+    current: Mutex<Option<Arc<Cancel>>>,
+    /// Report ids already owned by a send in this session.
+    claimed: Mutex<Vec<String>>,
+}
+
+impl SwitchState {
+    fn new(opted_in: bool, keep_on_pc: bool) -> Self {
+        Self {
+            opted_in: AtomicBool::new(opted_in),
+            keep_on_pc: AtomicBool::new(keep_on_pc),
+            gate: Mutex::new(()),
+            current: Mutex::new(None),
+            claimed: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        self.opted_in.load(Ordering::SeqCst) && !self.keep_on_pc.load(Ordering::SeqCst)
+    }
+}
+
+type TransportFn = Arc<dyn Fn(&str, &Cancel) -> Result<u16, String> + Send + Sync>;
 
 #[derive(Clone)]
 struct Runtime {
     transport: TransportFn,
-    consent: ConsentFn,
+    state: Arc<SwitchState>,
 }
 
-/// Tests install a runtime here; production leaves it empty and uses the
-/// sealed protected copy and the WinHTTP transport.
+/// Tests install a runtime here; production leaves it empty and uses the one
+/// production switch and the WinHTTP transport.
 static RUNTIME_OVERRIDE: Mutex<Option<Runtime>> = Mutex::new(None);
-static DEFAULT_RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static PROD_STATE: OnceLock<Arc<SwitchState>> = OnceLock::new();
 
-fn runtime() -> Runtime {
-    if let Some(r) = lock(&RUNTIME_OVERRIDE).clone() {
-        return r;
+fn current_state() -> Arc<SwitchState> {
+    if let Some(r) = lock(&RUNTIME_OVERRIDE).as_ref() {
+        return r.state.clone();
     }
-    DEFAULT_RUNTIME
-        .get_or_init(|| Runtime {
-            transport: Arc::new(send_https),
-            consent: Arc::new(sealed_consent),
-        })
+    PROD_STATE
+        .get_or_init(|| Arc::new(SwitchState::new(false, true)))
         .clone()
+}
+
+fn current_transport() -> TransportFn {
+    if let Some(r) = lock(&RUNTIME_OVERRIDE).as_ref() {
+        return r.transport.clone();
+    }
+    Arc::new(send_https)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Consent read at dispatch time from the protected copy in Credential
-/// Manager. A missing or unreadable copy is off. "Keep it on this PC" blocks
-/// crash-report uploads even when the switch says on.
-fn sealed_consent() -> Consent {
-    let stored = crate::seal::vault::read(crate::keys::KeyStore::new().service());
-    match stored {
-        crate::seal::Stored::Found(json) => match crate::seal::decode_copy(&json) {
-            Ok(safety) => Consent {
-                opted_in: safety.crash_reports,
-                strict_offline: crate::controller::offline::on_this_pc(&safety.provider),
-            },
-            Err(_) => Consent {
-                opted_in: false,
-                strict_offline: true,
-            },
-        },
-        _ => Consent {
-            opted_in: false,
-            strict_offline: true,
-        },
+/// The controller mirrors the UI's in-memory "Keep it on this PC" choice
+/// here. The sender never reads a previously saved provider.
+pub fn set_offline(on_this_pc: bool) {
+    current_state().keep_on_pc.store(on_this_pc, Ordering::SeqCst);
+}
+
+/// The controller calls this only after a successful protected opt-in write
+/// in this session: the revocation marker goes and the switch turns on.
+pub fn arm(local_dir: &Path, data_dir: &Path) {
+    let _ = std::fs::remove_file(revoked_marker(data_dir));
+    let state = current_state();
+    {
+        let _gate = lock(&state.gate);
+        state.opted_in.store(true, Ordering::SeqCst);
     }
+    wake_flush(local_dir);
 }
 
-fn current_consent() -> Consent {
-    (runtime().consent)()
+/// The controller calls this the moment the person revokes, before any
+/// protected write is attempted. The unsealed marker is written in the data
+/// dir first, the switch turns off and any in-flight request is cancelled.
+/// Even when the protected write fails or is skipped, the next start finds
+/// the marker and stays off.
+pub fn revoke(local_dir: &Path, data_dir: &Path) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(revoked_marker(data_dir), b"revoked\n");
+    let state = current_state();
+    {
+        let _gate = lock(&state.gate);
+        state.opted_in.store(false, Ordering::SeqCst);
+        let current = lock(&state.current).take();
+        if let Some(cancel) = current {
+            cancel.cancel();
+        }
+    }
+    clear_pending(local_dir);
 }
 
-/// True only for the one allowlisted crash host (case-insensitive).
-pub fn allowed_host(host: &str) -> bool {
-    !CRASH_HOST.is_empty() && host.eq_ignore_ascii_case(CRASH_HOST)
+/// The unsealed marker that makes the next start stay off after a revocation.
+pub fn revoked_marker(data_dir: &Path) -> PathBuf {
+    data_dir.join(REVOKED_MARKER)
+}
+
+/// True when the data dir carries the revocation marker.
+pub fn revocation_marked(data_dir: &Path) -> bool {
+    revoked_marker(data_dir).exists()
 }
 
 /// Installs Heffy's panic hook: the frame-only report is recorded before the
@@ -216,37 +372,37 @@ fn valid_frame_line(line: &str) -> bool {
         && redact(line) == line
 }
 
-/// The controller's start call: remembers the sealed choice, clears any
-/// waiting report when it is off, and retries waiting reports when it is on.
-pub fn start(local_dir: &Path, opted_in: bool) {
-    if opted_in {
+/// The controller's start call: sets the session switch on only when the
+/// protected copy says on and no revocation marker is in the data dir.
+/// Off clears any waiting report; on wakes the queue thread to retry them.
+pub fn start(local_dir: &Path, data_dir: &Path, opted_in: bool) {
+    let state = current_state();
+    let armed = opted_in && !revocation_marked(data_dir);
+    {
+        let _gate = lock(&state.gate);
+        // A new start begins a fresh session for the per-report-id claims.
+        lock(&state.claimed).clear();
+        state.opted_in.store(armed, Ordering::SeqCst);
+        let current = lock(&state.current).take();
+        if let Some(cancel) = current {
+            cancel.cancel();
+        }
+    }
+    if state.allowed() {
         wake_flush(local_dir);
     } else {
         clear_pending(local_dir);
     }
 }
-
-/// A settings change: off clears waiting reports at once; on wakes the one
-/// queue thread to retry waiting reports. The decision to send is read
-/// again from the protected copy at dispatch.
-pub fn setting_changed(local_dir: &Path, opted_in: bool) {
-    CONSENT_EPOCH.fetch_add(1, Ordering::SeqCst);
-    if opted_in {
-        wake_flush(local_dir);
-    } else {
-        clear_pending(local_dir);
-    }
-}
-
-static CONSENT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn wake_flush(local_dir: &Path) {
     submit(Job::Flush, Some(local_dir.to_path_buf()), false);
 }
 
 /// Records a crash of the app (panic hook). Writes the local report; when
-/// the protected copy says opted in and not "Keep it on this PC", writes it
-/// to the pending folder and sends it once through the one queue thread.
+/// the switch is on (armed by the controller after a successful protected
+/// opt-in) and "Keep it on this PC" is not active, writes it to the pending
+/// folder and sends it once through the one queue thread.
 pub fn record_crash(error_code: &str, frames: &[String]) {
     record_crash_at(&crate::settings::local_dir(), error_code, frames);
 }
@@ -255,9 +411,8 @@ pub fn record_crash(error_code: &str, frames: &[String]) {
 /// passes the folder its log lives in, so tests stay in their temp folder).
 pub(crate) fn record_crash_at(local_dir: &Path, error_code: &str, frames: &[String]) {
     let report = build_report(error_code, frames);
-    let consent = current_consent();
-    if consent.allowed() {
-        match write_pending(local_dir, &report, 0) {
+    if current_state().allowed() {
+        match write_pending_if_allowed(local_dir, &report, 0) {
             Ok(path) => submit(Job::Deliver, Some(path), true),
             Err(_) => {
                 let _ = write_local_report(local_dir, &report);
@@ -504,8 +659,24 @@ fn write_local_report(local_dir: &Path, report: &CrashReport) -> Result<(), Stri
     write_json_atomic(&reports_dir(local_dir).join(LOCAL_REPORT), report)
 }
 
+#[cfg(test)]
 fn write_pending(local_dir: &Path, report: &CrashReport, attempts: u32) -> Result<PathBuf, String> {
     let _q = lock(&QUEUE_LOCK);
+    write_pending_locked(local_dir, report, attempts)
+}
+
+/// Records a crash only while the switch is still on, under the queue lock
+/// that revocation takes when it clears the queue: a report written just
+/// before revocation is cleared, one considered after it is never written.
+fn write_pending_if_allowed(local_dir: &Path, report: &CrashReport, attempts: u32) -> Result<PathBuf, String> {
+    let _q = lock(&QUEUE_LOCK);
+    if !current_state().allowed() {
+        return Err("crash reports are off".into());
+    }
+    write_pending_locked(local_dir, report, attempts)
+}
+
+fn write_pending_locked(local_dir: &Path, report: &CrashReport, attempts: u32) -> Result<PathBuf, String> {
     let dir = pending_dir(local_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", report.report_id));
@@ -638,7 +809,7 @@ fn delivered(status: Result<u16, String>) -> bool {
 }
 
 fn flush_dir(local_dir: &Path) {
-    if !current_consent().allowed() {
+    if !current_state().allowed() {
         clear_pending(local_dir);
         return;
     }
@@ -647,16 +818,19 @@ fn flush_dir(local_dir: &Path) {
     }
 }
 
-/// Sends one queued report if the protected copy still allows it and the
-/// queued file matches the exact schema. The attempt count is written to
-/// disk before the POST; nothing after the POST writes the queue file, so a
-/// revoke that deleted it can never be undone by a failing or late worker.
+/// Sends one queued report if the switch is still on and the queued file
+/// matches the exact schema. The attempt count is written to disk before the
+/// POST; nothing after the POST writes the queue file, so a revoke that
+/// deleted it can never be undone by a failing or late worker. One claim per
+/// report id per session means the startup flush and a crash job never both
+/// POST the same report.
 fn deliver_file(path: &Path) -> bool {
+    let state = current_state();
     let body: String;
     let attempts: u32;
     {
         let _q = lock(&QUEUE_LOCK);
-        if !current_consent().allowed() {
+        if !state.allowed() {
             let _ = std::fs::remove_file(path);
             return false;
         }
@@ -671,6 +845,15 @@ fn deliver_file(path: &Path) -> bool {
         if !valid_report(&pending.report) || pending.attempts >= MAX_ATTEMPTS {
             let _ = std::fs::remove_file(path);
             return false;
+        }
+        {
+            let mut claimed = lock(&state.claimed);
+            if claimed.iter().any(|id| id == &pending.report.report_id) {
+                // Another job already owns this report id in this session:
+                // leave the waiting file for the next start.
+                return false;
+            }
+            claimed.push(pending.report.report_id.clone());
         }
         let Ok(serialized) = serde_json::to_string(&pending.report) else {
             let _ = std::fs::remove_file(path);
@@ -690,14 +873,30 @@ fn deliver_file(path: &Path) -> bool {
         }
         body = serialized;
     }
-    // Consent is read again at dispatch, right before the POST.
-    if !current_consent().allowed() {
-        let _q = lock(&QUEUE_LOCK);
-        let _ = std::fs::remove_file(path);
-        return false;
+    let cancel = Arc::new(Cancel::new());
+    {
+        // The final switch check and the registration of this attempt are
+        // one step with revocation: either the switch is still on here, or
+        // this POST never starts; a later revocation cancels it by handle.
+        let _gate = lock(&state.gate);
+        if !state.allowed() {
+            drop(_gate);
+            let _q = lock(&QUEUE_LOCK);
+            let _ = std::fs::remove_file(path);
+            return false;
+        }
+        *lock(&state.current) = Some(cancel.clone());
     }
-    let transport = runtime().transport;
-    let ok = delivered(transport(&body));
+    let transport = current_transport();
+    let status = transport(&body, &cancel);
+    let ok = !cancel.is_cancelled() && state.allowed() && delivered(status);
+    {
+        let _gate = lock(&state.gate);
+        let mut current = lock(&state.current);
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            *current = None;
+        }
+    }
     if ok {
         let _q = lock(&QUEUE_LOCK);
         let _ = std::fs::remove_file(path);
@@ -711,23 +910,24 @@ fn deliver_file(path: &Path) -> bool {
 }
 
 /// Sends the JSON body to the one allowlisted crash endpoint over HTTPS.
-fn send_https(body: &str) -> Result<u16, String> {
-    send_endpoint(CRASH_HOST, CRASH_PATH, body)
+fn send_https(body: &str, cancel: &Cancel) -> Result<u16, String> {
+    let host = crash_host().ok_or("no crash host")?;
+    send_endpoint(&host, CRASH_PATH, body, cancel)
 }
 
 #[cfg(windows)]
-fn send_endpoint(host: &str, path: &str, body: &str) -> Result<u16, String> {
+fn send_endpoint(host: &str, path: &str, body: &str, cancel: &Cancel) -> Result<u16, String> {
     if !allowed_host(host) || path != CRASH_PATH {
         return Err("not the crash host".into());
     }
     if body.len() > MAX_BODY_BYTES {
         return Err("report too large".into());
     }
-    send_request(host, 443, true, path, body)
+    send_request(host, 443, true, path, body, Some(cancel))
 }
 
 #[cfg(not(windows))]
-fn send_endpoint(host: &str, path: &str, _body: &str) -> Result<u16, String> {
+fn send_endpoint(host: &str, path: &str, _body: &str, _cancel: &Cancel) -> Result<u16, String> {
     if !allowed_host(host) || path != CRASH_PATH {
         return Err("not the crash host".into());
     }
@@ -757,19 +957,59 @@ const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 type WinHandle = *mut std::ffi::c_void;
 
 #[cfg(windows)]
-struct WinGuard(WinHandle);
+struct WinGuard(Option<WinHandle>);
+
+#[cfg(windows)]
+impl WinGuard {
+    fn new(handle: WinHandle) -> Self {
+        WinGuard(Some(handle))
+    }
+
+    fn raw(&self) -> WinHandle {
+        self.0.expect("an open WinHTTP handle")
+    }
+
+    fn disarm(mut self) -> WinHandle {
+        self.0.take().expect("an open WinHTTP handle")
+    }
+}
+
+#[cfg(windows)]
+unsafe fn close_win_handle(handle: WinHandle) {
+    #[link(name = "winhttp")]
+    unsafe extern "system" {
+        fn WinHttpCloseHandle(handle: WinHandle) -> i32;
+    }
+    // SAFETY: the caller owns a live handle and does not use it afterwards.
+    unsafe {
+        WinHttpCloseHandle(handle);
+    }
+}
 
 #[cfg(windows)]
 impl Drop for WinGuard {
     fn drop(&mut self) {
-        #[link(name = "winhttp")]
-        unsafe extern "system" {
-            fn WinHttpCloseHandle(handle: WinHandle) -> i32;
-        }
-        if !self.0.is_null() {
+        if let Some(handle) = self.0.take() {
             // SAFETY: only a live handle from WinHttpOpen/Connect/OpenRequest is stored.
             unsafe {
-                WinHttpCloseHandle(self.0);
+                close_win_handle(handle);
+            }
+        }
+    }
+}
+
+/// Closes the request handle attached to a cancelled-or-finished attempt
+/// unless revocation already closed it (closing it aborts a POST in flight).
+#[cfg(windows)]
+struct CancelCleanup<'a>(&'a Cancel);
+
+#[cfg(windows)]
+impl Drop for CancelCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take_handle() {
+            // SAFETY: the handle was attached to this cancel and not closed yet.
+            unsafe {
+                close_win_handle(handle);
             }
         }
     }
@@ -815,10 +1055,18 @@ unsafe fn apply_transport_policy(session: WinHandle) -> Result<(), String> {
 }
 
 /// One WinHTTP POST to `host:port`. Production reaches it only through
-/// `send_endpoint` with the allowlisted host and HTTPS; tests also use it for
-/// a local plain-HTTP server to check the redirect policy on Windows.
+/// `send_endpoint` with the allowlisted host, HTTPS and a [`Cancel`] token;
+/// tests also use it with `cancel = None` for a local plain-HTTP server to
+/// check the redirect policy on Windows.
 #[cfg(windows)]
-fn send_request(host: &str, port: u16, secure: bool, path: &str, body: &str) -> Result<u16, String> {
+fn send_request(
+    host: &str,
+    port: u16,
+    secure: bool,
+    path: &str,
+    body: &str,
+    cancel: Option<&Cancel>,
+) -> Result<u16, String> {
     use std::ffi::c_void;
 
     #[link(name = "winhttp")]
@@ -880,23 +1128,23 @@ fn send_request(host: &str, port: u16, secure: bool, path: &str, body: &str) -> 
     if session.is_null() {
         return Err("no HTTP session".into());
     }
-    let session = WinGuard(session);
+    let session = WinGuard::new(session);
     unsafe {
-        WinHttpSetTimeouts(session.0, 4_000, 4_000, 4_000, 4_000);
-        apply_transport_policy(session.0)?;
+        WinHttpSetTimeouts(session.raw(), 4_000, 4_000, 4_000, 4_000);
+        apply_transport_policy(session.raw())?;
     }
     let host_w = wide(host);
-    let connect = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };
+    let connect = unsafe { WinHttpConnect(session.raw(), host_w.as_ptr(), port, 0) };
     if connect.is_null() {
         return Err("no connection".into());
     }
-    let connect = WinGuard(connect);
+    let connect = WinGuard::new(connect);
     let verb = wide("POST");
     let object = wide(path);
     let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
     let request = unsafe {
         WinHttpOpenRequest(
-            connect.0,
+            connect.raw(),
             verb.as_ptr(),
             object.as_ptr(),
             std::ptr::null(),
@@ -908,11 +1156,30 @@ fn send_request(host: &str, port: u16, secure: bool, path: &str, body: &str) -> 
     if request.is_null() {
         return Err("no request".into());
     }
-    let request = WinGuard(request);
+    let request = WinGuard::new(request);
+    let handle = request.raw();
+    // Revocation closes this handle from the controller's thread, so it is
+    // registered before the POST and owned by the Cancel afterwards.
+    let _cancel_owner = if let Some(cancel) = cancel {
+        if !cancel.attach(handle) {
+            return Err("request cancelled".into());
+        }
+        let _ = request.disarm();
+        Some(CancelCleanup(cancel))
+    } else {
+        None
+    };
+    if let Some(cancel) = cancel {
+        // Checked right before WinHttpSendRequest; a revocation after this
+        // line aborts the request by closing the handle from another thread.
+        if !current_state().allowed() || cancel.is_cancelled() {
+            return Err("consent withdrawn".into());
+        }
+    }
     let headers = wide("Content-Type: application/json\r\n");
     let sent = unsafe {
         WinHttpSendRequest(
-            request.0,
+            handle,
             headers.as_ptr(),
             u32::MAX,
             body.as_ptr().cast::<c_void>(),
@@ -924,7 +1191,7 @@ fn send_request(host: &str, port: u16, secure: bool, path: &str, body: &str) -> 
     if sent == 0 {
         return Err("send failed".into());
     }
-    let received = unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) };
+    let received = unsafe { WinHttpReceiveResponse(handle, std::ptr::null_mut()) };
     if received == 0 {
         return Err("no response".into());
     }
@@ -932,7 +1199,7 @@ fn send_request(host: &str, port: u16, secure: bool, path: &str, body: &str) -> 
     let mut len = std::mem::size_of::<u32>() as u32;
     let queried = unsafe {
         WinHttpQueryHeaders(
-            request.0,
+            handle,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             std::ptr::null(),
             (&mut status as *mut u32).cast::<c_void>(),
@@ -1493,16 +1760,27 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn install(
-        transport: impl Fn(&str) -> Result<u16, String> + Send + Sync + 'static,
-        consent: impl Fn() -> Consent + Send + Sync + 'static,
+        transport: impl Fn(&str, &Cancel) -> Result<u16, String> + Send + Sync + 'static,
+        opted_in: bool,
+        keep_on_pc: bool,
     ) -> RuntimeGuard {
         let test_lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         wait_idle();
         *lock(&RUNTIME_OVERRIDE) = Some(Runtime {
             transport: Arc::new(transport),
-            consent: Arc::new(consent),
+            state: Arc::new(SwitchState::new(opted_in, keep_on_pc)),
         });
         RuntimeGuard { _lock: test_lock }
+    }
+
+    /// The session switch as the sender sees it (for controller tests).
+    pub(crate) fn allowed() -> bool {
+        current_state().allowed()
+    }
+
+    /// Runs the queued crash job for one pending file on the one worker.
+    pub(crate) fn deliver(path: &Path) {
+        submit(Job::Deliver, Some(path.to_path_buf()), true);
     }
 
     pub(crate) fn wait_idle() {
@@ -1539,11 +1817,8 @@ mod tests {
         keys
     }
 
-    fn consent(opted_in: bool, strict_offline: bool) -> Consent {
-        Consent {
-            opted_in,
-            strict_offline,
-        }
+    fn data_dir(dir: &Path) -> PathBuf {
+        dir.join("data")
     }
 
     /// A local fake of the crash Worker on 127.0.0.1: reads one HTTP request
@@ -1619,8 +1894,8 @@ mod tests {
         Ok(status)
     }
 
-    fn transport_to(addr: SocketAddr) -> impl Fn(&str) -> Result<u16, String> + Send + Sync + 'static {
-        move |body: &str| loopback_post(addr, body)
+    fn transport_to(addr: SocketAddr) -> impl Fn(&str, &Cancel) -> Result<u16, String> + Send + Sync + 'static {
+        move |body: &str, _cancel: &Cancel| loopback_post(addr, body)
     }
 
     #[test]
@@ -1633,7 +1908,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let dir = dir("crash-off");
-        let _rt = test_support::install(transport_to(addr), || consent(false, false));
+        let data = data_dir(&dir);
+        let _rt = test_support::install(transport_to(addr), false, false);
         record_crash_at(&dir, "rust_panic", &sample_frames());
         assert!(pending_files(&dir).is_empty(), "nothing waits to be sent");
         let local = std::fs::read_to_string(reports_dir(&dir).join(LOCAL_REPORT)).unwrap();
@@ -1641,7 +1917,7 @@ mod tests {
         // A pending file left from an earlier session is cleared when off.
         let stale = build_report("rust_panic", &sample_frames());
         let path = write_pending(&dir, &stale, 0).unwrap();
-        start(&dir, false);
+        start(&dir, &data, false);
         assert!(
             !path.exists() && pending_files(&dir).is_empty(),
             "off clears waiting reports"
@@ -1654,7 +1930,17 @@ mod tests {
     fn on_sends_exactly_one_request_with_only_the_six_allowed_fields() {
         let (addr, rx, server) = fake_server(202);
         let dir = dir("crash-on");
-        let _rt = test_support::install(transport_to(addr), || consent(true, false));
+        let data = data_dir(&dir);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let _rt = test_support::install(
+            move |body: &str, _cancel: &Cancel| {
+                c.fetch_add(1, Ordering::SeqCst);
+                loopback_post(addr, body)
+            },
+            true,
+            false,
+        );
         record_crash_at(&dir, "rust_panic", &sample_frames());
         let (_head, body) = rx.recv_timeout(Duration::from_secs(5)).expect("one request");
         assert_eq!(
@@ -1673,10 +1959,9 @@ mod tests {
         );
         assert!(pending_files(&dir).is_empty(), "the delivered report is gone");
         // A start pass sends nothing again: exactly one request in all.
-        let before = pending_files(&dir).len();
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
-        assert_eq!(before, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "exactly one request in all");
         let _ = server.join();
     }
 
@@ -1685,11 +1970,12 @@ mod tests {
         if let Ok(dir) = std::env::var("HEFFY_CRASH_FATAL_CHILD") {
             let dir = PathBuf::from(dir);
             let _rt = test_support::install(
-                |_body: &str| {
+                |_body: &str, _cancel: &Cancel| {
                     // Fatal exit while the POST is "in flight".
                     std::process::exit(17);
                 },
-                || consent(true, false),
+                true,
+                false,
             );
             record_crash_at(&dir, "rust_panic", &sample_frames());
             std::process::exit(0);
@@ -1718,14 +2004,16 @@ mod tests {
     #[test]
     fn a_failed_send_is_silent_retried_at_next_start_and_dropped_after_three_tries() {
         let dir = dir("crash-retry");
+        let data = data_dir(&dir);
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |_body: &str| {
+            move |_body: &str, _cancel: &Cancel| {
                 c.fetch_add(1, Ordering::SeqCst);
                 Ok(503)
             },
-            || consent(true, false),
+            true,
+            false,
         );
         record_crash_at(&dir, "brain_exit_1", &sample_frames());
         assert_eq!(
@@ -1740,7 +2028,7 @@ mod tests {
                 .attempts
         };
         assert_eq!(attempts_on_disk(&dir), 1, "attempt persisted");
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(
             (calls.load(Ordering::SeqCst), pending_files(&dir).len()),
@@ -1748,48 +2036,133 @@ mod tests {
             "second try failed, still waits"
         );
         assert_eq!(attempts_on_disk(&dir), 2);
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(
             (calls.load(Ordering::SeqCst), pending_files(&dir).len()),
             (3, 0),
             "third try failed, report dropped"
         );
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(calls.load(Ordering::SeqCst), 3, "at most three tries in all");
 
-        // Turning the switch off clears a waiting report and sends nothing.
+        // Revoking clears a waiting report and sends nothing more; the
+        // revocation marker stays in the data dir for the next start.
         record_crash_at(&dir, "brain_exit_1", &sample_frames());
         assert_eq!(pending_files(&dir).len(), 1);
         let before = calls.load(Ordering::SeqCst);
-        setting_changed(&dir, false);
+        revoke(&dir, &data);
         test_support::wait_idle();
         assert!(pending_files(&dir).is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), before, "no request when off");
+        assert!(revocation_marked(&data), "revocation is durable");
+        assert!(!test_support::allowed());
     }
 
     #[test]
     fn one_queue_owner_sends_a_queued_report_once_even_with_two_start_passes() {
         let dir = dir("crash-one-owner");
+        let data = data_dir(&dir);
         let report = build_report("rust_panic", &sample_frames());
         let path = write_pending(&dir, &report, 0).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |body: &str| {
+            move |body: &str, _cancel: &Cancel| {
                 c.fetch_add(1, Ordering::SeqCst);
                 let v: serde_json::Value = serde_json::from_str(body).unwrap();
                 assert_eq!(v["report_id"], report_id_of(&report));
                 Ok(202)
             },
-            || consent(true, false),
+            true,
+            false,
         );
-        start(&dir, true);
-        start(&dir, true);
+        start(&dir, &data, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert!(!path.exists(), "delivered once and removed");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "the single queue owner sent it once");
+    }
+
+    #[test]
+    fn a_failed_startup_flush_is_not_reposted_by_the_crash_job_in_the_same_session() {
+        let dir = dir("crash-one-claim");
+        let data = data_dir(&dir);
+        let blocker = build_report("rust_panic", &sample_frames());
+        let blocker_path = write_pending(&dir, &blocker, 0).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let gate = Arc::new((Mutex::new((false, false)), std::sync::Condvar::new()));
+        let g = gate.clone();
+        let _rt = test_support::install(
+            move |_body: &str, _cancel: &Cancel| {
+                // Hold the one worker busy while the startup flush and the
+                // crash job queue up behind an earlier failed send.
+                if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let mut state = g.0.lock().unwrap();
+                    state.0 = true;
+                    g.1.notify_all();
+                    while !state.1 {
+                        state = g.1.wait(state).unwrap();
+                    }
+                }
+                Ok(503)
+            },
+            true,
+            false,
+        );
+        // One earlier job holds the worker inside its failed POST.
+        let bp = blocker_path.clone();
+        let holder = std::thread::spawn(move || test_support::deliver(&bp));
+        {
+            let mut entered = gate.0.lock().unwrap();
+            while !entered.0 {
+                entered = gate.1.wait(entered).unwrap();
+            }
+        }
+        // The startup flush is queued first, then a crash writes its report
+        // and queues its crash job. The worker reaches the flush first.
+        start(&dir, &data, true);
+        let dir2 = dir.clone();
+        let crash_job = std::thread::spawn(move || record_crash_at(&dir2, "rust_panic", &sample_frames()));
+        let crash_path = loop {
+            let files = pending_files(&dir);
+            if files.len() >= 2 {
+                break files.into_iter().find(|p| p != &blocker_path).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // Let the worker finish its blocked send: the flush picks up the new
+        // report and its send fails; then the queued crash job runs.
+        {
+            let mut state = gate.0.lock().unwrap();
+            state.1 = true;
+            gate.1.notify_all();
+        }
+        // Release the worker (first call already passed the gate).
+        let _ = holder.join();
+        crash_job.join().unwrap();
+        test_support::wait_idle();
+        // The startup flush retries the earlier waiting report once and tries
+        // the new report once; the crash job queued for that same report id
+        // must not POST it a second time.
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "one try before start, one retry of the earlier report by the flush, one for the new report; the crash job did not re-POST it"
+        );
+        let crash_attempts: Pending = serde_json::from_str(&std::fs::read_to_string(&crash_path).unwrap()).unwrap();
+        assert_eq!(
+            crash_attempts.attempts, 1,
+            "the new report is still waiting for the next start"
+        );
+        assert!(valid_report(&crash_attempts.report));
+        let blocker_attempts: Pending = serde_json::from_str(&std::fs::read_to_string(&blocker_path).unwrap()).unwrap();
+        assert_eq!(
+            blocker_attempts.attempts, 2,
+            "the earlier report was retried once by the flush"
+        );
     }
 
     fn report_id_of(r: &CrashReport) -> &str {
@@ -1797,31 +2170,31 @@ mod tests {
     }
 
     #[test]
-    fn opt_out_clears_waiting_and_a_worker_from_before_cannot_recreate_the_queue() {
+    fn opt_out_clears_waiting_and_aborts_an_in_flight_post_and_never_recreates_the_queue() {
         let dir = dir("crash-revoke-race");
-        let state = Arc::new(Mutex::new(consent(true, false)));
-        let st = state.clone();
+        let data = data_dir(&dir);
         let entered = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let ent = entered.clone();
-        let rel = release.clone();
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |_body: &str| {
+            move |_body: &str, cancel: &Cancel| {
                 c.fetch_add(1, Ordering::SeqCst);
                 {
                     let mut e = ent.0.lock().unwrap();
                     *e = true;
                     ent.1.notify_all();
                 }
-                let mut r = rel.0.lock().unwrap();
-                while !*r {
-                    r = rel.1.wait(r).unwrap();
-                }
-                Ok(503)
+                // The injected transport blocks until revocation cancels it,
+                // like an aborted WinHTTP POST with no response.
+                assert!(
+                    cancel.wait_cancelled(Duration::from_secs(5)),
+                    "revocation cancelled the send"
+                );
+                Err("aborted".into())
             },
-            move || *st.lock().unwrap(),
+            true,
+            false,
         );
         let dir2 = dir.clone();
         let worker = std::thread::spawn(move || record_crash_at(&dir2, "rust_panic", &sample_frames()));
@@ -1831,16 +2204,12 @@ mod tests {
                 e = entered.1.wait(e).unwrap();
             }
         }
-        // Opt-out while the POST is in flight: protected copy says off, the
-        // queue is cleared. The worker was started before revocation.
-        *state.lock().unwrap() = consent(false, false);
-        setting_changed(&dir, false);
+        // Opt-out while the POST is in flight: the switch goes off and the
+        // in-flight attempt is cancelled before any protected write.
+        revoke(&dir, &data);
+        assert!(!test_support::allowed(), "off immediately");
+        assert!(revocation_marked(&data), "durable revocation marker written");
         assert!(pending_files(&dir).is_empty(), "opt-out cleared the queue");
-        {
-            let mut r = release.0.lock().unwrap();
-            *r = true;
-            release.1.notify_all();
-        }
         worker.join().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "only the request already in flight");
         assert!(
@@ -1851,19 +2220,56 @@ mod tests {
         record_crash_at(&dir, "rust_panic", &sample_frames());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(pending_files(&dir).is_empty());
+        assert!(reports_dir(&dir).join(LOCAL_REPORT).exists());
+    }
+
+    #[test]
+    fn revocation_marker_keeps_the_next_start_off_until_a_successful_opt_in() {
+        let dir = dir("crash-marker");
+        let data = data_dir(&dir);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let _rt = test_support::install(
+            move |_body: &str, _cancel: &Cancel| {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(202)
+            },
+            true,
+            false,
+        );
+        let report = build_report("rust_panic", &sample_frames());
+        let path = write_pending(&dir, &report, 0).unwrap();
+        revoke(&dir, &data);
+        // Even asked to start on, the marker forces the switch off.
+        start(&dir, &data, true);
+        test_support::wait_idle();
+        assert!(!test_support::allowed(), "marker forces off at start");
+        assert!(pending_files(&dir).is_empty() && !path.exists());
+        record_crash_at(&dir, "rust_panic", &sample_frames());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing sent while marked revoked");
+        // A successful protected opt-in deletes the marker and arms.
+        arm(&dir, &data);
+        assert!(!revocation_marked(&data), "opt-in cleared the marker");
+        start(&dir, &data, true);
+        test_support::wait_idle();
+        assert!(test_support::allowed());
+        record_crash_at(&dir, "rust_panic", &sample_frames());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "armed after the new opt-in");
     }
 
     #[test]
     fn queued_reports_are_validated_before_sending_and_bad_ones_are_deleted() {
         let dir = dir("crash-validate");
+        let data = data_dir(&dir);
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |_body: &str| {
+            move |_body: &str, _cancel: &Cancel| {
                 c.fetch_add(1, Ordering::SeqCst);
                 Ok(202)
             },
-            || consent(true, false),
+            true,
+            false,
         );
         let good = build_report("rust_panic", &sample_frames());
         let write_raw = |tag: &str, value: serde_json::Value| -> PathBuf {
@@ -1897,7 +2303,7 @@ mod tests {
         for p in [&p1, &p2, &p3, &p4, &p5, &p6] {
             assert!(p.exists());
         }
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -1978,22 +2384,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_one_crash_host_is_allowlisted() {
-        assert!(allowed_host(CRASH_HOST));
+    fn only_the_one_shared_crash_host_list_is_allowlisted() {
+        let hosts = crash_hosts();
+        let host = crash_host().expect("one crash host in the shared JSON allowlist");
+        assert_eq!(hosts, vec![host.clone()], "the shared list carries the one crash host");
+        // The Rust allowlist is the same JSON file Python's egress reads.
+        let raw: serde_json::Value = serde_json::from_str(EGRESS_HOSTS_JSON).unwrap();
+        assert_eq!(
+            raw["crash_reports"],
+            serde_json::json!([host]),
+            "EGRESS_HOSTS_JSON is the authoritative list"
+        );
+        let source = include_str!("../../../src/heffy/safety/egress_hosts.json");
+        assert_eq!(EGRESS_HOSTS_JSON, source);
+        assert!(allowed_host(&host));
+        assert!(allowed_host(&host.to_lowercase()));
         assert!(!allowed_host(""));
         assert!(!allowed_host("evil.example"));
-        assert!(!allowed_host(&format!("{CRASH_HOST}.evil.example")));
-        assert!(!allowed_host(&format!("sub.{CRASH_HOST}")));
-        assert!(send_endpoint("evil.example", CRASH_PATH, "{}").is_err());
-        assert!(send_endpoint(CRASH_HOST, "/other", "{}").is_err());
+        assert!(!allowed_host(&format!("{host}.evil.example")));
+        assert!(!allowed_host(&format!("sub.{host}")));
+        let cancel = Cancel::new();
+        assert!(send_endpoint("evil.example", CRASH_PATH, "{}", &cancel).is_err());
+        assert!(send_endpoint(&host, "/other", "{}", &cancel).is_err());
     }
 
     #[test]
     fn the_server_readme_names_the_same_host() {
         let readme = include_str!("../../../server/crash-reports/README.md");
+        let host = crash_host().expect("one crash host");
         assert!(
-            readme.contains(&format!("CRASH_HOST={CRASH_HOST}")),
-            "the README and CRASH_HOST agree"
+            readme.contains(&format!("CRASH_HOST={host}")),
+            "the README and the shared allowlist JSON agree"
         );
     }
 
@@ -2003,7 +2424,7 @@ mod tests {
         assert_eq!(brain_error_code(7).as_deref(), Some("brain_exit_7"));
         let dir = dir("crash-brain-exit");
         let (addr, rx, server) = fake_server(202);
-        let _rt = test_support::install(transport_to(addr), || consent(true, false));
+        let _rt = test_support::install(transport_to(addr), true, false);
         record_brain_exit(&dir, 0);
         assert!(reports_dir(&dir).join(LOCAL_REPORT).exists() == false);
         assert!(pending_files(&dir).is_empty());
@@ -2059,18 +2480,20 @@ mod tests {
         assert!(valid_report(&r), "capped report is still valid");
         // And the capped report goes out instead of being deleted as oversized.
         let dir = dir("crash-cap");
+        let data = data_dir(&dir);
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |body: &str| {
+            move |body: &str, _cancel: &Cancel| {
                 assert!(body.len() <= MAX_BODY_BYTES);
                 c.fetch_add(1, Ordering::SeqCst);
                 Ok(202)
             },
-            || consent(true, false),
+            true,
+            false,
         );
         let path = write_pending(&dir, &r, 0).unwrap();
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "capped report was sent");
         assert!(!path.exists());
@@ -2079,19 +2502,21 @@ mod tests {
     #[test]
     fn strict_offline_keeps_crash_reports_on_this_pc() {
         let dir = dir("crash-offline");
+        let data = data_dir(&dir);
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
         let _rt = test_support::install(
-            move |_body: &str| {
+            move |_body: &str, _cancel: &Cancel| {
                 c.fetch_add(1, Ordering::SeqCst);
                 Ok(202)
             },
-            || consent(true, true),
+            true,
+            true,
         );
         let stale = build_report("rust_panic", &sample_frames());
         let path = write_pending(&dir, &stale, 0).unwrap();
         record_crash_at(&dir, "rust_panic", &sample_frames());
-        start(&dir, true);
+        start(&dir, &data, true);
         test_support::wait_idle();
         assert_eq!(calls.load(Ordering::SeqCst), 0, "strict offline blocks every upload");
         assert!(
@@ -2153,7 +2578,7 @@ mod tests {
                 let _ = stream.write_all(reply.as_bytes());
             }
         });
-        let result = send_request("127.0.0.1", redirect_addr.port(), false, CRASH_PATH, "{}");
+        let result = send_request("127.0.0.1", redirect_addr.port(), false, CRASH_PATH, "{}", None);
         let _ = handle.join();
         // The 302 is returned as the final response, never followed.
         assert_eq!(result, Ok(302), "the redirect was refused as the final response");
@@ -2194,7 +2619,7 @@ mod tests {
         if session.is_null() {
             return Err("no session".into());
         }
-        let guard = WinGuard(session);
-        unsafe { apply_transport_policy(guard.0) }
+        let guard = WinGuard::new(session);
+        unsafe { apply_transport_policy(guard.raw()) }
     }
 }
