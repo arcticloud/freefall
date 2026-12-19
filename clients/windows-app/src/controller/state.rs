@@ -1937,7 +1937,8 @@ impl Controller {
             a @ (UiAction::CheckUpdates { .. }
             | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
-            | UiAction::UpdateNotice { .. }) => self.on_update_action(a),
+            | UiAction::UpdateNotice { .. }
+            | UiAction::DismissUpdateRefusal) => self.on_update_action(a),
             UiAction::ExportDiagnostics {} => self.on_diag_action(),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit { injected } => {

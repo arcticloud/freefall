@@ -666,6 +666,9 @@ pub enum UiAction {
         #[serde(default = "synthetic")]
         injected: bool,
     },
+    /// "The update was not installed" card: the person dismissed the shared
+    /// refusal sentence and action. Changes only what the page shows.
+    DismissUpdateRefusal,
     /// The panel lost focus / Esc in the panel.
     HidePanel,
     /// Quit Heffy. With a downloaded update this also installs it, so that
@@ -1112,6 +1115,17 @@ pub struct UpdateView {
     /// Restart only, never again by itself at quit.
     #[serde(default)]
     pub declined: bool,
+    /// The waiter refused the last update (`old_version_blocks_upgrade` or
+    /// `uac_declined`); empty otherwise. The panel and Settings show its
+    /// sentence and one action until the person dismisses it.
+    #[serde(default)]
+    pub refusal_code: String,
+    /// The one plain sentence for `refusal_code`.
+    #[serde(default)]
+    pub refusal_sentence: String,
+    /// The one action for `refusal_code`, shown on the action button.
+    #[serde(default)]
+    pub refusal_action: String,
 }
 
 /// What the overlay draws. The overlay owns one click-through, top-most,
