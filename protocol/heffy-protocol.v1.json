@@ -309,7 +309,7 @@
         "observed": {"type": "object", "description": "What the client did. A line the action ledger answered instead of acting (issue #11) reports a StepObservation here."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"},
-                   {"cmd_id": "0005", "ok": true, "at": 3.0, "observed": {"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "7"}}]
+                   {"cmd_id": "0005", "ok": true, "at": 3.0, "observed": {"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "s_a1b2c3d4:7"}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",
@@ -603,19 +603,19 @@
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}},
-        "task_id": {"description": "Optional (the exactly-once action ledger, issue #11): the id of the task this line belongs to, as the brain's task store numbers tasks. The client's ledger is kept per task. Optional so old brains and old clients keep today's behaviour: without a `step_id` the client does not ledger the line.",
+        "task_id": {"description": "Optional (the exactly-once action ledger, issue #11): the task this line belongs to, a durable, globally unique id (the brain's session id and its task number, never reused across a brain restart). The client's ledger is kept per task and its records are retained until the brain reports the task done or stopped. Both `task_id` and `step_id` are required for the client to ledger a line; moves, releases and safety cleanup never carry them. Optional so old brains and old clients keep today's behaviour.",
                    "type": "string"},
-        "step_id": {"description": "Optional (issue #11): the id of the planner step this line applies, unique within `task_id` and never reused for a different action of the same task. The client records each step once in its ledger and answers a line whose step is already applied with an `observed` `StepObservation` of `already_applied` instead of acting again.",
+        "step_id": {"description": "Optional (issue #11): a step id bound to this one command, unique within `task_id` and never reused for a different action of the same task. The client records each step once in its ledger and answers a line whose step is already applied with an `observed` `StepObservation` of `already_applied` instead of acting again. Both `task_id` and `step_id` are required for ledgering.",
                     "type": "string"},
-        "retry": {"description": "Optional (issue #11): true only when the brain re-sends a step it knows the client reported as failed. A failed step runs again only with this flag; without it the client answers `not_retried` and the planner decides from the screen.",
+        "retry": {"description": "Optional (issue #11): true only when the brain explicitly re-sends a step it knows the client reported failed with no effect. A failed step runs again only with this flag; without it the client answers `not_retried`. A partial or ambiguous outcome is `uncertain`, never retried without a fresh capture.",
                    "type": "boolean"}
       },
       "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2}},
-                   {"cmd_id": "0004", "line": "type #2 \"Heffy\"", "seq": 19, "frame_seq": 19, "mode": "background", "element": {"table": "t1", "n": 2}, "task_id": "7", "step_id": "s3", "retry": false}]
+                   {"cmd_id": "0004", "line": "type #2 \"Heffy\"", "seq": 19, "frame_seq": 19, "mode": "background", "element": {"table": "t1", "n": 2}, "task_id": "s_a1b2c3d4:7", "step_id": "s3", "retry": false}]
     },
     "StepObservation": {
       "x-direction": "client-to-brain",
-      "description": "The `observed` object of a command result that the client's action ledger answered (issue #11) instead of posting input: the step was already applied (a repeated line for the same step), the client cannot say whether it ran (it was interrupted), or it failed before and this line carried no `retry`. The brain never re-sends a step whose observation says `already_applied`; for `uncertain` it lets the planner read the screen and decide.",
+      "description": "The `observed` object of a command result that the client's action ledger answered (issue #11) instead of posting input: the step was already applied (a repeated line for the same step), the client cannot say whether it ran (it was interrupted or the outcome was partial or ambiguous), or it failed with no effect earlier and this line carried no `retry`. The brain never re-sends a step whose observation says `already_applied`; for `uncertain` it requires a fresh capture and lets the planner read the screen and decide.",
       "type": "object", "required": ["via", "status"], "additionalProperties": false,
       "properties": {
         "via": {"const": "ledger"},
@@ -623,7 +623,7 @@
         "step_id": {"type": "string"},
         "task_id": {"type": "string"}
       },
-      "examples": [{"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "7"},
+      "examples": [{"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "s_a1b2c3d4:7"},
                    {"via": "ledger", "status": "uncertain"},
                    {"via": "ledger", "status": "not_retried", "step_id": "s3"}]
     },

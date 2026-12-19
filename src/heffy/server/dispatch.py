@@ -721,45 +721,99 @@ class WireSink(Executor):
         # The launch step (Session.start_instant): the person's own `open`
         # goes out with `launch` and the client opens it for real.
         self.launch = False
-        # The exactly-once ledger of task actions (issue #11): every action
-        # line goes out with the task's id and a step id, unique within the
-        # task and reused only while the planner is still on the same step
-        # (a duplicate line, or a re-send after the client reported the step
-        # failed). The client's ledger answers a step that is already
-        # applied or whose outcome is unknown instead of running it again;
-        # `retry` only ever rides a step the client reported as failed.
-        # task id -> step id -> "planned" (not sent yet), "sent" (on its
-        # way), "applied", "failed" or "uncertain".
-        self.step_serial = 0
+        # The exactly-once ledger of task actions (issue #11). Each action
+        # command sent through the wire carries the task's durable, globally
+        # unique id and a step id bound to that one Command object (never to
+        # moves, releases or safety cleanup). The same action re-emitted while
+        # the planner is on it is the same step and is answered, not run
+        # twice; an explicit retry of a failed step keeps its ids and sets
+        # `retry: true`; an uncertain step keeps its id until a fresh capture.
         self.step_task = None
-        self.steps: dict[str, str] = {}
-        self.step_key = None  # the action the current step id belongs to
-        self.step_id = None
-        self.step_retry = False
-
-    def begin_turn(self):
-        """A new planner turn starts new steps: only a repeated emission
-        within a turn is the same step again. The states stay (an applied
-        step is still applied)."""
         self.step_key = None
         self.step_id = None
-        self.step_retry = False
+        # step id -> "planned" (not sent yet), "sent" (on its way),
+        # "applied", "failed" or "uncertain".
+        self.steps: dict[str, str] = {}
+        self.step_turns: dict[str, int] = {}
+        self.held_step_id = None  # answered already_applied: keep its id for a continuation
+        self.uncertain_after_seq = None  # the frame an uncertain step was sent on
+        self.current_turn = 0
+        self.in_turn = False  # False: authored steps (routines, instant raw batches)
 
-    def begin_step(self, cmd: Command, task_id) -> str:
-        """The step id this emission of an action gets (issue #11). A new
-        step when the planner is on a different action, or in another task;
-        the same one while it repeats the action it is on, so the client's
-        ledger answers the duplicate instead of acting twice."""
+    def ledger_task_id(self):
+        """The durable, globally unique id of the task this step belongs to:
+        its session id (a fresh UUID per connection, never reused across brain
+        restarts) and the task number. None for direct Live/MCP/Insert calls
+        outside any task, which the ledger never receives."""
+        s = self.s
+        current = getattr(s, "current", None)
+        sid = getattr(s, "id", None)
+        if current is None or not isinstance(sid, str) or not sid:
+            return None
+        return f"{sid}:{current}"
+
+    def begin_turn(self, frame_seq=None):
+        """A new planner turn: keep the current step identity across turns so
+        a continuation after already_applied or an explicit retry of a failed
+        step keeps its id; a distinct planned occurrence is allocated a fresh
+        id in begin_step. `frame_seq` lets a repeat after an uncertain step
+        become a new step only once a fresh capture arrived."""
+        self.current_turn += 1
+        self.in_turn = True
+        self.turn_frame_seq = frame_seq
+
+    def begin_step(self, cmd: Command, frame_seq=None):
+        """The step id this emission of an action gets (issue #11), stored on
+        this one Command (`cmd.step_id`). None when there is no task (a direct
+        call: no ids are sent)."""
+        task_id = self.ledger_task_id()
+        if task_id is None:
+            cmd.step_id = None
+            return None
+        if task_id != self.step_task:
+            self.step_task = task_id
+            self.step_key = None
+            self.step_id = None
+            self.steps = {}
+            self.step_turns = {}
+            self.held_step_id = None
+            self.uncertain_after_seq = None
         key = action_key(cmd)
-        if self.step_task != task_id:
-            self.step_task, self.step_serial, self.step_key = task_id, 0, None
-            self.steps.clear()
-        if key != self.step_key or self.step_id is None:
-            self.step_serial += 1
-            self.step_key = key
-            self.step_id = f"s{self.step_serial}"
-            self.steps.setdefault(self.step_id, "planned")
-        return self.step_id
+        # A repeat after an uncertain step is unresolved on the old screen;
+        # only a fresh capture makes it a new deliberate occurrence.
+        if self.step_id is not None and self.step_key == key and self.steps.get(self.step_id) == "uncertain":
+            if (
+                frame_seq is not None
+                and self.uncertain_after_seq is not None
+                and frame_seq > self.uncertain_after_seq
+            ):
+                self.step_key = None
+                self.step_id = None
+                self.uncertain_after_seq = None
+        if self.step_id is not None and self.step_key == key:
+            state = self.steps.get(self.step_id)
+            if state in ("planned", "sent", "failed", "uncertain"):
+                cmd.step_id = self.step_id
+                return self.step_id
+            if state in ("applied", "done"):
+                if self.held_step_id == self.step_id:
+                    cmd.step_id = self.step_id
+                    return self.step_id
+                if self.in_turn and self.step_turns.get(self.step_id) == self.current_turn:
+                    cmd.step_id = self.step_id
+                    return self.step_id
+                # A new turn (distinct planned occurrence) or an authored
+                # step (a saved routine repeating a scroll): a fresh id.
+        serial = int(getattr(self.s, "_ledger_step_serial", 0)) + 1
+        self.s._ledger_step_serial = serial
+        step_id = f"s{serial}"
+        self.step_key = key
+        self.step_id = step_id
+        self.steps[step_id] = "planned"
+        self.step_turns[step_id] = self.current_turn
+        self.held_step_id = None
+        cmd.step_id = step_id
+        return step_id
 
     async def _fresh_screen(self) -> bool:
         """True when the newest frame is at most FRAME_MAX_AGE_S old, waiting
@@ -815,13 +869,18 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
-        if self.step_id is not None:
-            # The exactly-once ledger (issue #11): the task this step
-            # belongs to and which planner step it is.
-            item["step_id"] = self.step_id
-            if s.current is not None:
-                item["task_id"] = str(s.current)
-            if self.step_retry:
+        # The ids belong to this Command object only: moves, releases and
+        # safety cleanup carry none and are never deduplicated.
+        task_id = self.ledger_task_id()
+        step_id = getattr(cmd, "step_id", None)
+        if task_id is None or step_id is None or cmd.verb not in MUTATING:
+            task_id = step_id = None
+        retry = False
+        if step_id is not None:
+            retry = self.steps.get(step_id) == "failed"
+            item["task_id"] = task_id
+            item["step_id"] = step_id
+            if retry:
                 item["retry"] = True
         if point := target(cmd, frame):
             item["target"] = point
@@ -853,36 +912,53 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
-        if self.step_id is not None:
-            self.steps[self.step_id] = "sent"  # on its way; only the client's answer moves it on
+        if step_id is not None:
+            self.steps[step_id] = "sent"  # on its way; only the client's answer moves it on
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
-            if self.step_id is not None:
-                # A failed answer ends the step; while the planner stays on
-                # it, the re-send rides the explicit retry flag (issue #11).
-                self.steps[self.step_id] = "failed"
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+            error = (reply or {}).get("error") or "no acknowledgement"
+            if step_id is not None:
+                if not reply:
+                    # The acknowledgement was lost: the client may have run
+                    # it. Unknown, never retried without a fresh capture.
+                    self.steps[step_id] = "uncertain"
+                    self.uncertain_after_seq = frame.seq
+                    return ExecResult(
+                        cmd, error="ledger_uncertain: no acknowledgement for this step; its outcome is unknown"
+                    )
+                if confirmed_no_effect(error):
+                    # Confirmed no-effect refusal: an explicit retry may run.
+                    self.steps[step_id] = "failed"
+                else:
+                    # A partial or ambiguous client error may have acted.
+                    self.steps[step_id] = "uncertain"
+                    self.uncertain_after_seq = frame.seq
+                    return ExecResult(cmd, error=f"ledger_uncertain: {error}")
+            return ExecResult(cmd, error=error)
         observed = reply.get("observed")
         status = observed.get("status") if isinstance(observed, dict) else None
-        if status == "already_applied":
-            # The client's ledger ran this step before (issue #11): the
-            # step is on the screen, it is never sent again.
-            self.steps[self.step_id] = "applied"
-        elif status == "uncertain":
-            self.steps[self.step_id] = "uncertain"
-            self.step_key = None  # a repeat is a new step, for the planner to decide on
-            return ExecResult(
-                cmd,
-                error="ledger_uncertain: the client was interrupted with this step and cannot say whether it ran",
-            )
-        elif status == "not_retried":
-            self.steps[self.step_id] = "failed"
-            return ExecResult(
-                cmd,
-                error="ledger_not_retried: the step failed earlier and the client reruns it only with the retry flag",
-            )
-        elif self.step_id is not None:
-            self.steps[self.step_id] = "applied"
+        if step_id is not None:
+            if status == "already_applied":
+                # The client's ledger ran this step before (issue #11): the
+                # step is on the screen, it is never sent again. Keep its id
+                # for an explicit continuation across turns.
+                self.steps[step_id] = "applied"
+                self.held_step_id = step_id
+            elif status == "uncertain":
+                self.steps[step_id] = "uncertain"
+                self.uncertain_after_seq = frame.seq
+                return ExecResult(
+                    cmd,
+                    error="ledger_uncertain: the client was interrupted with this step and cannot say whether it ran",
+                )
+            elif status == "not_retried":
+                self.steps[step_id] = "failed"
+                return ExecResult(
+                    cmd,
+                    error="ledger_not_retried: the step failed earlier and the client reruns it only with the retry flag",
+                )
+            else:
+                self.steps[step_id] = "applied"
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -930,11 +1006,30 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
-    "ledger_uncertain": "the client was interrupted with this step and cannot say whether it ran. Read the newest "
-    "screenshot: the step's effect visible means it ran, go on; otherwise do the step again.",
-    "ledger_not_retried": "this step failed earlier and the client reruns it only when you send the same step again "
-    "as an explicit retry. Read the screen and do the step another way, or repeat it once if it must run.",
+    "ledger_uncertain": "the client cannot say whether that step ran (it was interrupted or the outcome was partial or "
+    "its acknowledgement was lost). Read the newest screenshot: the step's effect visible means it ran, go on; "
+    "otherwise it is safe to do it again as a new step.",
+    "ledger_not_retried": "this step failed earlier without taking effect and the client reruns it only as an "
+    "explicit retry. Read the screen and do the step another way, or repeat it once with retry so it may run.",
 }
+# Client errors that are confirmed to have posted nothing: only these make a
+# failed step retryable. Anything else (a partial input, an ambiguous failure)
+# leaves the outcome Uncertain and is never retried without a fresh capture.
+NO_EFFECT_ERRORS = frozenset({
+    "bad_command", "no_target_app", "stale_target", "no_frame_mapping", "off_target_app",
+    "element_disabled", "off_target_element", "background_focus", "ax_focus_failed", "open_not_found",
+    "open_scheme_refused", "open_invalid_url", "open_launch_refused", "clipboard_busy",
+    "ledger_storage_failed", "ledger_bad_ids", "ledger_conflict",
+})
+NO_EFFECT_PREFIXES = ("scroll distance exceeds", "drive mode was not set up", "the X server lacks XInput")
+
+
+def confirmed_no_effect(error):
+    """True only for a client error that is a confirmed no-effect refusal."""
+    if not isinstance(error, str):
+        return False
+    code = error.split(":")[0].strip()
+    return code in NO_EFFECT_ERRORS or error.startswith(NO_EFFECT_PREFIXES)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -947,10 +1042,17 @@ def _cmd_serial(cmd_id) -> int:
 
 
 def recoverable(error, mode):
-    """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    """The planner hint for a client refusal it may recover from, else None.
+    The ledger's uncertain/not-retried answers recover in every acting mode:
+    an unknown outcome is never a reason to stop the task outright."""
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if code in ("ledger_uncertain", "ledger_not_retried"):
+        return RECOVERY_HINTS[code]
+    if mode not in ("background", "dry-run"):
+        return None
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):
@@ -1134,11 +1236,26 @@ class SessionBrain(Brain):
                 # Waited FRAME_WAIT_S already: the run stops and says why.
                 self.print(f"  NOT SENT {cmd.raw}: the newest screenshot is too old")
                 self.killswitch.trigger(error.split(": ", 1)[1])
+            elif error and error.startswith("ledger_uncertain"):
+                # The step may have run. A fresh capture is required before
+                # the planner may repeat it, in every mode (Drive included).
+                wait = min(5.0, max(1.0, self.cfg.app_response_timeout_s))
+                fresh = await s.ring.wait_for(lambda f: f.seq > frame.seq, wait)
+                if fresh is None:
+                    self.killswitch.trigger("no fresh frame after an uncertain step")
+                elif self._recoveries < MAX_RECOVERIES:
+                    self._recoveries += 1
+                    self.feedback.append(
+                        f"{cmd.raw} has an unknown outcome ({error.split(':')[0]}): {RECOVERY_HINTS['ledger_uncertain']}"
+                    )
+                else:
+                    self.killswitch.trigger("command outcome unknown")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                what = "was not retried" if error and error.startswith("ledger_not_retried") else "did not run"
+                self.feedback.append(f"{cmd.raw} {what} ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":

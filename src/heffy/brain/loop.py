@@ -297,7 +297,8 @@ def action_key(cmd: Command) -> str:
     ):
         return format_command(cmd)
     if cmd.verb in ELEMENT_VERBS:
-        return f"{cmd.verb} {a.get('table')}:{a['el']}"
+        text = f" {a['text']!r}" if a.get("text") is not None else ""
+        return f"{cmd.verb} {a.get('table')}:{a['el']}{text}"
     if cmd.verb == "copy":
         return f"copy {a['x']} {a['y']} {a['w']} {a['h']}"
     if cmd.verb == "type":
@@ -1429,7 +1430,7 @@ class Brain:
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
             return
-        if await self._ledger_skip(cmd, timing, assessment):
+        if await self._ledger_skip(cmd, timing, assessment, frame):
             return
         self._showed = True
         if cmd.verb == "inspect":
@@ -1805,10 +1806,10 @@ class Brain:
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
-        # The action ledger (issue #11): each planner turn starts new steps;
-        # only a repeated emission within a turn is the same step again.
+        # The action ledger (issue #11): keep the current step identity across
+        # turns; a fresh id is only allocated for a distinct occurrence.
         if hasattr(self.executor, "begin_turn"):
-            self.executor.begin_turn()
+            self.executor.begin_turn(frame.seq)
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -2067,20 +2068,21 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
-    async def _ledger_skip(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    async def _ledger_skip(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None, frame) -> bool:
         """The client's action ledger (issue #11), when this executor keeps
         step ids: the same step twice is sent once. Returns True when this
         line must not run: its step is on its way, applied (the client
         answered `already_applied`) or unknown (`uncertain`) — the planner
         reads the screen, never the same click, type or launch twice.
-        A failed step is re-sent only with the explicit `retry` flag."""
+        A failed step is re-sent with the explicit `retry` flag while the
+        planner stays on it."""
         begin = getattr(self.executor, "begin_step", None)
         if begin is None or cmd.verb not in MUTATING:
             return False
-        task = getattr(getattr(self.executor, "s", None), "current", None)
-        step_id = begin(cmd, task)
+        step_id = begin(cmd, frame.seq)
+        if step_id is None:
+            return False  # a direct call outside any task: no ids, no ledger
         state = self.executor.steps.get(step_id)
-        self.executor.step_retry = state == "failed"
         if state not in ("sent", "applied", "uncertain"):
             return False
         why = {"sent": "the same step is already being applied",

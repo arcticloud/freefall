@@ -230,36 +230,99 @@ impl LineContext {
 /// line to the session, `Some` is its result (`observed` or the error).
 pub type LineHook = Box<dyn FnMut(&WireCommand, &LineContext) -> Option<Result<Value, String>> + Send>;
 
+/// How a ledgered step ended: it was applied (or answered as already
+/// applied), it failed with a confirmed no effect (the only failure that may
+/// run again, and only with `retry`), or its outcome is uncertain (a partial
+/// or ambiguous failure, an interruption, or an unknown acknowledgement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerOutcome {
+    Applied,
+    Failed,
+    Uncertain,
+}
+
 /// One action step the app's ledger may already know (issue #11): the parts
-/// its idempotency key is made of.
+/// its idempotency key is made of. Only step ids bound to one command reach
+/// it; moves, releases and safety cleanup never carry one and are never
+/// ledgered.
 #[derive(Debug, Clone)]
 pub struct LedgerStep<'a> {
     /// The command as the brain sent it (`task_id`, `step_id`, `retry`).
     pub cmd: &'a WireCommand,
-    /// The parsed command line: the action kind and, for `type`, its text.
-    pub line: &'a Line,
+    /// The action kind (`click`, `type`, `copy`, ...).
+    pub kind: &'static str,
+    /// The action's own parameters except typed text (coordinates, keys,
+    /// element number, region, open target): hashed, never stored in clear.
+    pub detail: String,
+    /// Typed text, hashed by the ledger and never stored in clear.
+    pub text: Option<&'a str>,
     /// Private mode: the app instance input is bound to.
     pub app: Option<TargetBinding>,
     /// The display the session captures.
     pub display: u32,
     /// An element line: its table and number, with the element's own name
     /// (title or label) as the table the brain listed it in recorded it.
+    /// Retained by the ledger's first reservation, not recomputed later.
     pub element: Option<(String, u32, Option<String>)>,
 }
 
-/// The two moments the ledger sees a command: before it runs (its answer,
-/// when there is one, replaces the run) and with the result it will report.
+/// What the ledger hears about a command: before a side effect (its answer,
+/// when there is one, replaces the run), with the result it recorded, and
+/// when a task is safely retired.
 #[derive(Debug)]
 pub enum LedgerCall<'a> {
     Before(LedgerStep<'a>),
-    After(LedgerStep<'a>, &'a Result<Value, String>),
+    After {
+        cmd: &'a WireCommand,
+        outcome: LedgerOutcome,
+    },
+    Retire(&'a str),
 }
 
 /// The app's exactly-once ledger (issue #11). `Some(result)` before a
 /// command runs means "this step is already applied (or its outcome is
 /// unknown): run nothing, report this instead". Only commands the brain
-/// sent with a `step_id` and the session would really act on reach it.
+/// sent with both a `task_id` and a `step_id`, and that the session would
+/// really act on, reach it.
 pub type LedgerHook = Box<dyn FnMut(&LedgerCall<'_>) -> Option<Result<Value, String>> + Send>;
+
+/// True when an error is a confirmed no-effect refusal (checked before
+/// anything was posted), never a partial or ambiguous failure that may have
+/// already acted. Anything not certain here counts as uncertain.
+pub fn failure_is_no_effect(error: &str) -> bool {
+    let code = error.split(':').next().unwrap_or("").trim();
+    matches!(
+        code,
+        "bad_command"
+            | "no_target_app"
+            | "stale_target"
+            | "no_frame_mapping"
+            | "off_target_app"
+            | "element_disabled"
+            | "off_target_element"
+            | "background_focus"
+            | "ax_focus_failed"
+            | "open_not_found"
+            | "open_scheme_refused"
+            | "open_invalid_url"
+            | "open_launch_refused"
+            | "clipboard_busy"
+            | "ledger_storage_failed"
+            | "ledger_bad_ids"
+            | "ledger_conflict"
+    ) || error.starts_with("scroll distance exceeds")
+        || error.starts_with("drive mode was not set up")
+        || error.starts_with("the X server lacks XInput")
+}
+
+/// The ledger outcome of a side effect's result.
+pub fn ledger_outcome<T>(result: &Result<T, String>) -> LedgerOutcome {
+    match result {
+        Ok(_) => LedgerOutcome::Applied,
+        Err(e) if failure_is_no_effect(e) => LedgerOutcome::Failed,
+        Err(_) => LedgerOutcome::Uncertain,
+    }
+}
 
 /// The memory the brain keeps at most, in characters (`memory.set`).
 pub const MAX_MEMORY_CHARS: usize = 2000;
@@ -556,31 +619,105 @@ impl<T: Transport> Client<T> {
         self.ledger = Some(ledger);
     }
 
-    /// The ledger call for `c`, when the command carries a step id and the
-    /// session would really act on it (never a dry run, never a no-input line).
-    fn ledger_step<'a>(&self, c: &'a WireCommand, line: &'a Line) -> Option<LedgerStep<'a>> {
-        c.step_id.as_deref()?;
-        if !line.posts_input() || self.cfg.mode == Mode::DryRun {
-            return None;
-        }
-        let element = c.element.as_ref().and_then(|r| {
-            self.tables.iter().find(|(t, _)| *t == r.table).and_then(|(_, es)| {
-                es.iter()
-                    .find(|e| e.n == Some(r.n))
-                    .map(|e| (r.table.clone(), r.n, e.title.clone().or_else(|| e.label.clone())))
-            })
-        });
-        Some(LedgerStep {
-            cmd: c,
-            line,
-            app: self.binding(),
-            display: self.cfg.scope.display(),
-            element,
+    /// Both ids are required for the ledger (issue #11). A dry run posts
+    /// nothing and skips the ledger at each side-effect site; the launch step
+    /// is the one real effect that runs with the session's DryRun config.
+    fn ledger_enabled(&self, c: &WireCommand) -> bool {
+        self.ledger.is_some()
+            && c.step_id.as_deref().is_some_and(|s| !s.is_empty())
+            && c.task_id.as_deref().is_some_and(|t| !t.is_empty())
+    }
+
+    fn ledger_element(&self, c: &WireCommand) -> Option<(String, u32, Option<String>)> {
+        let r = c.element.as_ref()?;
+        self.tables.iter().find(|(t, _)| *t == r.table).and_then(|(_, es)| {
+            es.iter()
+                .find(|e| e.n == Some(r.n))
+                .map(|e| (r.table.clone(), r.n, e.title.clone().or_else(|| e.label.clone())))
         })
     }
 
-    fn ledger_call(&mut self, call: LedgerCall<'_>) -> Option<Result<Value, String>> {
-        (self.ledger.as_mut()?)(&call)
+    fn ledger_of_step<'a>(
+        &self,
+        c: &'a WireCommand,
+        kind: &'static str,
+        detail: String,
+        text: Option<&'a str>,
+    ) -> LedgerStep<'a> {
+        LedgerStep {
+            cmd: c,
+            kind,
+            detail,
+            text,
+            app: self.binding(),
+            display: self.cfg.scope.display(),
+            element: self.ledger_element(c),
+        }
+    }
+
+    /// The ledger step of a parsed line, or None for a line that never
+    /// touches the OS (moves and releases are never deduplicated: safety
+    /// cleanup moves the pointer back and lets go, and repeating one must
+    /// always run).
+    fn ledger_step<'a>(&self, c: &'a WireCommand, line: &'a Line) -> Option<LedgerStep<'a>> {
+        if !self.ledger_enabled(c) {
+            return None;
+        }
+        let btn = |b: crate::lines::Button| match b {
+            crate::lines::Button::Left => "left",
+            crate::lines::Button::Right => "right",
+            crate::lines::Button::Middle => "middle",
+        };
+        let (kind, detail, text): (&'static str, String, Option<&'a str>) = match line {
+            Line::Move { .. } | Line::Release { .. } | Line::Wait { .. } | Line::NoInput { .. } => return None,
+            Line::Click { x, y, button, count } => ("click", format!("{x} {y} {} {count}", btn(*button)), None),
+            Line::Double { x, y } => ("double", format!("{x} {y}"), None),
+            Line::Drag { x1, y1, x2, y2 } => ("drag", format!("{x1} {y1} {x2} {y2}"), None),
+            Line::Scroll { x, y, dx, dy } => ("scroll", format!("{x} {y} {dx} {dy}"), None),
+            Line::Type { text: t } => ("type", String::new(), Some(t.as_str())),
+            Line::Press { keys } => ("press", keys.join("+"), None),
+            Line::Hold { key } => ("hold", key.clone(), None),
+            Line::PressElement { n } => ("press_element", n.to_string(), None),
+            Line::TypeElement { n, text: t } => ("type_element", n.to_string(), Some(t.as_str())),
+            Line::FocusElement { n } => ("focus_element", n.to_string(), None),
+            Line::Open { target } => ("open", target.clone(), None),
+        };
+        Some(self.ledger_of_step(c, kind, detail, text))
+    }
+
+    /// The ledger step of a `copy X Y W H` line (the clipboard hook handles
+    /// it before core parses input).
+    fn ledger_copy<'a>(&self, c: &'a WireCommand) -> Option<LedgerStep<'a>> {
+        if !self.ledger_enabled(c) {
+            return None;
+        }
+        let mut toks = c.line.split_whitespace();
+        if !toks.next()?.eq_ignore_ascii_case("copy") {
+            return None;
+        }
+        let mut nums = [0i64; 4];
+        for n in &mut nums {
+            *n = toks.next()?.trim_matches(',').parse().ok()?;
+        }
+        let detail = format!("{} {} {} {}", nums[0], nums[1], nums[2], nums[3]);
+        Some(self.ledger_of_step(c, "copy", detail, None))
+    }
+
+    fn ledger_before(&mut self, step: LedgerStep<'_>) -> Option<Result<Value, String>> {
+        let h = self.ledger.as_mut()?;
+        h(&LedgerCall::Before(step))
+    }
+
+    fn ledger_after(&mut self, c: &WireCommand, outcome: LedgerOutcome) {
+        if let Some(h) = self.ledger.as_mut() {
+            let _ = h(&LedgerCall::After { cmd: c, outcome });
+        }
+    }
+
+    fn ledger_retire(&mut self, task: &str) {
+        if let Some(h) = self.ledger.as_mut() {
+            let _ = h(&LedgerCall::Retire(task));
+        }
     }
 
     /// The hook's result for `c`, when it handles the line.
@@ -1577,6 +1714,21 @@ impl<T: Transport> Client<T> {
                 } else {
                     self.tasks.remove(&key);
                 }
+                // A finished task is safely retired: its ledger records are
+                // never replayed again. The brain's ledger task id is the
+                // session id and the task number (issue #11).
+                if matches!(t.state.as_str(), "done" | "stopped")
+                    && let Some(session) = self.session.as_deref()
+                {
+                    let num = match &t.task_id {
+                        Value::Number(n) => Some(n.to_string()),
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    };
+                    if let Some(num) = num {
+                        self.ledger_retire(&format!("{session}:{num}"));
+                    }
+                }
                 if t.state == "active" {
                     let builtin = t.planned_by.as_deref() == Some("builtin");
                     let direct = builtin && self.launch_step() && t.local.as_deref() == Some("command")
@@ -1770,13 +1922,10 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
+        // Every side effect records its ledger step right after it runs (or
+        // answers before it runs); nothing is finalized here for a step the
+        // ledger answered.
         let outcome = self.run(c);
-        // Whatever came of it, the ledger records the step it let run.
-        if let Ok(line) = lines::parse(&c.line)
-            && let Some(step) = self.ledger_step(c, &line)
-        {
-            self.ledger_call(LedgerCall::After(step, &outcome));
-        }
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {
@@ -1800,30 +1949,77 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
-        if let Some(r) = self.client_line(c) {
+        // A `copy` line is the clipboard hook's side effect (core does not
+        // parse it): run its authorization first, then the ledger check
+        // immediately before the hook writes. Any other line the hook handles
+        // (drawing) runs before parsing as before.
+        let first = c
+            .line
+            .trim_start()
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .next()
+            .unwrap_or("");
+        let is_copy = first.eq_ignore_ascii_case("copy");
+        let mut copy_ledgered = false;
+        if is_copy && self.line_hook.is_some() {
+            let bound = self.binding().is_some();
+            safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, bound)?;
+            let acting = self.cfg.mode != Mode::DryRun && c.mode != Some(Mode::DryRun);
+            if acting && let Some(step) = self.ledger_copy(c) {
+                if let Some(r) = self.ledger_before(step) {
+                    return r;
+                }
+                copy_ledgered = true;
+            }
+            let res = self.client_line(c);
+            if copy_ledgered {
+                let outcome = match &res {
+                    Some(Ok(_)) => LedgerOutcome::Applied,
+                    Some(Err(e)) if failure_is_no_effect(e) => LedgerOutcome::Failed,
+                    Some(Err(_)) | None => LedgerOutcome::Uncertain,
+                };
+                // None means the hook did not handle it: nothing was written.
+                self.ledger_after(c, if res.is_none() { LedgerOutcome::Failed } else { outcome });
+            }
+            if let Some(r) = res {
+                return r;
+            }
+        } else if let Some(r) = self.client_line(c) {
             return r;
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
-        if c.launch == Some(true) && let Line::Open { target } = &line {
+        if c.launch == Some(true)
+            && let Line::Open { target } = &line
+        {
             if c.mode != Some(self.cfg.mode) {
                 return Err(open::LAUNCH_REFUSED.into());
             }
-            return self.open(target, true);
+            return self.open_line(c, &line, target, true);
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
-        // The ledger (issue #11) answers a step that is already applied,
-        // or whose outcome it cannot vouch for, before anything runs again.
-        if let Some(step) = self.ledger_step(c, &line)
-            && let Some(r) = self.ledger_call(LedgerCall::Before(step))
-        {
-            return r;
-        }
         if line.is_element() {
-            return self.run_element(c, &line);
+            // The ledger check comes before resolving the element from the
+            // table: an applied step whose table has since expired is still
+            // answered from its original reservation, never looked up anew.
+            if self.cfg.mode == Mode::DryRun {
+                return self.run_element(c, &line);
+            }
+            let step = self.ledger_step(c, &line);
+            let ledgered = step.is_some();
+            if let Some(step) = step
+                && let Some(r) = self.ledger_before(step)
+            {
+                return r;
+            }
+            let res = self.run_element(c, &line);
+            if ledgered {
+                self.ledger_after(c, ledger_outcome(&res));
+            }
+            return res;
         }
         if matches!(&line, Line::Release { key } if key == "all") {
             if self.cfg.mode == Mode::DryRun {
@@ -1834,7 +2030,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target, false);
+            return self.open_line(c, &line, target, false);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -1848,7 +2044,18 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        let step = self.ledger_step(c, &line);
+        let ledgered = step.is_some();
+        if let Some(step) = step
+            && let Some(r) = self.ledger_before(step)
+        {
+            return r;
+        }
+        let res = self.b.input.post(&events, self.cfg.mode, target);
+        if ledgered {
+            self.ledger_after(c, ledger_outcome(&res));
+        }
+        match res {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -1928,15 +2135,15 @@ impl<T: Transport> Client<T> {
     /// resolves the rest: dry-run only resolves, Background brings nothing
     /// forward, Drive brings what it opened forward and names it
     /// (`opened_app`, which the brain checks against the app in front).
-    fn open(&mut self, text: &str, launch: bool) -> Result<Value, String> {
+    fn open_line(&mut self, c: &WireCommand, line: &Line, text: &str, launch: bool) -> Result<Value, String> {
         let text = text.trim();
         let link = open::link(text)?;
-        let target = match &self.cfg.scope {
-            CaptureScope::Private { binding, name, .. } => Some((*binding, name.as_str())),
+        let target: Option<(crate::privacy::TargetBinding, String)> = match &self.cfg.scope {
+            CaptureScope::Private { binding, name, .. } => Some((*binding, name.clone())),
             CaptureScope::FullScreen { .. } => None,
         };
         if launch {
-            return self.launch(text, link.as_ref());
+            return self.launch(c, line, text, link.as_ref());
         }
         if target.is_some() && link.as_ref().is_some_and(|l| l.mailto) {
             return Err(open::OFF_TARGET.into());
@@ -1944,7 +2151,7 @@ impl<T: Transport> Client<T> {
         if !self.b.input.can_open() {
             // No launcher: only the target's own name may even be planned.
             let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-            if let Some((_, t)) = target
+            if let Some((_, t)) = &target
                 && (link.is_some() || app(text) != app(t))
             {
                 return Err(open::OFF_TARGET.into());
@@ -1954,13 +2161,24 @@ impl<T: Transport> Client<T> {
             }
             return Err(open::UNSUPPORTED.into());
         }
-        let out = self.b.input.open(&open::OpenRequest {
+        let step = self.ledger_step(c, line);
+        let ledgered = step.is_some();
+        if let Some(step) = step
+            && let Some(r) = self.ledger_before(step)
+        {
+            return r;
+        }
+        let res = self.b.input.open(&open::OpenRequest {
             text,
             link: link.as_ref(),
             mode: self.cfg.mode,
-            target,
+            target: target.as_ref().map(|(b, n)| (*b, n.as_str())),
             launch: false,
-        })?;
+        });
+        if ledgered {
+            self.ledger_after(c, ledger_outcome(&res));
+        }
+        let out = res?;
         let mut observed = json!({ "via": out.via, "open": out.kind.as_str() });
         if self.cfg.mode == Mode::Drive
             && let Some(app) = out.opened_app
@@ -1989,11 +2207,12 @@ impl<T: Transport> Client<T> {
     /// A real open with one-use authority tied to the person's own request.
     /// Only an installed app by name, a home folder or an HTTP(S) link can
     /// reach the launcher. Other commands still use the usual mode and scope.
-    fn launch(&mut self, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
+    fn launch(&mut self, c: &WireCommand, line: &Line, text: &str, link: Option<&open::Link>) -> Result<Value, String> {
         let wake = self.wake_name.as_deref();
-        let allowed = self.launch_task.as_ref().is_some_and(|(_, request, _)| {
-            open::launch_matches(without_wake_name(request, wake), text)
-        });
+        let allowed = self
+            .launch_task
+            .as_ref()
+            .is_some_and(|(_, request, _)| open::launch_matches(without_wake_name(request, wake), text));
         if !self.launch_step() || self.live_on() || !allowed {
             return Err(open::LAUNCH_REFUSED.into());
         }
@@ -2004,14 +2223,28 @@ impl<T: Transport> Client<T> {
         if !ok {
             return Err(open::LAUNCH_REFUSED.into());
         }
+        // The ledger check sits after the one-use authority was checked and
+        // immediately before the real launch: a repeated step never opens
+        // twice.
+        let step = self.ledger_step(c, line);
+        let ledgered = step.is_some();
+        if let Some(step) = step
+            && let Some(r) = self.ledger_before(step)
+        {
+            return r;
+        }
         self.launch_task = None;
-        let out = self.b.input.open(&open::OpenRequest {
+        let res = self.b.input.open(&open::OpenRequest {
             text,
             link,
             mode: Mode::DryRun,
             target: None,
             launch: true,
-        })?;
+        });
+        if ledgered {
+            self.ledger_after(c, ledger_outcome(&res));
+        }
+        let out = res?;
         let launched = out.via != "dry-run";
         if launched {
             let name = out.opened_app.clone().unwrap_or_else(|| text.to_string());

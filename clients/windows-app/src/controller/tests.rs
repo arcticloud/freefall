@@ -5676,12 +5676,17 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 /// the app's ledger hook and the fake OS backends (nothing on this machine
 /// is captured or touched).
 mod ledger_e2e {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use heffy_client_core::fakes;
-    use heffy_client_core::privacy::{CaptureScope, TargetBinding};
+    use heffy_client_core::open::{OpenKind, OpenOutcome};
+    use heffy_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
     use heffy_client_core::protocol::Mode;
+    use heffy_client_core::safety::ConfirmPolicy;
+    use heffy_client_core::session::{LineContext, OwnerAuth};
     use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
     use heffy_client_core::{Client, ClientConfig};
     use serde_json::{Value, json};
@@ -5719,6 +5724,10 @@ mod ledger_e2e {
     }
 
     fn session() -> (Client<MemTransport>, Brain, fakes::FakeHandles) {
+        session_ledger(Ledger::in_memory())
+    }
+
+    fn session_ledger(ledger: Ledger) -> (Client<MemTransport>, Brain, fakes::FakeHandles) {
         let (client_end, brain_end) = mem_pair();
         let (backends, handles) = fakes::backends(Some(APP));
         let mut cfg = ClientConfig::new("heffy-test/0.1");
@@ -5732,17 +5741,25 @@ mod ledger_e2e {
         brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
         let mut c = Client::new(cfg, client_end, backends);
         // Issue #11: the session consults the app's ledger before every step.
-        c.set_ledger(ledger::hook(Arc::new(Mutex::new(Ledger::in_memory()))));
+        c.set_ledger(ledger::hook(Arc::new(Mutex::new(ledger))));
         c.start(Duration::from_secs(1)).unwrap();
         brain.expect("session.create");
         (c, brain, handles)
     }
 
-    fn capture(brain: &mut Brain, mut c: &mut Client<MemTransport>) {
+    fn capture(brain: &mut Brain, c: &mut Client<MemTransport>) {
         assert!(c.capture_once().unwrap());
         brain.expect("media");
         brain.expect("media.frame.meta");
-        brain.expect("ax.elements");
+        let ax = brain.expect("ax.elements");
+        let _ = ax;
+    }
+
+    fn capture_table(brain: &mut Brain, c: &mut Client<MemTransport>) -> String {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements")["table"].as_str().unwrap().to_string()
     }
 
     fn click(step_id: &str, cmd_id: &str, retry: bool) -> Value {
@@ -5821,5 +5838,225 @@ mod ledger_e2e {
         // And a fresh step (the planner went on and came back) runs too.
         let r = results(&mut brain, &mut c, json!([click("s2", "c4", false)]));
         assert_eq!(r[0]["observed"].get("status"), None);
+    }
+
+    fn line(step_id: &str, cmd_id: &str, line: &str, mode: &str) -> Value {
+        json!({
+            "cmd_id": cmd_id, "line": line, "frame_seq": 1, "mode": mode,
+            "task_id": "7", "step_id": step_id, "retry": false,
+        })
+    }
+
+    #[test]
+    fn a_partial_post_is_uncertain_and_never_repeats_even_with_retry() {
+        let (mut c, mut brain, h) = session();
+        capture(&mut brain, &mut c);
+        // Fail after the first of the click's events: the click was partly
+        // carried out (a move went out), so its outcome is uncertain.
+        *h.fail_after.borrow_mut() = Some(1);
+        let r = results(&mut brain, &mut c, json!([click("s1", "c1", false)]));
+        assert_eq!(r[0]["ok"], json!(false), "{:?}", r[0]);
+        let after_one = h.posted.borrow().len();
+        assert_eq!(after_one, 1, "one event went out before the failure");
+        let r = results(&mut brain, &mut c, json!([click("s1", "c2", false)]));
+        assert_eq!(r[0]["observed"]["status"], json!("uncertain"), "{:?}", r[0]);
+        let r = results(&mut brain, &mut c, json!([click("s1", "c3", true)]));
+        assert_eq!(r[0]["observed"]["status"], json!("uncertain"), "{:?}", r[0]);
+        assert_eq!(h.posted.borrow().len(), after_one, "an uncertain step never repeats");
+    }
+
+    #[test]
+    fn lost_acknowledgement_or_partial_error_in_a_step_is_uncertain() {
+        // The hook classifies partial input errors as Uncertain; the ledger
+        // refuses both a plain re-send and a retry flag for them.
+        let (mut c, mut brain, h) = session();
+        capture(&mut brain, &mut c);
+        *h.fail_after.borrow_mut() = Some(1);
+        let r = results(&mut brain, &mut c, json!([click("s1", "c1", false)]));
+        assert_eq!(r[0]["ok"], json!(false));
+        // Inspect the persisted state through the hook's response.
+        let again = results(&mut brain, &mut c, json!([click("s1", "c2", true)]));
+        assert_eq!(again[0]["observed"]["status"], json!("uncertain"));
+        assert_eq!(h.posted.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_storage_failure_blocks_the_input_and_says_so() {
+        let dir = crate::settings::temp_dir("ledger-e2e");
+        let path = dir.join("ledger.json");
+        std::fs::create_dir(&path).unwrap(); // cannot be renamed over: the write fails
+        let (mut c, mut brain, h) = session_ledger(Ledger::load_at(path));
+        capture(&mut brain, &mut c);
+        let r = results(&mut brain, &mut c, json!([click("s1", "c1", false)]));
+        assert_eq!(r[0]["ok"], json!(false), "{:?}", r[0]);
+        let err = r[0]["error"].as_str().unwrap();
+        assert!(err.starts_with("ledger_storage_failed:"), "{err}");
+        assert!(
+            h.posted.borrow().is_empty(),
+            "nothing is posted without the durable record"
+        );
+        assert_eq!(clicks(&h), 0);
+    }
+
+    #[test]
+    fn a_clipboard_copy_is_written_once_on_replay() {
+        let (mut c, mut brain, _h) = session();
+        capture(&mut brain, &mut c);
+        let writes = Arc::new(Mutex::new(0usize));
+        let w = writes.clone();
+        c.set_line_hook(Box::new(
+            move |cmd: &heffy_client_core::protocol::WireCommand, _ctx: &LineContext| {
+                if cmd.line.split_whitespace().next() == Some("copy") {
+                    *w.lock().unwrap() += 1;
+                    return Some(Ok(json!({"via": "clipboard", "width": 2, "height": 1})));
+                }
+                None
+            },
+        ));
+        let copy = line("s1", "c1", "copy 0 0 2 1", "background");
+        let r = results(&mut brain, &mut c, json!([copy]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(r[0]["observed"]["via"], json!("clipboard"));
+        assert_eq!(*writes.lock().unwrap(), 1);
+        let copy_again = line("s1", "c2", "copy 0 0 2 1", "background");
+        let r = results(&mut brain, &mut c, json!([copy_again]));
+        assert_eq!(r[0]["observed"]["status"], json!("already_applied"), "{:?}", r[0]);
+        assert_eq!(*writes.lock().unwrap(), 1, "the clipboard write ran once");
+        // A different step copies again.
+        let copy_new = line("s2", "c3", "copy 0 0 2 1", "background");
+        let r = results(&mut brain, &mut c, json!([copy_new]));
+        assert_eq!(r[0]["observed"]["status"], Value::Null);
+        assert_eq!(*writes.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn an_applied_element_step_answers_after_its_table_expires() {
+        let (mut c, mut brain, h) = session();
+        let node = |title: &str| AxNode {
+            role: "button".into(),
+            title: Some(title.into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [10, 10, 100, 20],
+            ..Default::default()
+        };
+        *h.tree.borrow_mut() = vec![node("Save")];
+        let table = capture_table(&mut brain, &mut c);
+        let cmd = |step_id: &str, cmd_id: &str, table: &str| {
+            json!({
+                "cmd_id": cmd_id, "line": "press #1", "frame_seq": 1, "mode": "background",
+                "task_id": "7", "step_id": step_id, "retry": false,
+                "element": {"table": table, "n": 1},
+            })
+        };
+        let r = results(&mut brain, &mut c, json!([cmd("s1", "c1", &table)]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
+        assert_eq!(h.acted.borrow().len(), 1);
+        // Expire the first table: more distinct tables than KEEP_TABLES.
+        for i in 0..10 {
+            *h.tree.borrow_mut() = vec![node(&format!("Other{i}"))];
+            capture(&mut brain, &mut c);
+        }
+        // The identical re-send still names the old table, now gone.
+        let r = results(&mut brain, &mut c, json!([cmd("s1", "c2", &table)]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(
+            r[0]["observed"],
+            json!({"via": "ledger", "status": "already_applied", "task_id": "7", "step_id": "s1"})
+        );
+        assert_eq!(h.acted.borrow().len(), 1, "the element action ran once");
+    }
+
+    #[test]
+    fn a_finished_task_retires_its_records() {
+        let dir = crate::settings::temp_dir("ledger-e2e");
+        let path = dir.join("ledger.json");
+        let (mut c, mut brain, _h) = session_ledger(Ledger::load_at(path.clone()));
+        capture(&mut brain, &mut c);
+        let cmd = json!([{
+            "cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background",
+            "task_id": "s_1:7", "step_id": "s1", "retry": false,
+        }]);
+        let r = results(&mut brain, &mut c, cmd);
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("s_1:7"), "{saved}");
+        // The brain reports the task done: its records are safely retired.
+        brain.say("task.updated", json!({"task_id": 7, "state": "done", "title": "done"}));
+        c.pump(T).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("s_1:7"), "retired task still in the ledger: {saved}");
+    }
+
+    #[test]
+    fn a_real_instant_launch_runs_once_on_replay() {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let launched = Rc::new(RefCell::new(0usize));
+        let l = launched.clone();
+        *h.opener.borrow_mut() = Some(Box::new(move |req| {
+            *l.borrow_mut() += 1;
+            Ok(OpenOutcome {
+                kind: if req.link.is_some() {
+                    OpenKind::Url
+                } else {
+                    OpenKind::App
+                },
+                via: if req.launch { "shell" } else { "dry-run" },
+                opened_app: req.launch.then(|| "FixtureApp".into()),
+                exe: None,
+            })
+        }));
+        let mut cfg = ClientConfig::new("heffy-windows/0.2");
+        cfg.mode = Mode::DryRun;
+        cfg.open_launch = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+        cfg.owner = Some(OwnerAuth {
+            nonce: "a".repeat(32),
+            app_proof: "1".repeat(64),
+            expected_brain_proof: "2".repeat(64),
+        });
+        let mut brain = Brain(brain_end);
+        brain.say(
+            "session.created",
+            json!({"session": "s_1", "brain": "heffy/0.2", "owner_proof": "2".repeat(64), "wake": true}),
+        );
+        let mut c = Client::new(cfg, client_end, backends);
+        c.set_ledger(ledger::hook(Arc::new(Mutex::new(Ledger::in_memory()))));
+        c.start(Duration::from_secs(1)).unwrap();
+        let create = brain.expect("session.create");
+        assert!(
+            create["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("open.launch"))
+        );
+        c.send_text("open FixtureApp").unwrap();
+        brain.expect("input.text.append");
+        brain.say(
+            "task.updated",
+            json!({"task_id": "t1", "state": "active", "title": "open FixtureApp",
+                   "origin": "user", "planned_by": "builtin", "local": "command"}),
+        );
+        c.pump(T).unwrap();
+        let launch = |step_id: &str, cmd_id: &str| {
+            json!({
+                "cmd_id": cmd_id, "line": "open \"FixtureApp\"", "frame_seq": 1,
+                "mode": "dry-run", "launch": true, "task_id": "7", "step_id": step_id, "retry": false,
+            })
+        };
+        let r = results(&mut brain, &mut c, json!([launch("s1", "k1")]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(
+            r[0]["observed"],
+            json!({"via": "shell", "open": "app", "launched": true})
+        );
+        assert_eq!(*launched.borrow(), 1);
+        // Replay the same step: the one-use authority is spent, so it is
+        // refused and never launches a second time.
+        let r = results(&mut brain, &mut c, json!([launch("s1", "k2")]));
+        assert_eq!(r[0]["ok"], json!(false), "{:?}", r[0]);
+        assert_eq!(*launched.borrow(), 1, "the real launch ran once");
     }
 }

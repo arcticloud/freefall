@@ -222,6 +222,10 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # The action ledger's step id bound to this one command (issue #11), set
+    # by WireSink.begin_step; copied by dataclasses.replace. None for moves,
+    # releases and safety cleanup, which are never deduplicated.
+    step_id: str | None = field(default=None, compare=False, repr=False)
 
     def summary(self) -> str:
         return self.raw

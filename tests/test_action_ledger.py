@@ -1,13 +1,20 @@
 """The exactly-once ledger of task actions (issue #11).
 
-- every action line the brain sends carries the task's id and a step id,
-  unique within the task and reused only while the planner is still on the
-  same step;
-- the same step twice is sent once: the duplicate is skipped and the
-  planner is told to read the screen instead;
-- a step whose client answer says `already_applied` is never re-sent;
-- an `uncertain` or `not_retried` answer reaches the planner as a hint,
-  never as a command to repeat blindly.
+- every action line the brain sends carries a durable, globally unique task id
+  (the session's fresh UUID plus the task number) and a step id bound to that
+  one Command;
+- a duplicate planner emission is sent once; A, B, A are three steps; a
+  distinct occurrence in a new turn gets a fresh id; a continuation after
+  already_applied keeps its id;
+- direct Live/MCP/Insert calls outside any task send no ids at all;
+- a failed step (confirmed no-effect) is re-sent with `retry: true` across
+  replanning and keeps both ids;
+- an uncertain answer keeps the unresolved id, recovers in background and
+  Drive alike, says the outcome is unknown (not "did not run"), and needs a
+  fresh capture before the action may be repeated;
+- moves, releases and safety cleanup never carry a step id;
+- consecutive identical authored routine steps (and el_type with different
+  text) each get their own id.
 
 No sockets beyond the brain's own loopback pipe, no models, no OS input.
 """
@@ -19,12 +26,13 @@ from types import SimpleNamespace
 import pytest
 
 from heffy.clock import SessionClock
-from heffy.commands import parse_line
+from heffy.brain.loop import action_key
+from heffy.commands import MUTATING, parse_line
 from heffy.providers.fake import FakeProvider
 from heffy.server.dispatch import RECOVERY_HINTS, WireSink, recoverable
 
 from brain_host import as_brain_host
-from test_server import client, send
+from test_server import client, frame, send
 
 
 @pytest.fixture(autouse=True)
@@ -43,9 +51,9 @@ def cmd(line: str):
     return parsed
 
 
-def sink() -> WireSink:
-    # WireSink needs only the session's clock for the step bookkeeping.
-    return WireSink(SimpleNamespace(clock=SessionClock()))
+def sink(session_id="s_test", current=7):
+    s = SimpleNamespace(clock=SessionClock(), id=session_id, current=current)
+    return WireSink(s)
 
 
 def test_step_ids_are_fresh_for_a_new_step_and_reused_for_a_duplicate():
@@ -53,46 +61,119 @@ def test_step_ids_are_fresh_for_a_new_step_and_reused_for_a_duplicate():
     click = cmd("click 4 6")
     again = cmd("click 4, 6")  # same action, written with a comma
     other = cmd("click 8 8")
-    assert w.begin_step(click, 7) == "s1"
-    # The same action again, still the planner's current step: the same id.
-    assert w.begin_step(again, 7) == "s1"
-    assert w.begin_step(other, 7) == "s2"
-    # A new planner turn: the same action is a new occurrence, a new step.
-    w.begin_turn()
-    assert w.begin_step(click, 7) == "s3"
-    # Another task: the ids start over under their own task.
-    assert w.begin_step(click, 8) == "s1"
-    assert w.step_task == 8 and list(w.steps) == ["s1"]
+    w.begin_turn(17)
+    assert w.begin_step(click, 17) == "s1"
+    assert click.step_id == "s1", "the id is bound to this command"
+    # The same action again in this planner turn is the same step.
+    assert w.begin_step(again, 17) == "s1"
+    assert w.begin_step(other, 17) == "s2"
+    # A new planner turn after an applied step is a distinct occurrence.
+    w.steps["s1"] = "applied"
+    w.begin_turn(18)
+    assert w.begin_step(click, 18) == "s3"
+    # A continuation after already_applied keeps the held id across turns.
+    w.steps["s3"] = "applied"
+    w.held_step_id = "s3"
+    w.begin_turn(19)
+    assert w.begin_step(click, 19) == "s3"
+    # Another session is globally distinct: the task id carries the session id.
+    assert w.ledger_task_id() == "s_test:7"
+    assert w.ledger_task_id() != sink("s_other", 7).ledger_task_id()
 
 
-def test_a_step_the_client_reported_failed_rides_a_retry():
+def test_a_failed_step_is_retried_across_a_new_turn_with_the_same_ids():
     w = sink()
     click = cmd("click 4 6")
-    w.begin_step(click, 7)
-    assert w.step_retry is False
-    w.steps[w.step_id] = "failed"
-    # The brain re-sends the step: begin_step keeps the id, and the retry
-    # flag is the caller's read of the failed state.
-    assert w.begin_step(click, 7) == "s1"
-    w.step_retry = w.steps.get(w.step_id) == "failed"
-    assert w.step_retry is True
+    w.begin_turn(17)
+    sid = w.begin_step(click, 17)
+    w.steps[sid] = "failed"
+    # A new planner turn (after the failure interrupted the previous one)
+    # keeps the same failed step, so execute sends the explicit retry flag.
+    w.begin_turn(18)
+    assert w.begin_step(click, 18) == sid
+    assert w.steps[sid] == "failed"
 
 
-def test_uncertain_and_not_retried_answers_reach_the_planner_as_hints():
+def test_uncertain_keeps_its_id_on_the_old_frame_and_needs_a_fresh_capture():
+    w = sink()
+    click = cmd("click 4 6")
+    w.begin_turn(17)
+    sid = w.begin_step(click, 17)
+    w.steps[sid] = "uncertain"
+    w.uncertain_after_seq = 17
+    # Same/pre-action frame: the unresolved id stays, so the line is skipped.
+    w.begin_turn(17)
+    assert w.begin_step(click, 17) == sid
+    assert w.steps[sid] == "uncertain"
+    # A fresh capture makes a deliberate repeat a new step.
+    w.begin_turn(18)
+    assert w.begin_step(click, 18) != sid
+
+
+def test_authored_routine_steps_each_get_their_own_id():
+    # A saved routine (or an instant raw batch) is not a planner turn: two
+    # consecutive identical authored scrolls are two steps, never a duplicate.
+    w = sink()
+    first = cmd("scroll 640 360 0 3")
+    second = cmd("scroll 640 360 0 3")
+    one = w.begin_step(first, 17)
+    w.steps[one] = "applied"
+    two = w.begin_step(second, 18)
+    assert one != two and second.step_id == two
+    # The same holds for the wire task channel: both reach the wire.
+    assert one and two
+
+
+def test_el_type_with_different_text_makes_distinct_steps():
+    class Table:
+        table = "t1"
+
+        def get(self, n):
+            return {"role": "field", "title": "Name", "enabled": True, "x": 1, "y": 2, "w": 30, "h": 10}
+
+    table = Table()
+    a = parse_line('type #1 "Ann"', width=1280, height=800, elements=table)
+    b = parse_line('type #1 "Bob"', width=1280, height=800, elements=table)
+    assert action_key(a) != action_key(b)
+    w = sink()
+    w.begin_turn(17)
+    one = w.begin_step(a, 17)
+    two = w.begin_step(b, 17)
+    assert one != two
+    assert w.steps[one] == "planned" and w.steps[two] == "planned"
+
+
+def test_moves_and_releases_are_never_ledgered_action_lines():
+    assert "move" not in MUTATING and "release" not in MUTATING
+    w = sink()
+    w.begin_turn(17)
+    click = cmd("click 4 6")
+    sid = w.begin_step(click, 17)
+    w.steps[sid] = "applied"
+    # A later move/release is a different command and is never given the
+    # click's id by begin_step (the loop only calls it for MUTATING lines).
+    move = cmd("move 4 6")
+    assert move.step_id is None
+    assert "move" not in MUTATING
+
+
+def test_uncertain_and_not_retried_answers_recover_in_every_mode():
     for error in ("ledger_uncertain", "ledger_not_retried"):
         hint = recoverable(f"{error}: ...", "background")
         assert hint == RECOVERY_HINTS[error], error
-        assert recoverable(f"{error}: ...", "drive") is None
+        # Never stopping outright in Drive: these are recoverable there too.
+        assert recoverable(f"{error}: ...", "drive") == RECOVERY_HINTS[error]
+    # Ordinary refusals keep the old background/dry-run rule.
+    assert recoverable("stale_target", "drive") is None
 
 
 class Scripted(FakeProvider):
-    """One planner turn streams its turn's lines; the done verification may
-    ask for more turns, and every turn after the first says done."""
+    """One planner turn streams its turn's lines; every turn after the last
+    listed one says done."""
 
-    def __init__(self, turns: list[str], applied=None):
+    def __init__(self, turns: list[str]):
         super().__init__(script="")
         self.turns = turns
-        self.applied = applied
 
     async def stream(self, *a, **kw):
         self.calls.append({"messages": a, "images": 0})
@@ -104,8 +185,19 @@ def send_script(monkeypatch, script):
     monkeypatch.setattr("heffy.server.session.get_provider", lambda *_: script)
 
 
-async def finish(ws, s, applied_status=False, uncertain=False):
-    """Ack every command until the task ends. Returns the lines the brain
+def line_info(c):
+    return dict(
+        line=c["line"],
+        step_id=c.get("step_id"),
+        task_id=c.get("task_id"),
+        retry=c.get("retry"),
+        cmd_id=c["cmd_id"],
+    )
+
+
+async def finish(ws, s, respond=None):
+    """Ack every command until the task ends. `respond(info, n)` returns
+    {"ok", "error", "observed", "fresh_frame"}. Returns the lines the brain
     sent, in order."""
     await send(ws, "input.text.append", text="do it")
     lines = []
@@ -114,32 +206,42 @@ async def finish(ws, s, applied_status=False, uncertain=False):
         ev = json.loads(raw)
         if ev["type"] == "computer.commands":
             c = ev["data"]["cmds"][0]
-            lines.append(dict(line=c["line"], step_id=c.get("step_id"), task_id=c.get("task_id"), retry=c.get("retry")))
-            observed = None
-            if c["line"].startswith("click") and applied_status:
-                observed = {"via": "ledger", "status": "already_applied", "step_id": c.get("step_id")}
-            if c["line"].startswith("click") and uncertain:
-                observed = {"via": "ledger", "status": "uncertain", "step_id": c.get("step_id")}
-            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True, observed=observed)])
+            info = line_info(c)
+            lines.append(info)
+            spec = respond(info, len(lines)) if respond else {}
+            result = dict(
+                cmd_id=c["cmd_id"],
+                at=1,
+                ok=spec.get("ok", True),
+                observed=spec.get("observed"),
+            )
+            if spec.get("error") is not None:
+                result["error"] = spec["error"]
+            await send(ws, "computer.command.results", results=[result])
+            if spec.get("fresh_frame") is not None:
+                await asyncio.sleep(0.02)
+                await ws.send(frame(spec["fresh_frame"]))
         elif ev["type"] == "task.updated" and ev["data"].get("state") == "done":
             return lines
 
 
+def app_create():
+    return dict(platform="macos", target_app="FixtureApp", capture="app")
+
+
 def test_a_repeated_step_is_sent_once(monkeypatch):
-    # The gate is built for the session's platform; the brain host is
-    # pinned too, so the test runs the same on every runner.
     as_brain_host(monkeypatch, "macos")
     send_script(monkeypatch, Scripted(["click 4 6\nclick 4 6\n", 'done "ok"']))
 
     async def run():
-        create = dict(platform="macos", target_app="FixtureApp", capture="app")
-        async with client("background", **create) as (ws, s):
+        async with client("background", **app_create()) as (ws, s):
             lines = await finish(ws, s)
-            # The first emission goes out with the task's id and a step id.
             assert lines[0]["line"] == "click 4 6" and lines[0]["step_id"] == "s1", lines[:2]
-            assert lines[0]["task_id"].isdigit() and int(lines[0]["task_id"]) >= 1, lines[0]
+            # Durable, globally unique task id (session id + task number), not
+            # a number that restarts with the brain.
+            assert isinstance(lines[0]["task_id"], str) and lines[0]["task_id"].startswith("s_")
+            assert lines[0]["task_id"].endswith(":1"), lines[0]["task_id"]
             assert lines[0]["retry"] is None
-            # The duplicate never gets a command: the planner went on to done.
             clicks = [l for l in lines if l["line"] == "click 4 6"]
             assert [c["step_id"] for c in clicks] == ["s1"], lines
             assert len(s.acted) == 1, s.acted
@@ -147,45 +249,240 @@ def test_a_repeated_step_is_sent_once(monkeypatch):
     asyncio.run(run())
 
 
-def test_an_already_applied_answer_stops_the_step(monkeypatch):
-    # The gate is built for the session's platform; the brain host is
-    # pinned too, so the test runs the same on every runner.
+def test_task_ids_never_collide_across_brain_restarts(monkeypatch):
     as_brain_host(monkeypatch, "macos")
-    send_script(monkeypatch, Scripted(["click 4 6\nclick 4 6\n", 'done "ok"']))
+    seen = []
+
+    async def one():
+        send_script(monkeypatch, Scripted(["click 4 6\n", 'done "ok"']))
+        async with client("background", **app_create()) as (ws, s):
+            seen.extend(await finish(ws, s))
+
+    asyncio.run(one())
+    asyncio.run(one())
+    ids = [l["task_id"] for l in seen if l["line"].startswith("click")]
+    assert len(ids) == 2 and ids[0] != ids[1], ids
+
+
+def test_a_b_a_are_three_steps_and_run_three_times(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(["click 4 6\nclick 8 8\nclick 4 6\n", 'done "ok"']))
 
     async def run():
-        create = dict(platform="macos", target_app="FixtureApp", capture="app")
-        async with client("background", **create) as (ws, s):
-            lines = await finish(ws, s, applied_status=True)
-            # The step the client reports applied is never sent again.
-            clicks = [l for l in lines if l["line"] == "click 4 6"]
-            assert [c["step_id"] for c in clicks] == ["s1"], lines
-            assert lines[0]["step_id"] == "s1"
+        async with client("background", **app_create()) as (ws, s):
+            lines = await finish(ws, s)
+            clicks = [l for l in lines if l["line"].startswith("click")]
+            assert len(clicks) == 3, lines
+            assert len({l["step_id"] for l in clicks}) == 3, clicks
+            assert len({l["task_id"] for l in clicks}) == 1
+            assert len(s.acted) == 3
 
     asyncio.run(run())
 
 
-def test_an_uncertain_answer_recovers_and_does_not_repeat_blindly(monkeypatch):
-    # The gate is built for the session's platform; the brain host is
-    # pinned too, so the test runs the same on every runner.
+def test_a_distinct_occurrence_in_the_next_turn_gets_a_fresh_id(monkeypatch):
     as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(["click 4 6\n", "click 4 6\n", 'done "ok"']))
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            lines = await finish(ws, s)
+            clicks = [l for l in lines if l["line"] == "click 4 6"]
+            assert len(clicks) == 2, lines
+            assert clicks[0]["step_id"] != clicks[1]["step_id"], clicks
+            assert clicks[0]["task_id"] == clicks[1]["task_id"]
+            assert len(s.acted) == 2
+
+    asyncio.run(run())
+
+
+def test_an_already_applied_answer_stops_the_step_within_and_across_turns(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(["click 4 6\nclick 4 6\n", "click 4 6\n", 'done "ok"']))
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            def respond(info, n):
+                if info["line"] == "click 4 6":
+                    return {"observed": {"via": "ledger", "status": "already_applied", "step_id": info["step_id"]}}
+                return {}
+
+            lines = await finish(ws, s, respond)
+            clicks = [l for l in lines if l["line"] == "click 4 6"]
+            # One command only: the duplicate in the turn and the re-emission
+            # after already_applied in the next turn never get a new id or run.
+            assert [c["step_id"] for c in clicks] == ["s1"], lines
+            assert len(s.acted) == 1
+
+    asyncio.run(run())
+
+
+def test_a_failed_step_is_resent_with_retry_and_the_same_ids(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(["click 4 6\n", "click 4 6\n", 'done "ok"']))
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            def respond(info, n):
+                if n == 1:
+                    # Confirmed no-effect failure from the client.
+                    return {"ok": False, "error": "element_disabled"}
+                return {}
+
+            lines = await finish(ws, s, respond)
+            clicks = [l for l in lines if l["line"] == "click 4 6"]
+            assert len(clicks) == 2, lines
+            first, second = clicks
+            assert first["step_id"] == second["step_id"] == "s1"
+            assert first["task_id"] == second["task_id"]
+            assert first["retry"] is None, "the first send is not a retry"
+            assert second["retry"] is True, "the explicit retry keeps both ids and sets retry"
+            assert len(s.acted) == 1, "only the retried send succeeded"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_uncertain_recovers_in_either_mode_and_needs_a_fresh_capture(monkeypatch, mode):
+    as_brain_host(monkeypatch, "macos")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     send_script(monkeypatch, Scripted(["click 4 6\n", 'done "ok"']))
 
     async def run():
-        create = dict(platform="macos", target_app="FixtureApp", capture="app")
-        async with client("background", **create) as (ws, s):
-            lines = await finish(ws, s, uncertain=True)
-            # The task recovers: the hint reaches the planner, which says
-            # done after reading the screen; the click is not re-sent by
-            # itself (the planner, not the ledger, decides from the screen).
-            clicks = [l for l in lines if l["line"] == "click 4 6"]
-            assert [c["step_id"] for c in clicks] == ["s1"], lines
+        create = app_create()
+        create["confirmations"] = False
+        if mode == "drive":
+            create["drive_consent"] = True
+        async with client(mode, **create) as (ws, s):
+            if mode == "drive":
+                s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="do it")
+            first = None
+            seen = []
+            while first is None:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                seen.append(ev)
+                if ev["type"] == "computer.commands":
+                    first = ev["data"]["cmds"][0]
+                elif ev["type"] == "error" or (
+                    ev["type"] == "task.updated" and ev["data"].get("state") in ("done", "stopped")
+                ):
+                    raise AssertionError(f"no command: {seen}")
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=first["cmd_id"], at=1, ok=True,
+                              observed={"via": "ledger", "status": "uncertain", "step_id": first["step_id"]})],
+            )
+            # No fresh capture yet: the run must wait, neither ending nor
+            # re-sending a new step on the pre-action frame.
+            await asyncio.sleep(0.35)
+            assert not s.job.done(), "the run waits for a fresh capture"
+            await asyncio.sleep(0.02)
+            await ws.send(frame(18))
+            state = None
+            while state is None:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if ev["type"] == "computer.commands":
+                    c = ev["data"]["cmds"][0]
+                    assert not c["line"].startswith("click"), f"an uncertain step was re-sent: {c}"
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                elif ev["type"] == "task.updated" and ev["data"].get("state") in ("done", "stopped"):
+                    state = ev["data"]["state"]
+            assert state == "done", f"uncertain recovered in {mode}, got {state}"
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("verb_line", ['type "hello"', "press Enter", "open Notepad", "scroll 640 360 0 3"])
-def test_every_action_line_gets_a_step_id(verb_line):
-    w = sink()
-    assert w.begin_step(cmd(verb_line), 3) == "s1"
-    assert w.step_id == "s1" and w.steps["s1"] == "planned"
+def test_uncertain_repeat_after_a_fresh_capture_is_a_new_step(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(["click 4 6\n", "click 4 6\n", 'done "ok"']))
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            def respond(info, n):
+                if n == 1:
+                    return {"observed": {"via": "ledger", "status": "uncertain", "step_id": info["step_id"]},
+                            "fresh_frame": 18}
+                return {}
+
+            lines = await finish(ws, s, respond)
+            clicks = [l for l in lines if l["line"] == "click 4 6"]
+            assert len(clicks) == 2, lines
+            assert clicks[0]["step_id"] != clicks[1]["step_id"], clicks
+            assert clicks[0]["task_id"] == clicks[1]["task_id"]
+            assert len(s.acted) == 1, "the uncertain send is not repeated under its old id"
+
+    asyncio.run(run())
+
+
+def test_uncertain_feedback_does_not_say_the_action_did_not_run(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            sent = []
+
+            async def fake_request(key, kind, timeout, **data):
+                if kind == "computer.commands":
+                    sent.append(data["cmds"][0])
+                    # A fresh capture is waiting when the uncertain answer returns.
+                    s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now()))
+                    return {"ok": True, "at": 1.0, "observed": {"via": "ledger", "status": "uncertain"}}
+                return None  # acknowledgement lost
+
+            s.request = fake_request
+            b = s.brain(planning=True)
+            b.task = "do it"
+            s.current = 1  # a task is active; its ledger task id is sent
+            cmd_line = cmd("click 4 6")
+            from heffy.clock import ActionTiming
+            from heffy.types import Frame
+
+            # Feed one frame so the ring has one (its seq is the ring's next).
+            f = s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now()))
+            t = ActionTiming(1, 1, "click 4 6", f.t, 0, 0, 0, 0)
+            await b._dispatch(cmd_line, t, f)
+            text = "\n".join(b.feedback)
+            assert "unknown outcome" in text and "did not run" not in text, (
+                text, b.confirmed, [(t.command, t.extra) for t in b.timings], sent
+            )
+
+    asyncio.run(run())
+
+
+def test_direct_live_and_mcp_calls_send_no_ledger_ids(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=["click 4 6"]))
+            c = None
+            while c is None:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if ev["type"] == "computer.commands":
+                    c = ev["data"]["cmds"][0]
+            assert "task_id" not in c and "step_id" not in c and "retry" not in c, c
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await work
+            assert "click 4 6 (ok)" in await work
+
+    asyncio.run(run())
+
+
+def test_reading_its_own_scan_is_not_sent_with_ids_either(monkeypatch):
+    # An older brain behaviour stays: commands without a task id are not
+    # ledgered, and no step id is invented for them.
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("dry-run", **app_create()) as (ws, s):
+            s.current = None
+            b = s.brain(model=Scripted(["click 4 6\n"]), planning=True)
+            assert b.executor.ledger_task_id() is None
+            c = cmd("click 4 6")
+            b.executor.begin_turn(1)
+            assert b.executor.begin_step(c, 1) is None
+            assert c.step_id is None
+
+    asyncio.run(run())
