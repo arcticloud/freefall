@@ -551,8 +551,13 @@ fn the_update_worker_runs_only_the_installed_brain_and_holds_what_it_verifies() 
     let worker = &worker[..worker.find("impl UpdatePort for UpdateWorker").unwrap()];
     assert!(!worker.contains("run(&me"), "a request runs through run_for, which never searches PATH on an install");
     // The three request sites (check, download, verify) all run the installed
-    // brain; the wrapping for the retry may split the call over lines.
-    assert_eq!(worker.matches("&me,").count(), 3);
+    // brain. Whitespace is removed, so a rewrap cannot weaken the test.
+    let flat = worker.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert_eq!(
+        flat.matches("run_for(installed,&me").count(),
+        3,
+        "check, download and verify each run the installed brain"
+    );
     let verify = &worker[worker.find("UpdateReq::Verify").unwrap()..];
     assert!(verify.contains("hold_kept(&f)"), "the kept files are held while the brain verifies them");
     assert!(verify.find("hold_kept(&f)").unwrap() < verify.find("run_for(").unwrap());
@@ -654,10 +659,10 @@ fn a_rate_limit_respects_retry_after() {
     );
 }
 
-/// A server asking to wait a very long time is still capped, so a daily check
-/// never hangs.
+/// A server's `Retry-After` deadline is honoured in full: the next attempt
+/// waits exactly as long as the server said, however long that is.
 #[test]
-fn a_long_retry_after_is_capped() {
+fn a_long_retry_after_is_deferred_until_the_deadline() {
     let mut sleeps: Vec<std::time::Duration> = Vec::new();
     let err = retry::retry(
         |_| {
@@ -672,8 +677,8 @@ fn a_long_retry_after_is_capped() {
     assert!(err.is_err());
     assert_eq!(sleeps.len(), 2, "three attempts mean two waits");
     assert!(
-        sleeps.iter().all(|d| *d == std::time::Duration::from_secs(30)),
-        "capped at 30 s: {sleeps:?}"
+        sleeps.iter().all(|d| *d == std::time::Duration::from_secs(3600)),
+        "deferred until the server's deadline: {sleeps:?}"
     );
 }
 
@@ -782,6 +787,7 @@ fn the_update_result_file_is_written() {
             message: "GitHub is limiting requests right now.".into(),
             current: "0.2.6".into(),
             version: "".into(),
+            started: 1230.0,
             at: 1234.5,
         },
     );
@@ -793,8 +799,153 @@ fn the_update_result_file_is_written() {
     assert_eq!(v["error_class"], "rate_limited");
     assert_eq!(v["ok"], false);
     assert_eq!(v["current"], "0.2.6");
+    assert_eq!(v["started"], 1230.0);
     assert_eq!(v["at"], 1234.5);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The result file is written past links, not through them: a junction in
+/// `update-result.json`'s place is replaced by the new file (the target
+/// keeps its bytes), and a junctioned folder on the way is refused.
+#[cfg(windows)]
+#[test]
+fn the_result_file_is_written_past_a_link_never_through_it() {
+    fn junction(from: &Path, to: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(from)
+            .arg(to)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+    let root = std::env::temp_dir().join(format!("heffy-result-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let a = retry::Attempt {
+        stage: "check",
+        attempt: 1,
+        error_class: "offline",
+        ok: false,
+        message: "Could not reach GitHub.".into(),
+        current: "0.2.6".into(),
+        version: "".into(),
+        started: 1.0,
+        at: 2.0,
+    };
+    // A junction where the result file would go is replaced, never followed.
+    let dir = root.join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = root.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("keep.txt"), b"do not touch").unwrap();
+    assert!(junction(&dir.join(retry::RESULT_FILE), &secret));
+    assert!(
+        retry::record_update_result(&dir, &a).is_ok(),
+        "the write replaces the junction"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "check");
+    assert_eq!(
+        std::fs::read_to_string(secret.join("keep.txt")).unwrap(),
+        "do not touch"
+    );
+    assert!(
+        std::fs::symlink_metadata(dir.join(retry::RESULT_FILE))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+
+    // A junctioned folder on the way is refused: nothing is written at all.
+    let linked = root.join("linked");
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    assert!(junction(&linked, &root.join("elsewhere")));
+    assert!(
+        retry::record_update_result(&linked, &a).is_err(),
+        "a link on the way is refused"
+    );
+    assert!(!linked.join(retry::RESULT_FILE).exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ------------------------------------------- the worker's real retry path
+
+/// The production path: a brain answer with a transient class is retried,
+/// and the next answer stands. Every attempt is reported with its number,
+/// the class, the versions and the times.
+#[test]
+fn run_update_retries_the_brain_on_a_transient_answer() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub answered 503. Try again later.","error_class":"http_server"}"#
+            .to_string(),
+        r#"{"status":"available","current":"0.2.6","version":"0.3.0","tag":"v0.3.0","platform":"windows-x64","releases_url":"https://github.com/arcticloud/heffy/releases/tag/v0.3.0","asset":{"name":"Heffy-windows-x64.msi","size":4,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let mut reports: Vec<retry::AttemptRecord> = Vec::new();
+    let o = run_update(
+        "0.2.6",
+        || Ok(it.next().unwrap()),
+        &mut |d| sleeps.push(d),
+        &mut |rec| reports.push(rec),
+    );
+    assert!(matches!(o, Outcome::Available(_)), "the second answer stands");
+    assert_eq!(sleeps, vec![std::time::Duration::from_secs(2)], "the first backoff");
+    assert_eq!(reports.len(), 2, "every attempt is reported");
+    assert_eq!((reports[0].attempt, reports[0].ok), (1, false));
+    assert_eq!(
+        reports[0].class,
+        retry::ErrorClass::HttpServer,
+        "the class comes from the brain"
+    );
+    assert_eq!((reports[1].attempt, reports[1].ok), (2, true));
+    assert_eq!(reports[1].version, "0.3.0", "the successful attempt names the version");
+    assert!(reports.iter().all(|r| r.at > 0.0), "every attempt carries its time");
+}
+
+/// An HTTP 400 arrives with the class `bad_manifest`: it is refused at once,
+/// although its words ("GitHub answered 400") would read as a server error.
+#[test]
+fn run_update_never_retries_a_400_the_class_names_it_terminal() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub answered 400. Try again later.","error_class":"bad_manifest"}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#.to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut calls = 0;
+    let o = run_update(
+        "0.2.6",
+        || {
+            calls += 1;
+            Ok(it.next().unwrap())
+        },
+        &mut |_| panic!("a bad manifest is never waited for"),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&o, Outcome::Failed(m) if m.contains("GitHub answered 400")),
+        "the refusal is the answer"
+    );
+    assert_eq!(calls, 1, "a bad manifest is never retried");
+}
+
+/// A server's `Retry-After` reaches the wait through the production path:
+/// the answer's `retry_after` seconds are deferred before the retry.
+#[test]
+fn run_update_defers_the_brain_retry_after() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub is limiting requests right now. Try again in an hour.","error_class":"rate_limited","retry_after":45}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    run_update("0.2.6", || Ok(it.next().unwrap()), &mut |d| sleeps.push(d), &mut |_| {});
+    assert_eq!(sleeps, vec![std::time::Duration::from_secs(45)]);
 }
 
 /// The one next action follows the failure's class and whether this copy can

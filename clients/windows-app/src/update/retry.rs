@@ -2,8 +2,8 @@
 //!
 //! A short network hiccup or a GitHub rate limit must not end in a vague
 //! failure. The update worker retries only the failures a retry can fix —
-//! [`ErrorClass::Offline`], [`ErrorClass::RateLimited`] (respecting the
-//! server's `Retry-After`), [`ErrorClass::Timeout`] and
+//! [`ErrorClass::Offline`], [`ErrorClass::RateLimited`] (deferring until the
+//! server's `Retry-After` deadline), [`ErrorClass::Timeout`] and
 //! [`ErrorClass::HttpServer`] — three attempts, the backoff growing 2 s, 8 s
 //! and 30 s, with jitter. A hash, size or signature failure is never retried.
 //!
@@ -12,10 +12,14 @@
 //! [`record_update_result`], and the panel shows one next action chosen by
 //! [`action_for`].
 
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
+
+use super::folder::create_new_file;
 
 /// Why an update attempt failed. Only the transient classes are retried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +65,25 @@ impl ErrorClass {
             ErrorClass::MsiFailed => "msi_failed",
             ErrorClass::Other => "other",
         }
+    }
+
+    /// The class a name (`error_class` in the brain's JSON answer, `kind` in
+    /// its source) stands for. An unknown name is not guessed from the text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "offline" => Self::Offline,
+            "rate_limited" => Self::RateLimited,
+            "timeout" => Self::Timeout,
+            "http_server" => Self::HttpServer,
+            "bad_manifest" => Self::BadManifest,
+            "hash_mismatch" => Self::HashMismatch,
+            "size_mismatch" => Self::SizeMismatch,
+            "bad_signature" => Self::BadSignature,
+            "uac_declined" => Self::UacDeclined,
+            "msi_failed" => Self::MsiFailed,
+            "other" => Self::Other,
+            _ => return None,
+        })
     }
 
     /// True for the failures a retry can fix.
@@ -127,11 +150,10 @@ pub fn action_for(class: Option<ErrorClass>, can_install: bool, _message: &str) 
 
 /// Three attempts in total; the backoff before the second and third.
 pub const ATTEMPTS: usize = 3;
-/// 2 s, 8 s, 30 s: the backoff before each retry (the last is also the cap).
-pub const BACKOFF_SECS: [u64; 3] = [2, 8, 30];
-/// A server that asks to wait longer is still only waited for this long, so a
-/// daily check never hangs on a huge `Retry-After`.
-pub const MAX_WAIT: Duration = Duration::from_secs(30);
+/// 2 s, 8 s: the backoff before each retry. A server that says to wait longer
+/// with `Retry-After` is waited for exactly as long as it asks — its deadline
+/// is honoured in full, however long it is.
+pub const BACKOFF_SECS: [u64; 2] = [2, 8];
 
 /// Classify the brain's error text, or the worker's own error, into one of
 /// the [`ErrorClass`] classes. The order matters: a content or signature
@@ -179,6 +201,15 @@ pub fn classify(message: &str) -> ErrorClass {
     ErrorClass::Other
 }
 
+/// The structured error class the brain's last JSON line carries, if any.
+/// The app retries by this class, never by guessing from the words again: a
+/// 400 answer says "GitHub answered 400" but is not a server problem.
+pub fn error_class_of(stdout: &str) -> Option<ErrorClass> {
+    let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    ErrorClass::from_name(v.get("error_class")?.as_str()?)
+}
+
 /// The `Retry-After` seconds the brain reported in its last JSON line, if any.
 pub fn retry_after_of(stdout: &str) -> Option<u64> {
     let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
@@ -196,9 +227,10 @@ pub struct Failure {
 }
 
 /// Run `op` up to [`ATTEMPTS`] times. After a transient failure the loop
-/// waits the backoff for that attempt (2 s, then 8 s), at least `retry_after`
-/// and at most [`MAX_WAIT`], through `sleep`; a non-transient failure returns
-/// at once. Returns the first success or the last failure.
+/// waits the backoff for that attempt (2 s, then 8 s), and a server's
+/// `Retry-After` deadline in full when it is longer, through `sleep`; a
+/// non-transient failure returns at once. Returns the first success or the
+/// last failure.
 pub fn retry<T>(
     mut op: impl FnMut(usize) -> Result<T, Failure>,
     sleep: &mut dyn FnMut(Duration),
@@ -208,8 +240,6 @@ pub fn retry<T>(
         retry_after: None,
         message: String::new(),
     };
-    // One backoff before each retry; after the last attempt there is none.
-    let mut backoffs = BACKOFF_SECS.iter();
     for attempt in 0..ATTEMPTS {
         match op(attempt) {
             Ok(v) => return Ok(v),
@@ -220,19 +250,31 @@ pub fn retry<T>(
                 last = f;
                 // No wait after the last attempt: the loop returns right after.
                 if attempt + 1 < ATTEMPTS {
-                    if let Some(&backoff) = backoffs.next() {
-                        let mut wait = Duration::from_secs(backoff);
-                        if let Some(ra) = last.retry_after {
-                            wait = wait.max(Duration::from_secs(ra));
-                        }
-                        wait = wait.min(MAX_WAIT);
-                        sleep(wait);
+                    let mut wait = Duration::from_secs(BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)]);
+                    if let Some(ra) = last.retry_after {
+                        wait = wait.max(Duration::from_secs(ra));
                     }
+                    sleep(wait);
                 }
             }
         }
     }
     Err(last)
+}
+
+/// One attempt of one stage, as [`retry`] reports it to the controller,
+/// which writes it to the result file (see [`record_update_result`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttemptRecord {
+    /// 1 for the first attempt of the stage, then 2, 3…
+    pub attempt: usize,
+    pub ok: bool,
+    pub class: ErrorClass,
+    pub message: String,
+    /// The version the attempt is about, when it is known.
+    pub version: String,
+    /// When the attempt ended (Unix seconds).
+    pub at: f64,
 }
 
 /// The result file, `%LOCALAPPDATA%\Heffy\update-result.json`.
@@ -249,6 +291,7 @@ pub struct Attempt<'a> {
     pub message: String,
     pub current: String,
     pub version: String,
+    pub started: f64,
     pub at: f64,
 }
 
@@ -276,14 +319,60 @@ pub fn record_update_result(local_dir: &Path, a: &Attempt<'_>) -> Result<(), Str
     map.insert("message".into(), a.message.clone().into());
     map.insert("current".into(), a.current.clone().into());
     map.insert("version".into(), a.version.clone().into());
+    map.insert("started".into(), a.started.into());
     map.insert("at".into(), a.at.into());
     let text = serde_json::to_vec(&serde_json::Value::Object(map)).map_err(|e| e.to_string())?;
+    write_result_file(local_dir, &text)
+}
+
+/// Write the result file so that no link on the way, and no link in its
+/// place, can send the write anywhere else: the folders from the drive down
+/// to `local_dir` are opened and held themselves (no junction, no symlink,
+/// none swapped while they are held, see [`super::Folder::open`]), and the
+/// file is created under a fresh, exclusive name and then moved over the old
+/// one — a link at the old name is replaced, never written through.
+#[cfg(windows)]
+fn write_result_file(local_dir: &Path, text: &[u8]) -> Result<(), String> {
+    // The updates folder inside is created or held for this: opening it is
+    // what walks and holds the whole chain. It is the same folder every
+    // check creates; a record is never written while updates are off.
+    let Some(_held) = super::Folder::open(local_dir, true).map_err(|e| e.to_string())? else {
+        return Err("the updates folder is missing".into());
+    };
+    replace_new(&local_dir.join(RESULT_FILE), text)
+}
+
+/// The same write where no validated folder chain exists (other systems):
+/// an exclusive new temporary file, then a rename over the old name.
+#[cfg(not(windows))]
+fn write_result_file(local_dir: &Path, text: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(local_dir).map_err(|e| e.to_string())?;
-    let path = local_dir.join(RESULT_FILE);
-    let tmp = local_dir.join(format!("{RESULT_FILE}.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(())
+    replace_new(&local_dir.join(RESULT_FILE), text)
+}
+
+/// Create `path` from a fresh, exclusive name and move it over: the temp
+/// name cannot be planted in advance (it fails when the name exists in any
+/// form), and the rename replaces a link at `path` without following it.
+fn replace_new(path: &Path, text: &[u8]) -> Result<(), String> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = path.parent().unwrap_or(path);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{}-{}-{n}.tmp",
+        RESULT_FILE.trim_end_matches(".json"),
+        std::process::id()
+    ));
+    let res = (|| {
+        let mut f = create_new_file(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(text).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// A cheap xorshift seeded from the wall clock, for jitter. Not cryptographic.

@@ -38,7 +38,7 @@ pub mod folder;
 pub mod msi;
 pub mod retry;
 
-use retry::ErrorClass;
+use retry::{ErrorClass, Stage};
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -423,6 +423,9 @@ pub enum UpdateMsg {
     Progress(f64),
     Downloaded(Outcome),
     Verified(Outcome),
+    /// One attempt of one stage ended; the controller writes it to the
+    /// result file (the number, the class, the versions, the times).
+    Attempted(retry::Stage, retry::AttemptRecord),
 }
 
 pub trait UpdatePort {
@@ -463,31 +466,41 @@ impl UpdateWorker {
                 while let Ok(req) = rx.recv() {
                     match req {
                         UpdateReq::Check { current } => {
-                            let o = run_update(&current, || {
-                                run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {})
-                            });
+                            let o = run_update(
+                                &current,
+                                || run_for(installed, &me, &check_args(&current), CHECK_TIMEOUT, &mut |_| {}),
+                                &mut retry::jittered_sleep,
+                                &mut |rec| send(UpdateMsg::Attempted(Stage::Check, rec)),
+                            );
                             send(UpdateMsg::Checked(o));
                         }
                         UpdateReq::Download { current, local } => {
-                            let mut last = -1.0;
                             // Held for the whole download: no folder on the way can change.
                             let o = match Folder::open(&local, true) {
-                                Ok(Some(f)) => run_update(&current, || {
-                                    run_for(
-                                        installed,
-                                        &me,
-                                        &download_args(&current, f.path()),
-                                        DOWNLOAD_TIMEOUT,
-                                        &mut |l| {
-                                            if let Some(p) = progress(l)
-                                                && p - last >= 0.01
-                                            {
-                                                last = p;
-                                                send(UpdateMsg::Progress(p));
-                                            }
-                                        },
-                                    )
-                                }),
+                                Ok(Some(f)) => run_update(
+                                    &current,
+                                    || {
+                                        // Every attempt starts from zero: the bar
+                                        // never keeps a previous attempt's lead.
+                                        let mut last = -1.0;
+                                        run_for(
+                                            installed,
+                                            &me,
+                                            &download_args(&current, f.path()),
+                                            DOWNLOAD_TIMEOUT,
+                                            &mut |l| {
+                                                if let Some(p) = progress(l)
+                                                    && p - last >= 0.01
+                                                {
+                                                    last = p;
+                                                    send(UpdateMsg::Progress(p));
+                                                }
+                                            },
+                                        )
+                                    },
+                                    &mut retry::jittered_sleep,
+                                    &mut |rec| send(UpdateMsg::Attempted(Stage::Download, rec)),
+                                ),
                                 Ok(None) => Outcome::Failed(folder::REFUSED.into()),
                                 Err(e) => Outcome::Failed(e),
                             };
@@ -498,15 +511,20 @@ impl UpdateWorker {
                             let o = match Folder::open(&local, false) {
                                 Ok(Some(f)) => match hold_kept(&f) {
                                     // Held while the brain checks them: nobody swaps a file or points it at a link.
-                                    Ok(_held) => run_update(&current, || {
-                                        run_for(
-                                            installed,
-                                            &me,
-                                            &verify_args(&current, f.path()),
-                                            CHECK_TIMEOUT,
-                                            &mut |_| {},
-                                        )
-                                    }),
+                                    Ok(_held) => run_update(
+                                        &current,
+                                        || {
+                                            run_for(
+                                                installed,
+                                                &me,
+                                                &verify_args(&current, f.path()),
+                                                CHECK_TIMEOUT,
+                                                &mut |_| {},
+                                            )
+                                        },
+                                        &mut retry::jittered_sleep,
+                                        &mut |rec| send(UpdateMsg::Attempted(Stage::Verify, rec)),
+                                    ),
                                     Err(e) => Outcome::Failed(e),
                                 },
                                 Ok(None) => Outcome::Failed(GONE.into()),
@@ -530,30 +548,74 @@ impl UpdateWorker {
 /// retry classes, backoff and injectable clock live in [`retry`]). `run` runs
 /// the brain and returns its stdout or an error; a success is turned into an
 /// [`Outcome`] here, so a brain answer of `status: error` is classified and
-/// retried the same as a command that would not run. The controller records
-/// the final outcome; the worker only retries.
-fn run_update(current: &str, mut run: impl FnMut() -> Result<String, String>) -> Outcome {
+/// retried the same as a command that would not run. The class comes from the
+/// brain's own `error_class` when it says one ([`retry::error_class_of`]),
+/// and only a worker-side error or an older brain is judged by its words
+/// ([`retry::classify`]). Every attempt — the last one included — is reported
+/// through `report` with its number, class, message and time, so the
+/// controller can write the real attempt to the result file; the worker only
+/// retries, the controller records.
+fn run_update(
+    current: &str,
+    mut run: impl FnMut() -> Result<String, String>,
+    sleep: &mut dyn FnMut(Duration),
+    report: &mut dyn FnMut(retry::AttemptRecord),
+) -> Outcome {
     let result: Result<Outcome, retry::Failure> = retry::retry(
-        |_attempt| match run() {
-            Ok(out) => match parse(&out, current) {
-                Outcome::Failed(m) => Err(retry::Failure {
-                    class: retry::classify(&m),
-                    retry_after: retry::retry_after_of(&out),
-                    message: m,
+        |attempt| {
+            let at = retry::now_unix();
+            let r = match run() {
+                Ok(out) => match parse(&out, current) {
+                    Outcome::Failed(m) => Err(retry::Failure {
+                        class: retry::error_class_of(&out).unwrap_or_else(|| retry::classify(&m)),
+                        retry_after: retry::retry_after_of(&out),
+                        message: m,
+                    }),
+                    o => Ok(o),
+                },
+                Err(e) => Err(retry::Failure {
+                    class: retry::classify(&e),
+                    retry_after: None,
+                    message: e,
                 }),
-                o => Ok(o),
-            },
-            Err(e) => Err(retry::Failure {
-                class: retry::classify(&e),
-                retry_after: None,
-                message: e,
-            }),
+            };
+            let (ok, class, message, version) = match &r {
+                Ok(o) => (true, ErrorClass::Other, outcome_text(o), outcome_version(o)),
+                Err(f) => (false, f.class, f.message.clone(), String::new()),
+            };
+            report(retry::AttemptRecord {
+                attempt: attempt + 1,
+                ok,
+                class,
+                message,
+                version,
+                at,
+            });
+            r
         },
-        &mut retry::jittered_sleep,
+        sleep,
     );
     match result {
         Ok(o) => o,
         Err(f) => Outcome::Failed(f.message),
+    }
+}
+
+/// The one sentence an [`Outcome`] says to the person, as the result record
+/// keeps it, and the version it is about.
+fn outcome_text(o: &Outcome) -> String {
+    match o {
+        Outcome::Available(f) => format!("Heffy {} is available.", f.version),
+        Outcome::Downloaded(f) => format!("Heffy {} is downloaded and verified.", f.version),
+        Outcome::Verified(f) => format!("Heffy {} is verified again.", f.version),
+        Outcome::UpToDate(m) | Outcome::NoKey(m) | Outcome::NoBuild(m) | Outcome::Failed(m) => m.clone(),
+    }
+}
+
+fn outcome_version(o: &Outcome) -> String {
+    match o {
+        Outcome::Available(f) | Outcome::Downloaded(f) | Outcome::Verified(f) => f.version.clone(),
+        _ => String::new(),
     }
 }
 
@@ -601,7 +663,6 @@ pub fn read_capped(r: &mut dyn Read, cap: u64) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
-
 
 /// The brain's `update ...` runs with no console window, in a kill-on-close
 /// job, the helper environment (no key, no owner token, no proxy, no
@@ -1036,6 +1097,7 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
                 message: e.clone(),
                 current: CURRENT.to_string(),
                 version: s.version.clone(),
+                started: retry::now_unix(),
                 at: retry::now_unix(),
             };
             let _ = retry::record_update_result(&f.local, &attempt);
@@ -1046,6 +1108,7 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     };
     let (program, margs) = msiexec_command(&f.system32, &folder.path().join(&s.name));
     log(&format!("installing Heffy {}", s.version));
+    let install_started = retry::now_unix();
     let code = Command::new(program)
         .args(margs)
         .env_clear()
@@ -1081,6 +1144,7 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
         message,
         current: CURRENT.to_string(),
         version: s.version.clone(),
+        started: install_started,
         at: retry::now_unix(),
     };
     let _ = retry::record_update_result(&f.local, &attempt);
