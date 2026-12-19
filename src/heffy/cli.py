@@ -35,7 +35,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
-def _config_from_args(args, *, app_owned: bool = False) -> Config:
+def _config_from_args(args, *, app_owned: bool = False, bounded: bool = False) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
         "decider": getattr(args, "decider", None),
@@ -48,9 +48,14 @@ def _config_from_args(args, *, app_owned: bool = False) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
-    # app_owned only when set, so a load_config stand-in with the old
-    # signature keeps working for every other command.
-    cfg = load_config(getattr(args, "config", None), overrides, **({"app_owned": True} if app_owned else {}))
+    if bounded:
+        from .diagnostics_export import load_config_bounded
+
+        cfg = load_config_bounded(getattr(args, "config", None), overrides, app_owned=app_owned)
+    else:
+        # app_owned only when set, so a load_config stand-in with the old
+        # signature keeps working for every other command.
+        cfg = load_config(getattr(args, "config", None), overrides, **({"app_owned": True} if app_owned else {}))
     from .audio.stt import normalize_language
 
     try:
@@ -647,7 +652,7 @@ def brain_start_hint() -> str:
 def cmd_diagnostics_export(args) -> int:
     from .diagnostics_export import export_bundle
 
-    cfg = _config_from_args(args)
+    cfg = _config_from_args(args, bounded=True)
     out = Path(args.out).expanduser() if args.out else None
 
     def save_unique(folder: Path) -> Path:

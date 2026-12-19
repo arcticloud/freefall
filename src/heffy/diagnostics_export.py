@@ -1424,7 +1424,12 @@ def _write_zip(dest: Path, entries: list[tuple[str, bytes]]) -> None:
             pass
 
 
-def _load_config_bounded():
+def _load_config_bounded(
+    path: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+    *,
+    app_owned: bool = False,
+):
     """Load config like config.load_config, but read files through the
     verified/root-bounded input path and a bounded size, so a symlink in the
     profile or working folder cannot pull in a file outside its folder."""
@@ -1433,23 +1438,32 @@ def _load_config_bounded():
     from . import config as config_module
     from .config import Config, ConfigError
 
+    if app_owned:
+        config_module._drop_app_env()
     cfg = Config()
     named: set[str] = set()
-    config_paths = [Path(p) for p in config_module.CONFIG_PATHS]
     cwd_config = Path(config_module.CWD_CONFIG)
-    for original in config_paths:
+    if path is not None:
+        config_paths: list[tuple[Path, bool]] = [(Path(path).expanduser(), True)]
+    else:
+        config_paths = [(Path(p), False) for p in config_module.CONFIG_PATHS]
+    for original, explicit in config_paths:
         expanded = original.expanduser()
         absolute = _absolute(expanded)
         raw = _read_small(absolute, [absolute.parent], _MAX_CONFIG_BYTES)
         if raw is None:
+            if explicit:
+                raise ConfigError(f"cannot read config {expanded}: file is missing or unreadable")
             continue
         try:
             # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
             data = tomllib.loads(raw.decode("utf-8-sig"))
-            cwd = original == cwd_config or expanded == cwd_config.expanduser()
+            cwd = not explicit and (original == cwd_config or expanded == cwd_config.expanduser())
             if cwd:
                 data = config_module._untrusted(data)
-            if cwd:
+            if app_owned:
+                data = config_module._untrusted(data, expanded)
+            if cwd or app_owned:
                 data = config_module._only_adds_exclusions(cfg, data)
             named |= config_module._apply(cfg, data)
         except (OSError, ValueError) as exc:
@@ -1467,6 +1481,8 @@ def _load_config_bounded():
         if os.environ.get(env):
             setattr(cfg, name, config_module._coerce(getattr(cfg, name), os.environ[env], env))
             named.add(name)
+    if overrides:
+        named |= config_module._apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     cfg.named = frozenset(named)
     if not cfg.data_dir.strip():
         raise ConfigError("data_dir cannot be blank (check HEFFY_DATA_DIR or the config file)")
@@ -1497,6 +1513,16 @@ def _load_config_bounded():
 
     cfg.kept_local = keep_local(cfg)
     return cfg
+
+
+def load_config_bounded(
+    path: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+    *,
+    app_owned: bool = False,
+):
+    """Public entry point for CLI paths that must use bounded config reads."""
+    return _load_config_bounded(path, overrides, app_owned=app_owned)
 
 
 def export_bundle(

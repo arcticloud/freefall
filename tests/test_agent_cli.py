@@ -10,7 +10,6 @@ import json
 import os
 import socket
 import subprocess
-import time
 import sys
 import uuid
 
@@ -42,18 +41,6 @@ _SYSTEM_ENV_KEYS = (
     "LANG",
     "LC_ALL",
 )
-_LAUNCH_KEYS = {
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME",
-    "TEMP",
-    "TMP",
-    "HEFFY_KEYCHAIN_SERVICE",
-    "PYTHONUTF8",
-}
 
 
 def private_env(tmp_path):
@@ -77,25 +64,6 @@ def private_env(tmp_path):
         PYTHONUTF8="1",
     )
     return env
-
-
-def _launch_env(env):
-    """Minimal environment passed to the elevated launcher (no secrets)."""
-    allowed = _LAUNCH_KEYS | set(_SYSTEM_ENV_KEYS)
-    return {key: value for key, value in env.items() if key in allowed}
-
-
-def _hidden_launch_options():
-    if os.name != "nt":
-        return {}
-    options = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-    startupinfo = getattr(subprocess, "STARTUPINFO", None)
-    if startupinfo is not None:
-        info = startupinfo()
-        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
-        info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
-        options["startupinfo"] = info
-    return options
 
 
 def free_port() -> int:
@@ -131,59 +99,16 @@ def test_heffy_cli_mcp_speaks_mcp_over_stdio(tmp_path):
     asyncio.run(run())
 
 
-def _windows_elevated() -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        import ctypes
-
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
-
-
-def run_cli(args, env, tmp_path):
-    command = [*BRAIN, *args]
-    if not _windows_elevated():
-        return subprocess.run(
-            command,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=120,
-        )
-    wrapper = tmp_path / "run-at-medium.cmd"
-    out_file = tmp_path / "medium-stdout.txt"
-    err_file = tmp_path / "medium-stderr.txt"
-    code_file = tmp_path / "medium-exit.txt"
-    launch_env = _launch_env(env)
-    set_keys = sorted(_LAUNCH_KEYS & set(launch_env))
-    lines = ["@echo off", "setlocal"]
-    for key in set_keys:
-        lines.append(f'set "{key}={launch_env[key]}"')
-    lines.extend(
-        [
-            f'cd /d "{tmp_path}"',
-            f'{subprocess.list2cmdline(command)} > "{out_file}" 2> "{err_file}"',
-            f'echo %ERRORLEVEL%> "{code_file}"',
-        ]
-    )
-    wrapper.write_text("\r\n".join(lines) + "\r\n", encoding="mbcs")
-    subprocess.run(
-        ["runas.exe", "/trustlevel:0x20000", f'cmd.exe /d /c ""{wrapper}""'],
-        env=launch_env,
+def run_cli(args, env, tmp_path=None):
+    """Run the real CLI in a plain subprocess (never an elevated launcher)."""
+    return subprocess.run(
+        [*BRAIN, *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         timeout=120,
-        check=False,
-        **_hidden_launch_options(),
     )
-    deadline = time.monotonic() + 120
-    while not code_file.exists() and time.monotonic() < deadline:
-        time.sleep(0.25)
-    code = int(code_file.read_text(encoding="ascii").strip()) if code_file.exists() else 1
-    stdout = out_file.read_text(encoding="utf-8", errors="replace") if out_file.exists() else ""
-    stderr = err_file.read_text(encoding="utf-8", errors="replace") if err_file.exists() else ""
-    return subprocess.CompletedProcess(command, code, stdout, stderr)
 
 
 def test_heffy_cli_diagnostics_export_without_a_brain(tmp_path):
@@ -204,7 +129,20 @@ def test_private_env_drops_inherited_provider_and_proxy_secrets(tmp_path, monkey
     assert "HTTPS_PROXY" not in env
     assert "HEFFY_OWNER_TOKEN" not in env
     assert env["HOME"] == str(tmp_path / "home")
-    assert set(_launch_env(env)) == set(_SYSTEM_ENV_KEYS) & set(env) | _LAUNCH_KEYS & set(env)
+    isolated = {
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "TEMP",
+        "TMP",
+        "HEFFY_KEYCHAIN_SERVICE",
+        "PYTHONUTF8",
+    }
+    assert set(env) <= set(_SYSTEM_ENV_KEYS) | isolated
+    assert isolated <= set(env)
 
 
 def test_heffy_cli_doctor_json_without_a_brain(tmp_path):

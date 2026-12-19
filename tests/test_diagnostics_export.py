@@ -47,9 +47,11 @@ def _is_redaction_env(name: str) -> bool:
 def isolate_owner_secrets(monkeypatch):
     """No test in this file may depend on the owner's keys or proxy secrets."""
     from heffy import net
+    from heffy import redact as redact_module
 
+    registered = redact_module._secret_env_names()
     for name in list(os.environ):
-        if _is_redaction_env(name):
+        if _is_redaction_env(name) or name in registered:
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(net, "_proxy", "")
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
@@ -689,6 +691,58 @@ def test_config_symlink_escape_is_not_followed(fake_home, monkeypatch):
     for name, content in files.items():
         assert "OUTSIDE-CONFIG-SECRET" not in content, name
         assert FAKE_OPENAI not in content, name
+
+
+def test_cli_diagnostics_export_uses_bounded_config_loader(fake_home, monkeypatch, capsys):
+    from heffy import config as config_module
+
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    monkeypatch.delenv("HEFFY_DATA_DIR", raising=False)
+    outside_data = tmp / "outside-cli-data"
+    (outside_data / "logs").mkdir(parents=True)
+    (outside_data / "logs" / "app.log").write_text("OUTSIDE-CLI-CONFIG-SECRET " + FAKE_OPENAI + "\n", encoding="utf-8")
+    outside_config = tmp / "outside-cli.toml"
+    outside_config.write_text(
+        f'provider = "openai:outside-cli-model"\ndata_dir = "{outside_data.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    user_config = config_module.CONFIG_PATHS[0]
+    user_config.parent.mkdir(parents=True)
+    try:
+        user_config.symlink_to(outside_config)
+    except OSError as exc:
+        pytest.skip(f"could not create config symlink: {exc}")
+    out = tmp / "cli-bounded.zip"
+
+    assert cli.main(["diagnostics", "export", "--out", str(out)]) == 0
+    assert Path(capsys.readouterr().out.strip()) == out
+    files = zip_text(out)
+    settings = json.loads(files["settings-redacted.json"])
+    assert settings["provider"] != "openai:outside-cli-model"
+    for name, content in files.items():
+        assert "OUTSIDE-CLI-CONFIG-SECRET" not in content, name
+        assert FAKE_OPENAI not in content, name
+
+
+def test_registered_custom_credential_env_is_redacted(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    from heffy import redact as redact_module
+
+    custom_name = "MY_CUSTOM_REGISTERED_CREDENTIAL"
+    custom_secret = "custom-credential-secret-98765"
+    monkeypatch.setattr(redact_module, "_extra_envs", set())
+    redact_module.remember_env(custom_name)
+    monkeypatch.setenv(custom_name, custom_secret)
+    (local / "logs" / "app.log").write_text(f"using {custom_secret} now\n", encoding="utf-8")
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "custom-env.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    for name, content in files.items():
+        assert custom_secret not in content, name
 
 
 def test_a_link_above_the_local_data_root_is_rejected(fake_home, monkeypatch):
