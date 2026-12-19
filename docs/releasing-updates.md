@@ -32,6 +32,82 @@ trust the source.
 The current key is `2026-12`, made in December 2026. A build with no key in
 `update_keys.json` refuses every update.
 
+## Retries, mirrors and the result file
+
+A short network failure no longer ends in a vague error. The brain
+(`src/heffy/update.py`) and the Windows app (`update/retry.rs`) use the same
+error classes: `offline`, `rate_limited`, `timeout`, `http_server`,
+`bad_manifest`, `hash_mismatch`, `size_mismatch`, `bad_signature`,
+`uac_declined` and `msi_failed`.
+
+Only `offline`, `rate_limited`, `timeout` and `http_server` are retried. The
+Windows app (`update/retry.rs`) retries a failed `check`, `download` or
+`verify`: three attempts in total, with a backoff of 2 s before the second
+attempt and 8 s before the third (the schedule is 2 s / 8 s / 30 s, plus a
+little jitter so retries do not line up). A `Retry-After` header on a 429, 403
+or 5xx answer sets the wait (at least the backoff), capped at 30 s so a daily
+check never hangs on a server asking for an hour. A bad manifest,
+a SHA-256 or size mismatch and a bad signature are never retried. The folder
+ACL, held handles, waiter and `msiexec` checks are unchanged.
+
+The signed `heffy-update.json` may carry an optional `mirrors` list of direct
+URLs for the installer file:
+
+```json
+{
+  "schema": 1,
+  "version": "0.3.0",
+  "tag": "v0.3.0",
+  "published": "2026-12-20T10:00:00Z",
+  "notes_url": "https://github.com/arcticloud/heffy/releases/tag/v0.3.0",
+  "assets": { "windows-x64": { "name": "Heffy-windows-x64.msi", "sha256": "...", "size": 60000, "publisher": null } },
+  "mirrors": ["https://github.com/arcticloud/heffy/releases/download/v0.3.0/Heffy-windows-x64.msi"]
+}
+```
+
+`mirrors` is covered by the existing Ed25519 signature like every other
+field; at most 4 URLs of at most 2048 characters, HTTPS (or HTTP only for the
+loopback test feed) with no user info. Sign them with
+`python scripts/release-sign-manifest.py sign ... --mirror URL` (repeat
+`--mirror` up to 4 times). Every URL goes through the existing egress and host
+rules (`Feed.check_url`): only hosts already allowed by the update client are
+contacted (`github.com`, `api.github.com`, `objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`, and the loopback test feed in tests).
+A mirror on any other host is ignored and never fetched; adding a new mirror
+host means adding it to the egress rules and the host list on purpose. A
+mirror URL must name the same installer file as the manifest. When the
+primary download fails, the mirrors are tried in order; each source gets the
+same retries for transient failures and the same file-name, size-cap, exact
+size and SHA-256 check, and a failed part file is deleted before the next
+source is tried.
+
+Each check, download, verify or install writes one record to
+`%LOCALAPPDATA%\Heffy\update-result.json` through `record_update_result(...)`
+in `clients/windows-app/src/update/retry.rs`. The file is replaced on every
+stage and has this format (Unix seconds; no URL, key or path from the brain is
+stored):
+
+```json
+{
+  "schema": 1,
+  "stage": "download",
+  "attempt": 1,
+  "ok": false,
+  "error_class": "hash_mismatch",
+  "message": "The download does not match the signed manifest (SHA-256), so it was refused and deleted.",
+  "current": "0.2.6",
+  "version": "0.3.0",
+  "at": 1766150402.5
+}
+```
+
+`error_class` is omitted when `ok` is true. `stage` is one of `check`,
+`download`, `verify` or `install`. The panel and Settings show the one
+sentence from `message` and one next action: `Retry` for a transient or
+install failure, `Check again` after an ordinary answer, or `Open releases`
+when this copy cannot install updates or the signed update was refused as not
+genuine.
+
 ## Once: make the update key
 
 You need the development environment from CONTRIBUTING.md and about ten
