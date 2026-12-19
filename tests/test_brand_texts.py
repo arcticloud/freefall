@@ -262,6 +262,11 @@ PY_ALLOW = [
         "the macOS and Linux command name of the brain (the package's console script)",
     ),
     ("src/heffy/cli.py", r"dev\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
+    (
+        "src/heffy/diagnostics_export.py",
+        r"dev\.heffy\.app(?:/SETTINGS_SAFETY)?",
+        "the macOS app's bundle id, the keychain service and the protected settings target",
+    ),
     ("src/heffy/cli.py", r"iTerm\.app", "the TERM_PROGRAM value macOS's iTerm sets, mapped to the name iTerm"),
     (
         "src/heffy/cli.py",
