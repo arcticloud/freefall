@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from typing import Sequence
 
 from ..types import ToolSpec
 
@@ -144,86 +145,79 @@ Acting tools (this session acts on the screen):
 """
 
 
-_QUESTION_WORDS = {
-    "what",
-    "why",
-    "how",
-    "when",
-    "where",
-    "who",
-    "whom",
-    "whose",
-    "which",
-    "что",
-    "кто",
-    "как",
-    "почему",
-    "зачем",
-    "где",
-    "когда",
-    "какой",
-    "какая",
-    "какое",
-    "какие",
-    "каких",
-    "сколько",
-    "чем",
-    "чего",
-    "отчего",
-    "куда",
-    "откуда",
-}
-_QUESTION_PREFIXES = (
-    "what's",
-    "how's",
-    "what is",
-    "how many",
-    "how much",
-    "can you tell",
-    "could you tell",
-    "do you know",
-    "explain",
-    "describe",
-    "tell me",
-    "summarize",
-    "translate",
-    "define",
-    "compare",
-    "объясни",
-    "расскажи",
-    "подскажи",
-    "подсказать",
-    "переведи",
-    "опиши",
-    "можно ли",
-    "в чём",
-    "в чем",
-    "можешь подсказать",
-    "можешь сказать",
-    "можешь рассказать",
+# 026-B5 fix round 3, finding 8: the classifier is inverted. A request is
+# factual ONLY when it asks for information: it starts with a question word
+# (what/who/when/where/why/how/which/is/are/was/does/do/did...) or an
+# information verb (tell me/explain/describe/what's...), and a question-word
+# request names no action verb aimed at something on screen. Everything else
+# is an action request. Every polite "can you / could you / would you /
+# please / will you + verb" is an action request whatever the verb, unless
+# the verb asks for information (tell/say/explain/describe/remind...).
+_POLITE_LEADS = tuple(
+    sorted(
+        {
+            # English
+            "could you please", "can you please", "would you please", "will you please",
+            "could you", "can you", "would you", "will you", "please",
+            "would you mind", "do you mind",
+            # Russian
+            "не мог бы ты", "не мог бы", "мог бы ты", "мог бы", "можешь ли ты",
+            "можешь ли", "можешь ты", "ты можешь", "ты не мог бы", "можешь",
+            "пожалуйста", "будь добр", "будьте добры", "сделай одолжение",
+            # Spanish
+            "me podrías", "me podrias", "me puedes por favor", "me puedes",
+            "podrías", "podrias", "puedes", "por favor",
+        },
+        key=len,
+        reverse=True,
+    )
 )
-# A request phrased politely is still a task (026-B5 review, finding 8):
-# "Can you open Notepad?" must be done, not answered in prose. The lead is
-# stripped and what follows decides: an action verb means a task.
-_POLITE_LEADS = (
-    "could you please",
-    "could you",
-    "can you please",
-    "can you",
-    "would you please",
-    "would you",
-    "will you please",
-    "will you",
-    "please",
-    "можешь ли ты",
-    "можешь ли",
-    "можешь ты",
-    "можешь",
-    "мог бы ты",
-    "мог бы",
-    "не мог бы ты",
-    "не мог бы",
-    "ты можешь",
+_INFO_VERBS = frozenset(
+    {
+        # English: tell/say/explain/describe/remind...
+        "tell", "say", "explain", "describe", "remind", "summarize", "summarise",
+        "translate", "define", "compare",
+        # Russian
+        "скажи", "скажите", "сказать", "подскажи", "подскажите", "подсказать",
+        "расскажи", "расскажите", "рассказать", "объясни", "объясните", "объяснить",
+        "опиши", "опишите", "описать", "переведи", "переведите", "перевести",
+        "напомни", "напомните", "напомнить", "определи", "определить",
+        "сравни", "сравнить",
+        # Spanish
+        "dime", "decir", "decirme", "di", "explica", "explícame", "explicame",
+        "explicar", "descríbeme", "describeme", "describir",
+        "cuenta", "cuéntame", "cuentame", "contar", "recuérdame", "recuerdame",
+        "recordar", "resume", "resumir", "traduce", "traducir",
+        "definir", "compara", "comparar",
+    }
+)
+# Words a request that asks for information starts with.
+_QUESTION_WORDS = frozenset(
+    {
+        # English
+        "what", "what's", "whats", "who", "who's", "whom", "whose", "when",
+        "where", "where's", "why", "how", "how's", "which",
+        "is", "are", "was", "were", "does", "do", "did",
+        "can", "could", "would", "will", "should", "may", "might",
+        "has", "have", "had",
+        # Russian
+        "что", "кто", "кого", "кому", "кем", "как", "почему", "зачем",
+        "где", "куда", "откуда", "когда", "какой", "какая", "какое",
+        "какие", "каких", "какую", "каков", "сколько", "чем", "чего",
+        "отчего", "чей", "чья", "чьё", "чье", "разве", "неужели",
+        # Spanish
+        "qué", "que", "quién", "quien", "quiénes", "quienes", "cuándo",
+        "cuando", "dónde", "donde", "cómo", "como", "cuál", "cual",
+        "cuáles", "cuales", "cuánto", "cuanto", "cuánta", "cuanta",
+        "cuántos", "cuantos", "cuántas", "cuantas", "es", "son",
+        "está", "esta", "están", "estan", "hay", "será", "sera",
+    }
+)
+# Multi-word question / information starts (matched as a phrase prefix).
+_QUESTION_PREFIXES = (
+    "what's", "who's", "how's", "where's", "when's", "why's", "what is",
+    "how many", "how much", "is there", "are there", "por qué", "por que",
+    "в чём", "в чем", "можно ли", "есть ли", "что за",
 )
 _ACTION_VERBS = frozenset(
     {
@@ -236,7 +230,8 @@ _ACTION_VERBS = frozenset(
         "replace", "insert", "install", "uninstall", "download", "upload", "set",
         "change", "turn", "go", "navigate", "zoom", "select", "clear", "fill",
         "submit", "restart", "bring", "focus", "check", "sort", "filter",
-        "reply", "forward", "share", "post", "publish",
+        "reply", "forward", "share", "post", "publish", "archive", "trash",
+        "empty", "organize", "mark", "label", "flag", "refresh", "reload",
         # Russian: imperative and infinitive
         "открой", "откройте", "открыть", "запусти", "запустите", "запустить",
         "нажми", "нажмите", "нажать", "напиши", "напишите", "написать",
@@ -248,6 +243,17 @@ _ACTION_VERBS = frozenset(
         "прокрутить", "поставь", "поставить", "переключи", "переключить",
         "сверни", "свернуть", "разверни", "развернуть", "скинь", "прислать",
         "создай", "создать", "измени", "изменить", "переименуй", "переименовать",
+        "заархивируй", "заархивировать", "архивируй", "архивировать",
+        "перемести", "переместить", "ответь", "ответить", "заглуши", "заглушить",
+        # Spanish: imperative and infinitive
+        "abre", "abrir", "cierra", "cerrar", "borra", "borrar", "elimina",
+        "eliminar", "archiva", "archivar", "envía", "envia", "enviar", "manda",
+        "mandar", "mueve", "mover", "renombra", "renombrar", "responde",
+        "responder", "silencia", "silenciar", "copia", "copiar", "pega", "pegar",
+        "escribe", "escribir", "busca", "buscar", "reproduce", "reproducir",
+        "pausa", "pausar", "detén", "detener", "selecciona", "seleccionar",
+        "cambia", "cambiar", "guarda", "guardar", "imprime", "imprimir",
+        "instala", "instalar", "comparte", "compartir", "publica", "publicar",
     }
 )
 
@@ -258,27 +264,87 @@ def looks_like_question(text: str) -> bool:
     return t.endswith(("?", "？", "؟"))
 
 
-def _has_action_verb(text: str) -> bool:
-    """Any action verb in the request, in any phrasing: "Can you delete that
-    file?", "I want you to open Notepad", "пожалуйста, закрой окно"."""
-    words = re.findall(r"[a-zа-яё]+", str(text or "").casefold())
-    return any(w in _ACTION_VERBS for w in words)
+def _normalize(text: str) -> str:
+    raw = str(text or "").casefold().replace("’", "'").replace("`", "'")
+    raw = re.sub(r"[.,;:!?¡¿\"«»()\[\]\-—–]+", " ", raw)
+    return " ".join(raw.split()).strip()
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", str(text or ""), re.UNICODE)
+
+
+def _starts_phrase(t: str, prefixes: Sequence[str]) -> bool:
+    for p in prefixes:
+        if t == p or t.startswith(p + " ") or (p.endswith("'s") and t.startswith(p)):
+            return True
+    return False
+
+
+def _strip_lead(rest: str, lead: str) -> str | None:
+    if rest == lead:
+        return ""
+    if rest.startswith(lead + " "):
+        return rest[len(lead) + 1 :].strip()
+    return None
+
+
+def _has_action_clause(text: str) -> bool:
+    """An action verb used as a command aimed at the screen, not merely named
+    inside a question ("how many files are open"): at the start of the
+    request, after "and/then/please", or behind "can/could/would/will/do you".
+    """
+    words = _words(_normalize(text))
+    for i, w in enumerate(words):
+        if w not in _ACTION_VERBS:
+            continue
+        prev = words[i - 1] if i else ""
+        prev2 = words[i - 2] if i >= 2 else ""
+        if i == 0 or prev in ("and", "then", "please"):
+            return True
+        if prev == "you" and prev2 in ("can", "could", "would", "will", "do", "did"):
+            return True
+    return False
 
 
 def is_question_request(text: str) -> bool:
-    """True when the person's request is a question that expects an answer
-    (what/why/how/explain...) rather than a task to perform. A request that
-    names an action verb (open, delete, send, write, close, ...) in any
-    phrasing ("Can you delete that file?") is actionable, never a question
-    (026-B5 review round 2, finding 8)."""
-    t = " ".join(str(text or "").strip().lower().split())
+    """True when the person's request asks for information (factual), False
+    for an action request. A polite request "can you/could you/would you/
+    please/will you + verb" is an action whatever the verb, unless the verb
+    asks for information (tell/say/explain/describe/remind...). A question
+    word with an action verb aimed at the screen is an action too
+    (026-B5 fix round 3, finding 8)."""
+    t = _normalize(text)
     if not t:
         return False
-    if _has_action_verb(t):
+    rest = t
+    polite = False
+    while rest:
+        stripped = None
+        for lead in _POLITE_LEADS:
+            after = _strip_lead(rest, lead)
+            if after is not None:
+                stripped = after
+                break
+        if stripped is None:
+            break
+        polite = True
+        rest = stripped
+    if not rest:
         return False
-    if looks_like_question(t):
+    words = _words(rest)
+    if not words:
+        return False
+    first = words[0]
+    if polite:
+        # Only an information verb after the polite lead makes it factual.
+        if first in _INFO_VERBS:
+            return True
+        if _starts_phrase(rest, _QUESTION_PREFIXES) or first in _QUESTION_WORDS:
+            return not _has_action_clause(rest)
+        return False
+    if first in _INFO_VERBS:
         return True
-    if any(t.startswith(p) for p in _QUESTION_PREFIXES):
-        return True
-    first = re.split(r"[\s,.:;!—-]+", t)[0]
-    return first in _QUESTION_WORDS
+    if _starts_phrase(rest, _QUESTION_PREFIXES) or first in _QUESTION_WORDS:
+        return not _has_action_clause(rest)
+    return False

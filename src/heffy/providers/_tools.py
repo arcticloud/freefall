@@ -161,7 +161,10 @@ def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] =
         lines = args.get("lines")
         if isinstance(lines, list):
             joined = "\n".join(str(item).strip() for item in lines if isinstance(item, str) and item.strip())
-            return joined
+            # The same grammar check as the legacy line argument: a bare
+            # `done` without its summary (or a malformed line) rejects the
+            # call (026-B5 fix round 3, finding 10).
+            return _legacy_line(joined)
         for key in _LINE_ARGS:
             if isinstance(args.get(key), str) and len(args) == 1:
                 return _legacy_line(args[key])

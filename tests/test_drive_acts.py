@@ -283,6 +283,17 @@ def test_legacy_line_argument_and_bare_done_are_rejected():
     assert tool_call_line("done", '{"line": "done \\"saved\\""}', tools) == 'done "saved"'
     assert tool_call_line("click", '{"line": "click 1 2"}', tools) == "click 1 2"
     assert tool_call_line("click", '{"line": "click 1"}', tools) == ""
+    # 026-B5 fix round 3, finding 10: act with lines goes through the same
+    # grammar check; a bare done without a summary is rejected, a full done
+    # with its summary still runs.
+    assert tool_call_line("act", '{"lines": ["done"]}', tools) == ""
+    assert tool_call_line("act", '{"lines": ["done"]}', []) == ""
+    assert tool_call_line("act", '{"lines": ["click 1 2", "done"]}', tools) == ""
+    assert tool_call_line("act", '{"lines": ["done \\"\\""]}', tools) == ""
+    assert tool_call_line("act", '{"lines": ["click 1 2", "done \\"saved\\""]}', tools) == (
+        'click 1 2\ndone "saved"'
+    )
+    assert tool_call_line("act", '{"lines": ["click 1 2"]}', tools) == "click 1 2"
 
 
 # 026-B5 review, finding 8: a request phrased as a question is still a task.
@@ -300,16 +311,95 @@ def test_an_action_request_pharsed_as_a_question_is_not_a_question():
     assert is_question_request("Можешь подсказать, сколько стоит билет?")
 
 
-# 026-B5 review round 2, finding 7: ask_user ends the turn for good; the
-# commands the model wrote after it in the same reply never run and the drop
-# is logged.
+# 026-B5 fix round 3, finding 8: the classifier is inverted. Factual only for
+# requests that ask for information; every polite "can you / could you /
+# would you / please / will you + verb" and every other request is an action
+# unless it asks for information.
+@pytest.mark.parametrize(
+    ("text", "factual"),
+    [
+        ("archive this email", False),
+        ("Can you archive this email?", False),
+        ("delete that file", False),
+        ("Can you delete that file?", False),
+        ("open Notepad", False),
+        ("send it", False),
+        ("move it to Done", False),
+        ("rename the file", False),
+        ("reply to him", False),
+        ("mute the tab", False),
+        ("Could you please archive this email?", False),
+        ("would you move it to Done", False),
+        ("will you send it", False),
+        ("please rename the file", False),
+        ("можешь заархивировать письмо", False),
+        ("удали этот файл", False),
+        ("Можешь удалить тот файл?", False),
+        ("пожалуйста, переименуй файл", False),
+        ("puedes archivar este correo", False),
+        ("puedes borrar ese archivo", False),
+        ("por favor abre Notepad", False),
+        ("can you tell me the time", True),
+        ("what is on my screen", True),
+        ("что тут написано", True),
+        ("what is the capital of France", True),
+        ("what's on my screen", True),
+        ("who wrote this", True),
+        ("where is the settings window", True),
+        ("how many files are open", True),
+        ("is the window maximized", True),
+        ("does this app save automatically", True),
+        ("did the message send", True),
+        ("tell me what is on my screen", True),
+        ("explain what this button does", True),
+        ("describe the window on the left", True),
+        ("could you tell me the time", True),
+        ("would you explain this error", True),
+        ("please tell me the time", True),
+        ("можешь подсказать, который час", True),
+        ("что это за окно", True),
+        ("сколько сейчас времени", True),
+        ("qué hora es", True),
+        ("qué hay en mi pantalla", True),
+        ("puedes decirme la hora", True),
+        ("dime qué hora es", True),
+        ("explica qué hace este botón", True),
+    ],
+)
+def test_inverted_classifier_factual_only_for_information_requests(text, factual):
+    assert is_question_request(text) is factual, text
+
+
+# 026-B5 fix round 3, finding 8: "Can you archive this email?" is an action.
+# Prose with no action is retried with the feedback, never shown as an
+# answer card, and the next reply acts.
+def test_can_you_archive_this_email_retries_prose_as_an_action(offline, server, monkeypatch):
+    server.replies = [fixture("anthropic_answer.sse"), fixture("anthropic_tool_use.sse")]
+    brain, backend = make_brain(monkeypatch, server, "anthropic")
+    result = asyncio.run(brain.run("Can you archive this email?"))
+    assert result.status == "done", result.error
+    assert result.summary == "Clicked and typed hello"
+    assert brain.said == [], "prose while acting is never an answer card"
+    assert len(server.requests) == 2, "the action request was retried, not answered"
+    assert "no valid command lines" in body_text(server.requests[1])
+    assert sum(e.kind == "mouse_down" for e in backend.posted) == 1
+    assert offline == []
+
+
+# 026-B5 review round 2, finding 7, and fix round 3: ask_user ends the turn
+# for good; the commands the model wrote after it in the same reply never
+# run and the drop is logged. This holds whether the request is an action or
+# a factual question.
 @pytest.mark.parametrize("name", ["anthropic"])
-def test_commands_after_ask_user_in_the_same_reply_never_run_and_are_logged(offline, server, monkeypatch, name):
+@pytest.mark.parametrize("request_text", ["open the report and pick the file", "what is on my screen"])
+def test_commands_after_ask_user_in_the_same_reply_never_run_and_are_logged(
+    offline, server, monkeypatch, name, request_text
+):
     server.replies = [fixture(f"{name}_ask_then_click.sse")]
     brain, backend = make_brain(monkeypatch, server, name)
     events = []
     brain.telemetry = SimpleNamespace(event=lambda t, **kw: events.append((t, kw)))
-    result = asyncio.run(brain.run("open the report and pick the file"))
+    result = asyncio.run(brain.run(request_text))
     assert result.status == "asked", result.error
     assert result.summary == "Which file should I open?"
     assert result.turns == 1
@@ -399,6 +489,40 @@ def test_say_kind_is_tagged_by_the_brain_in_the_protocol(offline, server, monkey
     asyncio.run(question())
     asyncio.run(progress_say())
     asyncio.run(answer_say())
+    assert offline == []
+
+
+# 026-B5 fix round 3, finding 9: on a factual request an earlier say such as
+# "Let me check" is progress (never an answer card); only the final say right
+# before done is the answer.
+def test_factual_task_progress_say_is_progress_and_final_say_before_done_is_answer(
+    offline, server, monkeypatch
+):
+    configure(monkeypatch, server, "anthropic")
+    as_brain_host(monkeypatch, "windows")
+
+    async def run():
+        server.replies = [fixture("anthropic_progress_answer_done.sse")]
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "anthropic:claude-haiku-5-5"
+            s.cfg.app_response_timeout_s = 0.02
+            await send(ws, "input.text.append", text="what is the capital of France")
+            first = await until(ws, "say")
+            assert first["kind"] == "progress" and first["text"] == "Let me check"
+            assert "question_id" not in first
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            second = await until(ws, "say")
+            assert second["kind"] == "answer" and second["text"] == ANSWER
+            assert "question_id" not in second
+            for _ in range(4):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await ack(ws, c)
+                if c["line"].startswith("done "):
+                    break
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
     assert offline == []
 
 

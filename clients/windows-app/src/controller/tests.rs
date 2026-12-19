@@ -6942,4 +6942,22 @@ fn an_answer_to_the_persons_question_still_shows_the_answer_card() {
     assert!(!h.ctl.view().listening);
     assert_eq!(h.rec.borrow().mic_starts, 0);
 }
+// 026-B5 fix round 3, finding 9: on a factual request a progress say ("Let me
+// check") never makes a Copy/Insert card; only the final answer does.
+#[test]
+fn a_progress_say_on_a_factual_task_never_makes_an_answer_card() {
+    let mut s = accepted();
+    s.mode = "drive".into();
+    s.drive_consent = true;
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "what is the capital of France"));
+    h.event(progress("Let me check"));
+    assert!(
+        h.ctl.view().answer.is_none(),
+        "progress while working is not an answer card"
+    );
+    assert!(!h.ctl.in_followup());
+    h.event(answer("The capital of France is Paris."));
+    assert_eq!(h.ctl.view().answer.as_deref(), Some("The capital of France is Paris."));
+}
 // 026-B5 end
