@@ -156,6 +156,101 @@ pub fn starts_after_queued(handover: Instant, queued: u32, rate: u32) -> Instant
     handover + Duration::from_secs_f64(f64::from(queued) / f64::from(rate.max(1)))
 }
 
+/// Where a batch handed to the device starts sounding, clock or no clock:
+/// the device position's timestamp when it is readable, otherwise the
+/// handover moment — and the `queued` frames still ahead of the batch are
+/// added in both cases, so a span never ends before the full playback tail
+/// (issue #12, review round 2).
+pub fn batch_start(position: Option<Instant>, handover: Instant, queued: u32, rate: u32) -> Instant {
+    starts_after_queued(position.unwrap_or(handover), queued, rate)
+}
+
+/// One render device stream's bookkeeping on the timeline: a span per batch
+/// handed to the device, buffered until the device actually starts, and cut
+/// down to what it played when the stream stops (a flush reset or its
+/// teardown) — with or without a readable device clock.
+#[derive(Clone)]
+pub struct StreamSpans {
+    own: Arc<OwnSpans>,
+    /// The spans this stream published (start, end with the tail): what a
+    /// stop cuts from.
+    published: Vec<(Instant, Instant)>,
+    /// Batches handed over before the device started (start, sample
+    /// duration): they are published only when the start succeeds, so audio
+    /// that never played never registers at all.
+    awaiting_start: Vec<(Instant, Duration)>,
+}
+
+impl StreamSpans {
+    pub fn new(own: Arc<OwnSpans>) -> Self {
+        Self {
+            own,
+            published: Vec::new(),
+            awaiting_start: Vec::new(),
+        }
+    }
+
+    /// A batch of `frames` samples at `rate` was handed to the device while
+    /// `queued` frames were still ahead of it: its span starts after those
+    /// ([`batch_start`]) and covers the samples plus the device tail.
+    /// Before the device started the span is only buffered here; it is
+    /// published by [`StreamSpans::started`], so audio that never got to
+    /// play never registers.
+    pub fn batch(
+        &mut self,
+        position: Option<Instant>,
+        now: Instant,
+        queued: u32,
+        rate: u32,
+        frames: u32,
+        started: bool,
+    ) {
+        let start = batch_start(position, now, queued, rate);
+        let dur = Duration::from_secs_f64(f64::from(frames) / f64::from(rate.max(1)));
+        if started {
+            self.publish(start, dur);
+        } else {
+            self.awaiting_start.push((start, dur));
+        }
+    }
+
+    fn publish(&mut self, start: Instant, dur: Duration) {
+        let end = span_end(start, dur);
+        self.own.register(start, dur);
+        self.published.push((start, end));
+    }
+
+    /// The device started: the batches buffered while it had not are on the
+    /// timeline now. A failed start drops them instead (the buffered spans
+    /// go away with the device).
+    pub fn started(&mut self) {
+        for (start, dur) in std::mem::take(&mut self.awaiting_start) {
+            self.publish(start, dur);
+        }
+    }
+
+    /// The stream stopped (a flush reset or its teardown): what the device
+    /// never played is cut out of its marks. With a readable device
+    /// position that position is the cut; without one the stop moment
+    /// itself closes the spans — the same closure, so an unplayed span
+    /// never stays open on the timeline after the device is gone.
+    pub fn stopped(&mut self, position: Option<Instant>) {
+        let cut = position.unwrap_or_else(Instant::now);
+        let marks = std::mem::take(&mut self.published);
+        self.own.trim(&marks, Some(cut));
+    }
+
+    /// Tests: what is buffered for the device's start.
+    pub fn awaiting(&self) -> usize {
+        self.awaiting_start.len()
+    }
+
+    /// Tests: the published marks still kept.
+    pub fn published(&self) -> Vec<(Instant, Instant)> {
+        self.published.clone()
+    }
+}
+
 /// Raw QPC ticks on the shared 100 ns scale. `QueryPerformanceFrequency`
 /// counts raw ticks per second; WASAPI positions are 100 ns units, so the
 /// conversion needs the real counter frequency and rounds to the nearest
@@ -407,6 +502,96 @@ mod tests {
         r.register(t0 + Duration::from_secs(240), Duration::from_secs(60));
         assert_eq!(r.spans().len(), 2, "the past span survives a future registration");
         assert!(r.is_heffy_own_span(t0 + ms(5), t0 + ms(5)));
+    }
+
+    #[test]
+    fn a_batch_without_a_device_clock_still_starts_after_the_queued_frames() {
+        // The fallback path (no position clock): the batch is anchored at
+        // the handover moment, and the frames still queued ahead of it are
+        // added there too — otherwise the span would end before the full
+        // playback tail. Driven through the production stream bookkeeping
+        // with synthetic PCM, position None, as `Output::fill` calls it.
+        let t0 = Instant::now();
+        let rate = 48_000u32;
+        let queued = 960u32; // 20 ms of a previous batch still to play
+        let frames = (rate as u64 / 2) as u32; // 0.5 s of the new batch
+        let dur = Duration::from_secs_f64(f64::from(frames) / f64::from(rate));
+        assert_eq!(dur, ms(500));
+        let r = Arc::new(OwnSpans::new());
+        let mut stream = StreamSpans::new(r.clone());
+        stream.batch(None, t0, queued, rate, frames, true);
+        let (start, end) = r.spans()[0];
+        assert_eq!(
+            start,
+            t0 + ms(20),
+            "the queued frames are added to the fallback anchor too"
+        );
+        assert_eq!(end, start + dur + DEVICE_TAIL, "the full playback tail is covered");
+        // The clock-backed path anchors at the device position with the
+        // same queued offset.
+        let r2 = Arc::new(OwnSpans::new());
+        let mut with_clock = StreamSpans::new(r2.clone());
+        with_clock.batch(Some(t0), t0, queued, rate, frames, true);
+        assert_eq!(r2.spans(), r.spans());
+    }
+
+    #[test]
+    fn a_stream_stops_the_same_way_without_a_readable_device_clock() {
+        // Reset and teardown read the device position first; when it cannot
+        // be read the stop moment itself closes the spans — the same
+        // closure the clock-backed path does, so an unplayed span never
+        // stays open after the device is gone.
+        let t0 = Instant::now();
+        let rate = 24_000u32;
+        let frames = (rate as u64 * 2 / 5) as u32; // 0.4 s per batch
+        let dur = Duration::from_secs_f64(f64::from(frames) / f64::from(rate));
+        assert_eq!(dur, ms(400));
+        // Two identical streams; both hand over a batch before the start,
+        // start (the buffered span is published), and hand over a second.
+        let mut stream = |own: Arc<OwnSpans>| {
+            let mut s = StreamSpans::new(own);
+            s.batch(None, t0, 0, rate, frames, false);
+            s.started();
+            s.batch(None, t0 + ms(500), 0, rate, frames, true);
+            s
+        };
+        let with_clock_own = Arc::new(OwnSpans::new());
+        let without_own = Arc::new(OwnSpans::new());
+        let mut with_clock = stream(with_clock_own.clone());
+        let mut without_clock = stream(without_own.clone());
+        assert_eq!(
+            with_clock_own.spans().len(),
+            2,
+            "both batches registered after the start"
+        );
+        assert_eq!(without_own.spans(), with_clock_own.spans());
+        // The device stops around t0 (long before the second batch starts):
+        // with a readable position the unplayed part is cut ...
+        let cut = t0 + ms(100);
+        with_clock.stopped(Some(cut));
+        let clocked = with_clock_own.spans();
+        assert_eq!(clocked.len(), 1, "the span that had not started is gone");
+        assert_eq!(clocked[0], (t0, cut + DEVICE_TAIL), "cut at the position plus the tail");
+        // ... and without a readable position the stop moment closes it the
+        // same way: the future span is gone, the sounding one is cut.
+        without_clock.stopped(None);
+        let fallback = without_own.spans();
+        assert_eq!(fallback.len(), 1, "the unplayed span is closed too");
+        assert_eq!(fallback[0].0, t0);
+        assert!(
+            fallback[0].1 <= t0 + dur + DEVICE_TAIL,
+            "it can only be cut, never grow"
+        );
+        assert!(
+            fallback[0].1 <= Instant::now() + DEVICE_TAIL,
+            "closed at the stop moment plus the tail"
+        );
+        assert!(
+            fallback[0].1.duration_since(clocked[0].1) < ms(5) || clocked[0].1.duration_since(fallback[0].1) < ms(5),
+            "the same closure as the clock-backed path (a few microseconds apart): {:?} vs {:?}",
+            fallback[0],
+            clocked[0]
+        );
     }
 
     #[test]

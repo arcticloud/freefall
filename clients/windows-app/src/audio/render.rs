@@ -197,22 +197,21 @@ struct Output {
     scratch_out: Vec<f32>,
     started: bool,
     id: String,
-    /// The spans this stream published on the timeline (issue #12): a stop
-    /// cuts the frames it never played out of them.
-    published: Vec<(Instant, Instant)>,
-    /// Batches handed over before the device started (start, sample
-    /// duration): they are published only when the start succeeds, so audio
-    /// that never played never registers at all.
-    awaiting_start: Vec<(Instant, Duration)>,
+    /// This stream's spans on the timeline (issue #12): one per batch it
+    /// handed to the device, and a stop cuts the frames it never played out
+    /// of them — at the device position, or at the stop moment itself when
+    /// the position cannot be read.
+    spans: super::own_spans::StreamSpans,
 }
 
 impl Drop for Output {
     fn drop(&mut self) {
         // The position first: after Stop it is gone. Whatever the device
-        // had queued but never played is cut out of the timeline.
+        // had queued but never played is cut out of the timeline — with the
+        // position, or at the stop moment itself when it cannot be read.
         let played_to = self.device_position_time();
         let _ = unsafe { self.client.Stop() };
-        super::own_spans::trim(&std::mem::take(&mut self.published), played_to);
+        self.spans.stopped(played_to);
     }
 }
 
@@ -286,8 +285,7 @@ fn open_output(dev: &IMMDevice) -> Result<Output, String> {
         scratch_out: Vec::new(),
         started: false,
         id: com::device_id(dev),
-        published: Vec::new(),
-        awaiting_start: Vec::new(),
+        spans: super::own_spans::StreamSpans::new(super::own_spans::global()),
     })
 }
 
@@ -313,11 +311,7 @@ impl Output {
     /// called only after `Start` succeeded, so audio that never got to
     /// play never registers.
     fn publish_awaiting(&mut self) {
-        for (start, dur) in std::mem::take(&mut self.awaiting_start) {
-            let end = super::own_spans::span_end(start, dur);
-            super::own_spans::register(start, dur);
-            self.published.push((start, end));
-        }
+        self.spans.started();
     }
 
     /// Moves queued audio into the device buffer. Returns the device padding
@@ -371,22 +365,14 @@ impl Output {
             // 026-L2-own-audio (issue #12): every sound handed to the device
             // records the span it will sound for, so `wakesound::verdict` can
             // leave Heffy's own sounds out. A new sound that goes through the
-            // render device registers itself. The clock timestamps the sample
-            // the device is playing now, so the batch starts after the frames
-            // still queued ahead of it (the padding read at the top).
+            // render device registers itself. The batch starts after the
+            // frames the device still had queued (the padding read at the
+            // top of the write) — from the device position's timestamp or,
+            // without a position clock, from `now` with the same offset.
             if n > 0 {
-                let dur = Duration::from_secs_f64(n as f64 / f64::from(self.fmt.rate));
-                let start = self
-                    .device_position_time()
-                    .map(|t| super::own_spans::starts_after_queued(t, padding, self.fmt.rate))
-                    .unwrap_or_else(Instant::now);
-                let end = super::own_spans::span_end(start, dur);
-                if self.started {
-                    super::own_spans::register(start, dur);
-                    self.published.push((start, end));
-                } else {
-                    self.awaiting_start.push((start, dur));
-                }
+                let position = self.device_position_time();
+                self.spans
+                    .batch(position, Instant::now(), padding, self.fmt.rate, n as u32, self.started);
             }
         }
         Ok(padding + n as u32)
@@ -394,8 +380,9 @@ impl Output {
 
     fn reset(&mut self) {
         // The position first: after Stop it is gone. The frames this device
-        // never played are cut out of the timeline; the batches it had not
-        // started on were never published at all.
+        // never played are cut out of the timeline — with the position, or
+        // at the stop moment itself when it cannot be read; the batches it
+        // had not started on were never published at all.
         let played_to = self.device_position_time();
         unsafe {
             let _ = self.client.Stop();
@@ -404,8 +391,7 @@ impl Output {
         self.started = false;
         self.pending.clear();
         self.resampler.reset();
-        self.awaiting_start.clear();
-        super::own_spans::trim(&std::mem::take(&mut self.published), played_to);
+        self.spans.stopped(played_to);
     }
 }
 
