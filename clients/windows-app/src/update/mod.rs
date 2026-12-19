@@ -687,8 +687,12 @@ pub fn installed_exe() -> Option<PathBuf> {
 pub fn reopen_target() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        if let Some(path) = std::env::var_os("HEFFY_TEST_REOPEN_EXE").filter(|p| heffy_windows::trust::local_path(Path::new(p))) {
-            return Some(PathBuf::from(path));
+        if let Some(raw) = std::env::var_os("HEFFY_TEST_REOPEN_EXE") {
+            // The test override is the only target once it is set. A
+            // missing, non-file or UNC path is invalid: refuse and start
+            // nothing — the real installed Heffy is never a fallback for
+            // it, so a test of the waiter can never start it either.
+            return test_reopen_target(&raw);
         }
         installed_exe()
     }
@@ -696,6 +700,15 @@ pub fn reopen_target() -> Option<PathBuf> {
     {
         installed_exe()
     }
+}
+
+/// A test's own reopen target: a local drive path that is a real file.
+/// Anything else — missing, a directory, a UNC path — is invalid and
+/// refuses, so the waiter starts nothing.
+#[cfg(windows)]
+fn test_reopen_target(raw: &std::ffi::OsStr) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    (heffy_windows::trust::local_path(path) && path.is_file()).then(|| path.to_path_buf())
 }
 
 /// This process is the installed heffy.exe (not a developer build, not the waiter).

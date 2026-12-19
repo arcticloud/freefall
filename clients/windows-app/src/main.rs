@@ -265,7 +265,11 @@ fn trusted_line(line: &str) -> bool {
 /// and inherit that owner; a folder or file owned by anyone else was
 /// planted.
 fn admin_owner(sd: &heffy_windows::trust::Security) -> bool {
-    sd.owner.as_deref().is_some_and(|o| heffy_windows::trust::SYSTEM_SIDS.contains(&o))
+    // A NULL DACL grants everyone everything, so the owner alone proves
+    // nothing about who may change the folder or file: such a chain is
+    // refused like a planted one.
+    sd.dacl.is_some()
+        && sd.owner.as_deref().is_some_and(|o| heffy_windows::trust::SYSTEM_SIDS.contains(&o))
 }
 
 #[cfg(windows)]
@@ -276,11 +280,11 @@ fn trusted_line_in(
 ) -> bool {
     use std::fs::OpenOptions;
     use std::io::Write;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_APPEND_DATA, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_APPEND_DATA, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        READ_CONTROL,
     };
     if windows_dir.as_os_str().is_empty() {
         return false;
@@ -293,12 +297,7 @@ fn trusted_line_in(
     let chain = [windows_dir.to_path_buf(), windows_dir.join("Logs"), windows_dir.join("Logs").join("Heffy")];
     let mut held = Vec::new();
     for path in chain.iter() {
-        let opened = OpenOptions::new()
-            .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(&*path);
-        let dir = match opened
+        let dir = match hold_dir(path)
         {
             // Only a plain directory owned as expected: a planted link or
             // directory is never followed, and nothing is created inside
@@ -308,12 +307,7 @@ fn trusted_line_in(
                 if std::fs::create_dir(&*path).is_err() {
                     return false;
                 }
-                match OpenOptions::new()
-                    .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
-                    .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-                    .open(&*path)
-                {
+                match hold_dir(path) {
                     Ok(f) if trusted_dir(&f, owner_ok) => f,
                     _ => return false,
                 }
@@ -359,6 +353,32 @@ fn trusted_line_in(
         return false;
     }
     file.write_all(format!("heffy: {line}\r\n").as_bytes()).is_ok()
+}
+
+/// One directory of the trusted sink, held open so nothing can be renamed
+/// or replaced under it while the write happens. The access carries a data
+/// right — `FILE_LIST_DIRECTORY`, a directory's read-data access — plus
+/// `SYNCHRONIZE`, so the open takes part in share checks, and the share
+/// mode grants no delete: a rename needs delete access and fails with a
+/// sharing violation while this handle is held. An attribute-only access
+/// would not take part in the checks, and the directory could be swapped
+/// mid-write. `OPEN_REPARSE_POINT` opens a link as itself, which
+/// [`trusted_dir`] then refuses.
+#[cfg(windows)]
+fn hold_dir(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, READ_CONTROL,
+    };
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // FILE_SHARE_READ | FILE_SHARE_WRITE only, never FILE_SHARE_DELETE.
+    std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | FILE_LIST_DIRECTORY | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
 }
 
 /// What `GetFileInformationByHandle` says about an open file (the stable
@@ -1265,15 +1285,47 @@ mod start_tests {
     #[cfg(windows)]
     #[test]
     fn only_administrators_own_the_trusted_chain() {
+        // A real DACL, even an empty one, is fine for the owner check.
         let sd = |owner: &str| heffy_windows::trust::Security {
             owner: Some(owner.into()),
-            dacl: None,
+            dacl: Some(Vec::new()),
         };
         for owner in heffy_windows::trust::SYSTEM_SIDS {
             assert!(admin_owner(&sd(owner)), "{owner} owns the trusted chain");
         }
         assert!(!admin_owner(&sd("S-1-5-21-123")), "a user does not");
-        assert!(!admin_owner(&heffy_windows::trust::Security { owner: None, dacl: None }));
+        assert!(!admin_owner(&heffy_windows::trust::Security { owner: None, dacl: Some(Vec::new()) }));
+        // A NULL DACL grants everyone everything: refused even when the
+        // owner is one of the trusted accounts.
+        let null_dacl = |owner: Option<&str>| heffy_windows::trust::Security {
+            owner: owner.map(str::to_string),
+            dacl: None,
+        };
+        for owner in heffy_windows::trust::SYSTEM_SIDS {
+            assert!(!admin_owner(&null_dacl(Some(owner))), "a NULL DACL proves nothing, not even for {owner}");
+        }
+        assert!(!admin_owner(&null_dacl(None)));
+    }
+
+    /// A directory of the trusted sink is held by an open that takes part
+    /// in share checks and shares no delete, so it cannot be renamed or
+    /// replaced while the sink is writing through its held handles.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_directory_of_the_trusted_sink_cannot_be_renamed_while_the_handle_is_held() {
+        let root = std::env::temp_dir().join(format!("heffy-held-dir-{}", std::process::id()));
+        let dir = root.join("Heffy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = hold_dir(&dir).expect("the trusted sink opens its directories with a share-checked access");
+        let moved = root.join("Heffy-away");
+        assert!(
+            std::fs::rename(&dir, &moved).is_err(),
+            "a rename must fail while the trusted sink holds the directory open"
+        );
+        drop(held);
+        std::fs::rename(&dir, &moved).expect("the rename works again once the handle is closed");
+        std::fs::rename(&moved, &dir).unwrap();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
