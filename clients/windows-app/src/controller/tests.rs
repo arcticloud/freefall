@@ -894,6 +894,15 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
 }
 
 #[test]
+fn every_session_asks_the_action_ledger_before_a_step() {
+    // Issue #11: the controller hands the session the ledger hook, so a
+    // repeated planner step is answered before it runs again.
+    let h = Harness::connected(accepted());
+    let (_, _, ledger) = h.rec.borrow().plans.last().cloned().unwrap();
+    assert!(ledger, "the session plan carries the ledger hook");
+}
+
+#[test]
 fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     let mut h = Harness::connected(accepted());
     let (caps, hook, _ledger) = h.rec.borrow().plans.last().cloned().unwrap();

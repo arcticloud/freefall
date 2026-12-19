@@ -858,10 +858,9 @@ class WireSink(Executor):
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             if self.step_id is not None:
-                # A failed answer ends the step; the planner re-sends it
-                # only with the explicit retry flag (issue #11).
+                # A failed answer ends the step; while the planner stays on
+                # it, the re-send rides the explicit retry flag (issue #11).
                 self.steps[self.step_id] = "failed"
-                self.step_key = None
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         observed = reply.get("observed")
         status = observed.get("status") if isinstance(observed, dict) else None
@@ -878,7 +877,6 @@ class WireSink(Executor):
             )
         elif status == "not_retried":
             self.steps[self.step_id] = "failed"
-            self.step_key = None
             return ExecResult(
                 cmd,
                 error="ledger_not_retried: the step failed earlier and the client reruns it only with the retry flag",
