@@ -259,3 +259,93 @@ def main() -> int:
 if __name__ == "__main__":
     # Do not raise SystemExit here: C17 appends a top-level discoverability build after this guard.
     main()
+
+
+# 026-C17 start
+SITE_URL = "https://heffy.dev"
+OG_IMAGE = "https://raw.githubusercontent.com/arcticloud/heffy/main/docs/assets/heffy-product.png"
+
+
+def seo_pages() -> list[pathlib.Path]:
+    pages = [HERE / "index.html"]
+    src = HERE / "src"
+    if src.is_dir():
+        pages.extend(sorted(src.glob("*.html")))
+    return [page for page in pages if page.is_file()]
+
+
+def page_url(page: pathlib.Path) -> str:
+    relative = page.relative_to(HERE).as_posix()
+    if relative == "index.html":
+        return SITE_URL + "/"
+    return f"{SITE_URL}/{relative}"
+
+
+def has_meta(text: str, key: str) -> bool:
+    return re.search(rf'<meta\b[^>]*(?:name|property)=["\']{re.escape(key)}["\']', text, re.IGNORECASE) is not None
+
+
+def ensure_head_tags(page: pathlib.Path) -> None:
+    text = page.read_text(encoding="utf-8")
+    title_match = re.search(r"<title>\s*(.*?)\s*</title>", text, re.IGNORECASE | re.DOTALL)
+    desc_match = re.search(r'<meta\s+name=["\']description["\']\s+content=["\']([^"\']*)["\']', text, re.IGNORECASE)
+    if not title_match or not desc_match:
+        return
+    title = title_match.group(1)
+    description = desc_match.group(1)
+    url = page_url(page)
+
+    text = re.sub(
+        r'(<meta\s+name=["\']robots["\']\s+content=["\'])[^"\']*(["\'])',
+        r"\1index, follow\2",
+        text,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+    additions: list[str] = []
+    if not re.search(r'<link\b[^>]*rel=["\']canonical["\']', text, re.IGNORECASE):
+        additions.append(f'<link rel="canonical" href="{url}">')
+    if not has_meta(text, "robots"):
+        additions.append('<meta name="robots" content="index, follow">')
+    for key, content in (
+        ("og:type", "website"),
+        ("og:site_name", "Heffy"),
+        ("og:title", title),
+        ("og:description", description),
+        ("og:url", url),
+        ("og:image", OG_IMAGE),
+        ("twitter:card", "summary_large_image"),
+        ("twitter:title", title),
+        ("twitter:description", description),
+        ("twitter:image", OG_IMAGE),
+    ):
+        if not has_meta(text, key):
+            attribute = "name" if key.startswith("twitter:") else "property"
+            additions.append(f'<meta {attribute}="{key}" content="{content}">')
+
+    if additions:
+        addition = "\n".join(additions) + "\n"
+        text = re.sub(r"</head>", addition + "</head>", text, count=1, flags=re.IGNORECASE)
+        page.write_text(text, encoding="utf-8")
+
+
+def build_discoverability() -> None:
+    pages = seo_pages()
+    for page in pages:
+        ensure_head_tags(page)
+    urls = [page_url(page) for page in pages]
+    sitemap = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        *(f"  <url><loc>{url}</loc></url>" for url in urls),
+        "</urlset>",
+    ]
+    (HERE / "sitemap.xml").write_text("\n".join(sitemap) + "\n", encoding="utf-8")
+    robots = f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n"
+    (HERE / "robots.txt").write_text(robots, encoding="utf-8")
+    print(f"sitemap.xml lists {len(urls)} page(s) and robots.txt allows search engines")
+
+
+build_discoverability()
+# 026-C17 end
