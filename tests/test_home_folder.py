@@ -1,6 +1,5 @@
 """The brain's folder in the user's home (home.py): ~/.heffy everywhere."""
 
-import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -172,7 +171,6 @@ def test_an_existing_home_with_a_broad_acl_is_reported_repairable(monkeypatch, t
 
 @pytest.mark.skipif(not WINDOWS, reason="Windows ACLs")
 def test_windows_existing_home_acl_is_checked_and_a_broad_acl_fails(tmp_path):
-    import subprocess
     from heffy import _win32
 
     user = _win32.current_user_sid()
