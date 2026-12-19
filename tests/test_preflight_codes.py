@@ -392,17 +392,67 @@ def test_webview2_runtime_directory_uses_numeric_version_and_either_program_file
     hive, path = _webview2_places(WEBVIEW2_PREVIEW_GUIDS["beta"])[0]
     entries = {(hive, path): "132.0.3000.1-beta"}
     # A preview-channel pv is registered under its numeric version, and the
-    # runtime may live under either documented Program Files root.
-    numeric_dir = native / "Microsoft" / "EdgeWebView" / "Application" / "132.0.3000.1"
+    # runtime may live under either documented Program Files root in the
+    # Edge Beta channel folder.
+    numeric_dir = native / "Microsoft" / "Edge Beta" / "Application" / "132.0.3000.1"
     numeric_dir.mkdir(parents=True)
     (numeric_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
     assert _webview2_installed_from(entries, runtime_exists=None)
     # The channel suffix is not part of the runtime folder name.
-    channel_dir = x86 / "Microsoft" / "EdgeWebView" / "Application" / "132.0.3000.1-beta"
+    channel_dir = x86 / "Microsoft" / "Edge Beta" / "Application" / "132.0.3000.1-beta"
     channel_dir.mkdir(parents=True)
     (channel_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
-    x86_root = x86 / "Microsoft" / "EdgeWebView" / "Application"
+    x86_root = x86 / "Microsoft" / "Edge Beta" / "Application"
     assert not pc._webview2_runtime_exists("132.0.3000.1-beta", [x86_root])
+
+
+def test_webview2_runtime_roots_match_the_registry_hive_and_channel(monkeypatch, tmp_path):
+    local = tmp_path / "local"
+    x86 = tmp_path / "x86"
+    native = tmp_path / "native"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("ProgramFiles(x86)", str(x86))
+    monkeypatch.setenv("ProgramFiles", str(native))
+
+    def place(guid, hive):
+        return next((hive_name, path) for hive_name, path in _webview2_places(guid) if hive_name == hive)
+
+    def install(root, folder, version):
+        version_dir = root / "Microsoft" / folder / "Application" / version
+        version_dir.mkdir(parents=True)
+        (version_dir / "msedgewebview2.exe").write_text("", encoding="utf-8")
+
+    # Per-user stable WebView2 under HKCU keeps its files in LOCALAPPDATA.
+    hkcu_stable = place(WEBVIEW2_RUNTIME_GUID, "HKCU")
+    install(local, "EdgeWebView", "131.0.2903.112")
+    assert _webview2_installed_from({hkcu_stable: "131.0.2903.112"}, runtime_exists=None)
+
+    # Canary always lives under LOCALAPPDATA in the Edge SxS folder.
+    hkcu_canary = place(WEBVIEW2_PREVIEW_GUIDS["canary"], "HKCU")
+    install(local, "Edge SxS", "132.0.3000.1")
+    assert _webview2_installed_from({hkcu_canary: "132.0.3000.1"}, runtime_exists=None)
+
+    # Beta under Program Files (x86) lives in the Edge Beta folder, not EdgeWebView.
+    hklm_beta = place(WEBVIEW2_PREVIEW_GUIDS["beta"], "HKLM")
+    install(x86, "EdgeWebView", "132.0.3000.1")
+    assert not _webview2_installed_from({hklm_beta: "132.0.3000.1"}, runtime_exists=None)
+    install(x86, "Edge Beta", "132.0.3000.1")
+    assert _webview2_installed_from({hklm_beta: "132.0.3000.1"}, runtime_exists=None)
+
+    # Per-user Dev under HKCU also lives in LOCALAPPDATA, in Edge Dev.
+    hkcu_dev = place(WEBVIEW2_PREVIEW_GUIDS["dev"], "HKCU")
+    install(local, "Edge Dev", "132.0.3000.1")
+    assert _webview2_installed_from({hkcu_dev: "132.0.3000.1"}, runtime_exists=None)
+
+
+def test_webview2_stale_pv_with_no_runtime_folder_anywhere_is_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "x86"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "native"))
+    for guid in (WEBVIEW2_RUNTIME_GUID, *WEBVIEW2_PREVIEW_GUIDS.values()):
+        for hive, path in _webview2_places(guid):
+            entries = {(hive, path): "131.0.2903.112"}
+            assert not _webview2_installed_from(entries, runtime_exists=None), (guid, hive, path)
 
 
 def test_webview2_registry_check_rejects_zero_empty_junk_and_missing():
