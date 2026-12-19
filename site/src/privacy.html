@@ -79,7 +79,7 @@
 
       <div>
         <h3>How long it is kept</h3>
-        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. Cleanup runs once a day, so a report older than 90 days is deleted at the next daily run, up to about a day later. Cloudflare D1 recovery can keep copies of deleted rows for its recovery window. The saved row has the six report fields above plus a row ID and the time the server received it. The server does not store your IP address with the report.</p>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. Cleanup runs once a day, so a report older than 90 days is deleted at the next daily run, up to about a day later. Cloudflare D1 point-in-time recovery can keep copies of deleted rows for 7 days on the Free plan or 30 days on the Workers Paid plan. The saved row has the six report fields above plus a row ID and the time the server received it. The server does not store your IP address with the report.</p>
       </div>
     </div>
   </div>
@@ -93,6 +93,26 @@
   </div>
 </footer>
 
-<script src="../assets/app.js" defer></script>
+<script>
+(() => {
+  const nav = document.getElementById('nav');
+  const menu = document.getElementById('menu');
+  const links = document.getElementById('navlinks');
+  if (!nav || !menu || !links) return;
+  addEventListener('scroll', () => nav.classList.toggle('scrolled', scrollY > 8), { passive: true });
+  menu.addEventListener('click', () => {
+    const open = menu.getAttribute('aria-expanded') !== 'true';
+    menu.setAttribute('aria-expanded', String(open));
+    links.classList.toggle('open', open);
+    menu.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+  });
+  links.addEventListener('click', (event) => {
+    if (event.target.closest('a')) {
+      menu.setAttribute('aria-expanded', 'false');
+      links.classList.remove('open');
+    }
+  });
+})();
+</script>
 </body>
 </html>
