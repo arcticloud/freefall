@@ -14,7 +14,8 @@
   // The model step: picking the ChatGPT plan, signing in, forgetting a
   // server, and a check that carries a key or switches the model.
   const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
-    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates', 'repair_home_access']);
+    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates', 'repair_home_access',
+    /* 026-L6-diag-ui start */ 'export_diagnostics' /* 026-L6-diag-ui end */]);
   const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
@@ -2781,11 +2782,35 @@
   function About() {
     const ver = h('div', { class: 'callout' });
     on((v) => setText(ver, 'Version ' + (v.version || '') + '. A voice and screen assistant for Windows.'));
+    /* 026-L6-diag-ui start */
+    // Export diagnostics: one zip of Heffy's facts, settings and logs from
+    // this PC, saved where you choose. Nothing leaves this computer here.
+    const diagNote = h('div', { class: 'd u-diag', role: 'status' });
+    const diagOpen = link('Open folder', () => send({ type: 'ui_open_folder' }), 'u-diag-open');
+    const diagBtn = button('Export diagnostics', '', () => send({ type: 'export_diagnostics' }));
+    on((v) => {
+      const d = v.diag || {};
+      diagBtn.disabled = d.phase === 'exporting';
+      if (d.phase === 'exporting') setText(diagNote, 'Collecting the zip. The Save-as window asks where to keep it.');
+      else if (d.phase === 'saved') setText(diagNote, 'Saved to ' + (d.path || '?') + '. The zip holds no key or password.');
+      else if (d.phase === 'error') setText(diagNote, d.error || 'Heffy could not export the diagnostics.');
+      else setText(diagNote, '');
+      show(diagNote, !!diagNote.textContent);
+      show(diagOpen, d.phase === 'saved');
+    });
+    /* 026-L6-diag-ui end */
     return h('div', null,
       h('div', { class: 'group' }, h('div', { class: 'rows' }, h('div', { class: 'about-hero' }, mark(48), h('div', null, h('div', { class: 'nm' }, 'Heffy'), ver)))),
       group('Open source',
         row('Source code', 'Heffy is free and open source under the MIT licence.', button('Open on GitHub', '', () => openUrl('https://github.com/arcticloud/heffy'))),
-        row('Open-source licences', 'The licences of Heffy and of the software it includes.', button('Show licences', '', () => send({ type: 'ui_open_licences' })))));
+        row('Open-source licences', 'The licences of Heffy and of the software it includes.', button('Show licences', '', () => send({ type: 'ui_open_licences' })))),
+      /* 026-L6-diag-ui start */
+      group('Diagnostics', h('div', { class: 'r' },
+        h('div', { class: 'lbl' }, h('div', { class: 't' }, 'Export diagnostics'),
+          h('div', { class: 'd' }, 'A zip of Heffy\u2019s facts, settings and logs from this PC, with keys and passwords removed. You choose where it is saved; nothing is sent anywhere.'),
+          diagNote, diagOpen),
+        h('div', { class: 'ctl' }, diagBtn))));
+    /* 026-L6-diag-ui end */
   }
 
   // Settings > About > Updates: where things stand, Check now, Restart, and

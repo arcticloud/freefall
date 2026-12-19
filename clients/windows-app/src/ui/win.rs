@@ -1599,6 +1599,20 @@ impl Shell {
                     ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
             }
+            PageMsg::OpenFolder => {
+                // "Open folder" under "Saved to <path>" (026-L6): only the
+                // folder of the zip the last export wrote, never a path the
+                // page named.
+                let folder = std::path::Path::new(&self.view.diag.path)
+                    .parent()
+                    .filter(|d| d.is_dir())
+                    .map(|d| HSTRING::from(d.as_os_str()));
+                if let Some(f) = folder {
+                    unsafe {
+                        ShellExecuteW(None, w!("open"), &f, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                    }
+                }
+            }
             PageMsg::Close => {
                 if kind == PageKind::Panel {
                     self.hide_panel();
