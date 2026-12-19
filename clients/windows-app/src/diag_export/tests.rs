@@ -466,3 +466,18 @@ fn the_dialog_shield_hook_installs_and_cleans_up() {
     drop(guard);
     assert!(DIALOG_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
 }
+
+/// Fix round 2: the CBT hook's code (`nCode`) says what happened and
+/// `wParam` carries the window handle, so `HCBT_ACTIVATE` is matched
+/// against the code and the handle comes from `wParam`.
+#[cfg(windows)]
+#[test]
+fn the_cbt_hook_picks_the_activated_window_from_wparam() {
+    use windows::Win32::Foundation::{HWND, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{HCBT_ACTIVATE, HCBT_CREATEWND};
+    let hwnd = HWND(0x1234 as *mut _);
+    assert_eq!(hook_activation(HCBT_ACTIVATE as i32, WPARAM(hwnd.0 as usize)), Some(hwnd));
+    assert_eq!(hook_activation(HCBT_CREATEWND as i32, WPARAM(hwnd.0 as usize)), None);
+    assert_eq!(hook_activation(0, WPARAM(hwnd.0 as usize)), None);
+    assert_eq!(hook_activation(HCBT_ACTIVATE as i32, WPARAM(0)), None);
+}

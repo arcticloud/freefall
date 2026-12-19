@@ -497,6 +497,19 @@ fn settings_hwnd() -> Option<isize> {
 #[cfg(windows)]
 static DIALOG_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
+/// The window a CBT hook notification names when it matters here: only
+/// `HCBT_ACTIVATE` is the Save-as dialog about to be shown, and its HWND is
+/// `wParam`. The hook's code is the first argument, never a window handle.
+#[cfg(windows)]
+fn hook_activation(
+    code: i32,
+    wp: windows::Win32::Foundation::WPARAM,
+) -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::HCBT_ACTIVATE;
+    (code == HCBT_ACTIVATE as i32 && wp.0 != 0).then_some(HWND(wp.0 as *mut _))
+}
+
 /// Watches this thread's window creation: the Save-as dialog is one of
 /// Heffy's windows while it shows, so the capture shield hides it from
 /// every model frame for its whole lifetime (and holds a frame already
@@ -507,12 +520,10 @@ unsafe extern "system" fn dialog_hook(
     wp: windows::Win32::Foundation::WPARAM,
     lp: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId, HCBT_ACTIVATE,
+        GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId,
     };
-    if code >= 0 && wp.0 as u32 == HCBT_ACTIVATE {
-        let hwnd = HWND(wp.0 as *mut _);
+    if let Some(hwnd) = hook_activation(code, wp) {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         let mut class = [0u16; 16];
