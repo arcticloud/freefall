@@ -673,6 +673,8 @@ pub fn weakens_safety(old: &Settings, new: &Settings) -> Option<&'static str> {
         Some("drawings")
     } else if old.microphone_id != new.microphone_id || old.talk_shortcut != new.talk_shortcut || old.open_shortcut != new.open_shortcut {
         Some("the microphone and its shortcuts")
+    } else if !old.crash_reports && new.crash_reports {
+        Some("crash reports")
     } else if wake_weaker(old, new) {
         Some("the wake word")
     } else {
@@ -768,6 +770,9 @@ impl Controller {
             &mut |s: &Settings| ports.keys.safety_write(s),
         );
         let settings = boot.settings;
+        // 026-L8-crash-client: remember the sealed crash-reports choice and
+        // apply it to waiting reports (off clears them, on retries them).
+        crate::crash_report::start(&ports.local_dir, settings.crash_reports);
         let settings_ask = boot.ask;
         let seal_notice = boot.notice;
         let settings_read_only = boot.read_only;
@@ -2388,6 +2393,10 @@ impl Controller {
         }
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
+        if old.crash_reports != self.settings.crash_reports {
+            // 026-L8-crash-client: off clears waiting reports; on retries them.
+            crate::crash_report::setting_changed(&self.ports.local_dir, self.settings.crash_reports);
+        }
         let s = self.settings.clone();
         // A key only goes to the address it was saved for, as the model
         // step's custom server keys do: your own speech server's key is

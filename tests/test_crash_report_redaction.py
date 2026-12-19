@@ -1,0 +1,124 @@
+"""Cross-language contract for opt-in anonymous crash reports (issue #16).
+
+The Rust unit tests in ``clients/windows-app/src/crash_report.rs`` run the
+behaviour: off sends nothing to a fake server on 127.0.0.1, on sends one
+request with only the six fields, keys and user names in a stack are redacted,
+and a failed send is retried at the next start at most three times. These
+pytest checks keep the contract honest across the files that must agree:
+the crash host, the six-field schema, the shell's privacy URL allowlist and
+the onboarding/settings controls.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from heffy.redact import redact as py_redact
+from heffy.safety import egress
+
+ROOT = Path(__file__).resolve().parents[1]
+RUST = ROOT / "clients" / "windows-app" / "src" / "crash_report.rs"
+README = ROOT / "server" / "crash-reports" / "README.md"
+APP_JS = ROOT / "clients" / "windows-app" / "ui" / "app.js"
+STYLE_CSS = ROOT / "clients" / "windows-app" / "ui" / "style.css"
+PAGE_RS = ROOT / "clients" / "windows-app" / "src" / "ui" / "page.rs"
+PRIVACY_PAGE = ROOT / "site" / "src" / "privacy.html"
+
+FIELD_NAMES = {"app_version", "os_build", "arch", "error_code", "stack", "report_id"}
+
+
+def _rust() -> str:
+    assert RUST.is_file(), "the crash report module exists"
+    return RUST.read_text(encoding="utf-8")
+
+
+def test_one_crash_host_in_server_readme_rust_and_egress_allowlist() -> None:
+    readme = README.read_text(encoding="utf-8")
+    match = re.search(r"CRASH_HOST=([A-Za-z0-9_.-]+)", readme)
+    assert match, "the server README names CRASH_HOST"
+    host = match.group(1)
+    assert re.search(r'pub const CRASH_HOST: &str = "([^"]+)";', _rust()).group(1) == host
+    assert egress.CRASH_HOST == host
+    assert egress.CRASH_ALLOWED_HOSTS == frozenset({host}), "exactly one allowed crash host"
+    assert egress.crash_host_allowed(host)
+    for other in ("", "evil.example", f"{host}.evil.example", f"sub.{host}", "127.0.0.1"):
+        assert not egress.crash_host_allowed(other), other
+    # The Rust endpoint builder uses the constant and the one path only.
+    rust = _rust()
+    assert 'pub const CRASH_PATH: &str = "/v1/crash";' in rust
+    assert "allowed_host(host)" in rust and "host.eq_ignore_ascii_case(CRASH_HOST)" in rust
+    assert "WINHTTP_FLAG_SECURE" in rust, "the crash report goes over HTTPS"
+    assert "WINHTTP_ACCESS_TYPE_NO_PROXY" in rust, "no environment or system proxy"
+    production = rust.split("#[cfg(test)]", 1)[0]
+    assert not re.search(r"https?://[A-Za-z0-9]", production), "no second hard-coded network host in the module"
+
+
+def test_report_struct_has_exactly_the_six_allowed_fields() -> None:
+    rust = _rust()
+    m = re.search(r"pub struct CrashReport \{(.*?)\n\}", rust, re.S)
+    assert m, "CrashReport exists"
+    fields = set(re.findall(r"pub (\w+): String,", m.group(1)))
+    assert fields == FIELD_NAMES
+    assert "#[serde(deny_unknown_fields)]" in rust
+    for forbidden in ("ip", "screen", "audio", "voice", "typed", "clipboard", "settings", "window"):
+        assert forbidden not in fields
+    # Sends serialize only the report itself (never the local attempts wrapper).
+    assert "serde_json::to_string(&pending.report)" in rust
+    assert "pub const MAX_ATTEMPTS: u32 = 3;" in rust
+
+
+def test_redaction_covers_keys_and_user_names_and_stays_readable() -> None:
+    rust = _rust()
+    for needle in (
+        "pub fn redact(text: &str) -> String",
+        "scrub_user_paths",
+        "scrub_url_credentials",
+        "replace_authorization",
+        "replace_bearer_basic",
+        "replace_prefixed",
+        "scrub_assignment",
+        "scrub_long_runs",
+        'const MARK: &str = "[redacted]";',
+        'const USER: &str = "[user]";',
+        '"sk-",',
+        "Bearer",
+        '"password",',
+        '"api_key",',
+    ):
+        assert needle in rust, needle
+    # The Rust tests carry the fake key and user name vectors and check both.
+    assert "sk-or-v1-0123456789abcdef" in rust
+    assert "C:\\\\Users\\\\Anna" in rust
+    assert 'assert!(!out.contains(secret), "{secret} leaked' in rust
+    assert 'assert!(out.contains("[redacted]") && out.contains("[user]")' in rust
+    # The brain's own redactor agrees on the fake key shape.
+    fake = "sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef"
+    out = py_redact(f"provider echoed key {fake} in an error")
+    assert fake not in out and "[redacted]" in out
+
+
+def test_onboarding_checkbox_is_unchecked_and_adds_no_step() -> None:
+    js = APP_JS.read_text(encoding="utf-8")
+    assert "const STEPS = ['agent', 'share', 'voice', 'ready'];" in js, "still four setup steps"
+    assert "const TABS = ['Brain', 'Share and access', 'Voice and mode', 'Ready'];" in js
+    assert js.count("<!-- 026-L8-crash-client start -->") == 0  # JS files use the JS comment form
+    blocks = re.findall(r"/\* 026-L8-crash-client start \*/(.*?)/\* 026-L8-crash-client end \*/", js, re.S)
+    marked = "\n".join(blocks)
+    assert marked.count("Send anonymous crash reports") == 2, "onboarding checkbox and Settings > Privacy switch"
+    assert "h('input', { type: 'checkbox', class: 'ob-crash-check' })" in marked
+    assert "save({ crash_reports: crashCheck.checked })" in marked
+    assert "crashCheck.checked = !!S().crash_reports" in marked, "unchecked unless the sealed setting is on"
+    assert "{ id: 'privacy', t: 'Privacy', icon: 'shield' }" in marked
+    assert "privacy: PrivacyPane()" in marked
+    assert "'crash_reports', null, 'shield'" in marked
+    # The privacy link is the site's privacy page and the shell's allowlist
+    # opens only that page on heffy.dev.
+    assert "const PRIVACY_URL = 'https://heffy.dev/src/privacy.html';" in marked
+    assert 'href="https://heffy.dev/src/privacy.html"' in PRIVACY_PAGE.read_text(encoding="utf-8")
+    page = PAGE_RS.read_text(encoding="utf-8")
+    allowed = page[page.index("pub fn allowed_url") : page.index("pub fn licences_file")]
+    assert '"heffy.dev"' in allowed
+    assert 'return path == "/src/privacy.html";' in allowed
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    assert "/* 026-L8-crash-client start */" in css and ".ob-crash-check" in css

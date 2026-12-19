@@ -100,6 +100,11 @@ pub struct Safety {
     /// from before reads false, so the migration runs once for it.
     #[serde(default)]
     pub acting_default: bool,
+    /// 0.2.6: send an anonymous crash report after a crash (ADR 0003). Off by
+    /// default and sealed here, so an edit of settings.json or the brain
+    /// cannot turn it on. A record from before reads false.
+    #[serde(default)]
+    pub crash_reports: bool,
     /// The settings schema version the record was written at
     /// (`settings_migrate`). A record from before 0.2.6 reads 0: version 1.
     #[serde(default)]
@@ -154,6 +159,7 @@ impl Safety {
             provider_base_url: s.provider_base_url.clone(),
             stt_base_url: s.stt_base_url.clone(),
             acting_default: s.acting_default,
+            crash_reports: s.crash_reports,
             schema_version: s.schema_version,
         }
     }
@@ -195,6 +201,7 @@ impl Safety {
             provider_base_url: c.provider_base_url,
             stt_base_url: c.stt_base_url,
             acting_default: c.acting_default,
+            crash_reports: c.crash_reports,
             schema_version: c.schema_version,
             ..s.clone()
         }
@@ -284,6 +291,8 @@ pub fn restrictive(s: &Settings) -> Settings {
         wake_word: d.wake_word.clone(),
         wake_sensitivity: d.wake_sensitivity.clone(),
         wake_chime: true,
+        // Crash reports are opt-in: the safer value never sends one.
+        crash_reports: false,
         ..s.clone()
     }
 }
@@ -483,6 +492,7 @@ fn shown(s: &Settings) -> Vec<(&'static str, String)> {
         ("Open Heffy when I sign in", on_off(s.launch_at_login)),
         ("Wake word", wake),
         ("Wake word chime", on_off(s.wake_chime)),
+        ("Crash reports", on_off(s.crash_reports)),
     ]
 }
 
@@ -1019,6 +1029,42 @@ mod tests {
                 assert_eq!((settings.mode.as_str(), settings.drive_consent), ("drive", true), "the rest of the copy stays");
                 assert!(write);
                 assert!(notice.unwrap().contains("Wake word"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 026-L8-crash-client: crash reports are opt-in and protected. A file
+    /// edited to turn them on (the brain or a web page editing settings.json)
+    /// does not win over the stored copy, which says off. The safer values
+    /// turn them off too, and an older copy without the field reads off.
+    #[test]
+    fn crash_reports_are_off_by_default_and_sealed_against_file_edits() {
+        let s = mine();
+        assert!(!s.crash_reports);
+        assert!(!Settings::new_install().crash_reports);
+        assert!(!restrictive(&Settings { crash_reports: true, ..s.clone() }).crash_reports);
+        // An older copy has no such field: it reads off and beats a file that says on.
+        let mut old = serde_json::to_value(Safety::of(&s)).unwrap();
+        old.as_object_mut().unwrap().remove("crash_reports");
+        assert!(!serde_json::from_value::<Safety>(old.clone()).unwrap().crash_reports);
+        let edited = Settings { crash_reports: true, ..s.clone() };
+        match start(&edited, true, Stored::Found(old.to_string())) {
+            Start::Use { settings, write, notice } => {
+                assert!(!settings.crash_reports, "the stored copy keeps it off");
+                assert!(write);
+                assert!(notice.unwrap().contains("Crash reports"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Once the person turns it on in Heffy, the copy keeps it on and a
+        // file that says off gets the stored value back.
+        let on = Settings { crash_reports: true, ..s.clone() };
+        assert_eq!(start(&on, true, found(&on)), Start::Use { settings: on.clone(), write: false, notice: None });
+        match start(&s, true, found(&on)) {
+            Start::Use { settings, notice, .. } => {
+                assert!(settings.crash_reports);
+                assert!(notice.unwrap().contains("Crash reports"));
             }
             other => panic!("{other:?}"),
         }

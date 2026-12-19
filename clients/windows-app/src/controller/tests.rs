@@ -6092,3 +6092,49 @@ fn saves_never_take_the_schema_stamp_from_the_caller() {
         assert_eq!(sealed_safety(&h.rec).schema_version, current, "copy keeps {current}");
     }
 }
+
+// ---- 026-L8-crash-client: opt-in crash reports (issue #16) ----
+
+#[test]
+fn crash_reports_are_off_on_a_fresh_profile_and_a_migrated_file_edit_cannot_turn_them_on() {
+    // Fresh profile: off in memory and in the protected copy.
+    let h = Harness::connected(accepted());
+    assert!(!h.ctl.settings().crash_reports);
+    assert!(!sealed_safety(&h.rec).crash_reports);
+
+    // Migration: a file edited outside Heffy to say "on" loses to the
+    // stored copy, which says off; the migrated profile stays off.
+    let base = fixture_document("dry-run-default.json");
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&base);
+    let mut edited: serde_json::Value = serde_json::from_str(&base).unwrap();
+    edited.as_object_mut().unwrap().insert("crash_reports".into(), serde_json::json!(true));
+    let doc = serde_json::to_string_pretty(&edited).unwrap();
+    let dir = crate::settings::temp_dir("controller-crash-off");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let h = harness_at(dir, rec.clone());
+    assert_eq!(h.ctl.settings().schema_version, crate::settings_migrate::CURRENT);
+    assert!(!h.ctl.settings().crash_reports, "off after migration, whatever the file said");
+    assert!(!sealed_safety(&rec).crash_reports);
+}
+
+#[test]
+fn crash_reports_cannot_be_turned_on_while_the_agent_acts_and_are_sealed_when_turned_on() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "read the page"));
+    assert!(h.ctl.busy());
+    let mut on = h.ctl.settings().clone();
+    on.crash_reports = true;
+    assert_eq!(super::state::weakens_safety(&h.ctl.settings(), &on), Some("crash reports"));
+    h.act(UiAction::SaveSettings { settings: on });
+    assert!(!h.ctl.settings().crash_reports, "the agent's run cannot turn it on");
+    // Once the task ends, the person's own switch turns it on and the
+    // protected copy carries the choice.
+    h.event(task(1, "done", "read the page"));
+    let mut on = h.ctl.settings().clone();
+    on.crash_reports = true;
+    h.act(UiAction::SaveSettings { settings: on });
+    assert!(h.ctl.settings().crash_reports);
+    assert!(sealed_safety(&h.rec).crash_reports, "sealed like the other safety settings");
+    assert!(crate::settings::load_from(&h.dir).crash_reports);
+}

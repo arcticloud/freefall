@@ -66,6 +66,18 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
 # (push to talk refused, audio/stt.py SpeechOff).
 OFFLINE_STT = frozenset({"fake", "off"})
 
+# The one host a crash report may be sent to (ADR 0003): the crash-report
+# Worker's host from server/crash-reports/README.md. The Windows app carries
+# the same value as `CRASH_HOST` in clients/windows-app/src/crash_report.rs
+# and refuses every other host; nothing else may add a host here.
+CRASH_HOST = "REPLACE_WITH_WORKER_HOSTNAME"
+CRASH_ALLOWED_HOSTS = frozenset({CRASH_HOST})
+
+
+def crash_host_allowed(host: object) -> bool:
+    """True only for the single allowlisted crash-report host."""
+    return isinstance(host, str) and host.strip().lower() in {h.lower() for h in CRASH_ALLOWED_HOSTS}
+
 
 def stt_is_local(spec: str, cfg: Config) -> bool:
     """True when speech-to-text `spec` keeps the voice on this computer."""
