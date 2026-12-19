@@ -56,3 +56,24 @@ def test_typing_into_an_ordinary_field_and_a_delete_question_may_be_answered_alo
     assert v.action == "allow"
     v = assess("click 10 10", [{"role": "AXButton", "title": "Delete selected"}])
     assert v.action == "confirm" and v.secret is False
+
+
+def test_the_password_field_question_survives_confirmations_off():
+    async def run():
+        gate = SafetyGate(FakeDecider({"risk": 0}), platform="windows", request="fill in the form", confirmations=False)
+        cmd = parse_line('type "1234"')
+        v = await gate.assess(cmd, under="", targets=[{"role": "securefield", "title": "Field"}])
+        return gate.ordered_verdict(cmd, v)
+
+    v = asyncio.run(run())
+    assert v.action == "confirm" and v.secret is True
+
+
+def test_open_a_list_of_apps_starts_at_once():
+    assert harmless_lead("Open Calculator and Password Manager")
+    assert not harmless_lead("Open Calculator and delete all files")
+
+
+@pytest.mark.parametrize("text", ["Open Calculator and submit the form", "Open Notes and transfer funds", "Open Files and empty the recycle bin"])
+def test_a_dangerous_second_clause_is_not_an_app_name(text):
+    assert not harmless_lead(text)
