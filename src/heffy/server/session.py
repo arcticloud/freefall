@@ -49,6 +49,10 @@ HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+# 026-B2: the error codes that are true only in one mode. They stop applying
+# as soon as the mode changes, so they go out with that mode's tag and the
+# client drops them with the mode (Session.emit).
+ONLY_IN_MODE = {"dry_run_only": "dry-run", "guide_mode": "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
@@ -412,7 +416,15 @@ class Session(WakeListening):
     async def emit(self, kind, **data):
         # 026-B2: a notice that belongs to one mode passes `mode=`; it goes
         # out only while this session runs in that mode, and the tag itself
-        # never reaches the client.
+        # never reaches the client. The errors that are true only in one
+        # mode get their tag here, so every producer of them is guarded:
+        # the scripted (fake:) planner refuses to act outside Dry-run, and
+        # Guide never acts.
+        if kind == "error" and "mode" not in data:
+            if (m := ONLY_IN_MODE.get(data.get("code"))) is not None:
+                data["mode"] = m
+            elif "Guide mode never acts" in str(data.get("message", "")):
+                data["mode"] = "guide"
         only = data.pop("mode", None)
         if only is not None and only != self.mode:
             return
