@@ -118,6 +118,45 @@ on one side and not here fails the tests.
   frame at most 3 s old, and is not sent without one.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## The action ledger (exactly-once steps, issue #11)
+
+The same planner step must never click, type or launch twice. The brain
+sends every action line with two optional ids: `task_id` (a durable,
+globally unique task id: the brain's session id plus its task number, so it
+never collides with an older brain run's ledger) and `step_id` (a step id
+bound to that one command, unique within the task and never reused for a
+different action of it). Both ids are required for the client to ledger a
+line. Moves, releases and safety cleanup never carry them and are never
+deduplicated; direct Live, MCP and Insert calls outside a task send no ids
+at all.
+
+The client records each step in its own ledger and answers a line whose
+step is already applied with `ok: true` and an `observed`
+`StepObservation` instead of acting again:
+`{"via": "ledger", "status": "already_applied", "step_id": ...}`. The brain
+never re-sends a step whose observation says `already_applied`.
+
+`status` `uncertain` says the client cannot vouch for the step (it was
+interrupted with it, its effect was partial or ambiguous, or its
+acknowledgement was lost): nothing repeats blindly, the brain waits for a
+fresh capture and the planner reads the screen and decides. `status`
+`not_retried` says the step failed with a confirmed no effect earlier and
+the line carried no `retry`: such a step runs again only when the brain
+explicitly re-sends the same task and step ids with `retry: true`.
+
+The ledger writes its durable `Started` record before the side effect is
+posted (a failed write blocks the input and says so), retains a task's
+records until the task is safely retired (`done` or `stopped`), and stores
+no screen content and no typed text: its key is a SHA-256 over the action
+kind and parameters, the app or display the line acts on, the target
+element's id and name, the SHA-256 of any typed text, the task id and the
+step id. Records are looked up by the immutable task and step ids first, so
+an expired accessibility table cannot change the target fingerprint.
+
+The fields are optional in both directions, so an older brain keeps the
+current behaviour (no ledger, every line runs) and an older client
+ignores the ids and acts as before.
+
 ## Routines of instant commands
 
 The app can save a short list of instant commands under a name (the person

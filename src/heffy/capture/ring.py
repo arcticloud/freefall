@@ -111,6 +111,44 @@ class FrameRing:
     async def wait_first(self, timeout: float = 5.0) -> Frame | None:
         return await self.wait_for(lambda f: True, timeout)
 
+    async def wait_captured_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None:
+        """First kept frame captured after dispatch time `t` (session clock),
+        or after `client_t` on the client's own clock when the frame reports
+        when its pixels were captured (`meta["captured"]`). Changed or not: an
+        uncertain action may leave the screen still. A buffered frame captured
+        before the dispatch never matches, however late it arrives.
+
+        Clients send a frame's JPEG before its metadata; with `client_t`, a
+        frame without `captured` waits up to META_GRACE_S for it, as in
+        wait_change_after, so a late frame captured before the dispatch is not
+        taken by arrival time."""
+        loop = asyncio.get_running_loop()
+        seen: dict[int, float] = {}
+        timers: dict[int, asyncio.TimerHandle] = {}
+
+        def wake(key: int) -> None:
+            timers.pop(key, None)
+            self.notify()
+
+        def fresh(f: Frame) -> bool:
+            if not captured_after(f, t, client_t):
+                return False
+            if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
+                return True
+            now = loop.time()
+            end = seen.setdefault(id(f), now) + META_GRACE_S
+            if now >= end:
+                return True
+            if id(f) not in timers:
+                timers[id(f)] = loop.call_at(end, wake, id(f))
+            return False
+
+        try:
+            return await self.wait_for(fresh, timeout)
+        finally:
+            for h in timers.values():
+                h.cancel()
+
     async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None:
         """First frame marked changed that shows the screen after an action.
 
@@ -156,8 +194,16 @@ class FrameRing:
                 h.cancel()
 
 
-def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
+def captured_after(f: Frame, t: float, client_t: float | None = None) -> bool:
+    """True when the frame's pixels were captured after a dispatch at session
+    time `t` (or after `client_t` on the client's clock when the frame says
+    when it was captured). Arrival time is only the fallback when no capture
+    time is known."""
     captured = f.meta.get("captured")
     if client_t is not None and isinstance(captured, (int, float)) and not isinstance(captured, bool):
         return captured > client_t
     return f.t > t
+
+
+def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
+    return captured_after(f, t, client_t)
