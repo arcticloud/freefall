@@ -189,6 +189,18 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
     std::fs::create_dir_all(&dir).unwrap();
     let waiter = dir.join("heffy-handoff.exe");
     std::fs::copy(exe, &waiter).unwrap();
+    // The waiter's reopen target must never be the owner's installed Heffy:
+    // the test stages its own copy in its own sandbox and points the waiter
+    // at it in the waiter's environment. The production handoff cannot
+    // carry that variable (the app starts the waiter with the pinned
+    // environment of `minimal_env` only), and `reopen` still opens its
+    // target only when only trusted accounts can change it — the staged
+    // copy is refused, so nothing is started at all.
+    let staged = dir.join("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    let staged_exe = staged.join("heffy.exe");
+    std::fs::copy(exe, &staged_exe).unwrap();
+    assert!(staged_exe.starts_with(&dir), "the reopen target stays in this test's sandbox");
     for d in &planted {
         std::fs::copy(system32.join(d), dir.join(d)).unwrap();
     }
@@ -220,6 +232,7 @@ fn a_dll_planted_beside_the_waiter_is_never_loaded() {
     .env_clear()
     .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
     .env("LOCALAPPDATA", dir.join("local"))
+    .env("HEFFY_TEST_REOPEN_EXE", &staged_exe)
     .env("PATH", &dir)
     .current_dir(&dir)
     .stdin(Stdio::null())

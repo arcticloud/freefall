@@ -678,6 +678,26 @@ pub fn installed_exe() -> Option<PathBuf> {
     }
 }
 
+/// Where the waiter opens Heffy again after the restart. A test of the
+/// real waiter must never be able to start the owner's installed Heffy,
+/// so it gives its own target in its own environment; the production
+/// handoff cannot carry the variable (the app starts the waiter with
+/// `minimal_env`'s pinned names only), and [`reopen`] still opens the
+/// target only when only trusted accounts can change it.
+pub fn reopen_target() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(path) = std::env::var_os("HEFFY_TEST_REOPEN_EXE").filter(|p| heffy_windows::trust::local_path(Path::new(p))) {
+            return Some(PathBuf::from(path));
+        }
+        installed_exe()
+    }
+    #[cfg(not(windows))]
+    {
+        installed_exe()
+    }
+}
+
 /// This process is the installed heffy.exe (not a developer build, not the waiter).
 pub fn installed_here() -> bool {
     let (Some(want), Ok(me)) = (installed_exe(), std::env::current_exe()) else {
@@ -944,7 +964,7 @@ pub fn finish(args: &[String]) -> Result<i32, String> {
         wait_for_exit(pid, Duration::from_secs(30));
     }
     let sys = heffy_windows::win::system_dirs();
-    let installed = installed_exe();
+    let installed = reopen_target();
     let brain = installed.clone();
     let verify = move |dir: &Path, current: &str| -> Outcome {
         let Some(exe) = brain.as_deref() else {
