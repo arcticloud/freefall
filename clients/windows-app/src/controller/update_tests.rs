@@ -371,10 +371,11 @@ fn a_planted_update_that_does_not_verify_is_removed_quietly() {
     );
     let v = h.ctl.view().update.clone();
     assert_eq!(v.phase, "idle");
-    assert!(
-        !v.error && v.message.is_empty(),
-        "the person did not ask: nothing to say"
-    );
+    // Fix round 1: the refusal is said, with the one next action. The
+    // planted file is still never offered and is removed; the person just
+    // sees why the waiting update did not appear.
+    assert!(v.error && v.message.contains("not signed"), "the refusal is said");
+    assert_eq!(v.action, "open_releases");
     assert!(!dir.join("Heffy-windows-x64.msi").exists() && !dir.join(crate::update::MANIFEST).exists());
     h.act(UiAction::Quit { injected: false });
     assert!(rec(|r| r.launches.is_empty()));
@@ -657,6 +658,284 @@ fn a_synthetic_or_busy_check_asks_nothing_and_stages_nothing() {
     h.event(super::task(1, "active", "read the page"));
     h.act(UiAction::CheckUpdates { injected: false });
     assert!(rec(|r| r.reqs.is_empty()), "not during a task");
+}
+
+// ----------------------------------------- 026-L5-update-retry: retry/result state
+
+/// A transient error offers Retry, an update refused as not genuine offers
+/// Open releases, and an ordinary answer offers Check again.
+#[test]
+fn a_failed_or_finished_update_offers_one_next_action() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "Could not reach GitHub. Check your connection and try again.".into(),
+        )),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(v.error);
+    assert_eq!(v.action, "retry");
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "The update is not signed by Heffy's update key, so it was refused.".into(),
+        )),
+    );
+    assert_eq!(h.ctl.view().update.action, "open_releases");
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::UpToDate("Heffy is up to date.".into())),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(!v.error);
+    assert_eq!(v.action, "check_again");
+    // A download that failed transiently offers Retry too.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Failed("GitHub answered 503. Try again later.".into())),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(v.error);
+    assert_eq!(v.action, "retry");
+}
+
+fn attempt(
+    attempt: usize,
+    ok: bool,
+    class: crate::update::retry::ErrorClass,
+    message: &str,
+    at: f64,
+) -> crate::update::retry::AttemptRecord {
+    crate::update::retry::AttemptRecord {
+        attempt,
+        ok,
+        class,
+        message: message.into(),
+        version: String::new(),
+        at,
+    }
+}
+
+/// Every attempt of a stage is recorded as it happens, with its real number,
+/// the stage's start time and the versions — not everything as "attempt 1".
+#[test]
+fn every_update_attempt_is_recorded_for_diagnostics() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckUpdates { injected: false });
+    // The brain's second attempt of the check failed, then the stage failed.
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Check,
+            attempt(
+                2,
+                false,
+                crate::update::retry::ErrorClass::Timeout,
+                "GitHub did not answer.",
+                100.5,
+            ),
+        ),
+    );
+    let file = h.local.join(crate::update::retry::RESULT_FILE);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["stage"], "check");
+    assert_eq!(v["attempt"], 2, "the real attempt number");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error_class"], "timeout");
+    assert_eq!(v["current"], env!("CARGO_PKG_VERSION"));
+    assert!(v["started"].as_f64().unwrap() > 0.0, "the stage's start is kept");
+    assert_eq!(v["at"], 100.5);
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "GitHub did not answer within 10 seconds. Check your connection and try again.".into(),
+        )),
+    );
+    // A download attempt carries the version it is for.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Download,
+            attempt(
+                1,
+                false,
+                crate::update::retry::ErrorClass::Offline,
+                "Could not reach GitHub.",
+                200.0,
+            ),
+        ),
+    );
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "download");
+    assert_eq!(v["error_class"], "offline");
+    assert_eq!(v["version"], "0.9.0");
+    // A controller-side failure after the brain's attempts counts as the
+    // next attempt, with its own time.
+    let dir = updates_dir(&h);
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Downloaded(Offer {
+            path: Some(dir.join("Heffy-windows-x64.msi")),
+            ..offer("0.9.0")
+        })),
+    );
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "download");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["attempt"], 2, "the controller's own failure is the next attempt");
+    // A successful attempt is recorded as ok with no error class.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    update(
+        &mut h,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Download,
+            attempt(
+                1,
+                true,
+                crate::update::retry::ErrorClass::Other,
+                "Heffy 0.9.0 is downloaded and verified.",
+                300.0,
+            ),
+        ),
+    );
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Downloaded(Offer {
+            path: Some(dir.join("Heffy-windows-x64.msi")),
+            ..offer("0.9.0")
+        })),
+    );
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!((v["stage"].as_str(), v["ok"].as_bool()), (Some("download"), Some(true)));
+    assert!(v.get("error_class").is_none());
+}
+
+/// A kept download that fails its second check is said, not dropped in
+/// silence: the panel shows the reason and the one next action.
+#[test]
+fn a_kept_download_that_fails_to_verify_again_is_said() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.1"))));
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Failed("The download stopped early.".into())),
+    );
+    assert_eq!(h.ctl.view().update.phase, "verifying");
+    update(
+        &mut h,
+        UpdateMsg::Verified(Outcome::Failed(
+            "The download does not match the signed manifest (SHA-256), so it was refused and deleted.".into(),
+        )),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(v.error, "the failure is shown");
+    assert!(v.message.contains("SHA-256"));
+    assert_eq!(v.action, "retry");
+}
+
+/// A release this copy cannot take — no build for it, or no key to verify
+/// with — is answered by the releases page, never by Check again.
+#[test]
+fn a_release_this_copy_cannot_take_points_at_the_releases_page() {
+    let mut h = Harness::connected(accepted());
+    rec(|r| r.cannot_install = true);
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    let v = h.ctl.view().update.clone();
+    assert!(!v.error);
+    assert_eq!(v.action, "open_releases");
+    assert!(v.message.contains("releases page"));
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::NoBuild(
+            "Heffy 0.3.0 has no build for this computer (windows-x64).".into(),
+        )),
+    );
+    assert_eq!(h.ctl.view().update.action, "open_releases");
+}
+
+/// A failed install at quit is in the diagnostics, and the download stays
+/// for the next start to verify and offer again.
+#[test]
+fn a_failed_install_at_quit_is_recorded_and_kept_for_the_next_start() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    rec(|r| r.launch_fails = true);
+    h.act(UiAction::Quit { injected: false });
+    assert!(rec(|r| r.launches.is_empty()));
+    let file = h.local.join(crate::update::retry::RESULT_FILE);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "install");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["version"], "0.9.0");
+    // The outcome is preserved: nothing was cleaned, so the next start
+    // verifies the kept download and offers it again.
+    let dir = updates_dir(&h);
+    assert!(dir.join("Heffy-windows-x64.msi").exists());
+    assert!(dir.join(crate::update::MANIFEST).exists());
+    assert!(dir.join(crate::update::SIGNATURE).exists());
+}
+
+/// Startup verification after a failed install at quit never overwrites the
+/// recorded install outcome: the result file keeps both.
+#[test]
+fn startup_verification_keeps_the_install_outcome_in_the_result_file() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    rec(|r| r.launch_fails = true);
+    h.act(UiAction::Quit { injected: false });
+    let file = h.local.join(crate::update::retry::RESULT_FILE);
+    let install: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(install["stage"], "install");
+    assert_eq!(install["ok"], false);
+    assert_eq!(install["version"], "0.9.0");
+    let (dir, rec_) = (h.dir.clone(), h.rec.clone());
+    drop(h);
+    rec(|r| r.launch_fails = false);
+    let mut again = super::harness_at(dir, rec_);
+    again.ctl.start();
+    assert_eq!(again.ctl.view().update.phase, "verifying");
+    update(
+        &mut again,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Verify,
+            attempt(
+                1,
+                true,
+                crate::update::retry::ErrorClass::Other,
+                "Heffy 0.9.0 is verified again.",
+                500.0,
+            ),
+        ),
+    );
+    let file = again.local.join(crate::update::retry::RESULT_FILE);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "verify");
+    assert_eq!(v["ok"], true);
+    assert_eq!(
+        v["previous"]["stage"], "install",
+        "the install outcome is kept beside it"
+    );
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["version"], "0.9.0");
+    assert_eq!(v["previous"]["error_class"], "hash_mismatch");
+    assert_eq!(v["previous"]["at"], install["at"]);
 }
 
 /// Sol review round 3, finding 2: the waiter's refusal (a downgrade or a

@@ -69,8 +69,10 @@ pub fn load_present(dir: &Path) -> (Settings, bool) {
 /// exists. The schema version is read from the raw document before any
 /// repair: a document from a newer schema is never moved aside, and a known
 /// field whose type a newer schema changed leaves the session with the
-/// defaults instead of repairing the file.
-pub fn load_start(dir: &Path) -> (Settings, Option<serde_json::Value>, bool) {
+/// defaults instead of repairing the file. `keep_malformed` is true when
+/// the protected copy is from a newer schema: that session is read-only, so
+/// a damaged file is left exactly as it is and not moved to `.bad`.
+pub fn load_start(dir: &Path, keep_malformed: bool) -> (Settings, Option<serde_json::Value>, bool) {
     let path = dir.join(FILE);
     let exists = path.is_file();
     let Ok(bytes) = std::fs::read(&path) else {
@@ -78,7 +80,9 @@ pub fn load_start(dir: &Path) -> (Settings, Option<serde_json::Value>, bool) {
     };
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let Ok(raw) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        set_aside(&path);
+        if !keep_malformed {
+            set_aside(&path);
+        }
         return (Settings::default(), None, exists);
     };
     let settings = match serde_json::from_value::<Settings>(raw.clone()) {
@@ -87,7 +91,9 @@ pub fn load_start(dir: &Path) -> (Settings, Option<serde_json::Value>, bool) {
             Settings::default()
         }
         Err(_) => {
-            set_aside(&path);
+            if !keep_malformed {
+                set_aside(&path);
+            }
             Settings::default()
         }
     };

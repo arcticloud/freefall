@@ -32,6 +32,111 @@ trust the source.
 The current key is `2026-12`, made in December 2026. A build with no key in
 `update_keys.json` refuses every update.
 
+## Retries, mirrors and the result file
+
+A short network failure no longer ends in a vague error. The brain
+(`src/heffy/update.py`) and the Windows app (`update/retry.rs`) use the same
+error classes: `offline`, `rate_limited`, `timeout`, `http_server`,
+`bad_manifest`, `hash_mismatch`, `size_mismatch`, `bad_signature`,
+`uac_declined` and `msi_failed`.
+
+Only `offline`, `rate_limited`, `timeout` and `http_server` are retried. The
+Windows app (`update/retry.rs`) retries a failed `check`, `download` or
+`verify`: three attempts in total, with a backoff of 2 s before the second
+attempt and 8 s before the third, plus a little jitter so retries do not line
+up. The app retries by the error class the brain's JSON answer carries
+(`error_class`), never by guessing again from the words — an HTTP 400 arrives
+as `bad_manifest` and is not mistaken for a server problem. A `Retry-After`
+header on a 429, 403 or 5xx answer defers the next attempt until the
+deadline the server named (at least the backoff): the server's instruction is
+honoured in full, however long it is, and decimal seconds are kept exactly
+while an HTTP-date is rounded up (never down) so the app never wakes before
+the deadline. Across mirror sources the latest `Retry-After` deadline wins, so
+a later transient answer without a deadline does not discard an earlier
+source's longer wait. The person can always quit Heffy and start it again. A
+bad manifest, a SHA-256 or size mismatch and a bad signature are never
+retried; a non-retryable class from any source (for example an HTTP 400,
+`bad_manifest`, or an integrity failure) is final and stops mirror fallback at
+once, so no later mirror's transient error can turn it into a retry. The
+folder ACL, held handles, waiter and `msiexec` checks are unchanged.
+
+**Staged rollout for mirrors.** An older client refuses a manifest that
+carries fields it does not know, so `mirrors` may appear in a signed manifest
+only after a Heffy release that understands it is out and is the minimum
+installed version: ship the mirror-aware release first (it reads `mirrors`,
+and ignores a manifest without them), and only then start signing manifests
+with a `mirrors` list. Until then, publishing `mirrors` would make every
+older copy refuse the update.
+
+The signed `heffy-update.json` may carry an optional `mirrors` list of direct
+URLs for the installer file:
+
+```json
+{
+  "schema": 1,
+  "version": "0.3.0",
+  "tag": "v0.3.0",
+  "published": "2026-12-20T10:00:00Z",
+  "notes_url": "https://github.com/arcticloud/heffy/releases/tag/v0.3.0",
+  "assets": { "windows-x64": { "name": "Heffy-windows-x64.msi", "sha256": "...", "size": 60000, "publisher": null } },
+  "mirrors": ["https://github.com/arcticloud/heffy/releases/download/v0.3.0/Heffy-windows-x64.msi"]
+}
+```
+
+`mirrors` is covered by the existing Ed25519 signature like every other
+field; at most 4 URLs of at most 2048 characters, HTTPS (or HTTP only for the
+loopback test feed) with no user info. Sign them with
+`python scripts/release-sign-manifest.py sign ... --mirror URL` (repeat
+`--mirror` up to 4 times). Every URL goes through the existing egress and host
+rules (`Feed.check_url`): only hosts already allowed by the update client are
+contacted (`github.com`, `api.github.com`, `objects.githubusercontent.com`,
+`release-assets.githubusercontent.com`, and the loopback test feed in tests).
+A mirror on any other host is ignored and never fetched; adding a new mirror
+host means adding it to the egress rules and the host list on purpose. A
+mirror URL must name the same installer file as the manifest. When the
+primary download fails, the mirrors are tried in order; each source gets the
+same retries for transient failures and the same file-name, size-cap, exact
+size and SHA-256 check, and a failed part file is deleted before the next
+source is tried. A source that sends the wrong bytes — a SHA-256 or size
+mismatch, or something that is not the signed update — or answers with any
+other non-retryable class (such as an HTTP 400 `bad_manifest`) is refused at
+once and no further source is tried: another mirror cannot fix wrong bytes or
+a terminal refusal, and trying on would turn a refusal into a retry loop.
+
+Each attempt of each stage writes one record to
+`%LOCALAPPDATA%\Heffy\update-result.json` through `record_update_result(...)`
+in `clients/windows-app/src/update/retry.rs`, as it happens: a download that
+retries leaves the first attempt's record behind for a moment, and the file
+always holds the last attempt when the stage ends. The record carries the
+real attempt number, when the stage started and when the attempt ended (Unix
+seconds; no URL, key or path from the brain is stored):
+
+```json
+{
+  "schema": 1,
+  "stage": "download",
+  "attempt": 2,
+  "ok": false,
+  "error_class": "hash_mismatch",
+  "message": "The download does not match the signed manifest (SHA-256), so it was refused and deleted.",
+  "current": "0.2.6",
+  "version": "0.3.0",
+  "started": 1766150400.0,
+  "at": 1766150402.5
+}
+```
+
+`error_class` is omitted when `ok` is true. `stage` is one of `check`,
+`download`, `verify` or `install`. A startup verification never overwrites a
+recorded install outcome: it writes its own record at the top level and keeps
+the install outcome (the same fields) under `previous`, and later verification
+attempts carry that `previous` record forward. A new stage other than
+`verify` replaces the whole record. The panel and Settings show the one
+sentence from `message` and one next action: `Retry` for a transient or
+install failure, `Check again` after an ordinary answer, or `Open releases`
+when this copy cannot install updates or the signed update was refused as not
+genuine.
+
 ## Once: make the update key
 
 You need the development environment from CONTRIBUTING.md and about ten
