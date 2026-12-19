@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import sys
+import tempfile
 import zipfile
 from collections import deque
 from pathlib import Path
@@ -24,6 +25,16 @@ MAX_TOTAL_BYTES = 20 * 1024 * 1024
 LOG_LINE_LIMIT = 2000
 _ZIP_HEADROOM = 64 * 1024
 _MASK = "[redacted]"
+_PRIVATE_NAMES = frozenset(
+    {
+        "history.json",
+        "memory.json",
+        "app-notes.json",
+        "tasks.sqlite",
+        "settings.json",
+        "routines.json",
+    }
+)
 
 _SENSITIVE_PARTS = frozenset(
     {
@@ -103,29 +114,70 @@ def _is_sensitive_field(name: str) -> bool:
     return "".join(parts) in _SENSITIVE_JOINED
 
 
-def _redact_value(value: Any, field: str | None = None) -> Any:
+def _redact_scalar(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        text = str(value)
+        scrubbed = redact(text)
+        return scrubbed if scrubbed != text else value
+    return redact(str(value))
+
+
+def _redact_structure(value: Any, field: str | None = None) -> Any:
     if field is not None and _is_sensitive_field(field) and value not in (None, "", [], {}):
         return _MASK
     if isinstance(value, dict):
-        return {str(k): _redact_value(v, str(k)) for k, v in value.items()}
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            key_text = redact(str(key))
+            out[key_text] = _redact_structure(item, str(key))
+        return out
     if isinstance(value, (list, tuple)):
-        return [_redact_value(v) for v in value]
-    if isinstance(value, str):
-        return redact(value)
-    return value
+        return [_redact_structure(item) for item in value]
+    return _redact_scalar(value)
 
 
 def redact_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """A settings dict with key/token/password/card fields masked and text scrubbed."""
-    redacted = _redact_value(settings)
-    # Also scrub secret shapes that sit inside ordinary-looking fields.
-    return json.loads(redact(json.dumps(redacted, ensure_ascii=False)))
+    redacted = _redact_structure(settings)
+    return redacted if isinstance(redacted, dict) else {}
+
+
+def _encode_json(value: Any, *, pretty: bool = True) -> bytes:
+    if pretty:
+        return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _json_bytes(value: Any) -> bytes:
-    redacted = _redact_value(value)
-    text = json.dumps(redacted, ensure_ascii=False, indent=2)
-    return (redact(text) + "\n").encode("utf-8")
+    return _encode_json(_redact_structure(value))
+
+
+def _fit_json(value: Any, max_bytes: int) -> bytes:
+    """Valid JSON bytes for `value`, replaced by a compact valid stub if too big."""
+    redacted = _redact_structure(value)
+    data = _encode_json(redacted)
+    if len(data) <= max_bytes:
+        return data
+    stub: dict[str, Any] = {"truncated": True, "original_bytes": len(data)}
+    if isinstance(redacted, dict):
+        for key, item in redacted.items():
+            if key in stub or not isinstance(item, (str, int, float, bool, type(None))):
+                continue
+            candidate = {**stub, str(key): item}
+            if len(_encode_json(candidate, pretty=False)) <= max_bytes:
+                stub = candidate
+    out = _encode_json(stub, pretty=False)
+    if len(out) <= max_bytes:
+        return out
+    minimal = _encode_json({"truncated": True}, pretty=False)
+    if len(minimal) <= max_bytes:
+        return minimal
+    empty = b"{}"
+    return empty if len(empty) <= max_bytes else b""
 
 
 def _facts(extra_facts: dict[str, Any] | None) -> dict[str, Any]:
@@ -153,21 +205,38 @@ def _sockets_available() -> bool:
         return False
 
 
-def _doctor_text(cfg) -> bytes:
-    from .doctor_report import report
+def _doctor_text(cfg, max_bytes: int | None = None) -> bytes:
+    from . import doctor_report
 
     port = 8765
     try:
         port = int(os.environ.get("HEFFY_PORT", "8765"))
     except ValueError:
         pass
+    captured: dict[str, Any] = {}
+
+    def ask(brain_port: int):
+        answer = doctor_report.ask_brain(brain_port)
+        captured["answer"] = answer
+        return answer
+
+    def check_without_refresh(_port: int) -> dict[str, Any]:
+        """Report the model check the brain already sent; never ask it to call a provider."""
+        answer = captured.get("answer")
+        value = answer.get("value") if isinstance(answer, dict) else None
+        current = value.get("model_check") if isinstance(value, dict) else None
+        return {"value": current} if isinstance(current, dict) else {"value": None}
+
     offline = {"ask": lambda _port: None, "port_open": lambda _port: False}
     try:
-        result = report(cfg, port) if _sockets_available() else report(cfg, port, **offline)
+        if _sockets_available():
+            result = doctor_report.report(cfg, port, ask=ask, check=check_without_refresh)
+        else:
+            result = doctor_report.report(cfg, port, check=check_without_refresh, **offline)
     except Exception:
         try:
             # No live brain or network: still produce the offline checks.
-            result = report(cfg, port, **offline)
+            result = doctor_report.report(cfg, port, check=check_without_refresh, **offline)
         except Exception as exc:
             result = {
                 "schema": 1,
@@ -177,19 +246,44 @@ def _doctor_text(cfg) -> bytes:
                 "checks": {},
                 "fixes": [f"The doctor report could not run ({type(exc).__name__})."],
             }
-    return _json_bytes(result)
+    return _fit_json(result, max_bytes) if max_bytes is not None else _json_bytes(result)
 
 
 def _safe_file(path: Path, roots: list[Path]) -> Path | None:
-    """`path` resolved, only when it is a regular file inside one of `roots`."""
+    """`path` resolved, only when it is the expected regular file inside a root.
+
+    Symlinks must point at the same file name in the same real folder, and
+    hardlink aliases of known private files (history, memory, notes) are skipped.
+    """
+    expected = path.expanduser()
     try:
         resolved_roots = [root.expanduser().resolve() for root in roots]
-        resolved = path.expanduser().resolve(strict=True)
+        resolved = expected.resolve(strict=True)
+        parent_real = expected.parent.resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    if not any(resolved == root or resolved.is_relative_to(root) for root in resolved_roots):
+    if not any(resolved.is_relative_to(root) for root in resolved_roots):
+        return None
+    if resolved.parent != parent_real or resolved.name.casefold() != expected.name.casefold():
         return None
     if not resolved.is_file():
+        return None
+    try:
+        target = resolved.stat()
+        if getattr(target, "st_nlink", 1) > 1 and getattr(target, "st_ino", 0):
+            for root in resolved_roots:
+                for folder in (root, root / "logs", root / "updates"):
+                    for name in _PRIVATE_NAMES:
+                        candidate = folder / name
+                        try:
+                            if not candidate.exists() or candidate.resolve() == resolved:
+                                continue
+                            other = candidate.stat()
+                        except OSError:
+                            continue
+                        if (other.st_dev, other.st_ino) == (target.st_dev, target.st_ino):
+                            return None
+    except OSError:
         return None
     return resolved
 
@@ -212,10 +306,22 @@ def _log_candidates(roots: list[Path]) -> dict[str, list[Path]]:
 
 
 def _tail_lines(path: Path, limit: int = LOG_LINE_LIMIT) -> list[str]:
+    size = path.stat().st_size
+    # Read a bounded tail of the file: earlier bytes cannot fit the 20 MB cap anyway.
+    read_cap = max(MAX_TOTAL_BYTES * 2 + 64 * 1024, 64 * 1024)
+    start = max(0, size - read_cap)
+    with open(path, "rb") as handle:
+        if start:
+            handle.seek(start)
+        raw = handle.read(read_cap + 1)
+    text = raw.decode("utf-8", errors="replace")
+    if start:
+        newline = text.find("\n")
+        if newline >= 0:
+            text = text[newline + 1 :]
     lines: deque[str] = deque(maxlen=limit)
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            lines.append(line.rstrip("\r\n"))
+    for line in text.splitlines():
+        lines.append(line)
     return list(lines)
 
 
@@ -244,18 +350,25 @@ def _logs_text(roots: list[Path]) -> dict[str, str]:
     return out
 
 
-def _update_result(local_dir: Path, roots: list[Path]) -> bytes | None:
+def _update_result(local_dir: Path, roots: list[Path]) -> Any | None:
     resolved = _safe_file(local_dir / "update-result.json", roots)
     if resolved is None:
         return None
     try:
-        raw = resolved.read_text(encoding="utf-8", errors="replace")
+        size = resolved.stat().st_size
     except OSError:
         return None
-    text = "".join(redact(line) for line in raw.splitlines(keepends=True))
-    if raw and not raw.splitlines(keepends=True):
-        text = redact(raw)
-    return text.encode("utf-8")
+    if size > MAX_TOTAL_BYTES:
+        return {"truncated": True, "original_bytes": size}
+    try:
+        raw = resolved.read_bytes()
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return {"raw": text}
 
 
 def _truncate_tail(text: str, max_bytes: int) -> bytes:
@@ -289,6 +402,24 @@ def _allocate(sizes: dict[str, int], budget: int) -> dict[str, int]:
     return allocation
 
 
+def _write_zip(dest: Path, entries: list[tuple[str, bytes]]) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, data in entries:
+                archive.writestr(name, data)
+        os.replace(temp_path, dest)
+    finally:
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except OSError:
+            pass
+
+
 def export_bundle(
     dest_path: str | Path,
     extra_facts: dict[str, Any] | None = None,
@@ -318,40 +449,27 @@ def export_bundle(
     local = Path(local_dir).expanduser() if local_dir is not None else local_data_dir()
     roots = [local, data_dir]
 
-    settings = redact_settings(cfg.public_dict())
+    update_value = _update_result(local, roots)
+    metadata_count = 3 + (1 if update_value is not None else 0)
+    headroom = min(_ZIP_HEADROOM, MAX_TOTAL_BYTES // 64)
+    content_cap = max(1, MAX_TOTAL_BYTES - headroom)
+    meta_budget = max(1, content_cap // (2 * metadata_count))
+
     entries: list[tuple[str, bytes]] = [
-        ("facts.json", _json_bytes(_facts(extra_facts))),
-        ("settings-redacted.json", _json_bytes(settings)),
-        ("doctor.txt", _doctor_text(cfg)),
+        ("facts.json", _fit_json(_facts(extra_facts), meta_budget)),
+        ("settings-redacted.json", _fit_json(redact_settings(cfg.public_dict()), meta_budget)),
+        ("doctor.txt", _doctor_text(cfg, meta_budget)),
     ]
-    update_result = _update_result(local, roots)
-    if update_result is not None:
-        entries.append(("update-result.json", update_result))
+    if update_value is not None:
+        entries.append(("update-result.json", _fit_json(update_value, meta_budget)))
 
     logs_text = _logs_text(roots)
     log_sizes = {kind: len(text.encode("utf-8")) for kind, text in logs_text.items()}
-
-    headroom = min(_ZIP_HEADROOM, MAX_TOTAL_BYTES // 64)
-    content_cap = max(1, MAX_TOTAL_BYTES - headroom)
-    fixed_total = sum(len(data) for _, data in entries)
-    if fixed_total > content_cap:
-        # Shrink the update result first; facts, settings and doctor stay whole.
-        excess = fixed_total - content_cap
-        for index in range(len(entries) - 1, 2, -1):
-            name, data = entries[index]
-            if excess <= 0:
-                break
-            cut = min(excess, len(data))
-            entries[index] = (name, data[: len(data) - cut])
-            excess -= cut
-        fixed_total = sum(len(data) for _, data in entries)
-    remaining = max(0, content_cap - fixed_total)
+    used_meta = sum(len(data) for _, data in entries)
+    remaining = max(0, content_cap - used_meta)
     allocation = _allocate(log_sizes, remaining)
     for kind, text in logs_text.items():
         entries.append((f"logs/{kind}.txt", _truncate_tail(text, allocation.get(kind, 0))))
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, data in entries:
-            archive.writestr(name, data)
+    _write_zip(dest, entries)
     return dest
