@@ -8,7 +8,7 @@ Heffy é um assistente de voz e de tela para Windows. Você segura Ctrl+Space, d
 
 Ele é gratuito e de código aberto, sob a licença MIT. Você pode saber mais sobre ele em [heffy.dev](https://heffy.dev).
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## Para quem é
 

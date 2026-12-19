@@ -10,7 +10,7 @@ Heffy مساعد لنظام Windows تكلّمه بصوتك فيعمل على ش
 
 وهو مجاني ومفتوح المصدر بترخيص MIT. يمكنك قراءة المزيد عنه على [heffy.dev](https://heffy.dev).
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## لمن صُمّم
 

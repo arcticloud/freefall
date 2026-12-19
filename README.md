@@ -6,9 +6,9 @@ Heffy is a voice and screen assistant for Windows. You hold Ctrl+Space, say what
 
 It is free and open source under the MIT licence. You can read more about it at [heffy.dev](https://heffy.dev).
 
-![Heffy — talk to your PC, and it clicks for you](docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](docs/assets/heffy-product.png)
 
-![Heffy finds the report, highlights it and asks before sending](docs/assets/heffy-demo.gif)
+![Heffy finds last month’s invoices and asks before sending them to Anna](docs/assets/heffy-demo.gif)
 
 ## Who it is for
 

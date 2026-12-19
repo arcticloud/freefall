@@ -8,7 +8,7 @@ Heffy, Windows के लिए एक वॉइस और स्क्रीन
 
 यह मुफ़्त है और MIT लाइसेंस के तहत ओपन सोर्स है। इसके बारे में और जानकारी [heffy.dev](https://heffy.dev) पर मिलेगी।
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## यह किसके लिए है
 

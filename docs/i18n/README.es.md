@@ -8,7 +8,7 @@ Heffy es un asistente de voz y pantalla para Windows. Mantienes pulsado Ctrl+Spa
 
 Es gratuito y de código abierto, con licencia MIT. Puedes leer más sobre él en [heffy.dev](https://heffy.dev).
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## Para quién es
 

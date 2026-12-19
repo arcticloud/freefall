@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- The whole site is noindex until launch (meta robots on each page); the sitemap is ready for that day. -->
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://heffy.dev/</loc><lastmod>2026-12-18</lastmod></url>
-  <url><loc>https://heffy.dev/alternatives/</loc><lastmod>2026-12-18</lastmod></url>
-</urlset>

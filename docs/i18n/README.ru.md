@@ -8,7 +8,7 @@ Heffy – голосовой помощник для Windows, который в�
 
 Heffy бесплатный, код открыт под лицензией MIT. Подробнее о нём можно почитать на [heffy.dev](https://heffy.dev).
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## Кому он нужен
 
