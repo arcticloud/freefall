@@ -10,12 +10,7 @@ pub const ADMIN_MESSAGE: &str =
     "Heffy is running as administrator. Open Heffy from the Start menu with your usual permissions.";
 
 #[cfg(windows)]
-pub use win::{is_elevated, relaunch_unelevated, repair, request_repair, require_normal_user};
-
-#[cfg(not(windows))]
-pub fn require_normal_user() -> Result<(), String> {
-    Ok(())
-}
+pub use win::{is_elevated, relaunch_unelevated, repair, request_repair};
 
 #[cfg(not(windows))]
 pub fn relaunch_unelevated() -> Result<(), String> {
@@ -113,13 +108,6 @@ mod win {
         Ok(value.TokenIsElevated != 0)
     }
 
-    pub fn require_normal_user() -> Result<(), String> {
-        if is_elevated().map_err(|e| format!("Heffy could not check its Windows permissions. {e}"))? {
-            return Err(super::ADMIN_MESSAGE.into());
-        }
-        Ok(())
-    }
-
     /// One argument as Windows parses it in a command line (quoted when it
     /// has a space, tab or quote; backslashes before a quote are doubled).
     fn quote_arg(arg: &std::ffi::OsStr) -> String {
@@ -209,7 +197,7 @@ mod win {
         if elevation.TokenIsElevated != 0 {
             return Err("The desktop itself runs with administrator rights.".into());
         }
-        let mut si = STARTUPINFOW {
+        let si = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
         };
@@ -472,7 +460,8 @@ mod win {
             use std::ffi::OsStr;
             assert_eq!(quote_arg(OsStr::new("--fake")), "--fake");
             assert_eq!(quote_arg(OsStr::new(r"C:\Program Files\Heffy\bin\heffy.exe")), r#""C:\Program Files\Heffy\bin\heffy.exe""#);
-            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), r#""C:\Heffy\\""#);
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), r"C:\Heffy\");
+            assert_eq!(quote_arg(OsStr::new(r"C:\Heffy dir\")), r#""C:\Heffy dir\\""#);
             assert_eq!(quote_arg(OsStr::new(r#"a "b" c"#)), r#""a \"b\" c""#);
             assert_eq!(quote_arg(OsStr::new("")), r#""""#);
         }

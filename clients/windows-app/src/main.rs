@@ -319,7 +319,8 @@ mod start_tests {
         let win = include_str!("ui/win.rs");
         assert_eq!(win.matches(box_call).count(), 1, "ui::fatal is the only message box");
         // main.rs calls the dialog function only inside finish_failure's Report::Dialog arm.
-        let main = include_str!("main.rs");
+        // Working-tree line endings vary; compare on one ending.
+        let main = include_str!("main.rs").replace("\r\n", "\n");
         let dialog_call = concat!("ui::", "fatal(");
         assert_eq!(main.matches(dialog_call).count(), 1, "one guarded call");
         assert!(main.contains(concat!("Report::Dialog => {\n            ui::", "fatal(message);")));
