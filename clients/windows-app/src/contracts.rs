@@ -687,6 +687,12 @@ pub enum UiAction {
         #[serde(default = "synthetic")]
         injected: bool,
     },
+    /// "Export diagnostics" (Settings > About): a zip of redacted facts,
+    /// settings, doctor lines and logs, saved where the person chooses. It
+    /// reads no key, reaches no network and sends nothing anywhere, so it
+    /// runs on the person's click alone (the page itself refuses a synthetic
+    /// click, like every other action of its kind).
+    ExportDiagnostics {},
 }
 
 fn yes() -> bool {
@@ -1172,7 +1178,23 @@ pub struct AppView {
     /// Built-in updates.
     #[serde(default)]
     pub update: UpdateView,
+    /// "Export diagnostics" (Settings > About).
+    #[serde(default)]
+    pub diag: DiagView,
     pub version: String,
+}
+
+/// "Export diagnostics" (Settings > About) as the page shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagView {
+    /// `idle`, `choosing` (the Save-as dialog is open), `exporting`,
+    /// `saved`, `cancelled` or `error`.
+    pub phase: String,
+    /// Where the zip was saved, when it was.
+    pub path: String,
+    /// Why the export could not finish, when it could not.
+    pub error: String,
 }
 
 /// Built-in updates as the panel, Settings and the tray show them.
