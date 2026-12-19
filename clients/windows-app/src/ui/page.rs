@@ -1775,4 +1775,28 @@ mod tests {
         );
         assert!(contracts.contains("    RepairInstallation {"));
     }
+
+    /// Fix round 1: Repair installation can start the installer, so the
+    /// Windows shell checks a native physical click in Settings while the
+    /// button is offered, like Restart and Check now; a failed result with
+    /// the kept update Ready offers Repair as the one recovery button.
+    #[test]
+    fn repair_installation_needs_a_native_click_in_settings_and_is_the_one_recovery_button() {
+        let win = include_str!("win.rs");
+        let arm = &win[win.find("if let UiAction::RepairInstallation { injected } = &mut a {").unwrap()..];
+        let arm = &arm[..arm.find("if let UiAction::Quit").unwrap()];
+        assert!(arm.contains("kind != PageKind::Settings"), "{arm}");
+        assert!(arm.contains("self.view.update.repair"), "{arm}");
+        assert!(arm.contains("panel_click(self.hosts[i].hwnd, json)"), "{arm}");
+        // The Repair button sends the proof of a real click.
+        assert!(JS.contains("answerButtons(() => 0, () => true)('Repair installation'"));
+        assert!(JS.contains("if (onlyRepair && act !== 'open_releases') show(restart, false);"));
+        // Controller: failed Ready records offer Repair and accept it.
+        let updates = lf(include_str!("../controller/updates.rs"));
+        assert!(updates.contains("matches!(u.phase, Phase::Idle | Phase::Ready)"));
+        assert!(updates.contains("if !matches!(self.upd.phase, Phase::Idle | Phase::Ready)"));
+        // A bare message (no click proof) is taken as made by a program.
+        let bare: crate::contracts::UiAction = serde_json::from_str(r#"{"type":"repair_installation"}"#).unwrap();
+        assert_eq!(bare, crate::contracts::UiAction::RepairInstallation { injected: true });
+    }
 }

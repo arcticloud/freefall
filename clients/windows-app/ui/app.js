@@ -2889,6 +2889,11 @@
       }
       /* 026-L7-update-record end */
       show(restart, u.phase === 'ready' && !u.admin);
+      /* 026-L7-update-record start */
+      // A failed result with the kept update ready offers Repair as the one
+      // recovery button, never Restart beside it.
+      if (onlyRepair && act !== 'open_releases') show(restart, false);
+      /* 026-L7-update-record end */
       notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
       releasesUrl = u.releases_url || releasesUrl;
       show(notes, !!notesUrl && !u.admin);

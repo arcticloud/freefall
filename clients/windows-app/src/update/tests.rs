@@ -754,6 +754,7 @@ fn error_messages_are_classified() {
         retry::ErrorClass::SizeMismatch,
         retry::ErrorClass::BadSignature,
         retry::ErrorClass::UacDeclined,
+        retry::ErrorClass::MsiCancelled,
         retry::ErrorClass::MsiFailed,
         retry::ErrorClass::Other,
     ] {
@@ -1388,7 +1389,10 @@ fn install_outcomes_leave_an_honest_record_and_the_right_sentence() {
         assert_eq!(raw["verified"]["size"], checks_passed, "{tag}");
         assert_eq!(raw["error_class"].is_null(), want_ok, "{tag}");
         if !want_ok {
-            let want_class = if want_reason == "declined" { "uac_declined" } else { want_reason };
+            let want_class = match want_reason {
+                "declined" => "uac_declined",
+                other => other,
+            };
             assert_eq!(raw["error_class"], want_class, "{tag}: the class names the refusal");
         }
         let rec = retry::read_update_result(&local).unwrap();
@@ -1416,6 +1420,7 @@ fn install_outcomes_leave_an_honest_record_and_the_right_sentence() {
         } else {
             let want = match want_reason {
                 "declined" => "The update to 0.3.0 was not installed because the Windows permission prompt was declined.",
+                "msi_cancelled" => "The update to 0.3.0 was cancelled in the installer.",
                 "msi_failed" => "The update to 0.3.0 failed because the installer stopped with an error.",
                 "hash_mismatch" => "The update to 0.3.0 failed because the download did not match its signature.",
                 other => panic!("{tag}: unknown expectation {other}"),
@@ -1437,6 +1442,7 @@ fn install_outcomes_leave_an_honest_record_and_the_right_sentence() {
         false,
     );
     run("l7-msi-fail", Ok(1603), false, false, "msi_failed", false, false);
+    run("l7-msi-cancel", Ok(1602), false, false, "msi_cancelled", true, false);
     run("l7-hash", Ok(0), true, false, "hash_mismatch", false, false);
 }
 
@@ -1498,6 +1504,10 @@ fn the_result_sentence_is_one_plain_sentence_for_the_date_and_reason() {
         "The update to 0.2.6 was not installed because the Windows permission prompt was declined."
     );
     assert_eq!(
+        write("msi_cancelled", false, "msi_cancelled", "install", false, true, true, true, true),
+        "The update to 0.2.6 was cancelled in the installer."
+    );
+    assert_eq!(
         write("msi_failed", false, "msi_failed", "install", false, false, true, true, true),
         "The update to 0.2.6 failed because the installer stopped with an error."
     );
@@ -1523,4 +1533,227 @@ fn the_result_sentence_is_one_plain_sentence_for_the_date_and_reason() {
         "Updated from 0.2.5 to 0.2.6 on 19 Dec."
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Fix round 1: shared version preflight, honest flags, safe result read ----
+
+/// The package's own ProductVersion preflight is shared by the waiter and by
+/// Repair: a package whose ProductVersion is not the signed version is
+/// refused before anything launches, and the waiter still runs the same check.
+#[cfg(windows)]
+#[test]
+fn the_version_preflight_is_shared_and_a_wrong_package_version_never_installs() {
+    let (root, local, staged, offer) = staged_folder("verpre", "0.3.0");
+    let folder = Folder::open(&local, false).unwrap().unwrap();
+    assert!(version_preflight(&folder, &staged).is_ok());
+    assert!(retained_version_preflight(&local, &staged).is_ok());
+    let wrong = Staged {
+        version: "0.3.1".into(),
+        ..staged.clone()
+    };
+    let err = version_preflight(&folder, &wrong).unwrap_err();
+    assert!(err.contains("own version"), "{err}");
+    assert!(
+        retained_version_preflight(&local, &wrong)
+            .unwrap_err()
+            .contains("own version")
+    );
+    drop(folder);
+    let wrong_offer = Offer {
+        version: "0.3.1".into(),
+        ..offer.clone()
+    };
+    let verify = |_dir: &Path, _current: &str| Outcome::Verified(wrong_offer.clone());
+    let launched = std::cell::Cell::new(false);
+    let launch_elevated = |_: &Path, _: &[OsString], _: &[(OsString, OsString)]| -> Result<i32, u32> {
+        launched.set(true);
+        Ok(0)
+    };
+    let finish = Finish {
+        local: local.clone(),
+        system32: root.join("system32"),
+        installed: None,
+        installed_version: None,
+        elevated: false,
+        env: vec![],
+        reopen_env: vec![],
+        verify: &verify,
+        launch_elevated: &launch_elevated,
+    };
+    assert_eq!(finish_in(&wrong, false, &finish), Ok(None));
+    assert!(
+        !launched.get(),
+        "a wrong package ProductVersion never starts the installer"
+    );
+    let rec = retry::read_update_result(&local).unwrap();
+    assert!(!rec.effective().ok);
+    assert!(rec.effective().message.contains("own version"), "{}", rec.effective().message);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The recorded verified flags come only from checks that completed: an
+/// "up to date" or "no key" check never claims a signature check, a size or
+/// hash error never claims one either, and the worker reports those honestly.
+#[test]
+fn result_flags_come_only_from_checks_that_completed() {
+    let check = |msg: &str| {
+        retry::RecordMeta::derived(&retry::Attempt {
+            stage: "check",
+            attempt: 1,
+            error_class: "",
+            ok: true,
+            message: msg.into(),
+            current: "0.2.5".into(),
+            version: "".into(),
+            started: 1.0,
+            at: 2.0,
+        })
+    };
+    for msg in [
+        "Heffy is up to date.",
+        "This build has no update key, so it cannot verify updates.",
+    ] {
+        let m = check(msg);
+        assert!(!m.verified_signature && !m.verified_sha256 && !m.verified_size, "{msg}");
+    }
+    let avail = check("Heffy 0.9.0 is available.");
+    assert!(avail.verified_signature && !avail.verified_sha256 && !avail.verified_size);
+    let size_fail = retry::RecordMeta::derived(&retry::Attempt {
+        stage: "download",
+        attempt: 1,
+        error_class: "size_mismatch",
+        ok: false,
+        message: "The download was larger than the signed manifest says, so it was refused and deleted.".into(),
+        current: "0.2.5".into(),
+        version: "0.9.0".into(),
+        started: 1.0,
+        at: 2.0,
+    });
+    assert!(!size_fail.verified_signature && !size_fail.verified_sha256 && !size_fail.verified_size);
+    let verify_fail = retry::RecordMeta::derived(&retry::Attempt {
+        stage: "verify",
+        attempt: 1,
+        error_class: "hash_mismatch",
+        ok: false,
+        message: "The installer does not match the signed manifest, so it was not installed.".into(),
+        current: "0.2.5".into(),
+        version: "0.9.0".into(),
+        started: 1.0,
+        at: 2.0,
+    });
+    assert!(!verify_fail.verified_signature && !verify_fail.verified_sha256 && !verify_fail.verified_size);
+    let downloaded = retry::RecordMeta::derived(&retry::Attempt {
+        stage: "download",
+        attempt: 1,
+        error_class: "",
+        ok: true,
+        message: "Heffy 0.9.0 is downloaded and verified.".into(),
+        current: "0.2.5".into(),
+        version: "0.9.0".into(),
+        started: 1.0,
+        at: 2.0,
+    });
+    assert!(downloaded.verified_signature && downloaded.verified_sha256 && downloaded.verified_size);
+    // The worker reports the real outcome for those check answers.
+    let mut up = Vec::new();
+    run_update(
+        "0.2.5",
+        || Ok(r#"{"status":"up_to_date","message":"Heffy is up to date."}"#.to_string()),
+        &mut |_| {},
+        &mut |r| up.push(r),
+    );
+    assert!(
+        up.len() == 1 && up[0].ok && !up[0].verified_signature && !up[0].verified_sha256 && !up[0].verified_size,
+        "{up:?}"
+    );
+    let mut nk = Vec::new();
+    run_update(
+        "0.2.5",
+        || Ok(r#"{"status":"no_key","message":"This build has no update key."}"#.to_string()),
+        &mut |_| {},
+        &mut |r| nk.push(r),
+    );
+    assert!(
+        nk.len() == 1 && nk[0].ok && !nk[0].verified_signature && !nk[0].verified_sha256 && !nk[0].verified_size,
+        "{nk:?}"
+    );
+    let mut sz = Vec::new();
+    run_update(
+        "0.2.5",
+        || {
+            Ok(
+                r#"{"status":"error","error":"The download was larger than the signed manifest says, so it was refused and deleted.","error_class":"size_mismatch"}"#
+                    .to_string(),
+            )
+        },
+        &mut |_| {},
+        &mut |r| sz.push(r),
+    );
+    assert!(
+        sz.len() == 1 && !sz[0].ok && !sz[0].verified_signature && !sz[0].verified_sha256 && !sz[0].verified_size,
+        "{sz:?}"
+    );
+    let mut av = Vec::new();
+    let available = answer("available", "0.9.0", "");
+    run_update("0.2.5", || Ok(available.clone()), &mut |_| {}, &mut |r| av.push(r));
+    assert!(
+        av.len() == 1 && av[0].ok && av[0].verified_signature && !av[0].verified_sha256 && !av[0].verified_size,
+        "{av:?}"
+    );
+}
+
+/// Reading the result file holds the validated folder chain and enforces the
+/// byte cap on the same no-reparse, single-name handle: an oversize file, a
+/// junction in its place and a hard link with a second name are all refused.
+#[cfg(windows)]
+#[test]
+fn read_update_result_refuses_links_and_oversize_on_the_same_handle() {
+    let root = std::env::temp_dir().join(format!("heffy-result-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let local = root.join("Heffy");
+    let a = retry::Attempt {
+        stage: "check",
+        attempt: 1,
+        error_class: "offline",
+        ok: false,
+        message: "Could not reach GitHub.".into(),
+        current: "0.2.5".into(),
+        version: "".into(),
+        started: 1.0,
+        at: 2.0,
+    };
+    retry::record_update_result(&local, &a).unwrap();
+    let result = local.join(retry::RESULT_FILE);
+    assert!(retry::read_update_result(&local).is_some(), "a plain record reads back");
+    let mut big = serde_json::to_vec(&serde_json::json!({"stage":"check","ok":true})).unwrap();
+    big.resize(retry::RESULT_MAX_BYTES as usize + 1, b' ');
+    std::fs::write(&result, &big).unwrap();
+    assert!(
+        retry::read_update_result(&local).is_none(),
+        "the byte cap is enforced on the handle"
+    );
+    std::fs::remove_file(&result).unwrap();
+    let target = root.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let st = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&result)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "{st:?}");
+    assert!(
+        retry::read_update_result(&local).is_none(),
+        "a junction in the result file's place is never followed"
+    );
+    std::fs::remove_dir(&result).unwrap();
+    let outside = root.join("outside.json");
+    std::fs::write(&outside, br#"{"stage":"check","ok":true,"attempt":1}"#).unwrap();
+    std::fs::hard_link(&outside, &result).unwrap();
+    assert!(
+        retry::read_update_result(&local).is_none(),
+        "a file with a second name is refused"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -32,7 +32,25 @@ fn record(local: &std::path::Path, stage: Stage, started: f64, a: &retry::Attemp
         started,
         at: a.at,
     };
-    if let Err(e) = retry::record_update_result(local, &attempt) {
+    let declined = !a.ok && matches!(a.class, ErrorClass::UacDeclined | ErrorClass::MsiCancelled);
+    let reason = if a.ok {
+        if stage == Stage::Install { "updated" } else { "ok" }
+    } else if a.class == ErrorClass::MsiCancelled {
+        "msi_cancelled"
+    } else if declined {
+        "declined"
+    } else {
+        a.class.as_str()
+    };
+    let meta = retry::RecordMeta {
+        reason: reason.into(),
+        verified_signature: a.verified_signature,
+        verified_sha256: a.verified_sha256,
+        verified_size: a.verified_size,
+        reboot: a.ok && stage == Stage::Install && a.message.contains("3010"),
+        declined,
+    };
+    if let Err(e) = retry::record_update_result_with(local, &attempt, &meta) {
         log(&format!("update: could not write the result file ({e})"));
     }
 }
@@ -52,6 +70,9 @@ fn record_failed(local: &std::path::Path, stage: Stage, started: f64, version: &
             message: message.to_string(),
             version: version.to_string(),
             at: now_unix(),
+            verified_signature: false,
+            verified_sha256: false,
+            verified_size: false,
         },
     );
 }
@@ -118,12 +139,15 @@ impl Controller {
         self.upd.started = Some(Instant::now());
         self.upd.result_attempts = 0;
         self.upd.release_only = false;
-        self.upd.last = retry::read_update_result(&self.upd.local);
+        self.upd.last = None;
         self.upd.repairing = false;
         if self.ports.updates.elevated() {
             log("update: Heffy runs as administrator; updates are off");
             return;
         }
+        // Read only after the elevation guard: an elevated copy touches
+        // nothing in the local folder, not even the last result file.
+        self.upd.last = retry::read_update_result(&self.upd.local);
         let Ok(Some(f)) = Folder::open(&self.upd.local, false) else {
             return;
         };
@@ -349,8 +373,16 @@ impl Controller {
         let offer = match o {
             Outcome::Downloaded(offer) => offer,
             // The brain's attempts were recorded as they happened; only a
-            // failure the controller hit itself is recorded here.
-            Outcome::Failed(m) => return self.download_failed(m, waiting),
+            // failure the controller hit itself or a worker failure before
+            // any attempt ran (for example the folder could not be opened)
+            // is recorded here.
+            Outcome::Failed(m) => {
+                if after == 0 {
+                    record_failed(&local, Stage::Download, started, &target, 0, &m);
+                    self.refresh_result();
+                }
+                return self.download_failed(m, waiting);
+            }
             _ => {
                 record_failed(&local, Stage::Download, started, &target, after, update::UNREADABLE);
                 self.refresh_result();
@@ -408,6 +440,15 @@ impl Controller {
         let started = self.upd.result_started;
         let target = self.upd.result_version.clone();
         let local = self.upd.local.clone();
+        // A worker failure opening the folder or holding the files arrives
+        // without an Attempted event: persist it as this stage's terminal
+        // failure so Settings never keeps an older, unrelated result.
+        if let Outcome::Failed(m) = &o
+            && after == 0
+        {
+            record_failed(&local, Stage::Verify, started, &target, 0, m);
+            self.refresh_result();
+        }
         let Ok(Some(f)) = Folder::open(&self.upd.local, false) else {
             record_failed(
                 &local,
@@ -431,6 +472,34 @@ impl Controller {
             match o {
                 Outcome::Verified(offer) if self.kept_here(&f, &offer) => {
                     let staged = Staged::of(&offer);
+                    // A task may have started while the brain verified the
+                    // kept installer: never close Heffy and start the
+                    // installer during it. Keep the staged update, its
+                    // declined marker and the failed result; let the task
+                    // finish and the person press Repair again.
+                    if self.busy() {
+                        log("update: repair verified the update while a task runs; it waits for the task to end");
+                        self.upd.staged = Some(staged);
+                        self.upd.phase = Phase::Ready;
+                        self.upd.message.clear();
+                        self.upd.error = false;
+                        self.notice(update::STOP_TASK_FIRST);
+                        return;
+                    }
+                    // The same version preflight the waiter runs: the
+                    // package's own ProductVersion must be the signed one.
+                    if let Err(e) = update::retained_version_preflight(&self.upd.local, &staged) {
+                        log(
+                            "update: the kept installer failed its version check for repair; checking for the update again",
+                        );
+                        record_failed(&local, Stage::Install, now_unix(), &staged.version, after, &e);
+                        self.refresh_result();
+                        f.clean(&[]);
+                        self.upd.staged = None;
+                        self.upd.offer = None;
+                        self.upd.phase = Phase::Idle;
+                        return self.check_updates(true);
+                    }
                     f.clean(&staged.files());
                     f.remove(update::DECLINED_FILE);
                     self.upd.declined = false;
@@ -454,14 +523,21 @@ impl Controller {
                             self.effects.push(Effect::Quit);
                         }
                         Err(e) => {
-                            log("update: the installer could not be started for the repair");
-                            record_failed(&self.upd.local, Stage::Install, now_unix(), &staged.version, 0, &e);
+                            // The retained package failed its launch-time
+                            // integrity check (or the waiter could not be
+                            // started): remove it and check fresh.
+                            log(
+                                "update: the installer could not be started for the repair; checking for the update again",
+                            );
+                            record_failed(&local, Stage::Install, now_unix(), &staged.version, 0, &e);
                             self.refresh_result();
                             self.upd.staged = None;
+                            self.upd.offer = None;
                             self.upd.phase = Phase::Idle;
                             f.clean(&[]);
                             self.upd.message = e;
                             self.upd.error = true;
+                            return self.check_updates(true);
                         }
                     }
                     return;
@@ -606,7 +682,7 @@ impl Controller {
             self.notice(update::STOP_TASK_FIRST);
             return;
         }
-        if self.upd.phase != Phase::Idle {
+        if !matches!(self.upd.phase, Phase::Idle | Phase::Ready) {
             return;
         }
         if !self.upd.last.as_ref().is_some_and(|r| !r.effective().ok) {
@@ -756,7 +832,7 @@ impl Controller {
         let repair = last.is_some_and(|r| !r.effective().ok)
             && self.ports.updates.can_install()
             && !self.ports.updates.elevated()
-            && u.phase == Phase::Idle;
+            && matches!(u.phase, Phase::Idle | Phase::Ready);
         UpdateView {
             phase: phase.into(),
             version,

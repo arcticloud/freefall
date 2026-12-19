@@ -138,29 +138,44 @@ brain is stored):
 `download`, `verify` or `install`; `current` and `version` are kept beside
 `from` and `to` for older readers. `reason` is
 `updated` for an installed update, `declined` when Windows' permission prompt
-or the installer was declined, or the error class that stopped the stage.
-`verified.signature`, `verified.sha256` and `verified.size` say only which
-checks passed on that attempt: an install that never passed the check before
-install, or a download refused for the wrong hash, reports those checks as
-false. `reboot` is true when `msiexec` answered 3010, and `declined` is true
-for a refused UAC prompt or a cancelled installer (1602). A startup
+was declined, `msi_cancelled` when the person cancelled the installer
+(`msiexec` 1602, which also keeps `declined: true` and has its own sentence),
+or the error class that stopped the stage. `verified.signature`,
+`verified.sha256` and `verified.size` are recorded from completed checks only:
+an `up to date` or `no key` check answer claims no signature check, a size or
+hash error claims nothing that did not complete, and an install that never
+passed the check before install reports those checks as false. `reboot` is
+true when `msiexec` answered 3010. A startup
 verification never overwrites a recorded install outcome: it writes its own
 record at the top level and keeps the install outcome (the same fields) under
 `previous`, and later verification attempts carry that `previous` record
-forward. A new stage other than `verify` replaces the whole record.
+forward. A new stage other than `verify` replaces the whole record. Reading
+the file happens only when Heffy is not elevated, holds the validated folder
+chain, and enforces the byte cap on the same no-reparse, single-name handle.
 
 Settings shows the last update result in one plain sentence (the kept install
 outcome when a startup verification is the latest record): for example
 `Updated from 0.2.5 to 0.2.6 on 19 Dec.`, `The update to 0.2.6 failed because
-the download did not match its signature.`, or `The update to 0.2.6 was not
-installed because the Windows permission prompt was declined.` After a failed
-last result the same view offers `Repair installation`. It runs the same
-brain verification as before an install (the signed manifest, Ed25519
-signature, file name, size and SHA-256, plus the package's own
-ProductVersion) on the installer already in the updates folder: only when all
-of that passes does it start the installer, without downloading again. If the
-kept installer is missing or changed by even one bit, it is removed and the
-update is checked again. The panel and Settings keep showing the one next
+the download did not match its signature.`,
+`The update to 0.2.6 was not installed because the Windows permission prompt was declined.`,
+or `The update to 0.2.6 was cancelled in the installer.` After a failed
+last result, including a failed install record whose kept installer
+verifies again after a start and lands in Ready, the same view offers
+`Repair installation` as the one recovery button (Restart, Check and Retry
+step aside). Like Restart, Repair only accepts a native physical click in
+Settings. It runs the same brain verification as before an install (the
+signed manifest, Ed25519 signature, file name, size and SHA-256) plus the
+same package ProductVersion preflight the waiter runs, on the installer
+already in the updates folder: only when all of that passes and no task is
+running does it start the installer, without downloading again. A task that
+starts while Repair verifies keeps the staged update and stops the launch;
+the person presses Repair again when the task ends. If the kept installer is
+missing, changed, of the wrong version, or fails launch validation, it is
+removed and the update is checked fresh. A worker failure before any attempt
+event (the folder could not be opened or the kept files could not be held)
+still writes a terminal failure, so the result and Repair are shown. The
+waiter keeps its final verification and ProductVersion checks before
+`msiexec`. The panel and Settings keep showing the one next
 action chosen by `action_for`: `Retry` for a transient or install failure,
 `Check again` after an ordinary answer, or `Open releases` when this copy
 cannot install updates or the signed update was refused as not genuine.

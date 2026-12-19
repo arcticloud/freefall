@@ -41,8 +41,10 @@ pub enum ErrorClass {
     SizeMismatch,
     /// The manifest is not signed by Heffy's update key.
     BadSignature,
-    /// Windows' permission prompt was declined (the installer's 1602).
+    /// Windows' permission prompt was declined (ERROR_CANCELLED).
     UacDeclined,
+    /// The installer was cancelled by the person (msiexec exit 1602).
+    MsiCancelled,
     /// The installer itself failed to run.
     MsiFailed,
     /// Anything else: not a known failure, never retried.
@@ -62,6 +64,7 @@ impl ErrorClass {
             ErrorClass::SizeMismatch => "size_mismatch",
             ErrorClass::BadSignature => "bad_signature",
             ErrorClass::UacDeclined => "uac_declined",
+            ErrorClass::MsiCancelled => "msi_cancelled",
             ErrorClass::MsiFailed => "msi_failed",
             ErrorClass::Other => "other",
         }
@@ -80,6 +83,7 @@ impl ErrorClass {
             "size_mismatch" => Self::SizeMismatch,
             "bad_signature" => Self::BadSignature,
             "uac_declined" => Self::UacDeclined,
+            "msi_cancelled" => Self::MsiCancelled,
             "msi_failed" => Self::MsiFailed,
             "other" => Self::Other,
             _ => return None,
@@ -192,8 +196,11 @@ pub fn classify(message: &str) -> ErrorClass {
     if m.contains("github answered") || m.contains("not readable") {
         return ErrorClass::HttpServer;
     }
-    if m.contains("uac") || m.contains("1602") {
+    if m.contains("uac") {
         return ErrorClass::UacDeclined;
+    }
+    if m.contains("1602") || m.contains("cancelled the installer") || m.contains("cancelled in the installer") {
+        return ErrorClass::MsiCancelled;
     }
     if m.contains("msiexec") || m.contains("installer") {
         return ErrorClass::MsiFailed;
@@ -279,6 +286,11 @@ pub struct AttemptRecord {
     pub version: String,
     /// When the attempt ended (Unix seconds).
     pub at: f64,
+    /// Which checks completed on this attempt (set from the real outcome,
+    /// never guessed from an error class).
+    pub verified_signature: bool,
+    pub verified_sha256: bool,
+    pub verified_size: bool,
 }
 
 /// The result file, `%LOCALAPPDATA%\Heffy\update-result.json`.
@@ -316,20 +328,32 @@ impl RecordMeta {
     /// An install failure before the checks passed claims nothing verified.
     pub fn derived(a: &Attempt<'_>) -> RecordMeta {
         let class = a.error_class;
-        let declared = class == "declined" || class == "uac_declined";
+        let declared = matches!(class, "declined" | "uac_declined" | "msi_cancelled");
         let install_passed = a.stage == "install"
-            && (a.ok || matches!(class, "msi_failed" | "uac_declined" | "declined"));
+            && (a.ok || matches!(class, "msi_failed" | "uac_declined" | "declined" | "msi_cancelled"));
         let file_ok = a.ok && matches!(a.stage, "download" | "verify");
-        let sig = install_passed
-            || file_ok
-            || (a.ok && a.stage == "check")
-            || (!a.ok && a.stage != "install" && matches!(class, "hash_mismatch" | "size_mismatch"));
+        // A check answer verified the manifest's signature only when it
+        // actually checked one: an "available" or "no build" answer names a
+        // checked manifest. "Up to date" and "no key" return before any
+        // signature check, so they never claim one.
+        let m = a.message.trim();
+        let checked_manifest = a.ok
+            && a.stage == "check"
+            && ((m.starts_with("Heffy ") && m.ends_with(" is available."))
+                || m.contains(" has no build for this computer ("));
+        let sig = install_passed || file_ok || checked_manifest;
         let sha = install_passed || file_ok;
-        let size = install_passed || file_ok || (!a.ok && a.stage != "install" && class == "hash_mismatch");
-        let declined = declared || (a.stage == "install" && !a.ok && a.message.to_lowercase().contains("declined"));
+        let size = install_passed || file_ok;
+        let declined = declared
+            || (a.stage == "install"
+                && !a.ok
+                && (a.message.to_lowercase().contains("declined")
+                    || a.message.to_lowercase().contains("cancelled the installer")));
         let reboot = a.message.contains("3010") || class == "reboot_required";
         let reason = if !a.ok {
-            if declined {
+            if class == "msi_cancelled" {
+                "msi_cancelled".to_string()
+            } else if declined {
                 "declined".to_string()
             } else if class.is_empty() {
                 "failed".to_string()
@@ -428,6 +452,7 @@ impl UpdateRecord {
             "declined" | "uac_declined" => format!(
                 "{about} was not installed because the Windows permission prompt was declined."
             ),
+            "msi_cancelled" => format!("{about} was cancelled in the installer."),
             "hash_mismatch" => format!("{about} failed because the download did not match its signature."),
             "size_mismatch" => {
                 format!("{about} failed because the download was not the size its signature says.")
@@ -597,15 +622,36 @@ fn only_install_record(v: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(kept))
 }
 
+/// The most the result file may be; larger is not a record of ours.
+pub const RESULT_MAX_BYTES: u64 = 64 * 1024;
+
 /// The known JSON object in the existing result file, if it is a real file
 /// of a sane size. Never a link.
+///
+/// On Windows the validated folder chain from the drive down to `Heffy` and
+/// `updates` is held while the file beside it is read through one no-reparse
+/// handle, and the byte cap is enforced on that same handle.
+#[cfg(windows)]
 fn result_json(local_dir: &Path) -> Option<serde_json::Value> {
+    let _held = super::Folder::open(local_dir, false).ok().flatten()?;
+    let data = super::folder::read_plain_capped(&local_dir.join(RESULT_FILE), RESULT_MAX_BYTES)?;
+    serde_json::from_slice(&data).ok()
+}
+
+#[cfg(not(windows))]
+fn result_json(local_dir: &Path) -> Option<serde_json::Value> {
+    use std::io::Read;
     let path = local_dir.join(RESULT_FILE);
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+    if !meta.file_type().is_file() || meta.len() > RESULT_MAX_BYTES {
         return None;
     }
-    let data = std::fs::read(&path).ok()?;
+    let f = std::fs::File::open(&path).ok()?;
+    let mut data = Vec::new();
+    f.take(RESULT_MAX_BYTES + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > RESULT_MAX_BYTES {
+        return None;
+    }
     serde_json::from_slice(&data).ok()
 }
 
@@ -627,6 +673,7 @@ fn recorded_install(local_dir: &Path) -> Option<serde_json::Value> {
 /// file is for the diagnostics export and the next task; a failure to write
 /// is reported to the caller, never fatal to the update itself. `error_class`
 /// is omitted from the file when `ok` is true.
+#[allow(dead_code)]
 pub fn record_update_result(local_dir: &Path, a: &Attempt<'_>) -> Result<(), String> {
     let meta = RecordMeta::derived(a);
     record_update_result_with(local_dir, a, &meta)
