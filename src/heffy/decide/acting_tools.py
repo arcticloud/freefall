@@ -229,22 +229,25 @@ _ACTION_VERBS = frozenset(
     {
         # English
         "open", "launch", "start", "run", "close", "quit", "exit", "click",
-        "press", "tap", "type", "write", "enter", "paste", "copy", "scroll",
+        "press", "tap", "type", "write", "enter", "paste", "copy", "cut", "scroll",
         "move", "drag", "switch", "find", "search", "play", "pause", "stop",
         "mute", "unmute", "maximize", "minimize", "restore", "save", "print",
-        "send", "install", "download", "upload", "set", "change", "turn",
-        "go", "navigate", "zoom", "select", "clear", "fill", "submit",
-        "restart", "bring", "focus", "check", "sort", "filter",
+        "send", "delete", "remove", "erase", "create", "make", "rename", "edit",
+        "replace", "insert", "install", "uninstall", "download", "upload", "set",
+        "change", "turn", "go", "navigate", "zoom", "select", "clear", "fill",
+        "submit", "restart", "bring", "focus", "check", "sort", "filter",
+        "reply", "forward", "share", "post", "publish",
         # Russian: imperative and infinitive
         "открой", "откройте", "открыть", "запусти", "запустите", "запустить",
         "нажми", "нажмите", "нажать", "напиши", "напишите", "написать",
         "напечатай", "напечатать", "набери", "набрать", "включи", "включить",
         "выключи", "выключить", "закрой", "закройте", "закрыть", "найди",
         "найти", "скопируй", "скопировать", "вставь", "вставить", "удали",
-        "удалить", "отправь", "отправить", "сохрани", "сохранить", "пролистай",
-        "пролистать", "прокрути", "прокрутить", "поставь", "поставить",
-        "переключи", "переключить", "сверни", "свернуть", "разверни",
-        "развернуть", "скинь", "прислать",
+        "удалить", "убери", "убрать", "сотри", "стереть", "отправь", "отправить",
+        "сохрани", "сохранить", "пролистай", "пролистать", "прокрути",
+        "прокрутить", "поставь", "поставить", "переключи", "переключить",
+        "сверни", "свернуть", "разверни", "развернуть", "скинь", "прислать",
+        "создай", "создать", "измени", "изменить", "переименуй", "переименовать",
     }
 )
 
@@ -255,28 +258,23 @@ def looks_like_question(text: str) -> bool:
     return t.endswith(("?", "？", "؟"))
 
 
-def _strip_polite_lead(t: str) -> str:
-    """"Can you open Notepad?" -> "open Notepad?" (a task, not a question)."""
-    for lead in _POLITE_LEADS:
-        if t.startswith(lead):
-            rest = t[len(lead):]
-            stripped = rest.lstrip(" ,.:;!—-")
-            if stripped != rest or not rest:
-                return stripped
-    return t
+def _has_action_verb(text: str) -> bool:
+    """Any action verb in the request, in any phrasing: "Can you delete that
+    file?", "I want you to open Notepad", "пожалуйста, закрой окно"."""
+    words = re.findall(r"[a-zа-яё]+", str(text or "").casefold())
+    return any(w in _ACTION_VERBS for w in words)
 
 
 def is_question_request(text: str) -> bool:
     """True when the person's request is a question that expects an answer
-    (what/why/how/explain...) rather than a task to perform. A request phrased
-    as a question ("Can you open Notepad?") is a task: an action verb after
-    the polite lead decides (026-B5 review, finding 8)."""
+    (what/why/how/explain...) rather than a task to perform. A request that
+    names an action verb (open, delete, send, write, close, ...) in any
+    phrasing ("Can you delete that file?") is actionable, never a question
+    (026-B5 review round 2, finding 8)."""
     t = " ".join(str(text or "").strip().lower().split())
     if not t:
         return False
-    action = _strip_polite_lead(t)
-    first = re.split(r"[\s,.:;!—-]+", action)[0]
-    if first in _ACTION_VERBS:
+    if _has_action_verb(t):
         return False
     if looks_like_question(t):
         return True

@@ -14,7 +14,6 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..decide.acting_tools import looks_like_question
 from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
     COORD_VERBS,
@@ -715,6 +714,10 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        # The current task's words and whether its question back opened a
+        # follow-up window that ends the turn (026-B5 review round 2).
+        self.request_text = ""
+        self.awaiting_answer = False
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -745,13 +748,21 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
-            await s.emit("say", text=cmd.args["text"])
-            # 026-B5 review, finding 1: a say that asks the person a question
-            # back in an acting mode opens the answer window. What the person
-            # says next is heard like a request after the name (origin
-            # "wake", confirmations on), never as the trusted talk key.
-            if s.mode in ("drive", "background") and looks_like_question(cmd.args["text"]):
-                s.followup_begin()
+            # 026-B5 review round 2, finding 9: the brain names what its
+            # words are (progress, question or answer) in the protocol; the
+            # client never infers it from punctuation. A question back in an
+            # acting mode opens the one answer window, named by task_id and
+            # question_id, that its follow-up recording continues.
+            kind = cmd.args.get("say_kind") or "progress"
+            extra = {"kind": kind}
+            if isinstance(s.current, int):
+                extra["task_id"] = s.current
+            if kind == "question" and s.mode in ("drive", "background"):
+                question_id = s.followup_begin(s.current, cmd.args["text"], getattr(self, "request_text", ""))
+                if question_id is not None:
+                    extra["question_id"] = question_id
+                    self.awaiting_answer = True
+            await s.emit("say", text=cmd.args["text"], **extra)
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
@@ -1164,40 +1175,21 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
-    def _close_plain(self, text: str) -> str:
-        """A short one-line copy of the model's or user's words for the
-        follow-up hint, fenced markers removed."""
-        clean = " ".join(str(text).split())
-        for marker in ("<<<", ">>>"):
-            clean = clean.replace(marker, "")
-        return clean[:400]
-
     async def run(self, task):
-        """026-B5: a question back keeps the conversation going. When the
-        model asks the person a question in an acting mode, the question and
-        the task that asked it are remembered with the answer window's own
-        token. The hint for the next planner run is attached where that
-        window's answer starts (session.start, followup_hint): any other
-        request within the window never inherits it, and Stop or a window
-        closed without an answer invalidates the whole thing (review,
-        finding 6)."""
+        """026-B5 review round 2: a question back keeps the conversation
+        going. WireSink emitted the question with its question_id and opened
+        the one binding window; the task stays active (not done) until the
+        person answers through that exact follow-up recording, which starts
+        the same task again with origin follow_up."""
+        sink = self.executor
+        sink.request_text = task
+        sink.awaiting_answer = False
         result = await super().run(task)
-        s = self.executor.s
-        if result.status == "asked" and looks_like_question(result.summary or ""):
-            token = getattr(s, "followup_token", None)
-            if token is not None:
-                s.followup_context = {
-                    "when": s.clock.now(),
-                    "mode": s.mode,
-                    "earlier": self._close_plain(task),
-                    "question": self._close_plain(result.summary or ""),
-                    "task_id": s.current,
-                    "token": token,
-                }
-            else:
-                s.followup_context = None
-        else:
-            s.followup_context = None
+        self.awaiting_answer = result.status == "asked" and bool(sink.awaiting_answer)
+        if sink.awaiting_answer and not self.awaiting_answer:
+            # A question line went out but the turn did not end as asked:
+            # nothing may claim that window.
+            sink.s.followup_cancel_all("the question did not end the turn")
         await self.report_updates()
         return result
 

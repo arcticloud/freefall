@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any, Sequence
 
-from ..commands import quote
+from ..commands import Command, parse_line, quote
 from .base import ToolSpec
 
 # Tool arguments that already hold a whole command line.
@@ -110,6 +110,24 @@ def _arg(verb: str, key: str, value: Any) -> str:
     return quote(str(value))
 
 
+def _legacy_line(text: str) -> str:
+    """A command line a model passed under the legacy `line`/`command`
+    argument instead of the tool's declared fields. It goes through the same
+    command-grammar validation as any line: a bare `done` without a summary
+    (or any malformed line) is rejected (026-B5 review round 2, finding 10)."""
+    raw = str(text).strip()
+    lines = [part.strip() for part in raw.splitlines() if part.strip()]
+    if not lines:
+        return ""
+    for part in lines:
+        parsed = parse_line(part)
+        if not isinstance(parsed, Command):
+            return ""
+        if parsed.verb == "done" and not str(parsed.args.get("text") or "").strip():
+            return ""
+    return raw
+
+
 def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] = ()) -> str:
     """One command line (or several, joined by newlines) for a function call:
     the verb, then its arguments in the order the tool declares them (numbers
@@ -146,11 +164,11 @@ def tool_call_line(name: str, arguments: str | dict, tools: Sequence[ToolSpec] =
             return joined
         for key in _LINE_ARGS:
             if isinstance(args.get(key), str) and len(args) == 1:
-                return args[key].strip()
+                return _legacy_line(args[key])
         return ""  # act with nothing to run: rejected
     for key in _LINE_ARGS:
         if isinstance(args.get(key), str) and len(args) == 1:
-            return args[key].strip()
+            return _legacy_line(args[key])
     spec = next((t for t in tools if t.name == name), None)
     if spec is not None:
         # A required argument is missing (or an empty text): rejected. Zero is

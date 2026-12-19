@@ -1431,12 +1431,17 @@ class Brain:
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
+            # 026-B5 review round 2, finding 9: the brain decides what its
+            # words are and tags them in the protocol: progress, question or
+            # answer. The client never infers it from punctuation.
+            say_kind = self._say_kind(cmd.args["text"])
+            cmd = replace(cmd, args={**cmd.args, "say_kind": say_kind})
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
             # 026-B5 review, finding 7: a say that asks the person a question
             # back (and the request itself was a task, not a question) ends
             # the turn for good; the answer arrives while the panel listens.
-            if looks_like_question(cmd.args["text"]) and not is_question_request(self.task):
+            if say_kind == "question":
                 self._turn_question = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
@@ -1924,9 +1929,10 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        question_queued = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, question_queued
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1934,6 +1940,14 @@ class Brain:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
+                    continue
+                if question_queued:
+                    # 026-B5 review round 2, finding 7: ask_user (a question
+                    # back to the person) ends the turn. Commands the model
+                    # wrote after it in the same reply never run, and the drop
+                    # is logged.
+                    self.print(f"ignored after ask_user: {p.raw}")
+                    self._log("after_ask", turn=turn, raw=p.raw)
                     continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
@@ -1960,6 +1974,8 @@ class Brain:
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":
                     done_queued = True
+                elif p.verb == "say" and self._say_kind(p.args["text"]) == "question":
+                    question_queued = True
 
         guard = StreamGuard()
         try:
@@ -2078,6 +2094,16 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _say_kind(self, text: str) -> str:
+        """026-B5 review round 2, finding 9: the model's words are progress,
+        a question back to the person, or the answer to a question the person
+        asked. Decided here, once, and sent in the protocol."""
+        if looks_like_question(text) and not is_question_request(self.task):
+            return "question"
+        if is_question_request(self.task):
+            return "answer"
+        return "progress"
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2543,7 +2569,7 @@ class Brain:
                     self._log("done_check", ok=False, reason="no visible change after the last action")
                     self.feedback.append(
                         "You wrote done, but your last action changed nothing on screen, so it did not take "
-                        "effect. If the task was already complete before it, reply with done alone; "
+                        "effect. If the task was already complete before it, reply with done \"already complete\"; "
                         "otherwise try another way."
                     )
                     if self._after_repeat(changes0, result):
