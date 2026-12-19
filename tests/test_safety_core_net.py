@@ -137,7 +137,7 @@ def test_clients_ignore_the_environment_and_keep_certifi_roots(monkeypatch, tmp_
     assert ctx.keylog_filename is None and not (tmp_path / "keys.log").exists()
     wanted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     wanted.load_verify_locations(cafile=certifi.where())
-    assert len(ctx.get_ca_certs()) == len(wanted.get_ca_certs()) > 0
+    assert set(ctx.get_ca_certs(binary_form=True)) == set(wanted.get_ca_certs(binary_form=True)) != set()
     for flag in ("VERIFY_X509_STRICT", "VERIFY_X509_PARTIAL_CHAIN"):
         assert ctx.verify_flags & getattr(ssl, flag, 0)
     assert net.ssl_context() is ctx  # cached
@@ -267,6 +267,54 @@ def test_default_client_rejects_a_cross_origin_redirect_without_a_second_request
                 response = client.get(base + "/start")
             assert response.status_code == 302 and response.headers["location"] == target_url
             assert start_seen == ["/start"] and target_seen == []
+            origin.shutdown()
+        target.shutdown()
+
+
+def test_default_async_client_rejects_a_cross_origin_redirected_post():
+    target_seen = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            target_seen.append((self.command, self.path))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as target:
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        target_url = f"http://127.0.0.1:{target.server_port}/target"
+        start_seen = []
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                start_seen.append((self.command, self.path))
+                self.send_response(307)
+                self.send_header("Location", target_url)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as origin:
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{origin.server_port}"
+
+            async def send():
+                async with net.async_client(base) as client:
+                    assert client.follow_redirects is False
+                    response = await client.post(base + "/start", content=b"payload")
+                    return response.status_code, response.headers.get("location")
+
+            status, location = asyncio.run(send())
+            assert status == 307 and location == target_url
+            assert start_seen == [("POST", "/start")] and target_seen == []
             origin.shutdown()
         target.shutdown()
 

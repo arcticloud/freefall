@@ -1,4 +1,4 @@
-"""Uncovered branches of the safety gate core."""
+"""Uncovered statements of the safety gate core."""
 
 from __future__ import annotations
 

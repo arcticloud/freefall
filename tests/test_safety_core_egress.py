@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from heffy.config import Config
@@ -12,6 +14,14 @@ def _cfg(**kw):
     base = dict(provider="fake:demo", decider="local", live_provider="fake:fixture")
     base.update(kw)
     return Config(**base)
+
+
+@pytest.fixture(autouse=True)
+def _clear_heffy_base_url_env(monkeypatch):
+    for name in list(os.environ):
+        upper = name.upper()
+        if upper.startswith("HEFFY_") and upper.endswith("_BASE_URL"):
+            monkeypatch.delenv(name, raising=False)
 
 
 # ---------------------------------------------------------------- local servers and hosts
