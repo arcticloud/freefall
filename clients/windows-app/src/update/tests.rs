@@ -550,7 +550,14 @@ fn the_update_worker_runs_only_the_installed_brain_and_holds_what_it_verifies() 
     let worker = &src[src.find("impl UpdateWorker {").unwrap()..];
     let worker = &worker[..worker.find("impl UpdatePort for UpdateWorker").unwrap()];
     assert!(!worker.contains("run(&me"), "a request runs through run_for, which never searches PATH on an install");
-    assert_eq!(worker.matches("run_for(installed, &me").count(), 3);
+    // The three request sites (check, download, verify) all run the installed
+    // brain. Whitespace is removed, so a rewrap cannot weaken the test.
+    let flat = worker.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert_eq!(
+        flat.matches("run_for(installed,&me").count(),
+        3,
+        "check, download and verify each run the installed brain"
+    );
     let verify = &worker[worker.find("UpdateReq::Verify").unwrap()..];
     assert!(verify.contains("hold_kept(&f)"), "the kept files are held while the brain verifies them");
     assert!(verify.find("hold_kept(&f)").unwrap() < verify.find("run_for(").unwrap());
@@ -592,6 +599,378 @@ fn the_user_environment_is_read_only_for_a_restart() {
     assert!(!src.contains("reopen_env: win_env::user_env()"));
 }
 
+// ------------------------------------------------------- update retry/backoff
+
+/// A transient failure retries and recovers when the next attempt succeeds.
+#[test]
+fn a_transient_failure_retries_and_recovers() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let ok = retry::retry(
+        |_| {
+            calls += 1;
+            if calls == 1 {
+                Err(retry::Failure {
+                    class: retry::ErrorClass::Offline,
+                    retry_after: None,
+                    message: "offline".into(),
+                })
+            } else {
+                Ok(())
+            }
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(ok.is_ok());
+    assert_eq!(calls, 2, "the second attempt succeeded");
+    assert_eq!(
+        sleeps,
+        vec![std::time::Duration::from_secs(2)],
+        "the first backoff is 2 s"
+    );
+}
+
+/// A rate limit respects the server's `Retry-After` when it is longer than the
+/// ordinary backoff.
+#[test]
+fn a_rate_limit_respects_retry_after() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let ok = retry::retry(
+        |_| {
+            calls += 1;
+            if calls == 1 {
+                Err(retry::Failure {
+                    class: retry::ErrorClass::RateLimited,
+                    retry_after: Some(5.0),
+                    message: "limited".into(),
+                })
+            } else {
+                Ok(())
+            }
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(ok.is_ok());
+    assert_eq!(
+        sleeps,
+        vec![std::time::Duration::from_secs(5)],
+        "Retry-After wins over the 2 s backoff"
+    );
+}
+
+/// A server's `Retry-After` deadline is honoured in full: the next attempt
+/// waits exactly as long as the server said, however long that is.
+#[test]
+fn a_long_retry_after_is_deferred_until_the_deadline() {
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::RateLimited,
+                retry_after: Some(3600.0),
+                message: "limited".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(sleeps.len(), 2, "three attempts mean two waits");
+    assert!(
+        sleeps.iter().all(|d| *d == std::time::Duration::from_secs(3600)),
+        "deferred until the server's deadline: {sleeps:?}"
+    );
+}
+
+/// A hash mismatch is a content failure: it is never retried in a loop.
+#[test]
+fn a_hash_mismatch_does_not_retry() {
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            calls += 1;
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::HashMismatch,
+                retry_after: None,
+                message: "bad hash".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(calls, 1, "a content failure is never retried");
+    assert!(sleeps.is_empty());
+}
+
+/// The brain's error words land in the right classes, and only the transient
+/// ones are retried.
+#[test]
+fn error_messages_are_classified() {
+    let c = retry::classify;
+    assert_eq!(
+        c("Could not reach GitHub. Check your connection and try again."),
+        retry::ErrorClass::Offline
+    );
+    assert_eq!(
+        c("GitHub is limiting requests right now. Try again in an hour."),
+        retry::ErrorClass::RateLimited
+    );
+    assert_eq!(
+        c("GitHub did not answer within 10 seconds. Check your connection and try again."),
+        retry::ErrorClass::Timeout
+    );
+    assert_eq!(
+        c("GitHub answered 500. Try again later."),
+        retry::ErrorClass::HttpServer
+    );
+    assert_eq!(
+        c("The update is not signed by Heffy's update key, so it was refused."),
+        retry::ErrorClass::BadSignature
+    );
+    assert_eq!(
+        c("The download does not match the signed manifest (SHA-256), so it was refused and deleted."),
+        retry::ErrorClass::HashMismatch
+    );
+    assert_eq!(
+        c("The download was larger than the signed manifest says, so it was refused and deleted."),
+        retry::ErrorClass::SizeMismatch
+    );
+    assert_eq!(
+        c("The update's manifest is not valid, so the update was refused."),
+        retry::ErrorClass::BadManifest
+    );
+    for t in [
+        retry::ErrorClass::Offline,
+        retry::ErrorClass::RateLimited,
+        retry::ErrorClass::Timeout,
+        retry::ErrorClass::HttpServer,
+    ] {
+        assert!(t.transient(), "{t:?}");
+    }
+    for t in [
+        retry::ErrorClass::BadManifest,
+        retry::ErrorClass::HashMismatch,
+        retry::ErrorClass::SizeMismatch,
+        retry::ErrorClass::BadSignature,
+        retry::ErrorClass::UacDeclined,
+        retry::ErrorClass::MsiFailed,
+        retry::ErrorClass::Other,
+    ] {
+        assert!(!t.transient(), "{t:?}");
+    }
+}
+
+/// The `Retry-After` the brain reported is read back from its JSON answer.
+#[test]
+fn retry_after_is_read_from_the_answer() {
+    assert_eq!(
+        retry::retry_after_of(r#"{"status":"error","error":"limited","retry_after":42}"#),
+        Some(42.0)
+    );
+    assert_eq!(retry::retry_after_of(r#"{"status":"error","error":"limited"}"#), None);
+    assert_eq!(retry::retry_after_of("not json"), None);
+}
+
+/// `record_update_result` writes the documented shape and replaces the old one.
+#[test]
+fn the_update_result_file_is_written() {
+    let dir = std::env::temp_dir().join(format!("heffy-result-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = retry::record_update_result(
+        &dir,
+        &retry::Attempt {
+            stage: "check",
+            attempt: 2,
+            error_class: "rate_limited",
+            ok: false,
+            message: "GitHub is limiting requests right now.".into(),
+            current: "0.2.6".into(),
+            version: "".into(),
+            started: 1230.0,
+            at: 1234.5,
+        },
+    );
+    let text = std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["stage"], "check");
+    assert_eq!(v["attempt"], 2);
+    assert_eq!(v["error_class"], "rate_limited");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["current"], "0.2.6");
+    assert_eq!(v["started"], 1230.0);
+    assert_eq!(v["at"], 1234.5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The result file is written past links, not through them: a junction in
+/// `update-result.json`'s place is replaced by the new file (the target
+/// keeps its bytes), and a junctioned folder on the way is refused.
+#[cfg(windows)]
+#[test]
+fn the_result_file_is_written_past_a_link_never_through_it() {
+    fn junction(from: &Path, to: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(from)
+            .arg(to)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+    let root = std::env::temp_dir().join(format!("heffy-result-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let a = retry::Attempt {
+        stage: "check",
+        attempt: 1,
+        error_class: "offline",
+        ok: false,
+        message: "Could not reach GitHub.".into(),
+        current: "0.2.6".into(),
+        version: "".into(),
+        started: 1.0,
+        at: 2.0,
+    };
+    // A junction where the result file would go is replaced, never followed.
+    let dir = root.join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = root.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("keep.txt"), b"do not touch").unwrap();
+    assert!(junction(&dir.join(retry::RESULT_FILE), &secret));
+    assert!(
+        retry::record_update_result(&dir, &a).is_ok(),
+        "the write replaces the junction"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "check");
+    assert_eq!(
+        std::fs::read_to_string(secret.join("keep.txt")).unwrap(),
+        "do not touch"
+    );
+    assert!(
+        std::fs::symlink_metadata(dir.join(retry::RESULT_FILE))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+
+    // A junctioned folder on the way is refused: nothing is written at all.
+    let linked = root.join("linked");
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    assert!(junction(&linked, &root.join("elsewhere")));
+    assert!(
+        retry::record_update_result(&linked, &a).is_err(),
+        "a link on the way is refused"
+    );
+    assert!(!linked.join(retry::RESULT_FILE).exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ------------------------------------------- the worker's real retry path
+
+/// The production path: a brain answer with a transient class is retried,
+/// and the next answer stands. Every attempt is reported with its number,
+/// the class, the versions and the times.
+#[test]
+fn run_update_retries_the_brain_on_a_transient_answer() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub answered 503. Try again later.","error_class":"http_server"}"#
+            .to_string(),
+        r#"{"status":"available","current":"0.2.6","version":"0.3.0","tag":"v0.3.0","platform":"windows-x64","releases_url":"https://github.com/arcticloud/heffy/releases/tag/v0.3.0","asset":{"name":"Heffy-windows-x64.msi","size":4,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let mut reports: Vec<retry::AttemptRecord> = Vec::new();
+    let o = run_update(
+        "0.2.6",
+        || Ok(it.next().unwrap()),
+        &mut |d| sleeps.push(d),
+        &mut |rec| reports.push(rec),
+    );
+    assert!(matches!(o, Outcome::Available(_)), "the second answer stands");
+    assert_eq!(sleeps, vec![std::time::Duration::from_secs(2)], "the first backoff");
+    assert_eq!(reports.len(), 2, "every attempt is reported");
+    assert_eq!((reports[0].attempt, reports[0].ok), (1, false));
+    assert_eq!(
+        reports[0].class,
+        retry::ErrorClass::HttpServer,
+        "the class comes from the brain"
+    );
+    assert_eq!((reports[1].attempt, reports[1].ok), (2, true));
+    assert_eq!(reports[1].version, "0.3.0", "the successful attempt names the version");
+    assert!(reports.iter().all(|r| r.at > 0.0), "every attempt carries its time");
+}
+
+/// An HTTP 400 arrives with the class `bad_manifest`: it is refused at once,
+/// although its words ("GitHub answered 400") would read as a server error.
+#[test]
+fn run_update_never_retries_a_400_the_class_names_it_terminal() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub answered 400. Try again later.","error_class":"bad_manifest"}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#.to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut calls = 0;
+    let o = run_update(
+        "0.2.6",
+        || {
+            calls += 1;
+            Ok(it.next().unwrap())
+        },
+        &mut |_| panic!("a bad manifest is never waited for"),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&o, Outcome::Failed(m) if m.contains("GitHub answered 400")),
+        "the refusal is the answer"
+    );
+    assert_eq!(calls, 1, "a bad manifest is never retried");
+}
+
+/// A server's `Retry-After` reaches the wait through the production path:
+/// the answer's `retry_after` seconds are deferred before the retry.
+#[test]
+fn run_update_defers_the_brain_retry_after() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub is limiting requests right now. Try again in an hour.","error_class":"rate_limited","retry_after":45}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    run_update("0.2.6", || Ok(it.next().unwrap()), &mut |d| sleeps.push(d), &mut |_| {});
+    assert_eq!(sleeps, vec![std::time::Duration::from_secs(45)]);
+}
+
+/// The one next action follows the failure's class and whether this copy can
+/// install at all.
+#[test]
+fn the_next_action_follows_the_error() {
+    let a = |m: Option<&str>, can: bool| retry::action_for(m.map(retry::classify), can, m.unwrap_or(""));
+    assert_eq!(a(Some("Could not reach GitHub."), true).as_str(), "retry");
+    assert_eq!(
+        a(Some("The update is not signed by Heffy's update key."), true).as_str(),
+        "open_releases"
+    );
+    assert_eq!(
+        a(Some("The download does not match the signed manifest (SHA-256)."), true).as_str(),
+        "retry"
+    );
+    assert_eq!(
+        a(Some("GitHub is limiting requests right now."), false).as_str(),
+        "open_releases"
+    );
+    assert_eq!(a(None, true).as_str(), "check_again");
+    assert_eq!(retry::Stage::Check.as_str(), "check");
+    assert_eq!(retry::Stage::Install.as_str(), "install");
+}
+
 /// Finding 5 (round 3): an invalid test override for the waiter's reopen
 /// target is refused — the waiter starts nothing and never falls back to
 /// the real installed Heffy.
@@ -606,4 +985,343 @@ fn an_invalid_test_reopen_target_refuses_and_never_names_the_installed_exe() {
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"\\server\share\heffy.exe")), None);
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\Windows")), None);
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\heffy-tests\missing\heffy.exe")), None);
+}
+
+// ------------------------------------------------- fix round 2: deadlines, sticky
+
+/// The brain's fractional `Retry-After` is read and waited exactly, never
+/// truncated or rounded down to an earlier deadline.
+#[test]
+fn retry_after_keeps_a_fractional_deadline() {
+    assert_eq!(
+        retry::retry_after_of(r#"{"status":"error","retry_after":9.5}"#),
+        Some(9.5)
+    );
+    assert_eq!(retry::retry_after_of(r#"{"status":"error","retry_after":-1}"#), None);
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::RateLimited,
+                retry_after: Some(9.5),
+                message: "limited".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(
+        sleeps,
+        vec![
+            std::time::Duration::from_millis(9500),
+            std::time::Duration::from_millis(9500)
+        ],
+        "the fractional deadline is kept"
+    );
+}
+
+/// The production retry path waits the brain's exact fractional deadline.
+#[test]
+fn run_update_defers_to_the_exact_fractional_retry_after() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub is limiting requests right now. Try again in an hour.","error_class":"rate_limited","retry_after":12.5}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    run_update("0.2.6", || Ok(it.next().unwrap()), &mut |d| sleeps.push(d), &mut |_| {});
+    assert_eq!(sleeps, vec![std::time::Duration::from_millis(12500)]);
+}
+
+/// End to end from the brain's answer for a source that answered 400 and a
+/// mirror that answered 503: the class stays `bad_manifest` and the worker
+/// never retries the source that answered 400.
+#[test]
+fn run_update_never_retries_a_source_400_over_a_mirror_503() {
+    let answers = [
+        r#"{"current":"0.2.6","error":"GitHub answered 400. Try again later.","error_class":"bad_manifest","releases_url":"https://github.com/arcticloud/heffy/releases","status":"error"}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#.to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let o = run_update(
+        "0.2.6",
+        || {
+            calls += 1;
+            Ok(it.next().unwrap())
+        },
+        &mut |d| sleeps.push(d),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&o, Outcome::Failed(m) if m.contains("GitHub answered 400")),
+        "the source's 400 is the answer"
+    );
+    assert_eq!(calls, 1, "the worker never retries a source that answered 400");
+    assert!(sleeps.is_empty());
+}
+
+/// A startup verification written after an install outcome keeps both in the
+/// result file: the verification is what happened last, the install outcome
+/// is kept under `previous` and never overwritten by a later verification.
+#[test]
+fn startup_verification_keeps_the_recorded_install_outcome() {
+    let dir = std::env::temp_dir().join(format!("heffy-result-previous-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let install = retry::Attempt {
+        stage: "install",
+        attempt: 1,
+        error_class: "msi_failed",
+        ok: false,
+        message: "msiexec failed with exit code 1603.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 10.0,
+        at: 12.0,
+    };
+    assert!(retry::record_update_result(&dir, &install).is_ok());
+    let verify = retry::Attempt {
+        stage: "verify",
+        attempt: 1,
+        error_class: "",
+        ok: true,
+        message: "Heffy 0.9.0 is verified again.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 20.0,
+        at: 21.0,
+    };
+    assert!(retry::record_update_result(&dir, &verify).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!((v["stage"].as_str(), v["ok"].as_bool()), (Some("verify"), Some(true)));
+    assert_eq!(v["previous"]["stage"], "install");
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["error_class"], "msi_failed");
+    assert_eq!(v["previous"]["message"], "msiexec failed with exit code 1603.");
+    assert_eq!(v["previous"]["version"], "0.9.0");
+    assert_eq!(v["previous"]["at"], 12.0);
+    // A later verification failure keeps the install outcome beside it too.
+    let verify_fail = retry::Attempt {
+        stage: "verify",
+        attempt: 2,
+        error_class: "hash_mismatch",
+        ok: false,
+        message: "The installer does not match the signed manifest, so it was not installed.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 20.0,
+        at: 30.0,
+    };
+    assert!(retry::record_update_result(&dir, &verify_fail).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "verify");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error_class"], "hash_mismatch");
+    assert_eq!(v["previous"]["stage"], "install");
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["at"], 12.0);
+    // A new stage replaces both.
+    let check = retry::Attempt {
+        stage: "check",
+        attempt: 1,
+        error_class: "offline",
+        ok: false,
+        message: "Could not reach GitHub.".into(),
+        current: "0.2.6".into(),
+        version: "".into(),
+        started: 40.0,
+        at: 41.0,
+    };
+    assert!(retry::record_update_result(&dir, &check).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "check");
+    assert!(v.get("previous").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A private updates folder holding a real (test-built) package whose
+/// ProductVersion is `package_version`, the signed-manifest stand-ins held
+/// beside it, and `Staged`/`Offer` matching its bytes.
+#[cfg(windows)]
+fn staged_folder(tag: &str, package_version: &str) -> (PathBuf, PathBuf, Staged, Offer) {
+    let root = std::env::temp_dir().join(format!("heffy-finish-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let local = root.join("Heffy");
+    let staged;
+    let offer;
+    {
+        let f = Folder::open(&local, true).unwrap().unwrap();
+        let name = "Heffy-windows-x64.msi";
+        let msi_path = f.path().join(name);
+        msi::make_package(&msi_path, package_version).unwrap();
+        let data = std::fs::read(&msi_path).unwrap();
+        let (sha256, size) = hash_reader(&mut &data[..], u64::MAX).unwrap();
+        f.write(MANIFEST, br#"{"version":"0.3.0"}"#).unwrap();
+        f.write(SIGNATURE, b"signature").unwrap();
+        staged = Staged {
+            version: package_version.into(),
+            name: name.into(),
+            sha256,
+            size,
+            notes_url: String::new(),
+        };
+        offer = Offer {
+            version: staged.version.clone(),
+            name: staged.name.clone(),
+            sha256: staged.sha256.clone(),
+            size: staged.size,
+            notes_url: String::new(),
+            releases_url: RELEASES_URL.into(),
+            path: Some(msi_path),
+        };
+    }
+    (root, local, staged, offer)
+}
+
+/// Sol review round 3, finding 2: the downgrade the signed verifier refuses
+/// is classified as `old_version_blocks_upgrade` and written where the app
+/// UI reads it (its sentence and action, not only `update.log`). The signed
+/// verifier still decides first, while every file is held, and the
+/// installer never runs.
+#[cfg(windows)]
+#[test]
+fn a_refused_downgrade_is_persisted_for_the_app_ui_with_its_sentence_and_action() {
+    use crate::preflight::{Code, message};
+    let (root, local, staged, offer) = staged_folder("downgrade", "0.3.0");
+    let verified = std::cell::Cell::new(0usize);
+    let held_while_verified = std::cell::Cell::new(false);
+    let msi_path = offer.path.clone().unwrap();
+    let verify = |_dir: &Path, current: &str| -> Outcome {
+        verified.set(verified.get() + 1);
+        held_while_verified.set(current == "0.3.1" && std::fs::OpenOptions::new().write(true).open(&msi_path).is_err());
+        Outcome::Failed("The update would not be newer than 0.3.1, so it was refused.".into())
+    };
+    let launch_called = std::cell::Cell::new(false);
+    let launch_elevated = |_: &Path, _: &[OsString], _: &[(OsString, OsString)]| -> Result<i32, u32> {
+        launch_called.set(true);
+        Ok(0)
+    };
+    let finish = Finish {
+        local: local.clone(),
+        system32: root.join("no-system32"),
+        installed: Some(root.join("heffy.exe")),
+        installed_version: Some("0.3.1".into()),
+        elevated: false,
+        env: vec![],
+        reopen_env: vec![],
+        verify: &verify,
+        launch_elevated: &launch_elevated,
+    };
+    assert_eq!(finish_in(&staged, false, &finish), Ok(None));
+    assert_eq!(verified.get(), 1, "the signed verifier decides first");
+    assert!(
+        held_while_verified.get(),
+        "verification runs while the folder, installer, manifest and signature are held"
+    );
+    assert!(!launch_called.get(), "a refused downgrade never starts the installer");
+    let folder = Folder::open(&local, false).unwrap().unwrap();
+    assert_eq!(read_refusal(&folder), Some(Code::OldVersionBlocksUpgrade));
+    let (sentence, action) = message(Code::OldVersionBlocksUpgrade);
+    let log = std::fs::read_to_string(folder.path().join(folder::LOG)).unwrap();
+    assert!(log.contains(sentence) && log.contains(action), "{log}");
+    assert!(
+        !declined(&folder, &staged.version),
+        "a refused downgrade is not a cancelled prompt"
+    );
+    drop(folder);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Sol review round 3, finding 2: UAC decline is read from the elevated
+/// launch result itself (`ShellExecuteExW` failing with ERROR_CANCELLED
+/// 1223), never from an MSI message. 1602 stays the person's cancellation
+/// (`declined.json`, no `uac_declined`) and 1925 is only an installer error.
+#[cfg(windows)]
+#[test]
+fn only_a_declined_elevation_launch_is_uac_declined_and_msi_codes_keep_their_meaning() {
+    use crate::preflight::{Code, message};
+    let (uac_sentence, uac_action) = message(Code::UacDeclined);
+    let cases: [(&str, Result<i32, u32>, i32, Option<Code>, &str); 4] = [
+        (
+            "elevation-cancelled",
+            Err(crate::preflight::ERROR_CANCELLED),
+            crate::preflight::ERROR_CANCELLED as i32,
+            Some(Code::UacDeclined),
+            "uac_declined",
+        ),
+        (
+            "msi-cancelled",
+            Ok(MSI_DECLINED),
+            MSI_DECLINED,
+            None,
+            "msiexec ended with 1602",
+        ),
+        ("msi-1925", Ok(1925), 1925, None, "msiexec ended with 1925"),
+        ("launch-error", Err(5), -1, None, "did not start"),
+    ];
+    for (tag, launch_result, expected_code, expected_refusal, log_fragment) in cases {
+        let (root, local, staged, offer) = staged_folder(tag, "0.3.0");
+        let verify = |_dir: &Path, current: &str| -> Outcome {
+            assert!(current != "0.3.1");
+            Outcome::Verified(offer.clone())
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let launch_elevated = |program: &Path, args: &[OsString], _env: &[(OsString, OsString)]| -> Result<i32, u32> {
+            seen.borrow_mut().push((
+                program.to_path_buf(),
+                args.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            ));
+            launch_result
+        };
+        let finish = Finish {
+            local: local.clone(),
+            system32: root.join("system32"),
+            installed: None,
+            installed_version: None,
+            elevated: false,
+            env: vec![],
+            reopen_env: vec![],
+            verify: &verify,
+            launch_elevated: &launch_elevated,
+        };
+        assert_eq!(finish_in(&staged, false, &finish), Ok(Some(expected_code)), "{tag}");
+        let folder = Folder::open(&local, false).unwrap().unwrap();
+        let (want_program, want_args) = msiexec_command(&finish.system32, &folder.path().join(&staged.name));
+        let want_args: Vec<String> = want_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [(want_program.clone(), want_args)].as_slice(),
+            "{tag}: the elevated launcher gets System32's msiexec and the held package"
+        );
+        assert_eq!(read_refusal(&folder), expected_refusal, "{tag}");
+        assert!(
+            declined(&folder, &staged.version),
+            "{tag}: not installed, so quitting does not retry"
+        );
+        let log = std::fs::read_to_string(folder.path().join(folder::LOG)).unwrap();
+        assert!(log.contains(log_fragment), "{tag}: {log}");
+        if expected_refusal == Some(Code::UacDeclined) {
+            assert!(
+                log.contains(uac_sentence) && log.contains(uac_action) && log.contains("uac_declined"),
+                "{tag}: the shared sentence and action are recorded: {log}"
+            );
+        } else {
+            assert!(
+                !log.contains(uac_sentence) && !log.contains("uac_declined"),
+                "{tag}: an MSI code or launch error is never read as UAC declined: {log}"
+            );
+        }
+        drop(folder);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -67,7 +67,14 @@ def leftovers(text: str) -> list[str]:
 
 @pytest.fixture
 def windows(monkeypatch):
+    host = sys.platform
     monkeypatch.setattr(sys, "platform", "win32")
+    if host != "win32":
+        # ctypes.WinDLL exists only on Windows; on another host a fake Windows
+        # run must not fail in the real Windows token check.
+        from heffy import _win32
+
+        monkeypatch.setattr(_win32, "process_elevated", lambda: False)
     for name in (
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",

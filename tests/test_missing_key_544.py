@@ -40,8 +40,8 @@ def test_typed_request_without_key_says_no_key_for_the_provider(monkeypatch):
             await _send(ws, "input.text.append", text="open the Downloads folder in Finder")
             err = await _next_error(ws)
             assert err["code"] == "missing_key"
-            assert err["message"][:40] == "No key for OpenRouter. Add it in Setting"
-            assert "OPENROUTER_API_KEY" in err["message"]
+            assert err["message"][:40] == "Heffy has no OpenRouter key yet. Add it "
+            assert "OpenRouter" in err["message"] and "Settings > Models" in err["message"]
             assert s.job is None and s.tasks.list() == []
 
     asyncio.run(run())
@@ -58,39 +58,9 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
             err = await _next_error(ws)
             assert err == {
                 "code": "missing_key",
-                "message": "No key for Anthropic. Add it in Settings > Models, or export ANTHROPIC_API_KEY=<your key>.",
+                "message": "Heffy has no Anthropic key yet. Add it in Settings > Models.",
             }
             assert s.job is None
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize(
-    ("platform", "message"),
-    [
-        (
-            "windows",
-            "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Heffy again.",
-        ),
-        (
-            "linux",
-            "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Heffy from that terminal.",
-        ),
-        ("macos", "No key for OpenRouter. Add it in Settings > Models, or export OPENROUTER_API_KEY=<your key>."),
-    ],
-)
-def test_the_missing_key_fix_fits_the_clients_platform(monkeypatch, platform, message):
-    """Windows and Linux clients have no Settings > Models: name the command that sets the key there."""
-    _clear_keys(monkeypatch)
-
-    async def run():
-        cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
-        async with _session(cfg, "dry-run") as (ws, s):
-            s.platform = platform  # as session.create sets it for that client
-            await _send(ws, "input.text.append", text="write a short reply to this email")
-            err = await _next_error(ws)
-            assert err == {"code": "missing_key", "message": message}
-            assert err["message"].startswith("No key for OpenRouter.")  # the overlay's first words
 
     asyncio.run(run())
 

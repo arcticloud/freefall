@@ -632,14 +632,21 @@
   const modeLine = (s) => runsAs(s).why || (MODES.find((m) => m.v === s.mode) || { note: '' }).note;
   // Live mode streams to its own model, with its own key.
   const LIVE_KEY = { 'gemini-live': ['GEMINI_API_KEY', 'Gemini'], 'openai-realtime': ['OPENAI_API_KEY', 'OpenAI'] };
+  /* 026-B1-messages start */
+  // Live talk is its own extra, never a sign that another model is needed.
   function liveState(s) {
     const spec = s.live_provider || '';
     const name = (LIVE.find((x) => x[0] === spec) || [spec, spec])[1];
     const need = LIVE_KEY[providerOf(spec).vendor];
-    if (!spec) return { ready: false, name, text: 'Not set up: pick a Live model' };
-    if (need && !keySaved(need[0])) return { ready: false, name, vendor: need[1], text: 'Not set up: add a' + (/^[AEIOU]/.test(need[1]) ? 'n ' : ' ') + need[1] + ' key' };
-    return { ready: true, name, text: 'Ready: ' + name };
+    if (!spec) return { ready: false, name, vendor: null, text: 'Live talk needs a model.', button: null };
+    if (need && !keySaved(need[0])) {
+      const vendor = need[1];
+      const article = /^[AEIOU]/.test(vendor) ? 'an ' : 'a ';
+      return { ready: false, name, vendor, text: 'Live talk needs ' + article + vendor + ' key.', button: 'Add ' + vendor + ' key' };
+    }
+    return { ready: true, name, text: 'Live talk is ready.', button: null };
   }
+  /* 026-B1-messages end */
   function speechName(spec) {
     const m = ((V && V.speech_models) || []).find((x) => x.spec === spec);
     if (m && m.name) return m.name;
@@ -901,6 +908,149 @@
     return h('div', { class: 'group' }, title ? h('h3', null, title) : null, h('div', { class: 'rows' }, rows));
   }
 
+  /* 026-B1-messages start */
+  // Every notice the panel shows goes through this table: the raw text comes
+  // from the controller or the brain, and each row says what the person reads
+  // (one plain sentence, ending in a period) and the one button that fixes it
+  // (a specific action id) or null when nothing needs doing. Rows marked
+  // "hide" are messages with nothing for the person to do: they are never
+  // shown as a banner. The Rust test notice_table_snapshot parses this JSON.
+  const NOTICE_TABLE = [
+    { "re": "^error audio\\b", "text": "Heffy could not hear you.", "action": null, "hide": true },
+    { "re": "^error [a-z_]+ \\(\\d+ characters\\)$", "text": "Something went wrong.", "action": null, "hide": true },
+    { "re": "^\\(\\d+ characters\\)$", "text": "Something went wrong.", "action": null, "hide": true },
+    { "re": "^No speech heard\\.?$", "text": "Heffy heard no speech and kept listening.", "action": null, "hide": true },
+    { "re": "^The Demo model", "text": "The Demo model only shows what it would do. Pick a real model to run tasks.", "action": "open_connect", "label": "Pick a real model" },
+    { "re": "^Heffy has no Anthropic key", "text": "Heffy needs an Anthropic key to use this model.", "action": "settings:models:ANTHROPIC_API_KEY", "label": "Add Anthropic key" },
+    { "re": "^Heffy has no OpenRouter key", "text": "Heffy needs an OpenRouter key to use this model.", "action": "settings:models:OPENROUTER_API_KEY", "label": "Add OpenRouter key" },
+    { "re": "^Heffy has no OpenAI key", "text": "Heffy needs an OpenAI key to use this model.", "action": "settings:models:OPENAI_API_KEY", "label": "Add OpenAI key" },
+    { "re": "^Heffy has no Gemini key", "text": "Heffy needs a Gemini key to use this model.", "action": "settings:models:GEMINI_API_KEY", "label": "Add Gemini key" },
+    { "re": "^Heffy has no DeepSeek key", "text": "Heffy needs a DeepSeek key to use this model.", "action": "settings:models:DEEPSEEK_API_KEY", "label": "Add DeepSeek key" },
+    { "re": "^Heffy has no Groq key", "text": "Heffy needs a Groq key to use this model.", "action": "settings:models:GROQ_API_KEY", "label": "Add Groq key" },
+    { "re": "^Heffy has no (.+) key yet\\.", "text": "Heffy needs a $1 key to use this model.", "action": "settings:models", "label": "Add a key" },
+    { "re": "^No key for OpenAI speech", "text": "Heffy needs an OpenAI speech key to turn your voice into text.", "action": "settings:models:OPENAI_API_KEY", "label": "Add OpenAI key" },
+    { "re": "^No key for DeepSeek speech", "text": "Heffy needs a DeepSeek speech key to turn your voice into text.", "action": "settings:models:DEEPSEEK_API_KEY", "label": "Add DeepSeek key" },
+    { "re": "^No key for Groq speech", "text": "Heffy needs a Groq speech key to turn your voice into text.", "action": "settings:models:GROQ_API_KEY", "label": "Add Groq key" },
+    { "re": "^No key for Gemini speech", "text": "Heffy needs a Gemini speech key to turn your voice into text.", "action": "settings:models:GEMINI_API_KEY", "label": "Add Gemini key" },
+    { "re": "^No key for AssemblyAI speech", "text": "Heffy needs an AssemblyAI speech key to turn your voice into text.", "action": "settings:models:ASSEMBLYAI_API_KEY", "label": "Add AssemblyAI key" },
+    { "re": "^No key for Deepgram speech", "text": "Heffy needs a Deepgram speech key to turn your voice into text.", "action": "settings:models:DEEPGRAM_API_KEY", "label": "Add Deepgram key" },
+    { "re": "^No key for .+ speech", "text": "Heffy needs a speech key to turn your voice into text.", "action": "settings:voice:models", "label": "Open voice settings" },
+    { "re": "^No key for Anthropic\\b", "text": "Heffy needs an Anthropic key to use this model.", "action": "settings:models:ANTHROPIC_API_KEY", "label": "Add Anthropic key" },
+    { "re": "^No key for OpenRouter\\b", "text": "Heffy needs an OpenRouter key to use this model.", "action": "settings:models:OPENROUTER_API_KEY", "label": "Add OpenRouter key" },
+    { "re": "^No key for OpenAI\\b", "text": "Heffy needs an OpenAI key to use this model.", "action": "settings:models:OPENAI_API_KEY", "label": "Add OpenAI key" },
+    { "re": "^No key for Gemini\\b", "text": "Heffy needs a Gemini key to use this model.", "action": "settings:models:GEMINI_API_KEY", "label": "Add Gemini key" },
+    { "re": "^No key for DeepSeek\\b", "text": "Heffy needs a DeepSeek key to use this model.", "action": "settings:models:DEEPSEEK_API_KEY", "label": "Add DeepSeek key" },
+    { "re": "^No key for Groq\\b", "text": "Heffy needs a Groq key to use this model.", "action": "settings:models:GROQ_API_KEY", "label": "Add Groq key" },
+    { "re": "^No key for ([^.]{1,40})\\.", "text": "Heffy needs a $1 key to use this model.", "action": "settings:models", "label": "Add a key" },
+    { "re": "^No DeepSeek speech key", "text": "Heffy needs a DeepSeek speech key to turn your voice into text.", "action": "settings:models:DEEPSEEK_API_KEY", "label": "Add DeepSeek key" },
+    { "re": "^No AssemblyAI speech key", "text": "Heffy needs an AssemblyAI speech key to turn your voice into text.", "action": "settings:models:ASSEMBLYAI_API_KEY", "label": "Add AssemblyAI key" },
+    { "re": "^No Deepgram speech key", "text": "Heffy needs a Deepgram speech key to turn your voice into text.", "action": "settings:models:DEEPGRAM_API_KEY", "label": "Add Deepgram key" },
+    { "re": "^No speech key\\. See Settings\\.$", "text": "Heffy needs the key of your speech server to turn your voice into text.", "action": "settings:models:CUSTOM_STT_API_KEY", "label": "Add the speech key" },
+    { "re": "^Speech to text was set to (.+), but no (.+) is saved", "text": "The key for $2 is not saved, so Heffy turns your voice into text on this PC now.", "action": "settings:models", "label": "Open model settings" },
+    { "re": "^Live could not start: .*[Nn]o Gemini API key", "text": "Live talk needs a Gemini key.", "action": "settings:models:GEMINI_API_KEY", "label": "Add Gemini key" },
+    { "re": "^Live could not start: .*no OpenAI API key", "text": "Live talk needs an OpenAI key.", "action": "settings:models:OPENAI_API_KEY", "label": "Add OpenAI key" },
+    { "re": "^Live could not start: .*(python-socks|InvalidProxy|ImportError|ConnectError|ConnectionError|TimeoutError|proxy)", "text": "Live could not start because its connection did not work. Check the network or the Live key in Settings.", "action": "settings:models", "label": "Open model settings" },
+    { "re": "^Live could not start: .*not allowed", "text": "Live is not allowed with this brain's settings.", "action": "settings:models:brain", "label": "Open model settings" },
+    { "re": "^Live could not start:", "text": "Live could not start. Check the Live model and its key in Settings.", "action": "settings:models", "label": "Open model settings" },
+    { "re": "^live session closed$", "text": "Live stopped because the connection to the brain closed.", "action": null },
+    { "re": "^Stop wake listening before starting Live\\.?$", "text": "Stop listening for the name before starting Live.", "action": null },
+    { "re": "^Your voice stays on .+: Live mode would stream", "text": "Live is off because your voice stays on this computer.", "action": null },
+    { "re": "^Live sends your voice to a model on the internet", "text": "Live is off because Heffy runs on this PC without sending your voice to a model.", "action": "settings:models:brain", "label": "Change brain" },
+    { "re": "^Live sends your voice to its model\\. Turn off local voice", "text": "Live is off while your voice stays on this PC.", "action": "settings:voice:models", "label": "Open voice settings" },
+    { "re": "^The brain keeps voice on this computer: Live is off\\.?$", "text": "Live is off because this brain keeps your voice on this PC.", "action": null },
+    { "re": "^Copied$", "text": "Answer copied to the clipboard.", "action": null },
+    { "re": "^Could not copy", "text": "Heffy could not copy the answer. Try Copy again.", "action": null },
+    { "re": "^Inserted$", "text": "Heffy typed the answer into your app.", "action": null },
+    { "re": "^Insert did not run$", "text": "Heffy could not type the answer.", "action": null },
+    { "re": "^Dry run: planned, nothing typed$", "text": "Heffy only planned the typing, so nothing was typed.", "action": null },
+    { "re": "^Stop the task first: Heffy does not change (.+) while", "text": "Stop the running task first, then try again.", "action": "stop", "label": "Stop task" },
+    { "re": "^Unknown speech model", "text": "Heffy could not find that speech model.", "action": "settings:voice:models", "label": "Open speech settings" },
+    { "re": "^Unknown mode|^Unknown start mode", "text": "That choice is not available.", "action": null },
+    { "re": "^Wait for the speech model being downloaded or removed first\\.$", "text": "Wait for the speech model to finish first.", "action": null },
+    { "re": "^There is no speech model left on this PC", "text": "Heffy cannot hear you until you download a speech model.", "action": "settings:voice:models", "label": "Download a speech model" },
+    { "re": "^I can\u2019t hear you yet: .+ is still downloading\\.$", "text": "The speech model is still downloading. Heffy will hear you when it is ready.", "action": null },
+    { "re": "^I can\u2019t hear you yet: the speech model (.+) is not on this PC", "text": "Heffy cannot hear you yet because the speech model $1 is not on this PC.", "action": "settings:voice:models", "label": "Choose a speech model" },
+    { "re": "^Settings were not saved", "text": "Heffy could not save the settings. Try again.", "action": null },
+    { "re": "^Heffy uses the model on this PC now\\.", "text": "Heffy uses the model on this PC now. Pick another brain in Settings, then remove it.", "action": "settings:models:brain", "label": "Open model settings" },
+    { "re": "^Heffy cannot connect (.+)\\.$", "text": "Heffy could not connect to $1.", "action": null },
+    { "re": "^That model name has spaces", "text": "That model name is not valid.", "action": "open_connect", "label": "Change model" },
+    { "re": "^Turn on Drive in Settings first", "text": "Allow Drive mode in Settings first, because it moves your mouse and types for you.", "action": "settings:general:safety", "label": "Allow Drive mode" },
+    { "re": "^I do the tasks you ask for now\\.", "text": "Heffy does tasks now and still asks before deleting, sending, paying, passwords, settings, installing or running commands.", "action": null },
+    { "re": "^I can now work in the app you shared\\.", "text": "Heffy can now work in the app you shared and still asks before risky steps.", "action": null },
+    { "re": "^Background mode is on\\. Choose an app in Settings", "text": "Background mode is on. Pick an app in Settings so Heffy can work inside it.", "action": "settings:general:app", "label": "Pick an app" },
+    { "re": "^I work inside (.+) now\\. Settings", "text": "Heffy works inside $1 now.", "action": "settings:general:app", "label": "Change app" },
+    { "re": "^Your speech server has a new address", "text": "Heffy removed the old key because your speech server has a new address.", "action": "settings:models:CUSTOM_STT_API_KEY", "label": "Save the key" },
+    { "re": "^Heffy stopped; starting it again \\(\\d+ of \\d+\\)\\.$", "text": "Heffy stopped and is starting again.", "action": null },
+    { "re": "^Heffy keeps stopping\\. Fix the problem above", "text": "Heffy keeps stopping. Press Retry to start it again.", "action": "retry_brain", "label": "Retry" },
+    { "re": "^Heffy's memory file was not written", "text": "Heffy started with empty memory because the memory file came from an older version or was changed outside Heffy.", "action": null },
+    { "re": "^Heffy's routines file was not written", "text": "Heffy started with empty saved routines because the routines file came from another version.", "action": null },
+    { "re": "^Heffy's settings file was changed outside Heffy", "text": "Your settings file was changed outside Heffy, so Heffy kept the values you chose.", "action": null },
+    { "re": "^Another program holds Heffy's start-up lock", "text": "Another program briefly blocked Heffy's start, so Heffy started anyway.", "action": null },
+    { "re": "^Not connected to the brain\\.?$", "text": "Heffy is not connected to its brain yet.", "action": "retry_brain", "label": "Retry" },
+    { "re": "^Your microphone is muted in Windows, so Heffy cannot hear its name\\.?$", "text": "Windows has your microphone muted, so Heffy cannot hear its name.", "action": "mic_sound", "label": "Open sound settings" },
+    { "re": "^No sound from the microphone: Heffy cannot hear its name\\.?$", "text": "No sound is coming from your microphone, so Heffy cannot hear its name.", "action": "mic_sound", "label": "Check microphone" },
+    { "re": "^The microphone stopped, so Heffy no longer listens for its name\\.?$", "text": "Your microphone stopped, so Heffy stopped listening for its name.", "action": "wake_setup", "label": "Try again" },
+    { "re": "^Your microphone is muted in Windows\\. Unmute", "text": "Windows has your microphone muted, so Heffy cannot hear you.", "action": "mic_sound", "label": "Open sound settings" },
+    { "re": "^Could not start the microphone|^Microphone unavailable", "text": "Heffy could not open your microphone.", "action": "mic_privacy", "label": "Open microphone settings" },
+    { "re": "^Heffy is testing its name\\. Wait", "text": "Heffy is testing its name. Wait for the result or press Cancel.", "action": null },
+    { "re": "^Heffy cannot listen for its name: (.+)$", "text": "Heffy cannot listen for its name: $1.", "action": "settings:voice:test-name", "label": "Check the name" },
+    { "re": "^Heffy is not taking screenshots: (.+)$", "text": "Heffy stopped clicking and typing because it cannot see the screen safely.", "action": "stop", "label": "Stop task" },
+    { "re": "^Speech recognized\\. Task did not start\\.$", "text": "Heffy heard you, but the task did not start.", "action": null },
+    { "re": "^Heffy can\u2019t think right now: (.+)$", "text": "Heffy cannot think right now: $1", "action": "open_connect", "label": "Set up the model" },
+    { "re": "^Invalid event or busy session$", "text": "Something went wrong.", "action": null, "hide": true },
+    { "re": "^That task is no longer in History\\.$", "text": "That task is no longer in History.", "action": null },
+    { "re": "^Heard stop\\. Could not stop the task\\.$", "text": "Heffy heard \u201cstop,\u201d but could not stop the task.", "action": "stop", "label": "Stop task" },
+    { "re": "^(Too long \\(|Over \\d+ s\\.|That was \\d+ s of speech)", "text": "That was too long. Say it in shorter parts.", "action": null },
+    { "re": "^Still transcribing, try again\\.?$|^Heffy is still finishing that request\\.?$", "text": "Heffy is still finishing that request. Try again in a moment.", "action": null },
+    { "re": "^No audio: hold the talk keys\\.?$|^Hold the talk keys while you speak\\.?$", "text": "Hold the talk keys while you speak.", "action": null },
+    { "re": "^Private mode inserts only into the shared app", "text": "Heffy can only type into the app you shared.", "action": "settings:general:app", "label": "Pick the app" },
+    { "re": "^\u201c.*\u201d did not run: (.+)$", "text": "Heffy could not run that request: $1.", "action": null },
+    { "re": "^Stopped: \u201cstop\u201d was heard after the name(.*)$", "text": "Heffy stopped because it heard \u201cstop\u201d after its name$1", "action": null },
+    { "re": "^Stopped after \\d+ turns? without finishing", "text": "Heffy stopped after many steps without finishing the task.", "action": null },
+    { "re": "^Stopped: the same actions kept repeating without progress$", "text": "Heffy stopped because the same steps kept repeating without progress.", "action": null },
+    { "re": "^Task exceeded its time limit\\.?$", "text": "The task took too long and stopped.", "action": null },
+    { "re": "^Task failed:", "text": "The task failed before it finished.", "action": null },
+    { "re": "^Task stopped", "text": "Heffy stopped the task.", "action": null },
+    { "re": "^Task ended without verification", "text": "Heffy could not confirm the task finished, so it stopped.", "action": null },
+    { "re": "^Model call failed \\(", "text": "The model could not answer, so the task stopped.", "action": null },
+    { "re": "^Stop the current task first\\. Heffy closes to install the update\\.$", "text": "Stop the task, then try the update again.", "action": "stop", "label": "Stop task" },
+    { "re": "^Could not start the preview", "text": "Heffy could not show what it planned.", "action": null },
+    { "re": "^Unknown ", "text": "That choice is not available.", "action": null },
+    { "re": "^Hold Ctrl\\+Shift\\+Space to talk", "text": "Ctrl+Space switches the keyboard language on this PC, so hold Ctrl+Shift+Space to talk.", "action": "settings:system:shortcuts", "label": "Change shortcut" },
+    { "re": "^(.+) can't be the talk shortcut: (.+)\\.$", "text": "$1 cannot be the talk shortcut: $2.", "action": "settings:system:shortcuts", "label": "Change shortcut" },
+    { "re": "^(.+) can't open Heffy: (.+)\\.$", "text": "$1 cannot open Heffy: $2.", "action": "settings:system:shortcuts", "label": "Change shortcut" },
+    { "re": "^(.+) is set for both talking and opening Heffy", "text": "That key is set for both talking and opening Heffy. Choose two different keys.", "action": "settings:system:shortcuts", "label": "Change shortcuts" }
+  ];
+  function noticePeriod(t) {
+    const s = String(t == null ? '' : t).trim();
+    return /[.!?]$/.test(s) ? s : s + '.';
+  }
+  function noticeView(raw) {
+    const n = String(raw == null ? '' : raw);
+    for (const row of NOTICE_TABLE) {
+      const m = n.match(new RegExp(row.re));
+      if (!m) continue;
+      const sub = (s) => String(s || '').replace(/\$(\d+)/g, (_, i) => (m[+i] || '').trim());
+      return { hide: !!row.hide, text: noticePeriod(sub(row.text)), action: row.action || null, label: sub(row.label || '') };
+    }
+    // An unmatched notice is never shown raw: one plain sentence and a way
+    // to open Settings, where the person can see what needs doing.
+    return { hide: false, text: 'Heffy ran into an unexpected problem.', action: 'settings:general', label: 'Open settings' };
+  }
+  function runNoticeAction(id) {
+    if (!id) return;
+    if (id.startsWith('settings:')) { send({ type: 'open_settings_at', tab: id.slice('settings:'.length) }); return; }
+    if (id === 'open_connect') { send({ type: 'open_connect' }); return; }
+    if (id === 'retry_brain') { send({ type: 'retry_brain' }); return; }
+    if (id === 'stop') { send({ type: 'stop' }); return; }
+    if (id === 'wake_setup') { send({ type: 'wake_setup' }); return; }
+    if (id === 'open_onboarding') { send({ type: 'open_onboarding' }); return; }
+    if (id === 'open_history') { send({ type: 'open_history' }); return; }
+    if (id === 'mic_privacy') { openUrl('ms-settings:privacy-microphone'); return; }
+    if (id === 'mic_sound') { openUrl('ms-settings:sound'); }
+  }
+  /* 026-B1-messages end */
+
   // ---------------------------------------------------------------- Panel
 
   // Settings > Appearance: the text size and font of the panel and the pill.
@@ -999,19 +1149,56 @@
     const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
     const lineText = h('span');
     const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, restartBtn('Restart now', '', { base: 'link' }));
-    const el = h('div', null, notice, ready, line);
+    /* 026-L5-update-retry start */
+    const eTitle = h('div', { class: 'u-title' }, 'Update did not finish');
+    const eText = h('div', { class: 'u-text' });
+    const eAgain = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const eReleases = button('Open releases', 'primary', () => openUrl(UP().releases_url || 'https://github.com/arcticloud/heffy/releases'));
+    const eActions = h('div', { class: 'u-actions' }, eAgain, eReleases);
+    const failed = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update failed' }, h('div', { class: 'u-head' }, icon('download'), eTitle), eText, eActions);
+    /* 026-L5-update-retry end */
+    /* 026-L4-preflight start */
+    // The update waiter refused the staged update (a downgrade, or the person
+    // declined Windows' permission prompt). One status line says the plain
+    // sentence and the action button carries the one thing to do.
+    const pfLine = h('div', { class: 'u-text preflight-sentence', role: 'status' });
+    const pfAct = button('', 'primary preflight-act', () => send({ type: 'dismiss_update_refusal' }));
+    const refusedCard = h('div', { class: 'p-upd preflight-card', role: 'region', 'aria-label': 'Update not installed' },
+      h('div', { class: 'u-head' }, icon('warn'), h('div', { class: 'u-title' }, 'The update was not installed')),
+      pfLine, h('div', { class: 'u-actions' }, pfAct));
+    /* 026-L4-preflight end */
+    const el = h('div', null, notice, ready, line, failed
+      /* 026-L4-preflight start */, refusedCard /* 026-L4-preflight end */);
     on((v) => {
       const u = v.update || {};
       const asking = !!(v.confirm || v.settings_ask);
       const isReady = u.phase === 'ready' && !!u.version;
+      /* 026-L4-preflight start */
+      const refused = !!u.refusal_code;
+      setText(pfLine, u.refusal_sentence || '');
+      setText(pfAct, u.refusal_action || '');
+      show(refusedCard, !asking && refused);
+      /* 026-L4-preflight end */
       setText(rTitle, 'Heffy ' + (u.version || '') + ' is ready to install');
       setText(lineText, 'Heffy ' + (u.version || '') + (u.declined ? ' installs when you press Restart.' : ' installs when you quit.'));
       setText(rText, u.declined
         ? 'Windows asked for permission last time and did not get it, so Heffy waits until you press Restart.'
         : 'It installs when you quit Heffy. If you want it now, press Restart. Windows asks for permission first, and your settings stay as they are.');
-      show(ready, !asking && isReady && later !== u.version);
-      show(line, !asking && isReady && later === u.version);
-      show(notice, !asking && !isReady && !!u.notice);
+      show(ready, !asking && isReady && later !== u.version
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      show(line, !asking && isReady && later === u.version
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      show(notice, !asking && !isReady && !!u.notice
+        /* 026-L4-preflight start */ && !refused /* 026-L4-preflight end */);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      setText(eTitle, u.error ? 'Update did not finish' : 'A new Heffy is out');
+      setText(eText, u.message || 'Heffy could not finish the update.');
+      setText(eAgain, act === 'retry' ? 'Retry' : 'Check again');
+      show(eAgain, act !== 'open_releases');
+      show(eReleases, act === 'open_releases');
+      show(failed, !asking && !isReady && !u.notice && !refused && (!!u.error || act === 'open_releases'));
+      /* 026-L5-update-retry end */
     });
     return el;
   }
@@ -1069,24 +1256,16 @@
 
     const notices = h('div');
 
-    // Live: one small switch next to the mode's line.
-    // Without its key Live would start into nothing: the switch says what
-    // is missing instead, with the way to API keys.
-    const liveNeedText = h('span');
-    const liveNeedKey = link('Add the key', () => { show(liveNeed, false); send({ type: 'open_settings_at', tab: 'models:' + (LIVE_KEY[providerOf(V.settings.live_provider || '').vendor] || ['', ''])[0] }); });
-    const liveNeed = h('div', { class: 'p-line p-notice p-live-need hidden' }, icon('info'), liveNeedText, liveNeedKey);
+    /* 026-B1-messages start */
+    // Live is a Gemini only extra: hidden from the main panel unless its key
+    // is saved (or Live is already running). Nothing here says another
+    // provider is needed for the agent itself to act.
     const live = h('button', { class: 'p-livechip', type: 'button', role: 'switch', 'aria-label': 'Live mode', onclick: () => {
       const ls = liveState(V.settings);
-      if (!V.live_on && !ls.ready) {
-        setText(liveNeedText, ls.vendor ? 'Live is not set up yet. It needs ' + (/^[AEIOU]/.test(ls.vendor) ? 'an ' : 'a ') + ls.vendor + ' key.' : 'Live is not set up yet. Pick its model in Settings, Models.');
-        show(liveNeedKey, !!ls.vendor);
-        show(liveNeed, true);
-        return;
-      }
-      show(liveNeed, false);
+      if (!V.live_on && !ls.ready) return;
       send({ type: 'live', on: !V.live_on });
     } }, h('span', { class: 'ldot', 'aria-hidden': 'true' }), 'Live');
-    window.addEventListener('ff-shown', () => show(liveNeed, false));
+    /* 026-B1-messages end */
     // UX-3a: the panel keeps the two everyday choices in front (Show me,
     // Do it) and folds Drive and Guide into More modes. The values sent to
     // the controller stay dry-run and background.
@@ -1113,7 +1292,7 @@
       moreBtn.setAttribute('aria-expanded', String(open));
     }
     const modeNote = h('div', { class: 'p-mode-note' });
-    const modeBox = h('div', { class: 'p-mode' }, modeSeg, moreBtn, moreModes, h('div', { class: 'p-mode-line' }, modeNote, live), liveNeed);
+    const modeBox = h('div', { class: 'p-mode' }, modeSeg, moreBtn, moreModes, h('div', { class: 'p-mode-line' }, modeNote, live));
 
     // A confirmation the brain waits for, as on the overlay's pill.
     const RING = 2 * Math.PI * 12;
@@ -1499,12 +1678,14 @@
       const busy = !!v.task;
       show(ask, ready && !asking && !busy);
       show(modeBox, ready && !asking && !busy);
-      show(live, ready && !asking && !busy);
-      live.setAttribute('aria-checked', String(!!v.live_on));
+      /* 026-B1-messages start */
       const ls = liveState(v.settings);
-      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : ls.ready ? 'Live: talk while it watches and acts' : 'Live is ' + ls.text.charAt(0).toLowerCase() + ls.text.slice(1);
+      const canLive = !!(ls.ready || v.live_on);
+      show(live, ready && !asking && !busy && canLive);
+      live.setAttribute('aria-checked', String(!!v.live_on));
+      live.title = v.live_on ? 'Live is on: talk while it watches and acts. Click to stop.' : 'Live: talk while it watches and acts';
       live.classList.toggle('unset', !v.live_on && !ls.ready);
-      if (ls.ready || v.live_on || asking || busy) show(liveNeed, false);
+      /* 026-B1-messages end */
       show(goes, ready);
       if (ready) {
         setText(goesLine, goesText(v));
@@ -1526,13 +1707,20 @@
       const lv = Math.min(1, v.mic_level || 0);
       [0.55, 1, 0.7, 0.9, 0.45].forEach((k, i) => { wave.children[i].style.height = Math.round(6 + 16 * k * (0.35 + 0.65 * lv)) + 'px'; });
 
+      /* 026-B1-messages start */
       const ns = [];
       const ui = v.ui || {};
-      for (const n of v.notices || []) ns.push([n, 'Change']);
-      if (ui.shortcut_error) ns.push([ui.shortcut_error, 'Change']);
-      notices.replaceChildren(...ns.map(([t, l]) => h('div', { class: 'p-line p-notice' }, icon('warn'), h('span', null, t),
-        link(l, () => send({ type: 'open_settings' })))));
-      show(notices, !asking);
+      const addNotice = (raw) => {
+        const nv = noticeView(raw);
+        if (nv.hide) return;
+        ns.push(nv);
+      };
+      for (const n of v.notices || []) addNotice(n);
+      if (ui.shortcut_error) addNotice(ui.shortcut_error);
+      notices.replaceChildren(...ns.map((nv) => h('div', { class: 'p-line p-notice' }, icon('warn'), h('span', { class: 'sel' }, nv.text),
+        nv.action ? link(nv.label, () => runNoticeAction(nv.action)) : null)));
+      show(notices, !asking && ns.length > 0);
+      /* 026-B1-messages end */
 
       setText(modeNote, modeLine(Object.assign({}, v.settings, { mode: v.mode })));
       drawMoreModes();
@@ -1738,7 +1926,10 @@
     }, () => S().private_app || '', (a) => save({ private_app: a || null }));
     const appRow = row('App to share', 'Only this app’s windows are sent. Everything else is blacked out.',
       [appSel, link('Refresh', () => send({ type: 'ui_apps' }), 'quiet')]);
-    on(() => show(appRow, S().capture_mode === 'private'));
+    /* 026-B1-messages start */
+    appRow.dataset.anchor = 'app';
+    on(() => show(appRow, S().capture_mode === 'private' || S().mode === 'background'));
+    /* 026-B1-messages end */
     const sendLine = h('div', { class: 'r note' });
     on((v) => setText(sendLine, sendingText(Object.assign({}, v, { settings: S() })) + '.'));
     const share = group('What leaves your PC',
@@ -1758,6 +1949,9 @@
           h('button', { type: 'button', 'aria-label': 'Longer', onclick: () => step(1) }, '+')), { icon: 'clock' }),
       toggleRow('Allow Drive mode', 'Drive uses your real mouse and keyboard. Press Esc twice to stop.', 'drive_consent', null, 'hand'),
       row('Stop everything', 'Always on, in every app.', keycaps(['Esc', 'Esc']), { icon: 'stop' }));
+    /* 026-B1-messages start */
+    safety.dataset.anchor = 'safety';
+    /* 026-B1-messages end */
 
     const startup = group('Startup and memory',
       toggleRow('Open Heffy when I sign in', null, 'launch_at_login', null, 'power'),
@@ -1877,18 +2071,29 @@
       return opts;
     }, () => S().live_provider, (d) => save({ live_provider: d }));
     const liveSays = h('span');
-    const liveKey = button('Add the key', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
+    const liveDesc = h('div', { class: 'd' });
+    /* 026-B1-messages start */
+    const liveKey = button('', 'small', () => window.dispatchEvent(new CustomEvent('ff-nav', { detail: 'models:' + (LIVE_KEY[providerOf(S().live_provider || '').vendor] || ['', ''])[0] })));
+    /* 026-B1-messages end */
     const liveId = h('span', { class: 'mono live-id sel' });
+    const liveModelRow = row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel);
     on(() => {
+      /* 026-B1-messages start */
       const ls = liveState(S());
-      setText(liveSays, ls.text);
+      setText(liveSays, ls.vendor || ls.ready ? ls.text : 'Live talk is not available.');
+      setText(liveDesc, ls.vendor || ls.ready ? '' : 'Pick a Live model below, or add a key to use Live talk.');
+      show(liveDesc, !ls.vendor && !ls.ready);
       liveSays.className = ls.ready ? 'state-ok' : 'live-unset';
-      show(liveKey, !ls.ready && !!ls.vendor);
+      setText(liveKey, ls.button || '');
+      show(liveKey, !ls.ready && !!ls.button);
+      // The model selector stays reachable even while the key of the chosen
+      // Live model is missing: another Live model may already have its key.
       setText(liveId, S().live_provider || '');
+      /* 026-B1-messages end */
     });
     const live = h('div', { class: 'group live-group' }, h('h3', null, 'Live mode'), h('div', { class: 'rows' },
-      row(liveSays, 'Talk with me in real time while I watch the screen. This uses its own model, separate from my brain.', liveKey, { icon: 'mic', cls: 'live-state' }),
-      row('Live model', h('span', null, 'The model I talk with while Live is on.', liveId), liveSel)));
+      row(liveSays, liveDesc, liveKey, { icon: 'mic', cls: 'live-state' }),
+      liveModelRow));
     // On this PC Live is off (the Offline group says why): no Live model to pick.
     on(() => show(live, !onPc()));
     // For developers: where the brain runs. Folded inside "More".
@@ -2563,7 +2768,7 @@
     });
     const restore = link('Restore Ctrl+Space', () => save({ talk_shortcut: { ctrl: true, shift: false, alt: false, win: false, vk: 0x20 } }));
     on(() => show(restore, !sameShortcut(S().talk_shortcut, { ctrl: true, vk: 0x20 })));
-    return h('div', null,
+    return h('div', { 'data-anchor': 'shortcuts' },
       group('Keys',
         row('Talk (hold)', 'Hold to talk from any app. Let go and Heffy acts.', shortcutRecorder('talk')),
         row('Open Heffy', 'Opens this panel from any app, even when the tray icon is hidden.', shortcutRecorder('open')),
@@ -2595,15 +2800,36 @@
     let notesUrl = '', releasesUrl = 'https://github.com/arcticloud/heffy/releases';
     const notes = button('What’s new', '', () => notesUrl && openUrl(notesUrl));
     const title = h('div', { class: 't' });
-    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check));
+    /* 026-L5-update-retry start */
+    const again = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const releasesBtn = button('Open releases', 'primary', () => openUrl(releasesUrl));
+    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check, again, releasesBtn));
+    /* 026-L5-update-retry end */
+    /* 026-L4-preflight start */
+    // A refused update from the waiter: its sentence on a status line and
+    // the one action on the button.
+    const pfSent = h('div', { class: 'd preflight-sentence', role: 'status' });
+    const pfBtn = button('', 'small primary preflight-act', () => send({ type: 'dismiss_update_refusal' }));
+    const pfRow = h('div', { class: 'r preflight-refusal' }, icon('warn', 'ri'),
+      h('div', { class: 'lbl' }, pfSent, h('div', { class: 'ctl preflight-ctl' }, pfBtn)));
+    /* 026-L4-preflight end */
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
     const undecided = h('div', { class: 'r note' }, 'Automatic updates stay off until you answer Heffy’s notice in the panel or turn them on here.');
+    // One Open releases action, not two: when the failure itself says
+    // "Open releases", the standing Releases row steps aside.
+    const releasesRow = row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl)));
     const admin = h('div', { class: 'r note' }, 'Heffy is running as administrator, so it does not check for or install updates. Start Heffy normally to update it.');
     const manual = h('div', { class: 'r note' }, 'This copy was not installed with the Heffy installer, so it cannot update itself. Check now still tells you when a new version is out.');
     on((v) => {
       const u = v.update || {};
+      /* 026-L4-preflight start */
+      const refused = !!u.refusal_code;
+      setText(pfSent, u.refusal_sentence || '');
+      setText(pfBtn, u.refusal_action || '');
+      show(pfRow, refused);
+      /* 026-L4-preflight end */
       setText(title, 'Heffy ' + (v.version || ''));
       const busy = u.phase === 'checking' || u.phase === 'downloading' || u.phase === 'verifying' || u.phase === 'installing';
       let line;
@@ -2627,6 +2853,16 @@
       setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
       // Also while an update waits: a newer one replaces it.
       show(check, !u.admin);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      show(check, !u.admin && !u.error);
+      show(again, !u.admin && !!u.error && act !== 'open_releases');
+      show(releasesBtn, !u.admin && act === 'open_releases');
+      setText(again, act === 'retry' ? 'Retry' : 'Check again');
+      if (!u.error && act === 'check_again' && u.last_check) setText(check, 'Check again');
+      // One Open releases action, not two.
+      show(releasesRow, act !== 'open_releases');
+      /* 026-L5-update-retry end */
       show(restart, u.phase === 'ready' && !u.admin);
       notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
       releasesUrl = u.releases_url || releasesUrl;
@@ -2636,9 +2872,11 @@
       show(manual, !u.can_install && !u.admin);
       show(admin, !!u.admin);
     });
-    return group('Updates', status, auto, undecided, admin, manual,
+    return group('Updates', status,
+      /* 026-L4-preflight start */ pfRow, /* 026-L4-preflight end */
+      auto, undecided, admin, manual,
       h('div', { class: 'r note' }, 'Heffy installs an update only when it is signed with Heffy’s own key and every byte matches what that key signed.'),
-      row('Releases', 'Every version with its notes and SHA256SUMS.', button('Open releases', '', () => openUrl(releasesUrl))));
+      releasesRow);
   }
 
   // ---------------------------------------------------------------- History

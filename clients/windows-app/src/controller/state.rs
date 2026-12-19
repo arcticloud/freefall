@@ -280,6 +280,9 @@ pub struct Controller {
     /// The file's settings while Heffy asks whether to keep them (U3-2):
     /// until then it runs with the safer values and keeps the file's own.
     settings_ask: Option<(Settings, crate::seal::Why)>,
+    /// A settings document is from a newer schema version: both documents
+    /// are used read-only for this session and never rewritten or repaired.
+    settings_read_only: bool,
     opts: Options,
     settings: Settings,
     history: History,
@@ -396,6 +399,15 @@ pub struct Controller {
     insert_pending: Option<Instant>,
     /// The panel's notice while frames are held (S8).
     held_notice: Option<String>,
+    /// The notice that explains the mode of the running session (chosen in
+    /// `connect`, why it is not the one picked) and the mode it belongs to:
+    /// replaced or cleared when that mode changes, so a notice for another
+    /// mode never stays on screen.
+    mode_notice: Option<(Mode, String)>,
+    /// The effective mode decided in `connect` before the brain session
+    /// starts, and why it is not the mode picked. `open_session` opens the
+    /// session in exactly this mode; none while no connection is being set up.
+    chosen_mode: Option<(Mode, Option<String>)>,
     trace: Vec<String>,
     quit: bool,
     confirm: Option<Pending>,
@@ -752,104 +764,50 @@ impl Controller {
         (internal_tx, internal_rx): (Sender<Internal>, Receiver<Internal>),
     ) -> Controller {
         // S14c, U3-2: the safety fields' own copy is in Credential Manager;
-        // without a readable one Heffy runs safer and asks.
-        let (file_settings, exists) = crate::settings::load_present(&ports.data_dir);
+        // without a readable one Heffy runs safer and asks. The schema
+        // version check, the migration chain, the installer's sign-in
+        // choice and the stale-file repair are one start-up decision
+        // (`settings_migrate::boot`), made before the controller reads the
+        // settings.
         let mut ports = ports;
-        let mut seal_notice = None;
-        let mut settings_ask = None;
         let stored = ports.keys.safety_read();
-        let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
-        let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if serde_json::from_str::<crate::seal::Safety>(json).is_ok());
-        let mut settings = match crate::seal::start(&file_settings, exists, stored) {
-            crate::seal::Start::Use { settings, write, notice } => {
-                if write {
-                    match ports.keys.safety_write(&settings) {
-                        Ok(()) => log("settings: protected copy written"),
-                        Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
-                    }
-                    if exists {
-                        let _ = crate::settings::save_to(&ports.data_dir, &settings);
-                    }
-                }
-                if let Some(n) = notice {
-                    log("settings: the file was changed outside the app; the stored values were kept");
-                    seal_notice = Some(n);
-                }
-                settings
-            }
-            crate::seal::Start::Ask { running, file, why } => {
-                log(match why {
-                    crate::seal::Why::Missing => "settings: no protected copy; asking",
-                    crate::seal::Why::Unreadable(_) => "settings: the protected copy could not be read; asking",
-                });
-                settings_ask = Some((file, why));
-                running
-            }
-        };
-        // The installer's page asks whether Heffy should start with Windows.
-        // The elevated installer writes one atomic record for this user's SID
-        // to HKLM (choice + run stamp + whether the options page confirmed
-        // it), readable but not writable by a normal-user process, and keeps
-        // the HKCU marker for its own upgrade page. The app seals the stamp it
-        // consumed in its protected copy: after first setup, only a new
-        // confirmed HKLM stamp changed by a person can change the sealed
-        // choice. A /passive or silent upgrade consumes its new stamp but
-        // keeps the sealed choice, and any edit of HKCU alone is ignored.
-        if settings_ask.is_none() {
-            let machine = crate::autostart::installed_machine_transfer();
-            let legacy = if had_protected_copy || machine.is_some() {
-                None
-            } else {
-                crate::autostart::installed_choice()
-            };
-            let transfer = crate::autostart::trusted_installer_transfer(
-                had_protected_copy,
-                settings.installer_stamp.as_deref(),
-                machine
-                    .as_ref()
-                    .map(|m| (m.on, m.stamp.as_str(), m.confirmed)),
-                legacy,
-            );
-            if let Some(t) = transfer {
-                let changed = t.apply && settings.launch_at_login != t.on;
-                let stamp_changed = settings.installer_stamp != t.stamp;
-                if changed || stamp_changed {
-                    if t.apply {
-                        settings.launch_at_login = t.on;
-                    }
-                    settings.installer_stamp = t.stamp;
-                    if changed {
-                        log("settings: the installer's sign-in choice was applied");
-                    } else if !t.apply && stamp_changed {
-                        log("settings: an unconfirmed installer choice kept the sealed sign-in setting");
-                    }
-                    if let Err(e) = ports.keys.safety_write(&settings) {
-                        log(&format!(
-                            "settings: the protected copy was not written: {}",
-                            applog::kind(&e)
-                        ));
-                    }
-                    if let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
-                        log(&format!("settings: {e}"));
-                    }
-                }
-            }
-        }
-        // 0.2.5: Heffy does the task by default; an existing profile on the
-        // 0.2.4 default (Background, no app) is moved once. Only a profile
-        // whose protected copy was read counts, and the file follows only
-        // after the protected copy was written.
-        if settings_ask.is_none()
+        let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if crate::seal::decode_copy(json).is_ok());
+        let boot = crate::settings_migrate::boot(
+            &ports.data_dir,
+            stored,
+            &mut |s: &Settings| ports.keys.safety_write(s),
+        );
+        let mut settings = boot.settings;
+        let settings_ask = boot.ask;
+        let seal_notice = boot.notice;
+        let settings_read_only = boot.read_only;
+        // 026-B2: a profile whose setup never finished sits on the old
+        // Background default and would open its first session in a mode
+        // nobody picked (the stale Dry-run with a Background/Private
+        // notice). Decide Drive before the first session starts, from the
+        // sealed copy only: setup genuinely unfinished (no disclosure in
+        // the protected copy, no app, no consent). The unsealed
+        // `start_mode_chosen` flag in the settings file is never read, so
+        // editing that file cannot change the protected mode. A profile
+        // that finished setup and any mode the person chose are left
+        // alone. Drive still waits for setup's one OK (`drive_consent`).
+        if !settings_read_only
+            && settings_ask.is_none()
             && protected_copy_read
-            && let Some(moved) = crate::seal::acting_default(&settings)
+            && !settings.disclosure_accepted
+            && settings.mode == "background"
+            && private_app(&settings).is_none()
+            && !settings.drive_consent
         {
+            let mut moved = settings.clone();
+            moved.mode = "drive".into();
             match ports.keys.safety_write(&moved) {
                 Ok(()) => {
-                    if moved.mode != settings.mode {
-                        log("settings: Heffy acts by default now: the mode moved to Drive");
-                    }
+                    log("settings: setup never finished: the mode moves to Drive, the OK still comes from setup");
                     settings = moved;
-                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                    if ports.data_dir.join(crate::settings::FILE).exists()
+                        && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings)
+                    {
                         log(&format!("settings: {e}"));
                     }
                 }
@@ -897,6 +855,7 @@ impl Controller {
         }
         let mut ctl = Controller {
             settings_ask,
+            settings_read_only,
             ports,
             opts,
             settings,
@@ -962,6 +921,8 @@ impl Controller {
             replays: Vec::new(),
             insert_pending: None,
             held_notice: None,
+            mode_notice: None,
+            chosen_mode: None,
             trace: Vec::new(),
             quit: false,
             confirm: None,
@@ -1203,8 +1164,41 @@ impl Controller {
         self.view.notices.drain(..extra);
     }
 
+    /// A notice that is true only for the mode the settings give now (why
+    /// the session runs in another mode, or what the new mode does).
+    fn set_mode_notice(&mut self, text: impl Into<String>) {
+        let mode = effective_mode(&self.effective()).0;
+        self.set_mode_notice_for(mode, text);
+    }
+
+    /// The same for the mode the session really runs in: replaces the last
+    /// mode notice and is dropped as soon as the session is in another mode.
+    fn set_mode_notice_for(&mut self, mode: Mode, text: impl Into<String>) {
+        let raw = text.into();
+        log(&format!("notice: {raw}"));
+        self.clear_mode_notice();
+        let t = cap(&raw, MAX_NOTICE_CHARS);
+        self.show_notice(t.clone());
+        self.mode_notice = Some((mode, t));
+    }
+
+    /// Drops the current mode's notice, if one is on screen.
+    fn clear_mode_notice(&mut self) {
+        if let Some((_, old)) = self.mode_notice.take() {
+            self.view.notices.retain(|n| *n != old);
+        }
+    }
+
+    /// Drops the mode notice when it belongs to a mode other than `mode`.
+    fn clear_mode_notice_unless(&mut self, mode: Mode) {
+        if self.mode_notice.as_ref().is_some_and(|(m, _)| *m != mode) {
+            self.clear_mode_notice();
+        }
+    }
+
     fn show_error(&mut self, text: &str) {
-        self.buddy(BuddyState::Error, Some(short(text)));
+        // 026-B1-messages: the pill says what the panel's notice table says.
+        self.buddy(BuddyState::Error, Some(short(&person_text(text))));
     }
 
     fn trace(&mut self, line: String) {
@@ -1499,6 +1493,7 @@ impl Controller {
     // ------------------------------------------------------------ connection
 
     fn close_session(&mut self) {
+        self.chosen_mode = None;
         self.brain_wake = false;
         self.brain_wake_test = false;
         lock(&self.route).tx = None;
@@ -1549,6 +1544,9 @@ impl Controller {
             self.brain_failed("No model is connected yet.".into());
             return;
         }
+        // 026-B2: decide the effective mode before the brain session starts;
+        // `open_session` opens it in this mode (no transient other mode).
+        self.chosen_mode = Some(effective_mode(&s));
         self.conn = Conn::Starting;
         self.view.brain = BrainView {
             state: BrainState::Starting,
@@ -1711,10 +1709,10 @@ impl Controller {
 
     fn open_session(&mut self, target: Option<Target>) {
         let s = self.effective();
-        let (mode, why) = effective_mode(&s);
-        if let Some(why) = why {
-            self.notice(why);
-        }
+        // 026-B2: the mode decided in `connect` before the brain started; a
+        // direct call without one takes the effective mode now.
+        let (mode, why) = self.chosen_mode.take().unwrap_or_else(|| effective_mode(&s));
+        self.clear_mode_notice_unless(mode);
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.platform = Some("windows".into());
         cfg.mode = mode;
@@ -1767,6 +1765,9 @@ impl Controller {
                 self.overlay(OverlayCmd::VisibleToCapture {
                     visible: s.see_heffy,
                 });
+                if let Some(why) = why {
+                    self.set_mode_notice_for(mode, why);
+                }
                 log(&format!("session: mode {}", mode.as_str()));
             }
             Err(e) => self.brain_failed(format!("Could not start the session: {e}")),
@@ -1934,7 +1935,8 @@ impl Controller {
             a @ (UiAction::CheckUpdates { .. }
             | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
-            | UiAction::UpdateNotice { .. }) => self.on_update_action(a),
+            | UiAction::UpdateNotice { .. }
+            | UiAction::DismissUpdateRefusal) => self.on_update_action(a),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit { injected } => {
                 log("quit");
@@ -2222,6 +2224,11 @@ impl Controller {
     /// file keeps its own safety values and nothing is stored in Credential
     /// Manager, so a failed read there destroys nothing.
     fn persist(&mut self) {
+        // A schema newer than this build is kept exactly as it is for the
+        // whole session: never rewrite either document.
+        if self.settings_read_only {
+            return;
+        }
         let mut file = self.settings.clone();
         if let Some((asked, _)) = &self.settings_ask {
             file = crate::seal::Safety::of(asked).apply(&file);
@@ -2269,6 +2276,7 @@ impl Controller {
         if self.settings.mode == mode {
             return;
         }
+        self.clear_mode_notice();
         self.settings.mode = mode.into();
         self.view.dry_run = None;
         self.view.opened = None;
@@ -2347,15 +2355,24 @@ impl Controller {
             if matches!(self.settings.mode.as_str(), "dry-run" | "guide") {
                 if (by_click || self.settings.drive_consent) && self.allow_acting() {
                     // The person's own click on "Do it" is the OK Drive needs;
-                    // speech alone never gives it.
-                    self.notice("I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, settings, installing or running commands.");
+                    // speech alone never gives it. `allow_acting` reconnects
+                    // whenever consent or the mode changes, so a Dry-run
+                    // session never keeps running after Drive is allowed.
+                    self.set_mode_notice_for(
+                        Mode::Drive,
+                        "I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, \
+                         settings, installing or running commands.",
+                    );
                 } else if !by_click && !self.settings.drive_consent {
                     self.set_mode("background");
-                    self.notice(if private_app(&self.settings).is_some() {
-                        "I can now work in the app you shared. I still ask before risky steps."
-                    } else {
-                        "Background mode is on. Choose an app in Settings to let me work inside it."
-                    });
+                    self.set_mode_notice_for(
+                        Mode::Background,
+                        if private_app(&self.settings).is_some() {
+                            "I can now work in the app you shared. I still ask before risky steps."
+                        } else {
+                            "Background mode is on. Choose an app in Settings to let me work inside it."
+                        },
+                    );
                 }
             }
         }
@@ -2431,13 +2448,16 @@ impl Controller {
         self.persist();
         log("work in: Background in the opened app");
         self.trace("work_in".into());
-        self.notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
+        self.set_mode_notice(format!("I work inside {name} now. Settings \u{2192} General changes it."));
         if self.session.is_some() || self.conn != Conn::Off {
             self.connect();
         }
     }
 
     fn save_settings(&mut self, mut new: Settings) {
+        // The schema stamp belongs to the controller: a caller that omits it
+        // (0) or sends a stale value cannot reset the documents' version.
+        new.schema_version = self.settings.schema_version;
         // The model being removed is not one to keep the voice on.
         let removing = self.models.removing.clone();
         let ready: Vec<String> = self
@@ -2464,6 +2484,16 @@ impl Controller {
         let old = std::mem::replace(&mut self.settings, new);
         self.persist();
         let s = self.settings.clone();
+        // 026-B2: the notice goes with the mode and with the app it names.
+        // A mode that stayed can still change what it is true for: another
+        // shared app (or Private off) makes "I work inside A now" wrong.
+        if old.mode != s.mode
+            || effective_mode(&old).0 != effective_mode(&s).0
+            || private_app(&old) != private_app(&s)
+            || old.capture_mode != s.capture_mode
+        {
+            self.clear_mode_notice();
+        }
         // A key only goes to the address it was saved for, as the model
         // step's custom server keys do: your own speech server's key is
         // forgotten when its address changes.
@@ -3934,7 +3964,22 @@ impl Controller {
                     }
                 }
                 self.show_error(&message);
-                self.show_notice(message);
+                // 026-B2: an error that is true only in one mode is tracked
+                // like a mode notice, so it goes when the mode changes and
+                // never stays on screen for a mode that is gone. Guide never
+                // acts. (`dry_run_only` is not tracked: it arrives while
+                // Drive or Background is chosen and asks the person to
+                // switch, so it has to stay.)
+                let mode_only = match code.as_str() {
+                    "guide_mode" => Some(Mode::Guide),
+                    _ if message.contains("Guide mode never acts") => Some(Mode::Guide),
+                    _ => None,
+                };
+                if let Some(m) = mode_only {
+                    self.set_mode_notice_for(m, message);
+                } else {
+                    self.show_notice(message);
+                }
                 self.apply_background_request();
             }
             SessionEvent::Nack { scope, .. } => {

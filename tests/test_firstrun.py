@@ -390,7 +390,7 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
                     assert ev["type"] != "computer.commands", ev
                     if ev["type"] == "error":
                         assert ev["data"]["code"] == "dry_run_only", ev
-                        assert "dry-run only" in ev["data"]["message"]
+                        assert "Demo model only shows what it would do" in ev["data"]["message"]
                         break
             # The MCP/control path and a per-task provider override are refused too.
             with pytest.raises(DryRunOnly):
