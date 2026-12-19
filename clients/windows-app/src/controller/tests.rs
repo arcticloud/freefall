@@ -406,6 +406,7 @@ fn created() -> SessionCreated {
         routines: None,
         wake: Some(true),
         wake_test: Some(true),
+        stt: None,
         voice_local: None,
         owner_proof: None,
         local_routines: None,
