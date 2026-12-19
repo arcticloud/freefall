@@ -22,9 +22,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Minimum Windows build: Windows 10 (1507), build 10240. Windows 11 also
+/// Minimum Windows build: Windows 10 1703, build 15063. Windows 11 also
 /// reports major version 10 with a build of 22000 or later.
-pub const MIN_WINDOWS_BUILD: u32 = 10_240;
+///
+/// Derived from the Windows APIs the shipped binary itself imports, not from
+/// a wish list: `GetDpiForWindow`, `GetSystemMetricsForDpi`,
+/// `GetDpiForMonitor` and `AdjustWindowRectExForDpi` need Windows 10 1607
+/// (build 14393), and `SetProcessDpiAwarenessContext` needs Windows 10 1703
+/// (build 15063). On an older build Windows refuses to load `heffy.exe` at
+/// all, before this gate could ever run; a source test below fails if the
+/// minimum no longer covers every version-gated import. Telling a person on
+/// such a PC the reason before the load needs the installer's own check, and
+/// that WiX condition cannot be built or verified here (documented deferral
+/// in the report).
+pub const MIN_WINDOWS_BUILD: u32 = 15_063;
 /// Minimum free disk space in bytes: 2 GB on every volume Heffy uses.
 pub const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -84,7 +95,7 @@ pub fn message(code: Code) -> (&'static str, &'static str) {
         Code::HeffyRunningBlocksUpgrade => ("Heffy is still running, and it must be closed before it can be updated.", "Quit Heffy from its tray icon, then run the installer again."),
         Code::OldVersionBlocksUpgrade => ("A newer version of Heffy is already installed, so this older version cannot replace it.", "Start the newer installed version of Heffy from the Start menu, or uninstall it before installing this one."),
         Code::NoPermission => ("Heffy does not have permission to write to its data folder, so it cannot save your settings.", "Start Heffy from the Start menu as your usual Windows user, or ask an administrator to repair the folder's permissions."),
-        Code::UacDeclined => ("Heffy needs your permission to finish installing, and the permission prompt was cancelled.", "Run the Heffy installer again and choose Yes when Windows asks for permission."),
+        Code::UacDeclined => ("Heffy needs your permission to finish installing, and that permission was not given.", "Run the Heffy installer again and choose Yes when Windows asks for permission."),
     }
 }
 
@@ -125,6 +136,9 @@ pub struct Facts {
     pub heffy_running: bool,
     pub old_version_blocks_upgrade: bool,
     pub can_write_data_dir: bool,
+    /// The local data folder holds the WebView2 profile (`%LOCALAPPDATA%\Heffy\WebView2`);
+    /// the shell cannot start without writing there either.
+    pub can_write_local_dir: bool,
     pub uac_declined: bool,
     /// True only for first-run setup. A later launch of an installed app
     /// must not be stopped because free space dropped below the setup minimum.
@@ -146,6 +160,7 @@ impl Facts {
             heffy_running: false,
             old_version_blocks_upgrade: false,
             can_write_data_dir: true,
+            can_write_local_dir: true,
             uac_declined: false,
             first_run: true,
         }
@@ -170,7 +185,7 @@ pub fn blocker(facts: &Facts) -> Option<Code> {
     if !facts.webview2_installed {
         return Some(Code::WebView2Missing);
     }
-    if !facts.can_write_data_dir {
+    if !facts.can_write_data_dir || !facts.can_write_local_dir {
         return Some(Code::NoPermission);
     }
     if facts.uac_declined {
@@ -185,15 +200,22 @@ pub fn blocker(facts: &Facts) -> Option<Code> {
     None
 }
 
+/// The one `msiexec` exit code that says the installer itself was refused
+/// for lack of privileges (Windows Installer error 1925: "You do not have
+/// sufficient privileges to complete this installation for all users of
+/// the machine"). Exit 1602 is the person's generic cancellation of any
+/// installer dialog and must not be read as a permission answer; the update
+/// flow records it in `declined.json` instead.
+pub const MSI_ELEVATION_REFUSED: i32 = 1925;
+
 /// Maps an update-waiter outcome that has a stable code. Reading the actual
-/// `msiexec` exit code is production code in `update::finish_in`; a stale
-/// newer installed version is detected there too. `heffy_running_blocks_upgrade`
+/// `msiexec` exit code is production code in `update::finish_in`; a staged
+/// update that is not newer than what is installed is refused by the signed
+/// verifier before the installer runs, and `update::downgrade_rejected`
+/// classifies that on the rejection path. `heffy_running_blocks_upgrade`
 /// stays an explicit deferral until the MSI itself can be tested.
-pub fn upgrade_outcome(msi_exit: i32, installed_newer: bool) -> Option<Code> {
-    if installed_newer {
-        return Some(Code::OldVersionBlocksUpgrade);
-    }
-    if msi_exit == 1602 {
+pub fn upgrade_outcome(msi_exit: i32) -> Option<Code> {
+    if msi_exit == MSI_ELEVATION_REFUSED {
         return Some(Code::UacDeclined);
     }
     None
@@ -211,16 +233,23 @@ fn arch_from_env(processor: Option<&str>, w6432: Option<&str>) -> Arch {
     }
 }
 
+/// True when this launch is a helper mode (headless/self-test, the update
+/// hand-off, the home-repair helper) that must never see the gate. Decided
+/// from the arguments alone, before any live probe runs.
+pub fn gate_skips(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(a.as_str(), "--headless-test" | "--self-test")
+            || a == crate::update::FINISH_FLAG
+            || a == "--repair-home-access"
+    })
+}
+
 /// Which code, if any, this launch should show. `None` means continue with no
 /// window and no question. Headless/self-test runs, the update hand-off and
 /// the home-repair helper skip the gate. This is pure so the startup dispatch
 /// is tested offline.
 pub fn startup_action(args: &[String], facts: Option<&Facts>) -> Option<Code> {
-    if args.iter().any(|a| {
-        matches!(a.as_str(), "--headless-test" | "--self-test")
-            || a == crate::update::FINISH_FLAG
-            || a == "--repair-home-access"
-    }) {
+    if gate_skips(args) {
         return None;
     }
     facts.and_then(blocker)
@@ -232,7 +261,17 @@ pub fn startup_action(args: &[String], facts: Option<&Facts>) -> Option<Code> {
 /// click. Otherwise it shows one plain sentence and one action, then ends
 /// the process.
 pub fn startup_gate(args: &[String]) {
-    if let Some(code) = startup_action(args, inspect_app().as_ref()) {
+    // The skip decision comes first: a helper launch probes nothing.
+    startup_gate_with(args, inspect_app);
+}
+
+/// The gate with the live inspection injectable, so tests see which probes a
+/// launch really runs. Helper modes return before `inspect` is called at all.
+pub fn startup_gate_with(args: &[String], inspect: impl FnOnce() -> Option<Facts>) {
+    if gate_skips(args) {
+        return;
+    }
+    if let Some(code) = inspect().as_ref().and_then(blocker) {
         crate::ui::fatal(&plain(code));
         std::process::exit(1);
     }
@@ -270,19 +309,29 @@ pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
     path.ancestors().find(|p| p.exists()).map(Path::to_path_buf)
 }
 
+/// The live facts for one launch. `first_run` is decided before anything is
+/// probed: the setup disk requirement exists only then, so a routine launch
+/// of an installed app probes no volume at all before the app starts
+/// listening for a second launch. `disk_probe` is injectable so tests see
+/// which probes run.
 #[cfg(windows)]
-fn inspect_app() -> Option<Facts> {
-    let data_dir = crate::settings::data_dir();
-    let local_dir = crate::settings::local_dir();
+pub fn gather_facts(
+    data_dir: &Path,
+    local_dir: &Path,
+    exe_dir: Option<&Path>,
+    disk_probe: &dyn Fn(&Path) -> Option<u64>,
+) -> Option<Facts> {
     let first_run = !data_dir.join(crate::settings::FILE).exists();
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    let destinations = disk_destinations(&data_dir, &local_dir, exe_dir.as_deref());
-    let (free_disk_bytes, disk_space_known) = probe_disk(&destinations, free_bytes_at);
+    let (windows_major, windows_build) = windows_version();
+    let (free_disk_bytes, disk_space_known) = if first_run {
+        let destinations = disk_destinations(data_dir, local_dir, exe_dir);
+        probe_disk(&destinations, disk_probe)
+    } else {
+        (0, false)
+    };
     Some(Facts {
-        windows_major: windows_version().0,
-        windows_build: windows_version().1,
+        windows_major,
+        windows_build,
         arch: arch_from_env(
             std::env::var("PROCESSOR_ARCHITECTURE").ok().as_deref(),
             std::env::var("PROCESSOR_ARCHITEW6432").ok().as_deref(),
@@ -295,10 +344,21 @@ fn inspect_app() -> Option<Facts> {
         // these two are installer/upgrade conditions mapped in upgrade_outcome.
         heffy_running: false,
         old_version_blocks_upgrade: false,
-        can_write_data_dir: data_dir_writable_in(&data_dir),
+        can_write_data_dir: data_dir_writable_in(data_dir),
+        can_write_local_dir: data_dir_writable_in(local_dir),
         uac_declined: false,
         first_run,
     })
+}
+
+#[cfg(windows)]
+fn inspect_app() -> Option<Facts> {
+    let data_dir = crate::settings::data_dir();
+    let local_dir = crate::settings::local_dir();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    gather_facts(&data_dir, &local_dir, exe_dir.as_deref(), &free_bytes_at)
 }
 
 #[cfg(not(windows))]
@@ -379,15 +439,36 @@ fn free_bytes_at(path: &Path) -> Option<u64> {
     if ok != 0 { Some(available) } else { None }
 }
 
+/// The WebView2 channels Microsoft's loader reports besides the stable
+/// Evergreen runtime. The loader returns the version with the channel name
+/// appended for a preview-channel runtime (for example `120.0.2210.91-beta`),
+/// and a PC whose only runtime is a preview channel is one the existing
+/// shell runs on, so the gate must accept it too.
+pub const WEBVIEW2_CHANNELS: [&str; 3] = ["beta", "dev", "canary"];
+
 /// A real WebView2 runtime version: three or four dot-separated ASCII
-/// numbers, a positive first number and not all zeros. Rejects stale
-/// placeholders, junk and truncated strings.
+/// numbers, a positive first number and not all zeros, optionally followed
+/// by `-{beta,dev,canary}`. Rejects stale placeholders, junk and truncated
+/// strings. Same policy in the doctor (`preflight_codes.py`).
 pub fn valid_webview2_version(text: &str) -> bool {
     let v = text.trim();
     if v.is_empty() || v.len() > 64 {
         return false;
     }
-    let parts: Vec<&str> = v.split('.').collect();
+    let (numbers, channel) = match v.split_once('-') {
+        Some((n, c)) => (n, c),
+        None => (v, ""),
+    };
+    if channel.is_empty() && numbers != v {
+        // A dash with nothing after it is junk, not a channel.
+        return false;
+    }
+    if !channel.is_empty()
+        && (!WEBVIEW2_CHANNELS.contains(&channel.to_ascii_lowercase().as_str()) || channel.contains('-'))
+    {
+        return false;
+    }
+    let parts: Vec<&str> = numbers.split('.').collect();
     if !(3..=4).contains(&parts.len()) {
         return false;
     }
@@ -673,8 +754,17 @@ mod tests {
     }
 
     #[test]
-    fn webview2_version_must_be_well_formed_and_not_a_stale_placeholder() {
-        for good in ["120.0.2210.91", "1.2.3", "131.0.2903.112"] {
+    fn webview2_version_accepts_preview_channels_and_keeps_rejecting_stale_ones() {
+        for good in [
+            "120.0.2210.91",
+            "1.2.3",
+            "131.0.2903.112",
+            "120.0.2210.91-beta",
+            "131.0.2903.112-dev",
+            "131.0.2903.112-canary",
+            "131.0.2903.112-BETA",
+            " 120.0.2210.91-beta ",
+        ] {
             assert!(valid_webview2_version(good), "{good}");
         }
         for bad in [
@@ -687,16 +777,113 @@ mod tests {
             "120.x.0.0",
             "1.2.3.4.5",
             "-1.2.3.4",
+            "120.0.2210.91-",
+            "120.0.2210.91--beta",
+            "120.0.2210.91-nightly",
+            "120.0.2210.91-beta.9",
+            "0.0.0.0-beta",
         ] {
             assert!(!valid_webview2_version(bad), "{bad}");
         }
-        assert!(valid_webview2_version(" 120.0.2210.91 "));
+    }
+
+    /// The minimum build must cover every Windows API the shipped binary
+    /// imports whose first version is later than Windows 10 1507: on an older
+    /// build Windows refuses to load `heffy.exe` at all, so the gate's
+    /// minimum is derived from the binary, not from a wish list.
+    #[test]
+    fn the_minimum_build_covers_every_version_gated_api_the_app_imports() {
+        let gated: [(&str, u32); 5] = [
+            ("GetDpiForWindow", 14_393),
+            ("GetSystemMetricsForDpi", 14_393),
+            ("AdjustWindowRectExForDpi", 14_393),
+            ("GetDpiForMonitor", 14_393),
+            ("SetProcessDpiAwarenessContext", 15_063),
+        ];
+        let ui = include_str!("ui/win.rs");
+        let platform = include_str!("controller/platform.rs");
+        for (api, build) in gated {
+            assert!(
+                ui.contains(api) || platform.contains(api),
+                "{api} is no longer imported by the shipped sources; update the table"
+            );
+            assert!(
+                MIN_WINDOWS_BUILD >= build,
+                "MIN_WINDOWS_BUILD {MIN_WINDOWS_BUILD} does not cover {api} (needs build {build})"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_routine_launch_probes_no_volume_and_the_first_run_probes_every_destination() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("heffy-preflight-facts-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("roaming");
+        let local = root.join("local");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let calls = std::cell::Cell::new(0usize);
+        let probe = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Some(8 * 1024 * 1024 * 1024)
+        };
+        let facts = gather_facts(&data, &local, Some(&root), &probe).unwrap();
+        assert!(
+            facts.first_run && facts.disk_space_known && calls.get() == 3,
+            "calls={}",
+            calls.get()
+        );
+        // A routine launch of an installed app probes no volume at all.
+        std::fs::write(data.join(crate::settings::FILE), b"{}").unwrap();
+        calls.set(0);
+        let probe = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Some(8 * 1024 * 1024 * 1024)
+        };
+        let facts = gather_facts(&data, &local, Some(&root), &probe).unwrap();
+        assert!(!facts.first_run && !facts.disk_space_known && calls.get() == 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_skip_decision_comes_before_any_live_probe() {
+        let mut calls = 0usize;
+        startup_gate_with(&["--headless-test".to_string()], || {
+            calls += 1;
+            Some(Facts::supported())
+        });
+        assert_eq!(calls, 0, "a helper launch probes nothing");
+        startup_gate_with(&[], || {
+            calls += 1;
+            Some(Facts::supported())
+        });
+        assert_eq!(calls, 1, "a ready launch is inspected once and shows nothing");
+    }
+
+    #[test]
+    fn a_denied_data_folder_on_either_volume_is_the_same_no_permission_reason() {
+        let mut data = Facts::supported();
+        data.can_write_data_dir = false;
+        assert_eq!(blocker(&data), Some(Code::NoPermission));
+        let mut local = Facts::supported();
+        local.can_write_local_dir = false;
+        assert_eq!(blocker(&local), Some(Code::NoPermission));
+        let mut both = Facts::supported();
+        both.can_write_data_dir = false;
+        both.can_write_local_dir = false;
+        assert_eq!(blocker(&both), Some(Code::NoPermission));
     }
 
     #[test]
     fn upgrade_outcomes_use_the_shared_codes() {
-        assert_eq!(upgrade_outcome(1602, false), Some(Code::UacDeclined));
-        assert_eq!(upgrade_outcome(0, true), Some(Code::OldVersionBlocksUpgrade));
-        assert_eq!(upgrade_outcome(1603, false), None);
+        assert_eq!(upgrade_outcome(MSI_ELEVATION_REFUSED), Some(Code::UacDeclined));
+        assert_eq!(upgrade_outcome(1602), None, "1602 is a generic cancellation");
+        assert_eq!(upgrade_outcome(0), None);
+        assert_eq!(upgrade_outcome(1603), None);
     }
 }

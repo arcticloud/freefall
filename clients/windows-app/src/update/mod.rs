@@ -988,7 +988,18 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     let held = match check_before_install(&folder, s, f) {
         Ok(h) => h,
         Err(e) => {
-            log(&format!("not installed: {e}"));
+            // The signed verifier refuses a staged update that is not newer
+            // than what is installed (or runs); that rejection is classified
+            // as the shared reason, with its sentence and action, instead of
+            // a bare message. The verification itself is never weakened.
+            let current = msi::newest(CURRENT, f.installed_version.clone());
+            if downgrade_rejected(&s.version, &current) {
+                log(&crate::preflight::diagnostic(
+                    crate::preflight::Code::OldVersionBlocksUpgrade,
+                ));
+            } else {
+                log(&format!("not installed: {e}"));
+            }
             reopen(relaunch, f, &log);
             return Ok(None);
         }
@@ -1008,8 +1019,7 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     // anything else (policy, a failed package, no msiexec) did not install it,
     // and quitting must not start it again every time (G7).
     log(&format!("msiexec ended with {code}"));
-    let installed_newer = f.installed_version.as_deref().is_some_and(|v| is_newer(v, &s.version));
-    if let Some(blocked) = crate::preflight::upgrade_outcome(code, installed_newer) {
+    if let Some(blocked) = crate::preflight::upgrade_outcome(code) {
         log(&crate::preflight::diagnostic(blocked));
     }
     if code != 0 && code != MSI_RESTART_DUE {
@@ -1020,6 +1030,13 @@ pub fn finish_in(s: &Staged, relaunch: bool, f: &Finish) -> Result<Option<i32>, 
     }
     reopen(relaunch, f, &log);
     Ok(Some(code))
+}
+
+/// A staged update that is not strictly newer than what is installed (or
+/// runs) is refused by the signed verifier (`parse`); the rejection is
+/// classified here so the shared reason table can name it.
+pub fn downgrade_rejected(staged: &str, current: &str) -> bool {
+    !is_newer(staged, current)
 }
 
 fn check_before_install(folder: &Folder, s: &Staged, f: &Finish) -> Result<Vec<std::fs::File>, String> {
@@ -1271,6 +1288,28 @@ mod win_env {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod rejection_tests {
+    use super::*;
+
+    /// A staged update that is not newer than what is installed is refused
+    /// by the signed verifier, and only that rejection carries the shared
+    /// downgrade reason; `msiexec`'s own outcomes keep their meanings
+    /// (1925 privilege refused, 1602 the person's generic cancellation).
+    #[test]
+    fn a_downgrade_is_classified_on_the_rejection_path_and_verification_is_untouched() {
+        assert!(downgrade_rejected("0.2.5", "0.2.6"));
+        assert!(downgrade_rejected("0.2.6", "0.2.6"));
+        assert!(!downgrade_rejected("0.2.7", "0.2.6"));
+        assert_eq!(
+            crate::preflight::upgrade_outcome(crate::preflight::MSI_ELEVATION_REFUSED),
+            Some(crate::preflight::Code::UacDeclined)
+        );
+        assert_eq!(crate::preflight::upgrade_outcome(1602), None);
+        assert_eq!(crate::preflight::upgrade_outcome(0), None);
+    }
+}
 
 #[cfg(all(test, windows))]
 #[path = "install_tests.rs"]
