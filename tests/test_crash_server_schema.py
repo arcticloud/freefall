@@ -47,8 +47,7 @@ def test_schema_accepts_a_valid_row() -> None:
     try:
         conn.executescript(SCHEMA.read_text(encoding="utf-8"))
         conn.execute(
-            "INSERT INTO crash (report_id, app_version, os_build, arch, error_code, stack) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO crash (report_id, app_version, os_build, arch, error_code, stack) VALUES (?, ?, ?, ?, ?, ?)",
             ("11111111-1111-4111-8111-111111111111", "0.2.4", "Windows 11", "x86_64", "code", "stack"),
         )
         row = conn.execute("SELECT report_id, received_at FROM crash").fetchone()
