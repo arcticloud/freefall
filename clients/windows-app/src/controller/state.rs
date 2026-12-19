@@ -283,6 +283,9 @@ pub struct Controller {
     opts: Options,
     settings: Settings,
     history: History,
+    /// The exactly-once ledger of task actions (issue #11), shared with the
+    /// session thread's hook and kept across sessions.
+    ledger: Arc<Mutex<super::ledger::Ledger>>,
     memory: Memory,
     /// Routines of instant commands the person saved by typing in the panel.
     routines: Routines,
@@ -865,6 +868,9 @@ impl Controller {
         history.prune(now_unix());
         let _ = history.flush();
         let memory = Memory::load(&ports.local_dir);
+        // Issue #11: steps the app left running when it last quit become
+        // `Uncertain` here, before any session runs again.
+        let ledger = Arc::new(Mutex::new(super::ledger::Ledger::load()));
         let routines = Routines::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),
@@ -901,6 +907,7 @@ impl Controller {
             opts,
             settings,
             history,
+            ledger,
             memory,
             routines,
             recent_local: Recent::default(),
@@ -1746,6 +1753,9 @@ impl Controller {
             .then(|| super::drawing::hook(self.internal_tx.clone(), self.wake.clone(), serial));
         // `copy` (a screenshot to the clipboard) always; drawing when it is on.
         let line_hook = Some(super::clipboard::hook(drawing));
+        // Issue #11: the session asks the ledger before every step and
+        // tells it what came of the steps it let run.
+        let ledger_hook = Some(super::ledger::hook(self.ledger.clone()));
         let plan = SessionPlan {
             cfg,
             // Our own brain where it listens this run; else the URL in Settings.
@@ -1757,6 +1767,7 @@ impl Controller {
             background: mode == Mode::Background,
             target: target.as_ref().map(|t| t.binding),
             line_hook,
+            ledger_hook,
         };
         match (self.ports.sessions)(plan, owner) {
             Ok(link) => {

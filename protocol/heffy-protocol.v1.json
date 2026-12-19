@@ -26,7 +26,7 @@
   "x-default-mode": "dry-run",
   "x-capabilities": ["ax.query", "ax.elements", "ax.at", "live", "voice.out", "draw", "draw.visible", "routines", "open", "open.launch", "open.launch.direct", "wake", "voice.mode"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "off_target_app", "open_not_found", "open_scheme_refused", "open_invalid_url", "open_failed"],
-  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell"],
+  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "workspace", "shell", "ledger"],
   "x-open": {
     "description": "open \"TEXT\" (1-200 printable characters): an app, a folder, or an http, https or mailto link (mailto opens a draft, never sends). The brain plans it for macOS app clients and for clients whose session.create capabilities include open (the Windows client). It posts no input events. Dry-run only resolves the text. Background never brings anything forward (Windows: with its bound target the app is already where keys go, so opening it does nothing, and a web link is refused with background_focus). Drive brings what it opened forward and names it in observed.opened_app, which the brain checks against client.state.frontmost_app. A session with a target app opens only that app, or a web link in it when it is a browser; a folder, a mail draft or another app is off_target_app. Other schemes (file:, javascript:, ms-settings:, shell:) are refused before any lookup.",
     "observed": {"via": "dry-run | workspace (macOS) | shell (Windows)", "open": "app | folder | url | draft", "opened_app": "Drive only: the opened app's name (Windows: the target's name with a target, else the program's description)"},
@@ -306,9 +306,10 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object", "description": "What the client did. A line the action ledger answered instead of acting (issue #11) reports a StepObservation here."}
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
+      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"},
+                   {"cmd_id": "0005", "ok": true, "at": 3.0, "observed": {"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "7"}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",
@@ -601,9 +602,30 @@
                     "type": "boolean"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
-                  "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
+                  "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}},
+        "task_id": {"description": "Optional (the exactly-once action ledger, issue #11): the id of the task this line belongs to, as the brain's task store numbers tasks. The client's ledger is kept per task. Optional so old brains and old clients keep today's behaviour: without a `step_id` the client does not ledger the line.",
+                   "type": "string"},
+        "step_id": {"description": "Optional (issue #11): the id of the planner step this line applies, unique within `task_id` and never reused for a different action of the same task. The client records each step once in its ledger and answers a line whose step is already applied with an `observed` `StepObservation` of `already_applied` instead of acting again.",
+                    "type": "string"},
+        "retry": {"description": "Optional (issue #11): true only when the brain re-sends a step it knows the client reported as failed. A failed step runs again only with this flag; without it the client answers `not_retried` and the planner decides from the screen.",
+                   "type": "boolean"}
       },
-      "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2}}]
+      "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2}},
+                   {"cmd_id": "0004", "line": "type #2 \"Heffy\"", "seq": 19, "frame_seq": 19, "mode": "background", "element": {"table": "t1", "n": 2}, "task_id": "7", "step_id": "s3", "retry": false}]
+    },
+    "StepObservation": {
+      "x-direction": "client-to-brain",
+      "description": "The `observed` object of a command result that the client's action ledger answered (issue #11) instead of posting input: the step was already applied (a repeated line for the same step), the client cannot say whether it ran (it was interrupted), or it failed before and this line carried no `retry`. The brain never re-sends a step whose observation says `already_applied`; for `uncertain` it lets the planner read the screen and decide.",
+      "type": "object", "required": ["via", "status"], "additionalProperties": false,
+      "properties": {
+        "via": {"const": "ledger"},
+        "status": {"enum": ["already_applied", "uncertain", "not_retried"]},
+        "step_id": {"type": "string"},
+        "task_id": {"type": "string"}
+      },
+      "examples": [{"via": "ledger", "status": "already_applied", "step_id": "s3", "task_id": "7"},
+                   {"via": "ledger", "status": "uncertain"},
+                   {"via": "ledger", "status": "not_retried", "step_id": "s3"}]
     },
     "SafetyEvent": {
       "x-events": ["computer.safety.started", "computer.safety.finished"], "x-direction": "brain-to-client", "x-swift": "SafetyEvent",

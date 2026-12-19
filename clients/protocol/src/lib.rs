@@ -512,6 +512,17 @@ pub struct WireCommand {
     /// the person's own instant `open`, which the client opens for real.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<bool>,
+    /// The task this line belongs to and the planner step it applies
+    /// (issue #11): the exactly-once ledger. A command without a `step_id`
+    /// runs as before, never ledgered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+    /// True only on a re-sent step the brain knows failed; a failed step
+    /// runs again only with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<bool>,
 }
 
 /// `computer.commands` `image`: a region of the frame the brain cut, as PNG.

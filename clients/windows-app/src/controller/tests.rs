@@ -83,7 +83,7 @@ struct Recorder {
     copied: Vec<String>,
     speech: Vec<SpeechReq>,
     connect: Vec<ConnectReq>,
-    plans: Vec<(Vec<String>, bool)>,
+    plans: Vec<(Vec<String>, bool, bool)>,
     speaking: bool,
     chimes: usize,
     /// When the chime started and how long it plays; the meter hears it
@@ -330,7 +330,11 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         let (events, rx) = channel();
         r2.borrow_mut()
             .plans
-            .push((plan.cfg.extra_capabilities.clone(), plan.line_hook.is_some()));
+            .push((
+                plan.cfg.extra_capabilities.clone(),
+                plan.line_hook.is_some(),
+                plan.ledger_hook.is_some(),
+            ));
         r2.borrow_mut().drivers.push(Driver {
             inbound,
             events,
@@ -892,7 +896,7 @@ fn a_no_counts_at_once_and_a_lost_session_drops_the_card() {
 #[test]
 fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     let mut h = Harness::connected(accepted());
-    let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
+    let (caps, hook, _ledger) = h.rec.borrow().plans.last().cloned().unwrap();
     assert!(caps.contains(&"draw".to_string()) && hook, "{caps:?}");
     assert!(!caps.contains(&"draw.visible".to_string()), "the model does not see Heffy by default");
     // A draw line of this session reaches the overlay; one of an old session does not.
@@ -911,12 +915,12 @@ fn drawing_is_advertised_only_when_on_and_its_lines_reach_the_overlay() {
     s.see_heffy = true;
     h.act(UiAction::SaveSettings { settings: s.clone() });
     h.brain_ready();
-    let (caps, _) = h.rec.borrow().plans.last().cloned().unwrap();
+    let (caps, _, _ledger) = h.rec.borrow().plans.last().cloned().unwrap();
     assert!(caps.contains(&"draw.visible".to_string()), "{caps:?}");
     s.drawing_on = false;
     h.act(UiAction::SaveSettings { settings: s });
     h.brain_ready();
-    let (caps, hook) = h.rec.borrow().plans.last().cloned().unwrap();
+    let (caps, hook, _ledger) = h.rec.borrow().plans.last().cloned().unwrap();
     // The line hook stays for `copy` (a screenshot to the clipboard).
     assert!(!caps.iter().any(|c| c.starts_with("draw")) && hook, "{caps:?}");
 }
@@ -1427,6 +1431,9 @@ fn a_task_lands_in_history_with_its_steps_and_timings() {
             element: None,
             image: None,
             launch: None,
+            task_id: None,
+            step_id: None,
+            retry: None,
         },
         at: Some([100.0, 200.0]),
         mapping: None,
@@ -1481,6 +1488,9 @@ fn history_keeps_how_much_was_typed_never_the_text() {
             element: None,
             image: None,
             launch: None,
+            task_id: None,
+            step_id: None,
+            retry: None,
         },
         at: None,
         mapping: None,
@@ -2120,6 +2130,9 @@ fn command(id: &str, line: &str) -> SessionEvent {
             element: None,
             image: None,
             launch: None,
+            task_id: None,
+            step_id: None,
+            retry: None,
         },
         at: None,
         mapping: None,
@@ -2292,7 +2305,7 @@ impl Harness {
 #[test]
 fn the_wake_word_is_off_by_default_and_always_offered_to_the_brain() {
     let mut h = Harness::connected(accepted());
-    let (caps, _) = h.rec.borrow().plans.last().cloned().unwrap();
+    let (caps, _, _ledger) = h.rec.borrow().plans.last().cloned().unwrap();
     assert!(caps.contains(&"wake".to_string()), "{caps:?}");
     h.internal
         .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
@@ -4869,6 +4882,9 @@ fn launched(h: &mut Harness, id: i64, title: &str, line: &str, opened: Option<Se
             element: None,
             image: None,
             launch: Some(opened.is_some()),
+            task_id: None,
+            step_id: None,
+            retry: None,
         },
         at: None,
         mapping: None,
@@ -5647,4 +5663,142 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
     h.act(UiAction::Ask { text: "scroll down".into() });
     h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
     assert!(h.ctl.view().dry_run.is_some());
+}
+
+/// The exactly-once ledger (issue #11): a whole session over memory, with
+/// the app's ledger hook and the fake OS backends (nothing on this machine
+/// is captured or touched).
+mod ledger_e2e {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use heffy_client_core::fakes;
+    use heffy_client_core::privacy::{CaptureScope, TargetBinding};
+    use heffy_client_core::protocol::Mode;
+    use heffy_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+    use heffy_client_core::{Client, ClientConfig};
+    use serde_json::{Value, json};
+
+    use super::super::ledger::{self, Ledger};
+
+    const APP: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
+    const T: Duration = Duration::from_millis(200);
+
+    struct Brain(MemTransport);
+
+    impl Brain {
+        fn say(&mut self, kind: &str, data: Value) {
+            let env = json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+            self.0.send_text(env.to_string()).unwrap();
+        }
+        fn next(&mut self) -> (String, Value) {
+            match self.0.recv(T).unwrap().expect("the client sent nothing") {
+                Incoming::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    (v["type"].as_str().unwrap().to_string(), v["data"].clone())
+                }
+                Incoming::Closed => panic!("closed"),
+                Incoming::Binary(_) => ("media".into(), json!({})),
+            }
+        }
+        fn expect(&mut self, kind: &str) -> Value {
+            let (k, d) = self.next();
+            assert_eq!(k, kind, "{d}");
+            d
+        }
+    }
+
+    fn session() -> (Client<MemTransport>, Brain, fakes::FakeHandles) {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, handles) = fakes::backends(Some(APP));
+        let mut cfg = ClientConfig::new("heffy-test/0.1");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "heffy/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        // Issue #11: the session consults the app's ledger before every step.
+        c.set_ledger(ledger::hook(Arc::new(Mutex::new(Ledger::in_memory()))));
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create");
+        (c, brain, handles)
+    }
+
+    fn capture(brain: &mut Brain, mut c: &mut Client<MemTransport>) {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements");
+    }
+
+    fn click(step_id: &str, cmd_id: &str, retry: bool) -> Value {
+        json!({
+            "cmd_id": cmd_id, "line": "click 10 10", "frame_seq": 1, "mode": "background",
+            "task_id": "7", "step_id": step_id, "retry": retry,
+        })
+    }
+
+    fn results(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> Vec<Value> {
+        brain.say("computer.commands", json!({ "cmds": cmds }));
+        c.pump(T).unwrap();
+        brain.expect("computer.command.results")["results"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn clicks(h: &fakes::FakeHandles) -> usize {
+        h.posted.borrow().iter().filter(|(_, e)| e.to_string().contains("mouse_down")).count()
+    }
+
+    #[test]
+    fn a_repeated_step_answers_already_applied_and_runs_once() {
+        let (mut c, mut brain, h) = session();
+        capture(&mut brain, &mut c);
+
+        let r = results(&mut brain, &mut c, json!([click("s1", "c1", false)]));
+        assert_eq!(r[0]["ok"], json!(true));
+        assert_eq!(r[0]["observed"]["via"], json!("pid-events"));
+        assert_eq!(clicks(&h), 1);
+        // The same step again: reported, never run again.
+        let r = results(&mut brain, &mut c, json!([click("s1", "c2", false)]));
+        assert_eq!(r[0]["ok"], json!(true));
+        assert_eq!(r[0]["observed"], json!({"via": "ledger", "status": "already_applied", "task_id": "7", "step_id": "s1"}));
+        assert_eq!(clicks(&h), 1);
+        // Even with a retry flag an applied step stays applied.
+        let r = results(&mut brain, &mut c, json!([click("s1", "c3", true)]));
+        assert_eq!(r[0]["observed"]["status"], json!("already_applied"));
+        assert_eq!(clicks(&h), 1);
+    }
+
+    #[test]
+    fn a_b_a_are_three_steps_and_run_three_times() {
+        let (mut c, mut brain, h) = session();
+        capture(&mut brain, &mut c);
+        for (step_id, cmd_id) in [("s1", "c1"), ("s2", "c2"), ("s3", "c3")] {
+            let r = results(&mut brain, &mut c, json!([click(step_id, cmd_id, false)]));
+            assert_eq!(r[0]["observed"]["via"], json!("pid-events"), "{step_id}");
+            assert_eq!(r[0]["observed"].get("status"), None);
+        }
+        assert_eq!(clicks(&h), 3);
+    }
+
+    #[test]
+    fn a_failed_step_reruns_only_with_retry_and_an_interrupted_one_never_repeats() {
+        let (mut c, mut brain, h) = session();
+        capture(&mut brain, &mut c);
+        // The click posts nothing (the fake input refuses): the step failed.
+        *h.fail_after.borrow_mut() = Some(0);
+        let r = results(&mut brain, &mut c, json!([click("s1", "c1", false)]));
+        assert_eq!(r[0]["ok"], json!(false), "{}", r[0]);
+        // Without the retry flag it is not run again.
+        let r = results(&mut brain, &mut c, json!([click("s1", "c2", false)]));
+        assert_eq!(r[0]["observed"]["status"], json!("not_retried"));
+        // With it, the step runs again.
+        let r = results(&mut brain, &mut c, json!([click("s1", "c3", true)]));
+        assert_ne!(r[0]["observed"].get("status"), Some(&json!("not_retried")), "{}", r[0]);
+        // And a fresh step (the planner went on and came back) runs too.
+        let r = results(&mut brain, &mut c, json!([click("s2", "c4", false)]));
+        assert_eq!(r[0]["observed"].get("status"), None);
+    }
 }

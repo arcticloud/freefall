@@ -98,6 +98,9 @@ mod tests {
             element: None,
             image: None,
             launch: None,
+            task_id: None,
+            step_id: None,
+            retry: None,
         }
     }
 

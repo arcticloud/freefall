@@ -230,6 +230,37 @@ impl LineContext {
 /// line to the session, `Some` is its result (`observed` or the error).
 pub type LineHook = Box<dyn FnMut(&WireCommand, &LineContext) -> Option<Result<Value, String>> + Send>;
 
+/// One action step the app's ledger may already know (issue #11): the parts
+/// its idempotency key is made of.
+#[derive(Debug, Clone)]
+pub struct LedgerStep<'a> {
+    /// The command as the brain sent it (`task_id`, `step_id`, `retry`).
+    pub cmd: &'a WireCommand,
+    /// The parsed command line: the action kind and, for `type`, its text.
+    pub line: &'a Line,
+    /// Private mode: the app instance input is bound to.
+    pub app: Option<TargetBinding>,
+    /// The display the session captures.
+    pub display: u32,
+    /// An element line: its table and number, with the element's own name
+    /// (title or label) as the table the brain listed it in recorded it.
+    pub element: Option<(String, u32, Option<String>)>,
+}
+
+/// The two moments the ledger sees a command: before it runs (its answer,
+/// when there is one, replaces the run) and with the result it will report.
+#[derive(Debug)]
+pub enum LedgerCall<'a> {
+    Before(LedgerStep<'a>),
+    After(LedgerStep<'a>, &'a Result<Value, String>),
+}
+
+/// The app's exactly-once ledger (issue #11). `Some(result)` before a
+/// command runs means "this step is already applied (or its outcome is
+/// unknown): run nothing, report this instead". Only commands the brain
+/// sent with a `step_id` and the session would really act on reach it.
+pub type LedgerHook = Box<dyn FnMut(&LedgerCall<'_>) -> Option<Result<Value, String>> + Send>;
+
 /// The memory the brain keeps at most, in characters (`memory.set`).
 pub const MAX_MEMORY_CHARS: usize = 2000;
 /// The longest answer the brain types (`answer.insert`).
@@ -385,6 +416,8 @@ pub struct Client<T: Transport> {
     voice: Option<VoiceSink>,
     /// Lines the client handles itself (see [`LineHook`]).
     line_hook: Option<LineHook>,
+    /// The app's exactly-once ledger (see [`LedgerHook`]).
+    ledger: Option<LedgerHook>,
     /// Asked confirmations not answered yet, with when each one denies.
     confirms: Vec<(String, Instant)>,
     /// Microphone frames have their own sequence (media kind 2).
@@ -485,6 +518,7 @@ impl<T: Transport> Client<T> {
             events: None,
             voice: None,
             line_hook: None,
+            ledger: None,
             confirms: Vec::new(),
             audio_seq: 0,
             live: false,
@@ -515,6 +549,36 @@ impl<T: Transport> Client<T> {
     /// Let `hook` answer the lines the client handles itself (drawing).
     pub fn set_line_hook(&mut self, hook: LineHook) {
         self.line_hook = Some(hook);
+    }
+
+    /// Let the app's ledger answer repeated action steps (issue #11).
+    pub fn set_ledger(&mut self, ledger: LedgerHook) {
+        self.ledger = Some(ledger);
+    }
+
+    /// The ledger call for `c`, when the command carries a step id and the
+    /// session would really act on it (never a dry run, never a no-input line).
+    fn ledger_step<'a>(&self, c: &'a WireCommand, line: &'a Line) -> Option<LedgerStep<'a>> {
+        c.step_id.as_deref()?;
+        if !line.posts_input() || self.cfg.mode == Mode::DryRun {
+            return None;
+        }
+        let element = c.element.as_ref().and_then(|r| {
+            self.tables.iter().find(|(t, _)| *t == r.table).and_then(|(_, es)| {
+                es.iter().find(|e| e.n == Some(r.n)).map(|e| {
+                    (
+                        r.table.clone(),
+                        r.n,
+                        e.title.clone().or_else(|| e.label.clone()),
+                    )
+                })
+            })
+        });
+        Some(LedgerStep { cmd: c, line, app: self.binding(), display: self.cfg.scope.display(), element })
+    }
+
+    fn ledger_call(&mut self, call: LedgerCall<'_>) -> Option<Result<Value, String>> {
+        (self.ledger.as_mut()?)(&call)
     }
 
     /// The hook's result for `c`, when it handles the line.
@@ -1705,6 +1769,12 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
+        // Whatever came of it, the ledger records the step it let run.
+        if let Ok(line) = lines::parse(&c.line)
+            && let Some(step) = self.ledger_step(c, &line)
+        {
+            self.ledger_call(LedgerCall::After(step, &outcome));
+        }
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {
@@ -1743,6 +1813,13 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        // The ledger (issue #11) answers a step that is already applied,
+        // or whose outcome it cannot vouch for, before anything runs again.
+        if let Some(step) = self.ledger_step(c, &line)
+            && let Some(r) = self.ledger_call(LedgerCall::Before(step))
+        {
+            return r;
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
