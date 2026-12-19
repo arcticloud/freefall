@@ -176,11 +176,15 @@ pub fn boot_with(
     file_write: &mut dyn FnMut(&Path, &Settings) -> Result<(), String>,
 ) -> Boot {
     use crate::controller::applog::{kind, log};
-    let (file_settings, file_raw, exists) = crate::settings::load_start(data_dir);
     let seal_value: Option<Value> = match &stored {
         Stored::Found(json) => serde_json::from_str::<Value>(json).ok(),
         _ => None,
     };
+    // The future-seal check comes before the file is read and repaired: a
+    // malformed file next to a newer protected copy is left as it is for
+    // the read-only session, not renamed to `settings.json.bad`.
+    let future_seal = seal_value.as_ref().is_some_and(|raw| version_of(raw) > CURRENT);
+    let (file_settings, file_raw, exists) = crate::settings::load_start(data_dir, future_seal);
     let file_version = file_raw.as_ref().map(version_of);
     let seal_version = seal_value.as_ref().map(version_of);
     let had_protected_copy = matches!(stored, Stored::Found(_));

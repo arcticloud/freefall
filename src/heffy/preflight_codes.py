@@ -41,10 +41,21 @@ WEBVIEW2_CHANNEL_CLIENTS = {
     "canary": r"{65C35B14-6C1D-4122-AC46-7148CC9D6497}",
 }
 WEBVIEW2_CLIENTS = (WEBVIEW2_CLIENT, *WEBVIEW2_CHANNEL_CLIENTS.values())
+WEBVIEW2_CANARY_CLIENT = WEBVIEW2_CHANNEL_CLIENTS["canary"]
+# The Application folder name for each runtime client. Preview channels are
+# Edge browser channel installs, not the Evergreen WebView2 Runtime folder.
+WEBVIEW2_RUNTIME_FOLDERS = {
+    WEBVIEW2_CLIENT: "EdgeWebView",
+    WEBVIEW2_CHANNEL_CLIENTS["beta"]: "Edge Beta",
+    WEBVIEW2_CHANNEL_CLIENTS["dev"]: "Edge Dev",
+    WEBVIEW2_CANARY_CLIENT: "Edge SxS",
+}
 # Microsoft's documented check ("Detect if a WebView2 Runtime is already
 # installed"): the `pv` value under EdgeUpdate\Clients for the stable and
-# preview-channel GUIDs, in both machine hives and the per-user hive. No
-# Program Files path is consulted: the registry entry is the contract.
+# preview-channel GUIDs, in both machine hives and the per-user hive. The
+# registry entry keeps its hive and GUID so the runtime files are checked in
+# the matching Program Files or LOCALAPPDATA Application folder; a stale
+# numeric `pv` with a missing or empty folder is not an installed runtime.
 WEBVIEW2_PLACES = [
     (hive, rf"{root}\Microsoft\EdgeUpdate\Clients\{guid}")
     for guid in WEBVIEW2_CLIENTS
@@ -176,13 +187,20 @@ def _windows_version() -> tuple[int, int]:
     return int(version.major), int(version.build)
 
 
-def _exists(path: Path) -> bool:
-    """A path lookup that Windows denies is an unknown answer, never an
-    exception that aborts the doctor before it printed anything."""
+def _path_exists(path: Path) -> bool | None:
+    """True or False from a path lookup, or None when Windows denies the
+    lookup. A denied lookup stays unknown instead of pretending the path is
+    missing."""
     try:
         return path.exists()
     except OSError:
-        return False
+        return None
+
+
+def _exists(path: Path) -> bool:
+    """A path lookup that Windows denies is an unknown answer, never an
+    exception that aborts the doctor before it printed anything."""
+    return _path_exists(path) is True
 
 
 def _is_dir(path: Path) -> bool:
@@ -252,30 +270,83 @@ def _windows_registry_value(hive: str, path: str, name: str) -> object | None:
         return None
 
 
-def _read_webview2_registry(query=None) -> list[object]:
-    """The `pv` value of every documented EdgeUpdate Clients key: the stable
-    runtime GUID and the Beta, Dev and Canary preview-channel GUIDs, in
-    HKLM\\SOFTWARE\\WOW6432Node, HKLM\\SOFTWARE and HKCU\\Software. Missing
-    keys and values are skipped; a key with no `pv` contributes nothing."""
+def _read_webview2_registry(query=None) -> list[tuple[str, str, object]]:
+    """The `(hive, client GUID, pv)` value of every documented EdgeUpdate
+    Clients key: the stable runtime GUID and the Beta, Dev and Canary
+    preview-channel GUIDs, in HKLM\\SOFTWARE\\WOW6432Node,
+    HKLM\\SOFTWARE and HKCU\\Software. Missing keys and values are skipped;
+    a key with no `pv` contributes nothing."""
     read = _windows_registry_value if query is None else query
-    values: list[object] = []
+    values: list[tuple[str, str, object]] = []
     for hive, path in WEBVIEW2_PLACES:
         try:
             value = read(hive, path, "pv")
         except OSError:
             continue
         if value is not None:
-            values.append(value)
+            values.append((hive, path.rsplit("\\", 1)[-1], value))
     return values
 
 
-def _webview2_installed(read=None) -> bool:
+def _webview2_runtime_folders(hive: str = "HKLM", client: str = WEBVIEW2_CLIENT) -> list[Path]:
+    """The install roots for this registry hive and client GUID.
+
+    Machine entries check the Program Files roots. The per-user HKCU entry
+    also checks LOCALAPPDATA, where per-user WebView2 and Beta/Dev installs
+    live. Canary always installs as `Edge SxS` under LOCALAPPDATA. Each
+    client uses its own Microsoft\\Application folder name."""
+    folder = WEBVIEW2_RUNTIME_FOLDERS.get(client, "EdgeWebView")
+    roots = []
+    if hive == "HKCU" or client == WEBVIEW2_CANARY_CLIENT:
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            roots.append(Path(local) / "Microsoft" / folder / "Application")
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_name, "")
+        if base:
+            roots.append(Path(base) / "Microsoft" / folder / "Application")
+    return roots
+
+
+def _webview2_runtime_exists(version: str, roots: list[Path] | None = None) -> bool:
+    """The loader refuses a registry entry whose runtime files are gone, so
+    the doctor must too: a numeric `pv` whose runtime directory is missing or
+    empty is a stale leftover, never an installed runtime."""
+    # A preview-channel pv is registered under its numeric version.
+    numeric = version.split("-", 1)[0]
+    for root in roots if roots is not None else _webview2_runtime_folders():
+        folder = root / numeric
+        try:
+            with os.scandir(folder) as entries:
+                if next(entries, None) is not None:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _webview2_installed(read=None, runtime_exists=None) -> bool:
     """True when any documented `pv` value names a real runtime: non-empty
     and not `0.0.0.0`, on the stable runtime GUID or a preview-channel GUID,
-    per-machine or per-user (Microsoft's documented registry check). No
-    Program Files path is required."""
+    per-machine or per-user (Microsoft's documented registry check), and its
+    numeric version has a non-empty runtime directory under the matching
+    hive and client Application folder."""
     values = _read_webview2_registry() if read is None else read()
-    return any(isinstance(value, str) and _valid_webview2_version(value) for value in values)
+    for item in values:
+        if isinstance(item, tuple) and len(item) == 3:
+            hive, client, value = item
+        else:
+            hive, client, value = "HKLM", WEBVIEW2_CLIENT, item
+        if not isinstance(value, str) or not _valid_webview2_version(value):
+            continue
+        text = value.strip()
+        if runtime_exists is None:
+            ok = _webview2_runtime_exists(text, _webview2_runtime_folders(hive, client))
+        else:
+            ok = runtime_exists(text)
+        if ok:
+            return True
+    return False
 
 
 def _win_dir_writable(path: Path, right: int | None = None) -> bool:
@@ -342,13 +413,20 @@ def _writable_folder(target: Path | str | None = None, probe=None) -> bool:
     regular file occupying the folder is refused, just as Rust's
     `create_dir_all` refuses it. When the folder does not exist yet, the
     nearest existing ancestor must allow *creating* the folder, which on
-    Windows is the add-subdirectory right, not add-file."""
+    Windows is the add-subdirectory right, not add-file. A denied lookup is
+    a failed check, never a missing folder that a writable ancestor masks."""
     folder = Path(target) if target is not None else data_dir()
     check = probe or _dir_writable
-    if _exists(folder):
+    found = _path_exists(folder)
+    if found is None:
+        return False
+    if found:
         return _is_dir(folder) and bool(check(folder, None))
-    for candidate in [folder, *folder.parents]:
-        if _exists(candidate):
+    for candidate in folder.parents:
+        found = _path_exists(candidate)
+        if found is None:
+            return False
+        if found:
             return _is_dir(candidate) and bool(check(candidate, FILE_ADD_SUBDIRECTORY))
     return False
 
@@ -379,7 +457,12 @@ def _caller_free_bytes(path: Path) -> int | None:
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             get_free = kernel32.GetDiskFreeSpaceExW
-            get_free.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.ULARGE_INTEGER), wintypes.LPVOID, wintypes.LPVOID]
+            get_free.argtypes = [
+                wintypes.LPCWSTR,
+                ctypes.POINTER(wintypes.ULARGE_INTEGER),
+                wintypes.LPVOID,
+                wintypes.LPVOID,
+            ]
             get_free.restype = wintypes.BOOL
             available = wintypes.ULARGE_INTEGER(0)
             if not get_free(str(existing), ctypes.byref(available), None, None):
