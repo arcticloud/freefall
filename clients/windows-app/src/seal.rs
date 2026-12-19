@@ -100,6 +100,10 @@ pub struct Safety {
     /// from before reads false, so the migration runs once for it.
     #[serde(default)]
     pub acting_default: bool,
+    /// The settings schema version the record was written at
+    /// (`settings_migrate`). A record from before 0.2.6 reads 0: version 1.
+    #[serde(default)]
+    pub schema_version: u32,
 }
 
 fn wake_word_default() -> String {
@@ -150,6 +154,7 @@ impl Safety {
             provider_base_url: s.provider_base_url.clone(),
             stt_base_url: s.stt_base_url.clone(),
             acting_default: s.acting_default,
+            schema_version: s.schema_version,
         }
     }
 
@@ -190,6 +195,7 @@ impl Safety {
             provider_base_url: c.provider_base_url,
             stt_base_url: c.stt_base_url,
             acting_default: c.acting_default,
+            schema_version: c.schema_version,
             ..s.clone()
         }
     }
@@ -644,7 +650,7 @@ mod tests {
         assert_eq!(settings.mode, "drive", "Heffy acts by default; the OK comes with setup");
         assert!(settings.acting_default && !settings.drive_consent);
         assert_eq!(
-            Settings { wake_on: false, launch_at_login: false, mode: "dry-run".into(), acting_default: false, ..settings.clone() },
+            Settings { wake_on: false, launch_at_login: false, mode: "dry-run".into(), acting_default: false, schema_version: 0, ..settings.clone() },
             Settings::default(),
             "only the new install defaults differ"
         );

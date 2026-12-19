@@ -758,6 +758,12 @@ impl Controller {
         let mut seal_notice = None;
         let mut settings_ask = None;
         let stored = ports.keys.safety_read();
+        // The copy's raw document, for the schema version: the migration
+        // chain reads it before `seal::start` consumes the stored copy.
+        let seal_raw = match &stored {
+            crate::seal::Stored::Found(json) => serde_json::from_str::<serde_json::Value>(json).ok(),
+            _ => None,
+        };
         let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
         let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if serde_json::from_str::<crate::seal::Safety>(json).is_ok());
         let mut settings = match crate::seal::start(&file_settings, exists, stored) {
@@ -835,25 +841,45 @@ impl Controller {
                 }
             }
         }
-        // 0.2.5: Heffy does the task by default; an existing profile on the
-        // 0.2.4 default (Background, no app) is moved once. Only a profile
-        // whose protected copy was read counts, and the file follows only
-        // after the protected copy was written.
-        if settings_ask.is_none()
-            && protected_copy_read
-            && let Some(moved) = crate::seal::acting_default(&settings)
-        {
-            match ports.keys.safety_write(&moved) {
-                Ok(()) => {
-                    if moved.mode != settings.mode {
-                        log("settings: Heffy acts by default now: the mode moved to Drive");
-                    }
-                    settings = moved;
-                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
-                        log(&format!("settings: {e}"));
-                    }
+        // The settings schema: the migration chain runs once, before the
+        // controller reads the settings (0.2.6). The 0.2.5 acting default
+        // is its step 1, so there is no one-off branch here any more. Only
+        // a profile whose protected copy was read migrates: the sealed
+        // values are the authority, and the file follows only after the
+        // copy was written.
+        if settings_ask.is_none() && protected_copy_read {
+            let file_raw = exists
+                .then(|| {
+                    crate::settings::read_json::<serde_json::Value>(&ports.data_dir.join(crate::settings::FILE))
+                })
+                .flatten();
+            let moved = crate::settings_migrate::at_start(&settings, file_raw.as_ref(), seal_raw.as_ref());
+            if moved.future {
+                log(&format!(
+                    "settings: schema version {} is newer than this build ({}); Heffy runs with the protected copy's values and changed nothing",
+                    moved.version,
+                    crate::settings_migrate::CURRENT
+                ));
+            } else if let Some(migrated) = moved.settings {
+                if migrated.mode != settings.mode {
+                    log("settings: Heffy acts by default now: the mode moved to Drive");
                 }
-                Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
+                match ports.keys.safety_write(&migrated) {
+                    Ok(()) => {
+                        log(&format!(
+                            "settings: the settings schema was migrated to version {}",
+                            crate::settings_migrate::CURRENT
+                        ));
+                        settings = migrated;
+                        if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                            log(&format!("settings: {e}"));
+                        }
+                    }
+                    Err(e) => log(&format!(
+                        "settings: the protected copy was not written: {}",
+                        applog::kind(&e)
+                    )),
+                }
             }
         }
         // S10: history and memory stay on this PC; an older version kept

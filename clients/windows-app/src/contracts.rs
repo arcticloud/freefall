@@ -201,6 +201,11 @@ pub struct Settings {
     /// is moved once. Sealed with the safety settings, so it is not a file
     /// edit that can bring the migration back.
     pub acting_default: bool,
+    /// The settings schema version (0.2.6, issue 7): the migration chain in
+    /// `settings_migrate` stamps it when it runs. A document without the
+    /// field is version 1 (everything before 0.2.6); the in-memory default
+    /// is 0, "not stamped yet".
+    pub schema_version: u32,
 }
 
 pub const TEXT_SIZE_DEFAULT: &str = "default";
@@ -284,6 +289,7 @@ impl Default for Settings {
             start_mode_chosen: false,
             background_hint_dismissed: false,
             acting_default: false,
+            schema_version: 0,
         }
     }
 }
@@ -306,6 +312,8 @@ impl Settings {
             acting_default: true,
             wake_on: true,
             launch_at_login: true,
+            // A profile this build creates is at the current schema.
+            schema_version: crate::settings_migrate::CURRENT,
             ..Settings::default()
         }
     }

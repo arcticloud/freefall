@@ -5648,3 +5648,195 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
     h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
     assert!(h.ctl.view().dry_run.is_some());
 }
+
+// ---- 026-L3-settings-schema: the settings schema version and its chain ----
+
+/// A settings document from `tests/fixtures/settings`.
+fn settings_fixture(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/settings")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The profile a fixture document describes, as 0.2.5 sealed it.
+fn sealed_like(document: &str) -> crate::seal::Stored {
+    let parsed: Settings = serde_json::from_str(document).unwrap();
+    crate::seal::Stored::Found(crate::seal::Safety::of(&parsed).to_json())
+}
+
+/// The fixture as this computer would have written it: with the installer
+/// run's stamp when one is on record, so the start-up transfer has nothing
+/// to change and the test counts only the migration's own writes.
+fn fixture_document(name: &str) -> String {
+    let mut doc: serde_json::Value = serde_json::from_str(&settings_fixture(name)).unwrap();
+    if let Some(m) = crate::autostart::installed_machine_transfer() {
+        doc.as_object_mut().unwrap().insert("installer_stamp".into(), serde_json::json!(m.stamp));
+    }
+    serde_json::to_string_pretty(&doc).unwrap()
+}
+
+/// The protected copy as a parsed record.
+fn sealed_safety(rec: &Shared) -> crate::seal::Safety {
+    match &rec.borrow().safety {
+        crate::seal::Stored::Found(json) => serde_json::from_str::<crate::seal::Safety>(json).unwrap(),
+        other => panic!("no protected copy: {other:?}"),
+    }
+}
+
+#[test]
+fn the_dry_run_default_profile_is_stamped_once_and_a_restart_runs_nothing() {
+    let doc = fixture_document("dry-run-default.json");
+    let dir = crate::settings::temp_dir("controller-schema-dryrun");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&doc);
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, crate::settings_migrate::CURRENT, "stamped");
+    assert!(s.mode == "dry-run" && !s.drive_consent && s.confirm_risky, "the values stay");
+    assert!(s.acting_default, "the step ran");
+    // Both documents carry the stamp, and nothing else moved.
+    assert_eq!(crate::settings::load_from(&h.dir).schema_version, crate::settings_migrate::CURRENT);
+    let sealed = sealed_safety(&rec);
+    assert_eq!(sealed.schema_version, crate::settings_migrate::CURRENT);
+    assert!(sealed.acting_default && sealed.mode == "dry-run");
+    // A restart runs nothing again.
+    let after_first = rec.borrow().safety_writes;
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, after_first, "a stamp is written once");
+    assert_eq!(again.ctl.settings().schema_version, crate::settings_migrate::CURRENT);
+    assert_eq!(again.ctl.settings(), &s, "the values stay on the restart too");
+}
+
+#[test]
+fn background_without_a_private_app_moves_to_drive_once_and_no_safety_value_lowers() {
+    let doc = fixture_document("background-no-private-app.json");
+    let before: Settings = serde_json::from_str(&doc).unwrap();
+    let dir = crate::settings::temp_dir("controller-schema-owner");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&doc);
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    // Step 1: the owner's 0.2.5 case, moved once, and stamped.
+    assert!(s.mode == "drive" && s.drive_consent && s.start_mode_chosen && s.acting_default);
+    assert_eq!(s.schema_version, crate::settings_migrate::CURRENT);
+    // No safety value is lower after the migration than before, field by field.
+    assert!(s.confirm_risky && s.confirm_risky == before.confirm_risky, "confirmations stay on");
+    assert_eq!(s.wake_on, before.wake_on, "the wake word does not come on");
+    assert_eq!(s.wake_word, before.wake_word);
+    assert_eq!(s.wake_sensitivity, before.wake_sensitivity);
+    assert_eq!(s.wake_chime, before.wake_chime);
+    assert_eq!(s.memory_enabled, before.memory_enabled);
+    assert_eq!(s.voice_on, before.voice_on);
+    assert_eq!(s.voice_engine, before.voice_engine);
+    assert_eq!(s.show_buddy, before.show_buddy);
+    assert_eq!(s.see_heffy, before.see_heffy);
+    assert_eq!(s.capture_mode, before.capture_mode, "still the whole screen");
+    assert_eq!(s.private_app, before.private_app);
+    assert!(s.disclosure_accepted && s.disclosure_accepted == before.disclosure_accepted, "the OK stays");
+    assert_eq!(s.stt, before.stt);
+    assert_eq!(s.stt_base_url, before.stt_base_url);
+    assert_eq!(s.voice_local, before.voice_local);
+    assert_eq!(s.speech_model, before.speech_model);
+    assert_eq!(s.provider, before.provider);
+    assert_eq!(s.decider, before.decider);
+    assert_eq!(s.live_provider, before.live_provider);
+    assert_eq!(s.brain_url, before.brain_url);
+    assert_eq!(s.auto_start_brain, before.auto_start_brain);
+    assert_eq!(s.provider_base_url, before.provider_base_url);
+    assert_eq!(s.talk_shortcut, before.talk_shortcut);
+    assert_eq!(s.open_shortcut, before.open_shortcut);
+    assert_eq!(s.microphone_id, before.microphone_id);
+    assert_eq!(s.drawing_on, before.drawing_on);
+    assert_eq!(s.launch_at_login, before.launch_at_login);
+    assert_eq!(s.installer_stamp, before.installer_stamp);
+    assert!(s.countdown <= before.countdown, "a question may not wait longer");
+    // Both documents, then the restart is a no-op.
+    let on_disk = crate::settings::load_from(&h.dir);
+    assert!(on_disk.mode == "drive" && on_disk.drive_consent && on_disk.acting_default);
+    assert_eq!(on_disk.schema_version, crate::settings_migrate::CURRENT);
+    let sealed = sealed_safety(&rec);
+    assert!(sealed.mode == "drive" && sealed.drive_consent && sealed.acting_default);
+    assert_eq!(sealed.schema_version, crate::settings_migrate::CURRENT);
+    let after_first = rec.borrow().safety_writes;
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, after_first, "a stamp is written once");
+    assert_eq!(again.ctl.settings().mode, "drive");
+}
+
+#[test]
+fn missing_fields_take_their_defaults_and_the_stamp_runs_once() {
+    let doc = fixture_document("missing-fields.json");
+    let before: Settings = serde_json::from_str(&doc).unwrap();
+    let dir = crate::settings::temp_dir("controller-schema-missing");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&doc);
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, crate::settings_migrate::CURRENT);
+    assert_eq!(s.mode, before.mode, "a document without mode stays dry-run");
+    assert_eq!(s.countdown, 12.0, "the default countdown");
+    assert_eq!(s.wake_word, WAKE_WORD_DEFAULT);
+    assert_eq!(s.talk_shortcut, Shortcut::CTRL_SPACE);
+    assert_eq!(s.open_shortcut, Shortcut::ALT_SHIFT_SPACE);
+    assert_eq!(s.wake_on, before.wake_on, "the wake word does not come on");
+    assert_eq!(s.voice_rate, before.voice_rate, "the file's own value stays");
+    assert!(s.acting_default, "the step ran");
+    assert_eq!(crate::settings::load_from(&h.dir).schema_version, crate::settings_migrate::CURRENT);
+    let after_first = rec.borrow().safety_writes;
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, after_first, "a stamp is written once");
+}
+
+#[test]
+fn a_corrupted_seal_is_kept_nothing_is_written_and_the_question_comes_back() {
+    let doc = fixture_document("background-no-private-app.json");
+    let corrupted = "this is not one Heffy wrote";
+    let dir = crate::settings::temp_dir("controller-schema-corrupt");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(corrupted.into());
+    let h = harness_at(dir.clone(), rec.clone());
+    // Today's behavior for a corrupted seal: the safer values and the question.
+    let s = h.ctl.settings().clone();
+    assert!(s.confirm_risky && !s.drive_consent && s.mode == "dry-run", "the safer values");
+    assert!(!s.acting_default && s.schema_version == 0, "nothing migrated");
+    assert!(h.ctl.view().settings_ask.is_some(), "the question");
+    // The file, its stamp and the copy are all left as they were.
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes(), "the file is untouched");
+    assert_eq!(h.rec.borrow().safety_writes, 0);
+    assert_eq!(h.rec.borrow().safety, crate::seal::Stored::Found(corrupted.into()), "the copy is kept");
+    // A restart asks again, and still writes nothing.
+    let after_first = rec.borrow().safety_writes;
+    let again = harness_at(dir, rec);
+    assert!(again.ctl.view().settings_ask.is_some());
+    assert_eq!(again.rec.borrow().safety_writes, after_first);
+}
+
+#[test]
+fn a_future_schema_version_changes_nothing_and_runs_with_the_sealed_values() {
+    let doc = fixture_document("future-99.json");
+    let dir = crate::settings::temp_dir("controller-schema-future");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = sealed_like(&doc);
+    let h = harness_at(dir.clone(), rec.clone());
+    let s = h.ctl.settings().clone();
+    assert_eq!(s.schema_version, 99, "not downgraded");
+    assert!(s.mode == "background" && s.confirm_risky, "the protected copy's values, not the safer ones");
+    assert!(!s.acting_default && !s.drive_consent, "no step ran");
+    // Nothing was written: the file and the copy stay as they were.
+    assert_eq!(std::fs::read(dir.join(crate::settings::FILE)).unwrap(), doc.as_bytes());
+    assert_eq!(h.rec.borrow().safety_writes, 0);
+    let sealed = sealed_safety(&rec);
+    assert_eq!(sealed.schema_version, 99);
+    // A restart changes nothing again.
+    let after_first = rec.borrow().safety_writes;
+    let again = harness_at(dir, rec);
+    assert_eq!(again.rec.borrow().safety_writes, after_first);
+    assert_eq!(again.ctl.settings().schema_version, 99);
+    assert!(again.ctl.settings().mode == "background" && !again.ctl.settings().acting_default);
+}
