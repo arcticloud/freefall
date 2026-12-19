@@ -20,6 +20,10 @@ from pathlib import Path
 NAME = ".heffy"
 HOME_ACCESS_EXIT = 73  # brainhost.rs
 HOME_ERROR_EXIT = 74
+# The command line and the brain never act with administrator rights: a
+# start refused for elevation exits with this code, distinct from the usage
+# and configuration code 2.
+ELEVATED_EXIT = 77
 
 
 class ElevatedProcessError(OSError):
