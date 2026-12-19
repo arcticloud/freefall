@@ -79,6 +79,12 @@ def crash_host_allowed(host: object) -> bool:
     return isinstance(host, str) and host.strip().lower() in {h.lower() for h in CRASH_ALLOWED_HOSTS}
 
 
+def crash_send_allowed(host: object, cfg: Config) -> bool:
+    """The shared egress rule for a crash report: the one crash host only,
+    and never while strict offline ("Keep it on this PC") is active."""
+    return crash_host_allowed(host) and not strict_offline(cfg)
+
+
 def stt_is_local(spec: str, cfg: Config) -> bool:
     """True when speech-to-text `spec` keeps the voice on this computer."""
     from ..audio import local_speech

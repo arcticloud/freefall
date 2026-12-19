@@ -407,6 +407,7 @@ input[type="range"]:disabled { opacity: 0.4; }
 .ob-crash .lbl { display: grid; gap: 3px; }
 .ob-crash .t { font-weight: 600; }
 .ob-crash .d { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.facts > .ob-crash { margin-top: 4px; }
 /* 026-L8-crash-client end */
 /* 026-L4-preflight start */
 .p-upd .preflight-sentence { color: var(--ink); font-weight: 600; }

@@ -693,8 +693,10 @@ impl BrainHost {
         let tail = l.tail_text();
         drop(l);
         // 026-L8-crash-client: a brain exit with an error is a crash to record.
+        // Only the exit code becomes an error code and one frame; the brain's
+        // output tail is never put into a report.
         if code != 0 {
-            crate::crash_report::record_brain_exit(&crash_dir, code, &tail);
+            crate::crash_report::record_brain_exit(&crash_dir, code);
         }
         home_failure(code, &tail).unwrap_or_else(|| failed(explain(&tail, r.addr.port(), r.bundled, &self.log_path)))
     }

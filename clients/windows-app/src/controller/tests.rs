@@ -73,6 +73,8 @@ struct Recorder {
     safety: crate::seal::Stored,
     /// Writes of that copy.
     safety_writes: usize,
+    /// When set, the next safety-copy write fails (test injection).
+    safety_write_error: Option<String>,
     brain: Vec<BrainReq>,
     drivers: Vec<Driver>,
     mic_starts: usize,
@@ -108,6 +110,7 @@ impl Default for Recorder {
         Recorder {
             safety: crate::seal::Stored::Missing,
             safety_writes: 0,
+            safety_write_error: None,
             brain: Vec::new(),
             drivers: Vec::new(),
             mic_starts: 0,
@@ -283,6 +286,9 @@ impl KeyPort for FakeKeys {
     }
     fn safety_write(&mut self, s: &Settings) -> Result<(), String> {
         let mut r = self.0.borrow_mut();
+        if let Some(e) = r.safety_write_error.clone() {
+            return Err(e);
+        }
         r.safety = crate::seal::Stored::Found(crate::seal::Safety::of(s).to_json());
         r.safety_writes += 1;
         Ok(())
@@ -6527,6 +6533,23 @@ fn saves_never_take_the_schema_stamp_from_the_caller() {
 
 // ---- 026-L8-crash-client: opt-in crash reports (issue #16) ----
 
+fn consent_of(rec: &Shared) -> crate::crash_report::Consent {
+    match &rec.borrow().safety {
+        crate::seal::Stored::Found(json) => match crate::seal::decode_copy(json) {
+            Ok(s) => crate::crash_report::Consent {
+                opted_in: s.crash_reports,
+                strict_offline: crate::controller::offline::on_this_pc(&s.provider),
+            },
+            Err(_) => crate::crash_report::Consent { opted_in: false, strict_offline: true },
+        },
+        _ => crate::crash_report::Consent { opted_in: false, strict_offline: true },
+    }
+}
+
+fn crash_test_frames() -> Vec<String> {
+    vec!["heffy_app::controller::tests::crash+0x1a".into(), "heffy_app::main+0x42".into()]
+}
+
 #[test]
 fn crash_reports_are_off_on_a_fresh_profile_and_a_migrated_file_edit_cannot_turn_them_on() {
     // Fresh profile: off in memory and in the protected copy.
@@ -6552,6 +6575,15 @@ fn crash_reports_are_off_on_a_fresh_profile_and_a_migrated_file_edit_cannot_turn
 
 #[test]
 fn crash_reports_cannot_be_turned_on_while_the_agent_acts_and_are_sealed_when_turned_on() {
+    let calls = Arc::new(Mutex::new(0usize));
+    let c = calls.clone();
+    let _rt = crate::crash_report::test_support::install(
+        move |_body: &str| {
+            *c.lock().unwrap() += 1;
+            Ok(202)
+        },
+        || crate::crash_report::Consent { opted_in: false, strict_offline: true },
+    );
     let mut h = Harness::connected(accepted());
     h.event(task(1, "active", "read the page"));
     assert!(h.ctl.busy());
@@ -6569,6 +6601,177 @@ fn crash_reports_cannot_be_turned_on_while_the_agent_acts_and_are_sealed_when_tu
     assert!(h.ctl.settings().crash_reports);
     assert!(sealed_safety(&h.rec).crash_reports, "sealed like the other safety settings");
     assert!(crate::settings::load_from(&h.dir).crash_reports);
+    assert_eq!(*calls.lock().unwrap(), 0, "nothing was sent by the toggle");
+}
+
+#[test]
+fn crash_reports_are_armed_only_after_a_protected_write_and_a_failed_revoke_never_lies() {
+    let consent_cell = Arc::new(Mutex::new(crate::crash_report::Consent { opted_in: false, strict_offline: true }));
+    let calls = Arc::new(Mutex::new(0usize));
+    let c = calls.clone();
+    let cc = consent_cell.clone();
+    let _rt = crate::crash_report::test_support::install(
+        move |_body: &str| {
+            *c.lock().unwrap() += 1;
+            Ok(202)
+        },
+        move || *cc.lock().unwrap(),
+    );
+    let mut h = Harness::connected(accepted());
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    assert!(!h.ctl.settings().crash_reports);
+
+    // Opt-in while the protected write fails: not armed, not shown on,
+    // and the stored copy stays off; the next start stays off.
+    h.rec.borrow_mut().safety_write_error = Some("Credential Manager refused the write".into());
+    let mut on = h.ctl.settings().clone();
+    on.crash_reports = true;
+    h.act(UiAction::SaveSettings { settings: on });
+    assert!(!h.ctl.settings().crash_reports, "the failed opt-in is not shown as on");
+    assert!(!sealed_safety(&h.rec).crash_reports, "stored copy stays off");
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    crate::crash_report::record_crash_at(&h.local, "rust_panic", &crash_test_frames());
+    assert_eq!(*calls.lock().unwrap(), 0, "nothing uploads after a failed opt-in");
+    assert!(!h.ctl.settings().crash_reports);
+
+    // Successful protected opt-in arms uploads; a crash sends one request.
+    h.rec.borrow_mut().safety_write_error = None;
+    let mut on = h.ctl.settings().clone();
+    on.crash_reports = true;
+    h.act(UiAction::SaveSettings { settings: on });
+    assert!(h.ctl.settings().crash_reports);
+    assert!(sealed_safety(&h.rec).crash_reports);
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    crate::crash_report::record_crash_at(&h.local, "rust_panic", &crash_test_frames());
+    assert_eq!(*calls.lock().unwrap(), 1, "armed upload sends once");
+
+    // Revoke while the protected write fails: the UI keeps showing the
+    // stored choice (on), not a false Off the next launch would reverse.
+    h.rec.borrow_mut().safety_write_error = Some("Credential Manager refused the write".into());
+    let mut off = h.ctl.settings().clone();
+    off.crash_reports = false;
+    h.act(UiAction::SaveSettings { settings: off });
+    assert!(h.ctl.settings().crash_reports, "a failed revocation stays honestly on");
+    assert!(sealed_safety(&h.rec).crash_reports, "stored copy still on");
+    assert!(std::fs::read_to_string(h.dir.join(crate::settings::FILE)).unwrap().contains("\"crash_reports\": true"));
+
+    // A successful protected revoke is durable: UI off, stored off, and
+    // the next launch off as well.
+    h.rec.borrow_mut().safety_write_error = None;
+    let mut off = h.ctl.settings().clone();
+    off.crash_reports = false;
+    h.act(UiAction::SaveSettings { settings: off });
+    assert!(!h.ctl.settings().crash_reports);
+    assert!(!sealed_safety(&h.rec).crash_reports);
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    crate::crash_report::record_crash_at(&h.local, "rust_panic", &crash_test_frames());
+    assert_eq!(*calls.lock().unwrap(), 1, "revoked upload sends nothing");
+    let again = harness_at(h.dir.clone(), h.rec.clone());
+    assert!(!again.ctl.settings().crash_reports, "next launch stays off");
+    assert!(!sealed_safety(&again.rec).crash_reports);
+}
+
+#[test]
+fn crash_reports_a_read_only_session_skips_the_write_and_stays_off() {
+    let doc = fixture_document("dry-run-default.json");
+    let seal_text = settings_fixture("future-seal-extra.json");
+    let dir = crate::settings::temp_dir("controller-crash-readonly");
+    std::fs::write(dir.join(crate::settings::FILE), &doc).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(seal_text.clone());
+    let mut h = harness_at(dir.clone(), rec.clone());
+    assert_eq!(h.ctl.settings().schema_version, 99);
+    assert!(!h.ctl.settings().crash_reports);
+    let mut on = h.ctl.settings().clone();
+    on.crash_reports = true;
+    h.act(UiAction::SaveSettings { settings: on });
+    assert!(!h.ctl.settings().crash_reports, "a skipped protected write does not arm or show on");
+    assert_eq!(h.rec.borrow().safety_writes, 0);
+    assert_eq!(h.rec.borrow().safety, crate::seal::Stored::Found(seal_text));
+    let again = harness_at(dir, rec);
+    assert!(!again.ctl.settings().crash_reports, "restart after a skipped write is off");
+}
+
+#[test]
+fn a_crash_flag_from_the_unsealed_file_cannot_trigger_recovery_or_be_kept() {
+    let calls = Arc::new(Mutex::new(0usize));
+    let consent_cell = Arc::new(Mutex::new(crate::crash_report::Consent { opted_in: false, strict_offline: true }));
+    let c = calls.clone();
+    let cc = consent_cell.clone();
+    let _rt = crate::crash_report::test_support::install(
+        move |_body: &str| {
+            *c.lock().unwrap() += 1;
+            Ok(202)
+        },
+        move || *cc.lock().unwrap(),
+    );
+    let dir = crate::settings::temp_dir("controller-crash-file-flag");
+    let file_values = Settings {
+        confirm_risky: false,
+        drive_consent: true,
+        mode: "drive".into(),
+        provider: "openai:gpt-5.5".into(),
+        memory_enabled: true,
+        crash_reports: true,
+        ..accepted()
+    };
+    crate::settings::save_to(&dir, &file_values).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Missing;
+    let mut h = harness_at(dir.clone(), rec.clone());
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    let ask = h.ctl.view().settings_ask.clone().expect("the recovery question");
+    assert!(
+        !ask.changes.iter().any(|(n, _, _)| n.contains("Crash reports")),
+        "the unsealed crash flag is discarded before recovery comparisons: {ask:?}"
+    );
+    h.act(UiAction::SettingsAnswer { keep: true, injected: false });
+    assert!(!h.ctl.settings().crash_reports, "Keep the file's values does not opt in");
+    assert!(!sealed_safety(&h.rec).crash_reports, "the stored copy stays off");
+    *consent_cell.lock().unwrap() = consent_of(&h.rec);
+    crate::crash_report::record_crash_at(&h.local, "rust_panic", &crash_test_frames());
+    assert_eq!(*calls.lock().unwrap(), 0, "no upload after keeping the file's values");
+
+    // The flag alone changes no seal decision either.
+    let base = accepted();
+    let mut flagged = base.clone();
+    flagged.crash_reports = true;
+    assert_eq!(
+        crate::seal::start(&flagged, true, crate::seal::Stored::Missing),
+        crate::seal::start(&base, true, crate::seal::Stored::Missing),
+        "crash_reports in the file is ignored by seal::start"
+    );
+}
+
+#[test]
+fn crash_reports_are_never_uploaded_while_keep_it_on_this_pc_is_active() {
+    let calls = Arc::new(Mutex::new(0usize));
+    let consent_cell = Arc::new(Mutex::new(crate::crash_report::Consent { opted_in: false, strict_offline: true }));
+    let c = calls.clone();
+    let cc = consent_cell.clone();
+    let _rt = crate::crash_report::test_support::install(
+        move |_body: &str| {
+            *c.lock().unwrap() += 1;
+            Ok(202)
+        },
+        move || *cc.lock().unwrap(),
+    );
+    let dir = crate::settings::temp_dir("controller-crash-offline");
+    let sealed_settings = Settings {
+        provider: "local:qwen3-vl-2b".into(),
+        crash_reports: true,
+        schema_version: crate::settings_migrate::CURRENT,
+        ..accepted()
+    };
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&sealed_settings).to_json());
+    *consent_cell.lock().unwrap() = consent_of(&rec);
+    assert!(consent_cell.lock().unwrap().opted_in && consent_cell.lock().unwrap().strict_offline);
+    let h = harness_at(dir, rec.clone());
+    assert!(h.ctl.settings().crash_reports, "the sealed switch is on");
+    assert_eq!(h.ctl.settings().provider, "local:qwen3-vl-2b");
+    crate::crash_report::record_crash_at(&h.local, "rust_panic", &crash_test_frames());
+    assert_eq!(*calls.lock().unwrap(), 0, "Keep it on this PC blocks the upload");
 }
 
 /// Sol L3 finding 1: a malformed settings file next to a protected copy

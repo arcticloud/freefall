@@ -386,6 +386,13 @@ fn same_protected(a: &Safety, b: &Safety) -> bool {
 
 /// Decide at start from the file (`exists`: there is one) and the copy.
 pub fn start(file: &Settings, exists: bool, stored: Stored) -> Start {
+    // 026-L8-crash-client: the crash-report opt-in never comes from the
+    // unsealed settings file. Discard that flag before recovery comparisons
+    // so it can neither trigger the recovery question nor be restored by
+    // "Keep the file's values"; only setup or Settings > Privacy opt in.
+    let mut clean_file = file.clone();
+    clean_file.crash_reports = false;
+    let file = &clean_file;
     let stored = match stored {
         Stored::Found(json) => decode_copy(&json),
         Stored::Missing => Err(Why::Missing),
@@ -1052,15 +1059,21 @@ mod tests {
         match start(&edited, true, Stored::Found(old.to_string())) {
             Start::Use { settings, write, notice } => {
                 assert!(!settings.crash_reports, "the stored copy keeps it off");
-                assert!(write);
-                assert!(notice.unwrap().contains("Crash reports"));
+                assert!(!write, "a crash flag in the file alone is discarded and changes nothing");
+                assert!(notice.is_none(), "and it triggers no tamper notice: {notice:?}");
             }
             other => panic!("{other:?}"),
         }
         // Once the person turns it on in Heffy, the copy keeps it on and a
-        // file that says off gets the stored value back.
+        // file that says off or was edited gets the stored value back.
         let on = Settings { crash_reports: true, ..s.clone() };
-        assert_eq!(start(&on, true, found(&on)), Start::Use { settings: on.clone(), write: false, notice: None });
+        match start(&on, true, found(&on)) {
+            Start::Use { settings, notice, .. } => {
+                assert!(settings.crash_reports, "the stored copy keeps it on");
+                assert!(notice.unwrap().contains("Crash reports"));
+            }
+            other => panic!("{other:?}"),
+        }
         match start(&s, true, found(&on)) {
             Start::Use { settings, notice, .. } => {
                 assert!(settings.crash_reports);

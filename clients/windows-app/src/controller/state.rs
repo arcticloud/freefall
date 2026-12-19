@@ -970,11 +970,15 @@ impl Controller {
         }
         let Some((file, _)) = self.settings_ask.take() else { return };
         log(if keep { "settings: kept the file's values" } else { "settings: kept the safer values" });
-        let chosen = if keep {
+        let mut chosen = if keep {
             crate::seal::Safety::of(&file).apply(&self.settings)
         } else {
             self.settings.clone()
         };
+        // 026-L8-crash-client: crash-report opt-in is only ever set in setup
+        // or Settings > Privacy (through the protected copy), never restored
+        // from a file on this recovery answer.
+        chosen.crash_reports = self.settings.crash_reports;
         self.save_settings(chosen);
         if self.settings.disclosure_accepted && self.conn == Conn::Off {
             self.connect();
@@ -2228,22 +2232,28 @@ impl Controller {
     /// then the file. While Heffy asks about the file's values (U3-2) the
     /// file keeps its own safety values and nothing is stored in Credential
     /// Manager, so a failed read there destroys nothing.
-    fn persist(&mut self) {
+    fn persist(&mut self) -> bool {
         // A schema newer than this build is kept exactly as it is for the
         // whole session: never rewrite either document.
         if self.settings_read_only {
-            return;
+            return false;
         }
         let mut file = self.settings.clone();
         if let Some((asked, _)) = &self.settings_ask {
             file = crate::seal::Safety::of(asked).apply(&file);
-        } else if let Err(e) = self.ports.keys.safety_write(&self.settings) {
+            if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &file) {
+                self.notice(format!("Settings were not saved: {e}"));
+            }
+            return false;
+        }
+        if let Err(e) = self.ports.keys.safety_write(&self.settings) {
             self.notice(format!("Settings were not saved: {e}"));
-            return;
+            return false;
         }
         if let Err(e) = crate::settings::save_to(&self.ports.data_dir, &file) {
             self.notice(format!("Settings were not saved: {e}"));
         }
+        true
     }
 
     /// Reconnect only what already runs (or tried to).
@@ -2487,10 +2497,18 @@ impl Controller {
             new.font = self.settings.font.clone();
         }
         let old = std::mem::replace(&mut self.settings, new);
-        self.persist();
+        let protected_written = self.persist();
         if old.crash_reports != self.settings.crash_reports {
-            // 026-L8-crash-client: off clears waiting reports; on retries them.
-            crate::crash_report::setting_changed(&self.ports.local_dir, self.settings.crash_reports);
+            if protected_written {
+                // 026-L8-crash-client: off clears waiting reports; on retries them.
+                crate::crash_report::setting_changed(&self.ports.local_dir, self.settings.crash_reports);
+            } else {
+                // 026-L8-crash-client: the protected write failed or was
+                // skipped, so the stored copy still has the old choice. Keep
+                // the UI and runtime on that stored choice rather than
+                // showing a value the next launch would not keep.
+                self.settings.crash_reports = old.crash_reports;
+            }
         }
         let s = self.settings.clone();
         // 026-B2: the notice goes with the mode and with the app it names.

@@ -1,12 +1,13 @@
 """Cross-language contract for opt-in anonymous crash reports (issue #16).
 
 The Rust unit tests in ``clients/windows-app/src/crash_report.rs`` run the
-behaviour: off sends nothing to a fake server on 127.0.0.1, on sends one
-request with only the six fields, keys and user names in a stack are redacted,
-and a failed send is retried at the next start at most three times. These
-pytest checks keep the contract honest across the files that must agree:
-the crash host, the six-field schema, the shell's privacy URL allowlist and
-the onboarding/settings controls.
+behaviour: off sends nothing to a loopback transport, on sends one request
+with only the six fields, queued reports are schema-validated before sending,
+a failed send is retried at the next start at most three times, the payload
+is capped by serialized bytes, and the long-Unicode path scrubber is covered
+in a subprocess. These pytest checks keep the contract honest across the
+files that must agree: the crash host, the six-field schema, the shell's
+privacy URL allowlist and the onboarding/settings controls.
 """
 
 from __future__ import annotations
@@ -44,12 +45,23 @@ def test_one_crash_host_in_server_readme_rust_and_egress_allowlist() -> None:
     assert egress.crash_host_allowed(host)
     for other in ("", "evil.example", f"{host}.evil.example", f"sub.{host}", "127.0.0.1"):
         assert not egress.crash_host_allowed(other), other
-    # The Rust endpoint builder uses the constant and the one path only.
+    from heffy.config import Config
+
+    online = Config(provider="openai:gpt-5")
+    on_this_pc = Config(provider="local:qwen3-vl-2b")
+    assert egress.crash_send_allowed(host, online)
+    assert not egress.crash_send_allowed(host, on_this_pc), "Keep it on this PC blocks crash reports"
+    assert not egress.crash_send_allowed("evil.example", online)
+    # The Rust endpoint builder uses the constant and the one path only, and
+    # the Windows transport enforces no proxy, no redirects and TLS 1.2/1.3.
     rust = _rust()
     assert 'pub const CRASH_PATH: &str = "/v1/crash";' in rust
     assert "allowed_host(host)" in rust and "host.eq_ignore_ascii_case(CRASH_HOST)" in rust
     assert "WINHTTP_FLAG_SECURE" in rust, "the crash report goes over HTTPS"
     assert "WINHTTP_ACCESS_TYPE_NO_PROXY" in rust, "no environment or system proxy"
+    assert "WINHTTP_OPTION_REDIRECT_POLICY" in rust
+    assert "WINHTTP_OPTION_REDIRECT_POLICY_NEVER" in rust
+    assert "WINHTTP_OPTION_SECURE_PROTOCOLS" in rust
     production = rust.split("#[cfg(test)]", 1)[0]
     assert not re.search(r"https?://[A-Za-z0-9]", production), "no second hard-coded network host in the module"
 
@@ -66,6 +78,26 @@ def test_report_struct_has_exactly_the_six_allowed_fields() -> None:
     # Sends serialize only the report itself (never the local attempts wrapper).
     assert "serde_json::to_string(&pending.report)" in rust
     assert "pub const MAX_ATTEMPTS: u32 = 3;" in rust
+    # The stack is frame-only metadata, validated before every send; raw
+    # panic messages and brain output never enter a report.
+    for needle in (
+        "frames_from_backtrace",
+        "sanitize_frame",
+        "valid_frame_line",
+        "pub fn valid_report",
+        "valid_stack",
+        "MAX_BODY_BYTES",
+        "cap_report",
+        "serialized_len",
+        "pending.attempts = pending.attempts.saturating_add(1)",
+        "write_json_atomic(path, &pending)",
+    ):
+        assert needle in rust, needle
+    assert "info.payload()" not in rust and "panic_stack" not in rust
+    # Consent and strict offline are read from the protected copy at dispatch.
+    assert "sealed_consent" in rust
+    assert "on_this_pc(&safety.provider)" in rust
+    assert "pending.attempts >= MAX_ATTEMPTS" in rust
 
 
 def test_redaction_covers_keys_and_user_names_and_stays_readable() -> None:
@@ -79,6 +111,8 @@ def test_redaction_covers_keys_and_user_names_and_stays_readable() -> None:
         "replace_prefixed",
         "scrub_assignment",
         "scrub_long_runs",
+        "char::len_utf8",
+        "HEFFY_CRASH_UNICODE_CHILD",
         'const MARK: &str = "[redacted]";',
         'const USER: &str = "[user]";',
         '"sk-",',
@@ -110,8 +144,18 @@ def test_onboarding_checkbox_is_unchecked_and_adds_no_step() -> None:
     assert "save({ crash_reports: crashCheck.checked })" in marked
     assert "crashCheck.checked = !!S().crash_reports" in marked, "unchecked unless the sealed setting is on"
     assert "{ id: 'privacy', t: 'Privacy', icon: 'shield' }" in marked
-    assert "privacy: PrivacyPane()" in marked
+    assert "panes.privacy = PrivacyPane();" in marked
     assert "'crash_reports', null, 'shield'" in marked
+    # All six report fields are named in the opt-in copy of both controls.
+    for phrase in (
+        "app version",
+        "Windows build",
+        "processor architecture",
+        "error code",
+        "stack frames",
+        "random report number",
+    ):
+        assert marked.count(phrase) == 2, f"{phrase!r} is in both opt-in texts"
     # The privacy link is the site's privacy page and the shell's allowlist
     # opens only that page on heffy.dev.
     assert "const PRIVACY_URL = 'https://heffy.dev/src/privacy.html';" in marked
