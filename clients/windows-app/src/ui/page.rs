@@ -1610,6 +1610,9 @@ mod tests {
     /// removed or reworded changes the hash and must be looked at again.
     #[test]
     fn notice_table_snapshot() {
+        // (The hash is over the table JSON without the `const` prefix, as
+        // `json` below; recompute it with the same FNV-1a loop after a
+        // reword.)
         let raw = format!("{}\n  ]", js_part("  const NOTICE_TABLE = ", "\n  ];"));
         assert!(raw.starts_with("  const NOTICE_TABLE = ["), "the table JSON is found");
         let json = raw.trim_start_matches("  const NOTICE_TABLE = ");
@@ -1620,7 +1623,7 @@ mod tests {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x100000001b3);
         }
-        assert_eq!((rows.len(), h), (87, 0x5211112a4de92299), "snapshot: 87 rows");
+        assert_eq!((rows.len(), h), (87, 0x429983a8d223fc3f), "snapshot: 87 rows");
         // Every row says what the person reads in one plain sentence ending
         // in a period, and gives a specific action id or none.
         for row in &rows {
