@@ -268,8 +268,6 @@ def test_windows_deny_sees_through_variables_separators_and_call(text):
         "set the alarm=7am",
         "Please call Remy tomorrow",
         "I will call rd team",
-        "Write-Host ('Remove'+'-Item')",
-        "$name = 'Remove' + '-Item'",
         "rd, wr = os.pipe()",
         "rm(list = ls())",
         "x = del_item(y)",
@@ -297,6 +295,21 @@ def test_windows_deny_sees_through_variables_separators_and_call(text):
 )
 def test_ordinary_text_with_variables_and_separators_is_not_hard_denied(text):
     assert gate.SafetyGate().rule_check(parse_line("type " + quote(text))) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Heffy reads the text the way PowerShell reads it joined ('a'+'b'), so
+        # a `type` line whose joined reading carries a shell deny pattern stays
+        # hard-denied (Write-Host (Remove-Item) would run Remove-Item).
+        "Write-Host ('Remove'+'-Item')",
+        "$name = 'Remove' + '-Item'",
+    ],
+)
+def test_a_joined_reading_that_spells_a_deny_pattern_stays_denied(text):
+    verdict = gate.SafetyGate().rule_check(parse_line("type " + quote(text)))
+    assert verdict is not None and verdict.action == "deny" and verdict.reason == "dangerous shell text"
 
 
 def test_windows_delete_and_backspace_are_distinct():
