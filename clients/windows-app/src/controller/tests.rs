@@ -6585,3 +6585,79 @@ fn a_malformed_file_next_to_a_future_seal_is_untouched_and_read_only() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+// 026-B5 start: a question back keeps listening and is not an answer card.
+#[test]
+fn a_question_back_is_spoken_and_waits_for_the_answer_without_an_answer_card() {
+    let mut s = accepted();
+    s.voice_on = true;
+    let mut h = Harness::connected(s);
+    h.ctl.set_followup_wait(std::time::Duration::from_millis(120));
+    h.ctl.set_followup_silence(std::time::Duration::from_millis(40));
+    h.act(UiAction::Ask { text: "Okay.".into() });
+    h.event(task(1, "active", "Okay."));
+    h.sent(); // the panel's own typed request is already out and drained
+    h.event(SessionEvent::Say("Слушаю. Что сделать?".into()));
+    assert!(h.ctl.view().answer.is_none(), "no Copy/Insert card for a question back");
+    assert!(h.ctl.in_followup(), "follow-up listening started");
+    assert!(h.ctl.view().listening, "the microphone is open for the answer");
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
+    assert_eq!(h.rec.borrow().spoken, ["Слушаю. Что сделать?"]);
+    assert!(h.overlay().iter().any(|c| matches!(c, OverlayCmd::Say { text } if text == "Слушаю. Что сделать?")));
+    assert_eq!(h.rec.borrow().mic_starts, 1, "the microphone opened without the wake word");
+    let sent = h.sent();
+    assert!(
+        !sent.iter().any(|m| matches!(m, Inbound::WakeStart { .. } | Inbound::Ask { .. })),
+        "the question back sends no wake start and no new request: {sent:?}"
+    );
+    // The task ending right after the question keeps listening.
+    h.event(task(1, "done", "Okay."));
+    assert!(h.ctl.view().listening && h.ctl.in_followup());
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
+    // The person's answer is recorded and sent when they stop speaking.
+    (lock(&h.mic.1).as_mut().unwrap())(vec![1; 1920].into());
+    h.internal
+        .send(Internal::Mic { generation: h.ctl.mic_gen_for_test(), msg: MicMsg::Level(0.5) })
+        .unwrap();
+    h.ctl.tick();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    h.ctl.tick();
+    assert!(!h.ctl.in_followup());
+    assert!(!h.ctl.view().listening);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    let sent = h.sent();
+    assert!(sent.iter().any(|m| matches!(m, Inbound::Audio(_))), "the answer audio goes to the brain: {sent:?}");
+    assert!(matches!(sent.last(), Some(Inbound::AudioEnd { .. })), "the answer ends the utterance: {sent:?}");
+    // The follow-up text continues the same conversation: the brain's task
+    // for the answer is claimed as a voice request of this panel.
+    h.event(task(2, "active", "напиши hello в блокноте"));
+    assert!(h.ctl.view().task.is_some());
+    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+}
+
+#[test]
+fn follow_up_listening_ends_quietly_when_nobody_answers() {
+    let mut h = Harness::connected(accepted());
+    h.ctl.set_followup_wait(std::time::Duration::from_millis(30));
+    h.event(SessionEvent::Say("Which file should I open?".into()));
+    assert!(h.ctl.view().answer.is_none());
+    assert!(h.ctl.in_followup() && h.ctl.view().listening);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    h.ctl.tick();
+    assert!(!h.ctl.in_followup());
+    assert!(!h.ctl.view().listening);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })), "silence sends no request");
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+}
+
+#[test]
+fn an_answer_to_the_persons_question_still_shows_the_answer_card() {
+    let mut h = Harness::connected(accepted());
+    h.event(task(1, "active", "what is the capital of France"));
+    h.event(SessionEvent::Say("The capital of France is Paris.".into()));
+    assert_eq!(h.ctl.view().answer.as_deref(), Some("The capital of France is Paris."));
+    assert!(!h.ctl.in_followup());
+    assert!(!h.ctl.view().listening);
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+}
+// 026-B5 end

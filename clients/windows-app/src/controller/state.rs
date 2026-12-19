@@ -355,6 +355,14 @@ pub struct Controller {
     route: SharedRoute,
     mic_gen: u64,
     listening: bool,
+    // 026-B5 start
+    /// Follow-up listening after the model asked a question back.
+    followup: Option<FollowUp>,
+    /// How long follow-up listening waits for the answer (shorter in tests).
+    followup_wait: Duration,
+    /// How much quiet after speech ends the follow-up answer (shorter in tests).
+    followup_silence: Duration,
+    // 026-B5 end
     live_on: bool,
     wants_live: bool,
     stopped: bool,
@@ -513,6 +521,37 @@ const WAKE_TEST_BUSY: &str = "Heffy is testing its name. Wait for the result or 
 const WAKE_STOPS_SPAN: Duration = Duration::from_secs(600);
 /// A push to talk that no task of the brain answered stops counting after this.
 const VOICE_CLAIM: Duration = Duration::from_secs(30);
+// 026-B5 start: follow-up listening after a question back from the model.
+/// How long Heffy listens for the answer after a question back, without the
+/// wake word (~8 seconds).
+const FOLLOWUP_WAIT: Duration = Duration::from_secs(8);
+/// After the person spoke in the follow-up, this much quiet ends the answer.
+const FOLLOWUP_SILENCE: Duration = Duration::from_millis(1100);
+/// Microphone level (0..1) that counts as the person speaking the answer.
+const FOLLOWUP_LEVEL: f32 = 0.06;
+
+/// Follow-up listening: a model reply that asks the person a question back
+/// ends with `?` (026-B5).
+fn is_question_back(text: &str) -> bool {
+    let t = text.trim().trim_end_matches(['"', '\'', '»', '”', '’', ' ', '\t', '\n']);
+    t.ends_with('?') || t.ends_with('？') || t.ends_with('؟')
+}
+
+/// Follow-up listening: Heffy asked the person a question back; the
+/// microphone stays open for the answer without the wake word, and the
+/// transcribed answer continues the same task.
+#[derive(Clone, Debug)]
+struct FollowUp {
+    /// When listening gives up: the question finished speaking, or waiting
+    /// for Heffy's own voice to finish before the microphone opens.
+    until: Instant,
+    /// The microphone is open for the answer (`self.listening` is true).
+    mic: bool,
+    /// The person started speaking the answer, and when they were last loud.
+    heard: bool,
+    last_loud: Instant,
+}
+// 026-B5 end
 
 /// What this panel sent for a task the brain says the person started.
 #[derive(Clone, Debug, PartialEq)]
@@ -897,6 +936,11 @@ impl Controller {
             route: Arc::new(Mutex::new(Route::default())),
             mic_gen: 0,
             listening: false,
+            // 026-B5 start
+            followup: None,
+            followup_wait: FOLLOWUP_WAIT,
+            followup_silence: FOLLOWUP_SILENCE,
+            // 026-B5 end
             live_on: false,
             wants_live: false,
             stopped: false,
@@ -1075,6 +1119,26 @@ impl Controller {
         self.wake_heard_max = max;
     }
 
+    // 026-B5 start
+    /// Tests: how long follow-up listening waits for the answer.
+    #[cfg(test)]
+    pub fn set_followup_wait(&mut self, wait: Duration) {
+        self.followup_wait = wait;
+    }
+
+    /// Tests: how much quiet after speech ends the follow-up answer.
+    #[cfg(test)]
+    pub fn set_followup_silence(&mut self, silence: Duration) {
+        self.followup_silence = silence;
+    }
+
+    /// Tests: Heffy is waiting for the answer to a question back.
+    #[cfg(test)]
+    pub fn in_followup(&self) -> bool {
+        self.followup.is_some()
+    }
+    // 026-B5 end
+
     pub fn tick(&mut self) {
         while let Ok(a) = self.actions.try_recv() {
             self.on_action(a);
@@ -1092,6 +1156,7 @@ impl Controller {
         }
         self.run_timers();
         self.sync_wake_test();
+        self.sync_followup(); // 026-B5
         self.sync_wake();
         self.sync_confirm_voice();
         if self.last_prune.elapsed() >= PRUNE_EVERY {
@@ -1118,6 +1183,7 @@ impl Controller {
     /// Ends everything (Quit, or the shell closing).
     pub fn shutdown(&mut self) {
         self.wake_off(false);
+        self.followup = None; // 026-B5
         if self.listening || self.live_on {
             let _ = self.ports.mic.stop();
         }
@@ -1303,6 +1369,7 @@ impl Controller {
     /// when something was waiting (the caller shows why, `short`).
     fn end_waiting(&mut self, short: &str) -> bool {
         let mut waiting = false;
+        self.followup = None; // 026-B5
         if self.listening {
             self.stop_mic();
             self.listening = false;
@@ -2778,6 +2845,27 @@ impl Controller {
         if !(self.listening || self.live_on || self.wake_word.mic) {
             return;
         }
+        // 026-B5: follow-up listening for the answer to a question back.
+        if self.followup.as_ref().is_some_and(|f| f.mic) {
+            match &msg {
+                MicMsg::Level(l) => {
+                    if *l >= FOLLOWUP_LEVEL
+                        && let Some(f) = self.followup.as_mut()
+                        && f.mic
+                    {
+                        f.heard = true;
+                        f.last_loud = Instant::now();
+                    }
+                }
+                MicMsg::Failed(why) => {
+                    let why = why.clone();
+                    self.cancel_followup("microphone");
+                    log(&format!("followup: microphone failed: {why}"));
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Waiting for the name: the companion stays idle; problems go to the panel.
         let for_name = !(self.listening || self.live_on || self.wake_word.heard);
         if for_name {
@@ -2831,6 +2919,124 @@ impl Controller {
         }
     }
 
+    // 026-B5 start: follow-up listening after a question back.
+    /// The microphone while the follow-up listens for the answer: the
+    /// person's own speech keeps it open, then silence sends the answer,
+    /// and the timer ends it after the listening window.
+    fn sync_followup(&mut self) {
+        let Some(f) = self.followup.clone() else { return };
+        if self.conn != Conn::Connected
+            || self.session.is_none()
+            || self.live_on
+            || self.stopped
+            || self.wake_test.running()
+        {
+            self.cancel_followup("ended");
+            return;
+        }
+        let now = Instant::now();
+        if !f.mic {
+            if self.listening {
+                self.followup = None; // the talk key took the microphone
+                return;
+            }
+            if self.ports.speech.speaking() {
+                if now >= f.until {
+                    log("followup: the question took too long to speak");
+                    self.trace("followup:timeout".into());
+                    self.followup = None;
+                }
+                return;
+            }
+            match self.start_mic(false) {
+                Ok(()) => {
+                    self.listening = true;
+                    self.followup = Some(FollowUp {
+                        until: now + self.followup_wait,
+                        mic: true,
+                        heard: false,
+                        last_loud: now,
+                    });
+                    self.buddy(BuddyState::Listening, None);
+                    log("followup: listening");
+                    self.trace("followup:listening".into());
+                }
+                Err(e) => {
+                    log(&format!("followup: microphone unavailable: {e}"));
+                    self.followup = None;
+                }
+            }
+            return;
+        }
+        if now >= f.until {
+            if f.heard {
+                self.finish_followup("timeout");
+            } else {
+                self.cancel_followup("nobody answered");
+            }
+        } else if f.heard && now.saturating_duration_since(f.last_loud) >= self.followup_silence {
+            self.finish_followup("answered");
+        }
+    }
+
+    fn start_followup(&mut self) {
+        if self.followup.is_some()
+            || self.listening
+            || self.live_on
+            || self.stopped
+            || self.wake_test.running()
+            || self.conn != Conn::Connected
+            || self.session.is_none()
+        {
+            return;
+        }
+        // The wake stream's microphone is released so the answer is heard
+        // without the wake word.
+        self.wake_off(true);
+        let now = Instant::now();
+        self.followup = Some(FollowUp {
+            until: now + self.followup_wait,
+            mic: false,
+            heard: false,
+            last_loud: now,
+        });
+        log("followup: waiting for the answer");
+        self.trace("followup:asked".into());
+        self.sync_followup();
+    }
+
+    fn finish_followup(&mut self, why: &str) {
+        self.followup = None;
+        if !self.listening {
+            return;
+        }
+        self.stop_mic();
+        self.listening = false;
+        let pointer = (self.ports.cursor)();
+        self.send_or_queue(Inbound::AudioEnd { pointer });
+        self.voice_asks.push(Instant::now());
+        if self.voice_asks.len() > 4 {
+            self.voice_asks.remove(0);
+        }
+        self.buddy(BuddyState::Thinking, None);
+        log(&format!("followup: answer sent ({why})"));
+        self.trace(format!("followup:{why}"));
+    }
+
+    fn cancel_followup(&mut self, why: &str) {
+        let Some(f) = self.followup.take() else { return };
+        if f.mic && self.listening {
+            self.stop_mic();
+            self.listening = false;
+            if self.view.buddy == BuddyState::Listening {
+                self.buddy(BuddyState::Idle, None);
+            }
+        }
+        log(&format!("followup: ended ({why})"));
+        self.trace(format!("followup:end:{why}"));
+    }
+    // 026-B5 end
+
     /// Push to talk pressed: silence Heffy, resume after a stop, open the mic.
     pub fn talk_down(&mut self) {
         self.talk_cut = false;
@@ -2838,6 +3044,7 @@ impl Controller {
         if self.listening || self.live_on {
             return;
         }
+        self.followup = None; // 026-B5: the talk key takes over the microphone
         if self.wake_test.running() {
             // The test's microphone is the test's: what is said goes to the
             // detector only, never to a request.
@@ -2896,6 +3103,7 @@ impl Controller {
         if !self.listening || self.live_on {
             return;
         }
+        self.followup = None; // 026-B5: released by hand during follow-up
         self.stop_mic();
         self.listening = false;
         let pointer = (self.ports.cursor)();
@@ -3755,13 +3963,22 @@ impl Controller {
                 if t.is_empty() {
                     return;
                 }
-                self.view.answer = Some(t.clone());
-                self.view.answer_local = own;
+                // 026-B5: a model's question back to the person is not an
+                // answer: no Copy/Insert card, Heffy speaks/shows it and
+                // listens again for the answer without the wake word.
+                let question_back = !own && is_question_back(&t);
+                if question_back {
+                    self.trace("followup:question".into());
+                    self.view.answer = None;
+                } else {
+                    self.view.answer = Some(t.clone());
+                    self.view.answer_local = own;
+                }
                 self.overlay(OverlayCmd::Say { text: t.clone() });
                 if let Some(id) = self.active_task.clone()
                     && let Some(task) = self.tasks.get_mut(&id)
                 {
-                    task.answer = Some(t.clone());
+                    task.answer = if question_back { None } else { Some(t.clone()) };
                 }
                 if self.wake_word.heard {
                     // S21: a request is being said after the name: the reply
@@ -3773,6 +3990,9 @@ impl Controller {
                         self.wake_word.mute_until = Some(Instant::now() + SAY_MUTE);
                         self.set_wake_mute(true);
                     }
+                }
+                if question_back {
+                    self.start_followup();
                 }
             }
             SessionEvent::Task(t) => self.task_updated(t),
@@ -4008,6 +4228,7 @@ impl Controller {
             SessionEvent::Stopped => {
                 self.trace("stopped".into());
                 self.stopped = true;
+                self.followup = None; // 026-B5
                 self.ports.speech.stop();
                 self.buddy(BuddyState::Paused, Some("Stopped".into()));
             }
@@ -4256,7 +4477,7 @@ impl Controller {
             });
             pill = Some(cap(&format!("Opened {name}"), 40));
         }
-        if t.state == "done" && self.view.buddy != BuddyState::Error {
+        if t.state == "done" && self.view.buddy != BuddyState::Error && self.followup.is_none() { // 026-B5: keep Listening for the answer
             self.buddy(BuddyState::Done, pill.or_else(|| preview.then(|| {
                 if russian { DRY_RUN_LINE_RU } else { DRY_RUN_PILL }.into()
             })));

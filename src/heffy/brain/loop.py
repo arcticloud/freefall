@@ -41,6 +41,7 @@ from ..commands import (
     quote,
 )
 from ..decide import base as dq
+from ..decide.acting_tools import TOOLS_INSTRUCTION, acting_tools, is_question_request, looks_like_question
 from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, unreadable_reply
@@ -527,6 +528,8 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        # 026-B5: this turn's plain-text reply answered the person's question.
+        self._plain_answer = False
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1848,6 +1851,13 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        # 026-B5: in acting modes a model that accepts tools gets the acting
+        # tools and an acting-first instruction, so it does the task instead
+        # of answering in chat.
+        tool_mode = not self.cfg.dry_run and not self.cfg.guide and getattr(self.provider, "supports_tools", False)
+        tools = acting_tools() if tool_mode else []
+        if tool_mode:
+            prompt += TOOLS_INSTRUCTION
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -1892,7 +1902,12 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = self.provider.stream(
+            messages,
+            images=images,
+            max_tokens=self.cfg.max_tokens,
+            **({"tools": tools} if tool_mode else {}),
+        )
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1977,6 +1992,25 @@ class Brain:
                     raise ProviderError("the planner returned no text")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
+                    # 026-B5: a model with acting tools sometimes replies in
+                    # plain text. A question back to the person, or an answer
+                    # to a question the person asked, is shown as a say line
+                    # (the app keeps listening for the answer or shows the
+                    # answer card). Plain text for an action task stays
+                    # feedback, so it never becomes an answer card.
+                    reply = " ".join("".join(text_parts).split())
+                    if tool_mode and n_cmds == 0 and reply and not self._stopping():
+                        question_back = looks_like_question(reply)
+                        if question_back or is_question_request(self.task):
+                            said = parse_line(
+                                f"say {quote(reply)}",
+                                width=frame.width,
+                                height=frame.height,
+                                elements=table if table else None,
+                            )
+                            if isinstance(said, Command):
+                                handle([said], self.clock.now(), line_start)
+                                self._plain_answer = not question_back
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -2406,6 +2440,7 @@ class Brain:
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
+            self._plain_answer = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2468,7 +2503,12 @@ class Brain:
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
-                # answers with a new request.
+                # answers with a new request. A plain-text answer to the
+                # person's question is a finished task, not a question back.
+                if self._plain_answer:
+                    result.status, result.summary = "done", self.said[-1] if self.said else ""
+                    self._log("answered", turn=turn, said=result.summary)
+                    break
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break

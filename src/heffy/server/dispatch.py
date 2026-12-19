@@ -14,6 +14,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
+from ..decide.acting_tools import looks_like_question
 from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
     COORD_VERBS,
@@ -885,6 +886,11 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+# 026-B5: how soon after a question back to the person the next request
+# counts as the answer that continues the same task.
+FOLLOWUP_TTL_S = 60.0
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
@@ -1152,13 +1158,45 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
-    async def _turn(self, turn):
-        result = await super()._turn(turn)
+    def _close_plain(self, text: str) -> str:
+        """A short one-line copy of the model's or user's words for the
+        follow-up hint, fenced markers removed."""
+        clean = " ".join(str(text).split())
+        for marker in ("<<<", ">>>"):
+            clean = clean.replace(marker, "")
+        return clean[:400]
+
+    async def run(self, task):
+        """026-B5: a question back keeps the conversation going. When the
+        next request arrives soon after the model asked the person a question,
+        the planner is told what the original task and question were, so the
+        answer continues the same task."""
+        s = self.executor.s
+        context = getattr(s, "followup_context", None)
+        if context is not None:
+            when, mode, earlier, question = context
+            if s.clock.now() - when <= FOLLOWUP_TTL_S and s.mode == mode:
+                hint = (
+                    "The person is answering your earlier question, so this continues the same task. "
+                    f"Their original request was: {earlier!r}. You asked: {question!r}. "
+                    f"Their answer is: {self._close_plain(task)!r}. Carry out the original request with that answer."
+                )
+                self.hints.append(hint)
+                self.private_hints.append(hint)
+            s.followup_context = None
+        result = await super().run(task)
+        if result.status == "asked" and looks_like_question(result.summary or ""):
+            s.followup_context = (
+                s.clock.now(),
+                s.mode,
+                self._close_plain(task),
+                self._close_plain(result.summary or ""),
+            )
         await self.report_updates()
         return result
 
-    async def run(self, task):
-        result = await super().run(task)
+    async def _turn(self, turn):
+        result = await super()._turn(turn)
         await self.report_updates()
         return result
 
