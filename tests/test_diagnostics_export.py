@@ -43,20 +43,27 @@ def _is_redaction_env(name: str) -> bool:
     )
 
 
+@pytest.fixture(autouse=True)
+def isolate_owner_secrets(monkeypatch):
+    """No test in this file may depend on the owner's keys or proxy secrets."""
+    from heffy import net
+
+    for name in list(os.environ):
+        if _is_redaction_env(name):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(net, "_proxy", "")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+
+
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
     from heffy import config as config_module
     from heffy import home as home_module
-    from heffy import net
 
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     local = tmp_path / "local"
     (local / "Heffy" / "logs").mkdir(parents=True)
-    # Never let the owner's provider keys or proxy passwords into these tests.
-    for name in list(os.environ):
-        if _is_redaction_env(name):
-            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
@@ -65,8 +72,6 @@ def fake_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     monkeypatch.setenv("HEFFY_DATA_DIR", str(home / ".heffy"))
     monkeypatch.setenv("HEFFY_KEYCHAIN_SERVICE", f"dev.heffy.test-{tmp_path.name}")
-    monkeypatch.setattr(net, "_proxy", "")
-    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
     cwd_config = tmp_path / "heffy.toml"
     user_config = home / ".config" / "heffy" / "config.toml"
     monkeypatch.setattr(config_module, "CWD_CONFIG", cwd_config)
