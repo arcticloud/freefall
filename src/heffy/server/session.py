@@ -677,7 +677,6 @@ class Session(WakeListening):
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -821,10 +820,10 @@ class Session(WakeListening):
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    await self.emit("error", code="audio_busy", message="Heffy is still finishing the last request.")
                     return
                 if not self.audio:
-                    await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    await self.emit("error", code="audio_empty", message="Hold the talk keys while you speak.")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).

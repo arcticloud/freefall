@@ -183,10 +183,10 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
 
     async def run():
         async with client() as (ws, s):
-            # Silence: nothing transcribed.
+            # Silence: nothing transcribed, no error banner: Heffy keeps listening.
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x00" * 4000)
             await send(ws, "input.audio.end")
-            messages.append((await until(ws, "error", code="audio"))["message"])
+            await asyncio.sleep(0.2)
             # A tap with no audio.
             await send(ws, "input.audio.end")
             messages.append((await until(ws, "error", code="audio_empty"))["message"])
@@ -201,7 +201,7 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
             messages.append((await until(ws, "error", code="audio"))["message"])
 
     asyncio.run(run())
-    assert messages[0] == "No speech heard"
-    assert messages[2] == "Over 120 s. Say it in parts."
+    assert messages[0] == "Hold the talk keys while you speak."
+    assert messages[1] == "Over 120 s. Say it in parts."
     assert all(0 < len(m) <= LIMIT for m in messages), messages
-    assert len("Still transcribing, try again") <= LIMIT  # audio_busy (test_issue264_ptt)
+    assert len("Heffy is still finishing the last request.") <= LIMIT  # audio_busy (test_issue264_ptt)

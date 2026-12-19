@@ -5648,3 +5648,28 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
     h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
     assert!(h.ctl.view().dry_run.is_some());
 }
+
+/// B1 (owner bug 1): with only an Anthropic key saved (and the fake brain
+/// standing in for the provider), the panel state has no Live or Gemini
+/// notice and Do it can be chosen at once.
+#[test]
+fn only_an_anthropic_key_shows_no_live_or_gemini_notice_and_do_it_is_enabled() {
+    let mut h = harness_with(Settings { provider: "anthropic:claude-haiku-5-5".into(), ..accepted() });
+    h.act(UiAction::SaveKey { env: "ANTHROPIC_API_KEY".into(), value: "sk-ant-fake".into() });
+    h.ctl.start();
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    let v = h.ctl.view().clone();
+    assert_eq!(v.connect.needed, None, "the Anthropic key is enough: {:?}", v.connect.needed);
+    assert_eq!(v.cant_think, None);
+    let other_provider = |n: &str| {
+        let low = n.to_lowercase();
+        low.contains("live") || low.contains("gemini")
+    };
+    assert!(!v.notices.iter().any(|n| other_provider(n)), "{:?}", v.notices);
+    h.act(UiAction::ChooseStartMode { mode: "drive".into() });
+    let v = h.ctl.view();
+    assert_eq!(v.mode, "drive", "Do it is enabled with the Anthropic key");
+    assert!(h.ctl.settings().drive_consent);
+    assert!(!v.notices.iter().any(|n| other_provider(n)), "{:?}", v.notices);
+}

@@ -367,6 +367,10 @@ input[type="range"]:disabled { opacity: 0.4; }
 .p-line .icon { width: 14px; height: 14px; margin-top: 2px; }
 .p-notice .icon { color: var(--warn); }
 .p-notice .link { margin-left: auto; flex: none; font-size: 13px; }
+/* 026-B1-messages start */
+.p-notice .sel { flex: 1 1 auto; min-width: 0; }
+.p-notice .link { white-space: nowrap; }
+/* 026-B1-messages end */
 
 /* Built-in updates: the notice before the first check, and a downloaded update. */
 .p-upd { margin-top: 8px; padding: 12px 14px; border-radius: var(--r-card); background: var(--layer); border: 1px solid var(--stroke); flex: none; }
