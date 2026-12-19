@@ -66,7 +66,9 @@ def test_every_relative_link_resolves_and_stays_russian_for_guide_pages() -> Non
             destination = (page.parent / path_part).resolve()
             assert destination.exists(), f"{page.name}: link {target!r} resolves to {destination}, which is missing"
             if destination.name in GUIDE_PAGE_NAMES:
-                assert destination.parent == RU.resolve(), f"{page.name}: guide link {target!r} leaves the Russian folder"
+                assert destination.parent == RU.resolve(), (
+                    f"{page.name}: guide link {target!r} leaves the Russian folder"
+                )
 
 
 def blocks_after_code_removal(text: str) -> list[str]:
