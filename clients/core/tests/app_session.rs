@@ -1696,7 +1696,9 @@ fn a_filler_only_timeout_reaches_the_app_through_the_client_driver() {
     let (h, mut brain, _) = held_wake_driver(i32::MAX);
     brain.say("wake.detected", json!({"word": "Heffy", "at": 1.0}));
     brain.say("wake.ended", json!({"heard": false}));
-    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: false })));
+    wait_for(&h.rx, |e| {
+        matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: false }))
+    });
     brain.say("wake.ended", json!({"heard": false}));
     std::thread::sleep(Duration::from_millis(150));
     let mut extra = 0;
@@ -1711,7 +1713,9 @@ fn a_filler_only_timeout_reaches_the_app_through_the_client_driver() {
     brain.say("wake.detected", json!({"word": "Heffy", "at": 9.0}));
     wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeDetected(_)));
     brain.say("wake.ended", json!({"heard": true}));
-    wait_for(&h.rx, |e| matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true })));
+    wait_for(&h.rx, |e| {
+        matches!(e, SessionEvent::WakeEnded(WakeEnded { heard: true }))
+    });
     h.shutdown();
 }
 
