@@ -29,7 +29,7 @@ def _cfg(**kw):
     ],
 )
 def test_self_hosted_server_on_a_loopback_host_is_allowed(url):
-    cfg = _cfg(provider="ollama:llama3", base_urls={"ollama": url})
+    cfg = _cfg(base_urls={"ollama": url})  # configured provider stays fake, so only the loopback rule allows it
     assert egress.is_local("provider", "ollama:llama3", cfg)
     assert egress.check("provider", "ollama:llama3", cfg) == "ollama:llama3"
 

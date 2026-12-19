@@ -109,7 +109,8 @@ def test_spot_of_none_or_empty_and_launcher_without_a_record():
     assert gate.launcher_submit(parse_line("click 1 2"), Verdict("allow")) is None
 
 
-def test_launcher_floor_ignores_held_modifiers():
+def test_launcher_floor_ignores_held_modifiers(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
     gate = SafetyGate(platform="windows")
     assert gate.launcher_floor(parse_line("hold cmd"), []) == ""
 

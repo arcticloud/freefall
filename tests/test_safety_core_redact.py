@@ -29,64 +29,88 @@ def _clean_redaction(monkeypatch):
 
 # ---------------------------------------------------------------- known shapes
 @pytest.mark.parametrize(
-    "body",
+    "body, expected",
     [
-        "Authorization: Bearer " + _token("abc123", "def456"),
-        "Authorization: Basic " + _token("abc123", "def456"),
-        '{"authorization": "Token ' + _token("abc123", "def456") + '"}',
-        "authorization=ApiKey " + _token("abc123", "def456"),
-        "Authorization: API-Key " + _token("abc123", "def456"),
-        "Authorization: OAuth " + _token("abc123", "def456"),
-        "Authorization: Digest " + _token("abc123", "def456"),
-        "Authorization: Negotiate " + _token("abc123", "def456"),
-        "Authorization: Hawk " + _token("abc123", "def456"),
-        "Authorization: Mutual " + _token("abc123", "def456"),
-        "Authorization: HOBA " + _token("abc123", "def456"),
-        "Authorization: MAC " + _token("abc123", "def456"),
-        "Authorization: HMAC " + _token("abc123", "def456"),
-        "Authorization: AWS4-HMAC-SHA256 " + _token("abc123", "def456"),
-        "Authorization: SCRAM-SHA-256 " + _token("abc123", "def456"),
-        "Authorization: MysteryScheme " + _token("abc123", "def456"),
-        "https://x.test/v1?key=" + _token("querykey", "123456"),
-        "https://x.test/v1?api" + "_key=" + _token("querykey", "123456"),
-        "https://x.test/v1?apikey=" + _token("querykey", "123456"),
-        "https://x.test/v1?access_token=" + _token("querykey", "123456"),
-        "https://x.test/v1?token=" + _token("querykey", "123456"),
-        "https://x.test/v1?secret=" + _token("querykey", "123456"),
-        "https://x.test/v1?sig=" + _token("querykey", "123456"),
-        "https://x.test/v1?signature=" + _token("querykey", "123456"),
-        "https://x.test/v1?x-amz-signature=" + _token("querykey", "123456"),
-        "https://x.test/v1?x-amz-security-token=" + _token("querykey", "123456"),
-        "https://x.test/v1?x-amz-credential=" + _token("querykey", "123456"),
-        "https://x.test/v1?x-goog-signature=" + _token("querykey", "123456"),
-        "https://x.test/v1?x-goog-credential=" + _token("querykey", "123456"),
-        "x-api-key: " + _token("headerkey", "123456"),
-        "x-goog-api-key: " + _token("headerkey", "123456"),
-        '"api_key": "' + _token("headerkey", "123456") + '"',
-        "access_token=" + _token("headerkey", "123456"),
-        "Signature=" + _token("deadbeef", "cafebabe"),
-        "AccountKey=" + _token("accountkey", "/+=="),
-        "SharedAccessKey=" + _token("sharedkey", "123456"),
-        "SharedAccessSignature=" + _token("sharedsig", "123456"),
-        _token("s", "k-", "abcdefgh12345678"),
-        _token("s", "k-or-v1-", "abcdefgh12345678"),
-        _token("s", "k-ant-api03-", "abcdefgh12345678"),
-        _token("xoxb-", "abcdefgh12345678"),
-        _token("xoxp-", "abcdefgh12345678"),
-        _token("xoxa-", "abcdefgh12345678"),
-        _token("xoxo-", "abcdefgh12345678"),
-        _token("xoxs-", "abcdefgh12345678"),
-        _token("xoxr-", "abcdefgh12345678"),
-        _token("vck_", "abcdefgh1234567890"),
-        _token("AIza", "abcdefghijklmnopqrstuvwxyz123456789"),
-        ".".join(["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJlMTIzNDU2"]),
+        ("Authorization: Bearer " + _token("abc123", "def456"), "Authorization: Bearer " + MARK),
+        ("Authorization: Basic " + _token("abc123", "def456"), "Authorization: Basic " + MARK),
+        (
+            '{"authorization": "Token ' + _token("abc123", "def456") + '"}',
+            '{"authorization":' + MARK + '"Token ' + MARK + '"}',
+        ),
+        ("authorization=ApiKey " + _token("abc123", "def456"), "authorization=ApiKey " + MARK),
+        ("Authorization: API-Key " + _token("abc123", "def456"), "Authorization: API-Key " + MARK),
+        ("Authorization: OAuth " + _token("abc123", "def456"), "Authorization: OAuth " + MARK),
+        ("Authorization: Digest " + _token("abc123", "def456"), "Authorization: Digest " + MARK),
+        ("Authorization: Negotiate " + _token("abc123", "def456"), "Authorization: Negotiate " + MARK),
+        ("Authorization: Hawk " + _token("abc123", "def456"), "Authorization: Hawk " + MARK),
+        ("Authorization: Mutual " + _token("abc123", "def456"), "Authorization: Mutual " + MARK),
+        ("Authorization: HOBA " + _token("abc123", "def456"), "Authorization: HOBA " + MARK),
+        ("Authorization: MAC " + _token("abc123", "def456"), "Authorization: MAC " + MARK),
+        ("Authorization: HMAC " + _token("abc123", "def456"), "Authorization: HMAC " + MARK),
+        ("Authorization: AWS4-HMAC-SHA256 " + _token("abc123", "def456"), "Authorization: AWS4-HMAC-SHA256 " + MARK),
+        ("Authorization: SCRAM-SHA-256 " + _token("abc123", "def456"), "Authorization: SCRAM-SHA-256 " + MARK),
+        ("Authorization: MysteryScheme " + _token("abc123", "def456"), "Authorization: " + MARK),
+        ("https://x.test/v1?key=" + _token("querykey", "123456"), "https://x.test/v1?key=" + MARK),
+        (
+            "https://x.test/v1?api" + "_key=" + _token("querykey", "123456"),
+            "https://x.test/v1?api" + "_key=" + MARK,
+        ),
+        ("https://x.test/v1?apikey=" + _token("querykey", "123456"), "https://x.test/v1?apikey=" + MARK),
+        (
+            "https://x.test/v1?access_token=" + _token("querykey", "123456"),
+            "https://x.test/v1?access_token=" + MARK,
+        ),
+        ("https://x.test/v1?token=" + _token("querykey", "123456"), "https://x.test/v1?token=" + MARK),
+        ("https://x.test/v1?secret=" + _token("querykey", "123456"), "https://x.test/v1?secret=" + MARK),
+        ("https://x.test/v1?sig=" + _token("querykey", "123456"), "https://x.test/v1?sig=" + MARK),
+        ("https://x.test/v1?signature=" + _token("querykey", "123456"), "https://x.test/v1?signature=" + MARK),
+        (
+            "https://x.test/v1?x-amz-signature=" + _token("querykey", "123456"),
+            "https://x.test/v1?x-amz-signature=" + MARK,
+        ),
+        (
+            "https://x.test/v1?x-amz-security-token=" + _token("querykey", "123456"),
+            "https://x.test/v1?x-amz-security-token=" + MARK,
+        ),
+        (
+            "https://x.test/v1?x-amz-credential=" + _token("querykey", "123456"),
+            "https://x.test/v1?x-amz-credential=" + MARK,
+        ),
+        (
+            "https://x.test/v1?x-goog-signature=" + _token("querykey", "123456"),
+            "https://x.test/v1?x-goog-signature=" + MARK,
+        ),
+        (
+            "https://x.test/v1?x-goog-credential=" + _token("querykey", "123456"),
+            "https://x.test/v1?x-goog-credential=" + MARK,
+        ),
+        ("x-api-key: " + _token("headerkey", "123456"), "x-api-key: " + MARK),
+        ("x-goog-api-key: " + _token("headerkey", "123456"), "x-goog-api-key: " + MARK),
+        ('"api_key": "' + _token("headerkey", "123456") + '"', '"api_key": "' + MARK + '"'),
+        ("access_token=" + _token("headerkey", "123456"), "access_token=" + MARK),
+        ("Signature=" + _token("deadbeef", "cafebabe"), "Signature=" + MARK),
+        ("AccountKey=" + _token("accountkey", "/+=="), "AccountKey=" + MARK),
+        ("SharedAccessKey=" + _token("sharedkey", "123456"), "SharedAccessKey=" + MARK),
+        ("SharedAccessSignature=" + _token("sharedsig", "123456"), "SharedAccessSignature=" + MARK),
+        (_token("s", "k-", "abcdefgh12345678"), MARK),
+        (_token("s", "k-or-v1-", "abcdefgh12345678"), MARK),
+        (_token("s", "k-ant-api03-", "abcdefgh12345678"), MARK),
+        (_token("xoxb-", "abcdefgh12345678"), MARK),
+        (_token("xoxp-", "abcdefgh12345678"), MARK),
+        (_token("xoxa-", "abcdefgh12345678"), MARK),
+        (_token("xoxo-", "abcdefgh12345678"), MARK),
+        (_token("xoxs-", "abcdefgh12345678"), MARK),
+        (_token("xoxr-", "abcdefgh12345678"), MARK),
+        (_token("vck_", "abcdefgh1234567890"), MARK),
+        (_token("AIza", "abcdefghijklmnopqrstuvwxyz123456789"), MARK),
+        (
+            ".".join(["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJlMTIzNDU2"]),
+            MARK,
+        ),
     ],
 )
-def test_every_known_secret_shape_is_scrubbed(body):
-    out = redact(body)
-    assert MARK in out
-    for piece in ("abcdefgh12345678", "querykey", "headerkey", "deadbeef", "cafebabe", "accountkey", "c2lnbmF0dXJl"):
-        assert piece not in out
+def test_every_known_secret_shape_is_scrubbed(body, expected):
+    assert redact(body) == expected
 
 
 # ---------------------------------------------------------------- configured values
@@ -102,9 +126,10 @@ def test_configured_and_remembered_env_values_are_scrubbed(monkeypatch):
     out = redact(f"one={first} two={second}")
     assert first not in out and second not in out and out.count(MARK) == 2
 
+    remembered = _token("remembered", "secret-value")
+    monkeypatch.setenv("EXPLICIT_NAME", remembered)
     r.remember_env("EXPLICIT_NAME")
-    monkeypatch.setenv("EXPLICIT_NAME", _token("remembered", "secret-value"))
-    assert "remembered" in redact("value remembered")
+    assert redact(f"before {remembered} after") == f"before {MARK} after"
     r.remember_env("")  # ignored
     assert "" not in r._extra_envs
 
@@ -164,9 +189,10 @@ def test_long_random_tokens_and_masks_are_scrubbed():
     random_piece = _token("abcd1234", "efgh5678")
     masked = _token("gsk_ab12", "****************", "wxyz")
     b64 = _token("Ab3dE5fG7h", "I9jK1lM2nO", "4pQ6rS8tU0", "vW+/=")
-    out = scrub_long_tokens(f"{random_piece} {masked} {b64}")
-    assert random_piece not in out and masked not in out and b64 not in out
-    assert out == f"{MARK} {MARK} {MARK}"
+    separated = _token("Ab3dE5", "+fG7hI9", "/jK1lM2n", "+O4pQ6rS", "/tU0vW=")
+    out = scrub_long_tokens(f"{random_piece} {masked} {b64} {separated}")
+    assert random_piece not in out and masked not in out and b64 not in out and separated not in out
+    assert out == f"{MARK} {MARK} {MARK} {MARK}"
 
 
 def test_support_ids_and_ordinary_tokens_are_kept():
@@ -256,6 +282,8 @@ def test_url_end_and_origin_edge_cases():
     assert origin("(https://h/x)") == "https://h/…)"
     assert origin("https://h/x).") == "https://h/…)."
     assert origin("https://h/x/") == "https://h/…"
+    assert origin("https://h/path(foo)/x") == "https://h/…"
+    assert origin("https://h/x.") == "https://h/…."
     assert origin("https://h") == "https://h"
     assert origin("https://u:p@h/x") == "https://h/…"
     assert origin("https:///x") == "[url]"

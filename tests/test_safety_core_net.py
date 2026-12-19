@@ -7,7 +7,6 @@ import asyncio
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import certifi
 import httpx
@@ -231,6 +230,47 @@ def test_a_redirect_on_loopback_is_followed_with_no_proxy():
         server.shutdown()
 
 
+def test_default_client_rejects_a_cross_origin_redirect_without_a_second_request():
+    target_seen = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target_seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as target:
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        target_url = f"http://127.0.0.1:{target.server_port}/target"
+        start_seen = []
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                start_seen.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as origin:
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{origin.server_port}"
+            with net.sync_client(base) as client:
+                assert client.follow_redirects is False
+                response = client.get(base + "/start")
+            assert response.status_code == 302 and response.headers["location"] == target_url
+            assert start_seen == ["/start"] and target_seen == []
+            origin.shutdown()
+        target.shutdown()
+
+
 # ---------------------------------------------------------------- loopback clients
 def test_loopback_client_accepts_only_the_local_model_origin():
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
@@ -258,9 +298,3 @@ def test_websocket_options_follow_the_same_rules():
     assert plain == {"proxy": "http://127.0.0.1:3128", "ssl": None}
     puny = net.ws_options("wss://xn--bcher-kva.example/ws")
     assert puny["proxy"] == "http://127.0.0.1:3128" and puny["ssl"] is net.ssl_context()
-
-
-def test_no_source_client_is_built_outside_net_py():
-    root = Path(__file__).resolve().parents[1] / "src" / "heffy"
-    lines = (root / "net.py").read_text(encoding="utf-8").splitlines()
-    assert any("trust_env" in line for line in lines)

@@ -85,11 +85,24 @@ def test_frame_guard_holds_unknown_sizes_and_trips_after_the_limit(monkeypatch):
     assert not g(frame) and g.held == 2
     assert not g.tripped  # 1.0 s is not over the limit
     now[0] = 12.1
-    assert g.held_too_long() and g.tripped and "unknown size" in g.tripped
+    assert not g(frame) and g.held == 3
+    assert g.tripped and "unknown size" in g.tripped
+    assert g.held_too_long()
     # A tripped guard refuses later frames and counts them as blocked.
     before = g.blocked
     assert not g(frame) and g.blocked == before + 1
     assert g.held_too_long()
+
+
+def test_frame_guard_held_too_long_trips_without_a_new_frame(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(privacy.time, "monotonic", lambda: now[0])
+    g = FrameGuard([[10, 10, 31, 31]], size=(100, 50))
+    frame = _white_box(10, 10, 40, 40, size=(200, 120))
+    g.max_held_s = 1.0
+    assert not g(frame)
+    now[0] = 11.1
+    assert g.held_too_long() and "unknown size" in g.tripped
 
 
 def test_frame_guard_log_is_capped_and_passing_frames_count(monkeypatch):
