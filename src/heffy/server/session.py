@@ -51,6 +51,14 @@ HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+# 026-B2: the error codes that are true only in one mode. They stop applying
+# as soon as the mode changes, so they go out with that mode's tag and the
+# client drops them with the mode (Session.emit). Guide never acts, so its
+# refusal is true only in Guide. The scripted Demo model's refusal
+# (`dry_run_only`) is NOT tagged: it arrives while Drive or Background is
+# chosen and says exactly that the person must switch, so it has to stay
+# visible there.
+ONLY_IN_MODE = {"guide_mode": "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
@@ -452,6 +460,20 @@ class Session(WakeListening):
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        # 026-B2: a notice that belongs to one mode passes `mode=`; it goes
+        # out only while this session runs in that mode, and the tag itself
+        # never reaches the client. The errors that are true only in one
+        # mode get their tag here, so every producer of them is guarded:
+        # the scripted (fake:) planner refuses to act outside Dry-run, and
+        # Guide never acts.
+        if kind == "error" and "mode" not in data:
+            if (m := ONLY_IN_MODE.get(data.get("code"))) is not None:
+                data["mode"] = m
+            elif "Guide mode never acts" in str(data.get("message", "")):
+                data["mode"] = "guide"
+        only = data.pop("mode", None)
+        if only is not None and only != self.mode:
+            return
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -472,9 +494,13 @@ class Session(WakeListening):
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, again=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
+        if again and value == self.status:
+            # 0.2.5 review: a push to talk that heard nothing must still end
+            # with its completion event, even when the label did not change.
+            self.status = ""  # send the event again though the label is the same
         if value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
@@ -750,7 +776,22 @@ class Session(WakeListening):
                 # needs the stripped request as the exact title for a launch.
                 text = strip_name(text, wake_word)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                # Nothing was said: end the push to talk quietly, with no
+                # error and no banner. While a task runs, "Listening" would
+                # tell the app the task ended, so it would drop queued work,
+                # let go of held keys and deny pending questions while the
+                # task keeps running here: send the task's own label again
+                # instead. With no task, the completion label is the app's
+                # signal to leave "Thinking" for idle. (After the name the
+                # request already ended with `wake.ended`; this clears the
+                # pill it left waiting.)
+                if self.turn_busy():
+                    keep = self.status
+                    if keep in ("", "Listening", "Paused"):
+                        keep = "Working"
+                    await self.label(keep, again=True)
+                else:
+                    await self.label("Listening", again=True)
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -901,10 +942,10 @@ class Session(WakeListening):
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    await self.emit("error", code="audio_busy", message="Heffy is still finishing that request.")
                     return
                 if not self.audio:
-                    await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    await self.emit("error", code="audio_empty", message="Hold the talk keys while you speak.")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
@@ -1927,8 +1968,11 @@ class Session(WakeListening):
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
                 log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
-                raise LiveStartError(str(exc)) from None
+                # Every Live failure leads with "Live could not start:", so the
+                # app's notice table can tell it from a task failure.
+                reason = f"Live could not start: {exc}"
+                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=reason)
+                raise LiveStartError(reason) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.

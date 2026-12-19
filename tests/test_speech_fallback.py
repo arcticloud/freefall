@@ -132,7 +132,9 @@ def test_silence_never_asks_for_a_fallback(monkeypatch):
         return events
 
     events = asyncio.run(run())
-    assert events == [("error", {"code": "audio", "message": "No speech heard"})]
+    # 026-B2: silence ends push to talk quietly: the completion label again,
+    # no error and no fallback attempt.
+    assert events == [("computer.label.updated", {"label": "Listening"})]
 
 
 def test_downloaded_picks_a_ready_model_other_than_the_configured_one(monkeypatch):
@@ -201,7 +203,9 @@ def test_a_spoken_stop_word_from_the_app_stops_like_the_brains_own(word):
 
 def test_a_spoken_noise_tag_from_the_app_starts_nothing():
     started, _, events, _ = _receive({"text": "[BLANK_AUDIO]", "spoken": True})
-    assert not started and events == [("error", {"code": "audio", "message": "No speech heard"})]
+    # 026-B2: nothing was said ends push to talk quietly: the completion label
+    # again, no error banner.
+    assert not started and events == [("computer.label.updated", {"label": "Listening"})]
 
 
 def test_typed_text_is_unchanged_by_the_spoken_path():
