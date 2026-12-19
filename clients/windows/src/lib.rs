@@ -69,18 +69,38 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// Exit code of a command-line start refused with administrator rights (or
+/// one whose token could not be checked); distinct from the usage code 2.
+pub const EXIT_ELEVATED: i32 = 77;
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    // The current folder is System32 before anything else runs (S2).
+    // Save the folder the person started in before hardening moves us to System32 (S2).
+    let started_in = std::env::current_dir().ok();
     #[cfg(windows)]
     if let Err(e) = win::harden_process() {
         eprintln!("{e}");
         return 1;
     }
+    // Helpers and agents never act with administrator rights, and they say
+    // so without a dialog: one line on the console, a code of its own,
+    // before anything is dispatched.
+    #[cfg(windows)]
+    match win::process_elevated() {
+        Ok(false) => {}
+        Ok(true) => {
+            eprintln!("Heffy's command line does not run with administrator rights. Start Heffy normally instead.");
+            return EXIT_ELEVATED;
+        }
+        Err(e) => {
+            eprintln!("Heffy's command line could not check its Windows permissions ({e}), so it stopped.");
+            return EXIT_ELEVATED;
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `mcp` and `doctor`: Heffy for coding agents (agent.rs).
-    if let Some(command) = agent::parse(&args) {
+    // `mcp`, `doctor` and `diagnostics export`: Heffy for coding agents (agent.rs).
+    if let Some(command) = agent::parse_with_cwd(&args, started_in.as_deref()) {
         return match command {
             Ok(command) => agent::run(command, &std::env::current_exe().unwrap_or_default()),
             Err(e) => {

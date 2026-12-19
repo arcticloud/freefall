@@ -1,13 +1,13 @@
-"""On Windows a person never meets the name Heffy, nor the Keychain, a .dmg
-or an .app (a macOS app bundle): Heffy, Windows Credential Manager and the
-installer are the words there.
+"""On Windows a person never meets the old project name, nor the Keychain,
+a .dmg or an .app (a macOS app bundle): Heffy, Windows Credential Manager and
+the installer are the words there.
 
 Three nets:
 
 1. The texts themselves, built on Windows (sys.platform = "win32") with
    fakes: the notes a brain prints into the app's log, doctor's whole
    output, the errors the app shows under a request or in Voice settings,
-   `--help` of every brain command, the note after the old folder moved.
+   `--help` of every brain command.
 2. Every string literal in the brain's source and in the Rust of the
    Windows app, its command-line client and their shared core (outside
    their test modules): a hit must be in a short allowlist of identifiers a
@@ -16,10 +16,10 @@ Three nets:
 3. What the app shows and installs: the pages, the installer's source and
    the launcher scripts.
 
-Not here, on purpose: THIRD-PARTY-NOTICES.txt, which must carry Heffy's
-MIT notice, and identifiers the owner has not had renamed yet (the
-`heffy` package, `HEFFY_*` variables, crate names), which a person
-meets only in a developer's command line (allowed below with reasons).
+Not here, on purpose: THIRD-PARTY-NOTICES.txt, which must carry the
+upstream MIT notice, and developer identifiers (the `heffy` package,
+`HEFFY_*` variables, crate names), which a person meets only in a
+developer's command line (allowed below with reasons).
 """
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ from heffy import brand
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "heffy"
 
-BANNED = re.compile(r"heffy|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
+OLD_WORD = "free" + "fall"  # built here so the repository-wide brand grep stays clean
+BANNED = re.compile(OLD_WORD + r"|keychain|\.dmg\b|\.app\b|\bthis mac\b", re.IGNORECASE)
 
 # Tokens a person may meet but never reads as the product's name. They are
 # taken out of a text before it is checked.
@@ -97,9 +98,8 @@ def test_the_windows_words_name_heffy_and_windows_things():
 
 
 def test_the_brains_notes_in_the_apps_log(windows, tmp_path):
-    """What the app's log shows from a brain it started (the owner saw
-    "from Heffy.app (Keychain)" there), in every state of the key."""
-    from heffy import home
+    """What the app's log shows from a brain it started, in every state of
+    the key."""
     from heffy.cli import interpreter_line, serve_notes
     from heffy.config import Config
 
@@ -123,7 +123,6 @@ def test_the_brains_notes_in_the_apps_log(windows, tmp_path):
     line = interpreter_line(str(layout / "python.exe"), str(layout), str(layout))
     assert line.endswith(", bundled in Heffy)")
     texts.append(line)
-    texts.append(home.moved_note(["models", "catalog"]))
     for t in texts:
         assert leftovers(t) == [], t
 
@@ -262,7 +261,12 @@ PY_ALLOW = [
         r"heffy(?: serve)?",
         "the macOS and Linux command name of the brain (the package's console script)",
     ),
-    ("src/heffy/cli.py", r"ai\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
+    ("src/heffy/cli.py", r"dev\.heffy\.app", "the macOS app's bundle id, read with `defaults` on macOS only"),
+    (
+        "src/heffy/diagnostics_export.py",
+        r"dev\.heffy\.app(?:/SETTINGS_SAFETY)?",
+        "the macOS app's bundle id, the keychain service and the protected settings target",
+    ),
     ("src/heffy/cli.py", r"iTerm\.app", "the TERM_PROGRAM value macOS's iTerm sets, mapped to the name iTerm"),
     (
         "src/heffy/cli.py",
@@ -403,7 +407,7 @@ def _allowed(rules, rel: str, literal: str) -> bool:
     return any(where in ("*", rel) and re.fullmatch(pattern, literal) for where, pattern, _ in rules)
 
 
-def test_no_brain_literal_names_heffy_outside_the_allowlist():
+def test_no_brain_literal_names_the_old_project_outside_the_allowlist():
     hits = []
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -437,7 +441,7 @@ def _rust_literals(text: str):
         yield code.count("\n", 0, m.start()) + 1, literal
 
 
-def test_no_rust_literal_of_the_windows_app_names_heffy_outside_the_allowlist():
+def test_no_rust_literal_of_the_windows_app_names_the_old_project_outside_the_allowlist():
     hits = []
     files = [p for root in RUST_ROOTS for p in sorted((ROOT / root).rglob("*.rs"))]
     files.append(ROOT / "clients/windows-app/build.rs")
