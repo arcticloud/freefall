@@ -101,6 +101,8 @@ struct Recorder {
     away: bool,
     /// The microphone cannot be opened, and why (S24).
     mic_fail: Option<String>,
+    /// The facts each "Export diagnostics" click asked for (026-L6).
+    diag: Vec<serde_json::Value>,
 }
 
 impl Default for Recorder {
@@ -129,6 +131,7 @@ impl Default for Recorder {
             sound_stops: 0,
             away: false,
             mic_fail: None,
+            diag: Vec::new(),
         }
     }
 }
@@ -192,6 +195,16 @@ struct FakeConnect(Shared);
 impl ConnectPort for FakeConnect {
     fn send(&mut self, req: ConnectReq) {
         self.0.borrow_mut().connect.push(req);
+    }
+}
+
+/// "Export diagnostics" (026-L6): records the facts each click asked for
+/// and reports nothing by itself; the test delivers the port's report the
+/// way the real port's thread does (an `Internal::Diag` and a tick).
+struct FakeDiag(Shared);
+impl crate::controller::ports::DiagPort for FakeDiag {
+    fn export(&self, facts: serde_json::Value) {
+        self.0.borrow_mut().diag.push(facts);
     }
 }
 
@@ -361,6 +374,7 @@ fn harness_at(dir: std::path::PathBuf, rec: Shared) -> Harness {
         speech_models: Box::new(FakeModels(rec.clone())),
         connect: Box::new(FakeConnect(rec.clone())),
         updates: Box::new(update_tests::FakeUpdates),
+        diag: Box::new(FakeDiag(rec.clone())),
         data_dir: dir.clone(),
         local_dir: dir.join("local"),
     };
@@ -5647,4 +5661,73 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
     h.act(UiAction::Ask { text: "scroll down".into() });
     h.event(local_task(2, "done", "scroll down", Some("command"), false, "user"));
     assert!(h.ctl.view().dry_run.is_some());
+}
+
+// ------------------------------------------------------------------ 026-L6
+
+/// "Export diagnostics" (Settings > About): the click asks the port once,
+/// with the app's facts and no key, and the page says it is working.
+#[test]
+fn exporting_diagnostics_asks_the_port_once_with_facts_only() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::ExportDiagnostics {});
+    let r = h.rec.borrow();
+    assert_eq!(r.diag.len(), 1, "one export asked");
+    let facts = &r.diag[0];
+    let text = facts.to_string();
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "the app's version is a fact: {text}");
+    assert!(text.contains("windows_build") && text.contains("arch"), "{text}");
+    assert!(!text.contains("key=") && !text.to_lowercase().contains("apikey"), "no key in the facts: {text}");
+    drop(r);
+    assert_eq!(h.ctl.view().diag.phase, "exporting");
+    // A second click while one runs asks nothing more.
+    h.act(UiAction::ExportDiagnostics {});
+    assert_eq!(h.rec.borrow().diag.len(), 1);
+    assert_eq!(h.ctl.view().diag.phase, "exporting");
+}
+
+/// The port's report is what the page shows, and a cancelled dialog ends
+/// the flow quietly.
+#[test]
+fn the_export_report_reaches_the_about_section() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::ExportDiagnostics {});
+    let saved = h.dir.join("heffy-diagnostics.zip");
+    h.internal
+        .send(Internal::Diag(crate::diag_export::DiagDone {
+            path: Some(saved.clone()),
+            error: None,
+        }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().diag.phase, "saved");
+    assert_eq!(h.ctl.view().diag.path, saved.to_string_lossy());
+    // Another export, and the person closes the Save-as dialog: back to idle.
+    h.act(UiAction::ExportDiagnostics {});
+    h.internal.send(Internal::Diag(crate::diag_export::DiagDone::default())).unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().diag.phase, "idle");
+}
+
+/// A failed export says why, and the next click can try again.
+#[test]
+fn a_failed_export_says_why_and_allows_another() {
+    let mut h = harness_with(accepted());
+    h.ctl.start();
+    h.act(UiAction::ExportDiagnostics {});
+    h.internal
+        .send(Internal::Diag(crate::diag_export::DiagDone {
+            path: None,
+            error: Some("Heffy's export stopped (exit code 1): no brain".into()),
+        }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.ctl.view().diag.phase, "error");
+    assert!(h.ctl.view().diag.error.contains("export stopped"));
+    // After a failure another click asks again.
+    h.act(UiAction::ExportDiagnostics {});
+    assert_eq!(h.rec.borrow().diag.len(), 2);
+    assert_eq!(h.ctl.view().diag.phase, "exporting");
 }

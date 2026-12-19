@@ -410,6 +410,8 @@ pub struct Controller {
     upd: updates::Updates,
 }
 
+#[path = "diag.rs"]
+mod diag;
 #[path = "model_step.rs"]
 mod model_step;
 
@@ -1657,6 +1659,7 @@ impl Controller {
             Internal::Speech(m) => self.on_speech(m),
             Internal::Connect(m) => self.on_connect(m),
             Internal::Update(m) => self.on_update(m),
+            Internal::Diag(d) => self.on_diag_done(d),
         }
     }
 
@@ -1935,6 +1938,7 @@ impl Controller {
             | UiAction::RestartToUpdate { .. }
             | UiAction::UpdateNoticeShown
             | UiAction::UpdateNotice { .. }) => self.on_update_action(a),
+            UiAction::ExportDiagnostics {} => self.on_diag_action(),
             UiAction::HidePanel => self.page(Effect::HidePanel),
             UiAction::Quit { injected } => {
                 log("quit");

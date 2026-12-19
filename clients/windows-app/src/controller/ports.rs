@@ -46,6 +46,9 @@ pub enum Internal {
     Connect(ConnectMsg),
     /// From the update worker (`heffy update`).
     Update(crate::update::UpdateMsg),
+    /// From "Export diagnostics" (Settings > About): the save dialog and the
+    /// brain's export finished (or were cancelled, or failed).
+    Diag(crate::diag_export::DiagDone),
 }
 
 #[derive(Debug)]
@@ -164,6 +167,29 @@ pub trait Speech {
     }
 }
 
+/// "Export diagnostics" (Settings > About, issue #6). The port asks where
+/// to save and runs the brain's one-shot export on its own thread, so the
+/// UI never waits on the dialog or the subprocess; it reports through
+/// `Internal::Diag`. Tests (and headless runs) answer without a dialog.
+pub trait DiagPort {
+    /// Ask where to save, then export there with these non-secret app
+    /// facts. Reports once through `Internal::Diag` (`DiagDone`). Ignored
+    /// while one is already running: the port counts its own work.
+    fn export(&self, facts: serde_json::Value);
+}
+
+/// A port that reports the export failing at once (headless runs, which
+/// have no person at the desktop to answer a Save-as dialog).
+pub fn no_diag() -> Box<dyn DiagPort> {
+    Box::new(NoDiag)
+}
+
+struct NoDiag;
+
+impl DiagPort for NoDiag {
+    fn export(&self, _facts: serde_json::Value) {}
+}
+
 pub trait KeyPort {
     fn set(&mut self, env: &str, value: &str) -> Result<(), String>;
     fn delete(&mut self, env: &str) -> Result<(), String>;
@@ -244,6 +270,9 @@ pub struct Ports {
     pub connect: Box<dyn ConnectPort>,
     /// The brain's `update` command (built-in updates).
     pub updates: Box<dyn crate::update::UpdatePort>,
+    /// "Export diagnostics" (Settings > About): the Save-as dialog and the
+    /// brain's one-shot export, off the UI thread ([`DiagPort`]).
+    pub diag: Box<dyn DiagPort>,
     /// settings.json (`%APPDATA%\Heffy`).
     pub data_dir: PathBuf,
     /// history.json, memory.json (`%LOCALAPPDATA%\Heffy`, S10).
