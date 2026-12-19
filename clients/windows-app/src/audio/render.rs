@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
-    WAVEFORMATEX, eRender,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, IAudioClock, IAudioRenderClient, IMMDevice,
+    IMMDeviceEnumerator, WAVEFORMATEX, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
@@ -180,6 +180,10 @@ impl Drop for VoicePlayer {
 struct Output {
     client: IAudioClient,
     render: IAudioRenderClient,
+    /// The device's own clock, on the shared `Instant` scale: where the
+    /// frames just handed over start sounding (issue #12).
+    clock: super::own_spans::DeviceClock,
+    audio_clock: IAudioClock,
     event: Event,
     fmt: Format,
     frames: u32,
@@ -248,11 +252,14 @@ fn open_output(dev: &IMMDevice) -> Result<Output, String> {
     };
     let frames = unsafe { client.GetBufferSize() }.map_err(|e| spk_err(&e))?;
     let render: IAudioRenderClient = unsafe { client.GetService() }.map_err(|e| spk_err(&e))?;
+    let audio_clock: IAudioClock = unsafe { client.GetService() }.map_err(|e| spk_err(&e))?;
     let event = Event::new()?;
     unsafe { client.SetEventHandle(event.0) }.map_err(|e| spk_err(&e))?;
     Ok(Output {
         client,
         render,
+        clock: super::own_spans::DeviceClock::new(),
+        audio_clock,
         event,
         fmt,
         frames,
@@ -266,6 +273,20 @@ fn open_output(dev: &IMMDevice) -> Result<Output, String> {
 }
 
 impl Output {
+    /// When the frames just handed to the device start sounding: WASAPI's
+    /// device position (raw QPC ticks) on the shared clock. None: the device
+    /// clock could not be read or does not line up with `now`.
+    fn handover_time(&self) -> Option<Instant> {
+        let mut pos = 0u64;
+        let mut qpc = 0u64;
+        unsafe { self.audio_clock.GetPosition(&mut pos, Some(&mut qpc)) }.ok()?;
+        if pos == 0 || qpc == 0 {
+            return None;
+        }
+        let qpc = i64::try_from(qpc).ok()?;
+        super::own_spans::trusted(self.clock.instant_at_qpc(qpc), Instant::now())
+    }
+
     /// Moves queued audio into the device buffer. Returns the device padding
     /// (frames still to be played) after writing.
     fn fill(&mut self, shared: &Shared) -> windows::core::Result<u32> {
@@ -314,6 +335,15 @@ impl Output {
                 }
             }
             self.render.ReleaseBuffer(n as u32, 0)?;
+            // 026-L2-own-audio (issue #12): every sound handed to the device
+            // records the span it will sound for, so `wakesound::verdict` can
+            // leave Heffy's own sounds out. A new sound that goes through the
+            // render device registers itself.
+            if n > 0 {
+                let dur = Duration::from_secs_f64(n as f64 / f64::from(self.fmt.rate));
+                let start = self.handover_time().unwrap_or_else(Instant::now);
+                super::own_spans::register(start, dur);
+            }
         }
         Ok(padding + n as u32)
     }
