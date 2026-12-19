@@ -33,7 +33,7 @@ def crash_columns() -> list[str]:
 
 def test_schema_has_expected_columns_and_no_identifying_columns() -> None:
     columns = crash_columns()
-    assert EXPECTED_COLUMNS <= set(columns)
+    assert set(columns) == EXPECTED_COLUMNS
     for column in columns:
         lower = column.lower()
         assert lower not in {"ip", "email", "name"}
@@ -42,7 +42,7 @@ def test_schema_has_expected_columns_and_no_identifying_columns() -> None:
         assert "name" not in lower
 
 
-def test_schema_rejects_empty_report_id_and_accepts_a_valid_row() -> None:
+def test_schema_accepts_a_valid_row() -> None:
     conn = sqlite3.connect(":memory:")
     try:
         conn.executescript(SCHEMA.read_text(encoding="utf-8"))
@@ -64,7 +64,8 @@ def test_privacy_page_exists_and_is_linked_from_the_footer_only() -> None:
     for phrase in (
         "setup checkbox",
         "during setup",
-        "in settings",
+        "in the heffy version that includes crash reports",
+        "settings > privacy",
         "what is sent",
         "what is never sent",
         "how to turn it off",
@@ -78,6 +79,10 @@ def test_privacy_page_exists_and_is_linked_from_the_footer_only() -> None:
         "transport metadata",
         "does not store it in the crash table",
         "90 days",
+        "up to about a day later",
+        "cloudflare d1 recovery",
+        "row id",
+        "time the server received it",
     ):
         assert phrase in page, phrase
     assert "clears any report" not in page

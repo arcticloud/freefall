@@ -257,6 +257,7 @@ $$('[data-loop-slot]:not(#screen)').forEach(host => {
   const player = $('#player'), saidEl = $('#said'), acts = $('#acts'), chipsEl = $('#chips'), ticks = $('#ticks');
   const stateChip = $('#stateChip'), heroCh = $('[data-bind=hero]'), perch = $('#perch'), screen = $('#screen');
   const wave = $$('.you .wave i'), pp = $('#pp');
+  if (!player || !saidEl || !acts || !chipsEl || !ticks || !stateChip || !heroCh || !screen || !pp) return;
   const LABEL = { idle: 'Ready', wake: 'Heard its name', listening: 'Listening', thinking: 'Thinking', working: 'Working', waiting: 'Waiting for you', done: 'Done' };
   let idx = 0, vid = null, fired = 0, onScreen = false, userPaused = false, waveT = 0, raf = 0;
 

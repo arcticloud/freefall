@@ -18,7 +18,7 @@
 
 <header class="nav" id="nav">
   <div class="wrap nav-in">
-    <a class="mark" href="../index.html" aria-label="Heffy home"><span class="ch" data-ch="plane" data-state="idle" data-static="1" aria-hidden="true"></span>Heffy</a>
+    <a class="mark" href="../index.html" aria-label="Heffy home"><img src="../assets/ch/plane/idle.webp" alt="" width="38" height="38" style="width:38px;height:38px;object-fit:contain" aria-hidden="true">Heffy</a>
     <nav class="nav-links" id="navlinks" aria-label="Sections">
       <a href="../index.html#companions">Companions</a>
       <a href="../index.html#work">Watch it work</a>
@@ -39,7 +39,7 @@
   <div class="wrap">
     <div class="sec-head compact">
       <div><p class="label">Privacy</p><h2>What Heffy sends in a crash report.</h2></div>
-      <p class="lead"><b>Crash reports are off by default.</b> The setup checkbox starts unchecked, and Heffy sends a report only after you tick it during setup or turn crash reports on in Settings. If you leave them off, nothing is sent.</p>
+      <p class="lead"><b>Crash reports are off by default.</b> In the Heffy version that includes crash reports, the setup checkbox starts unchecked, and Heffy sends a report only after you tick it during setup or turn crash reports on in Settings > Privacy. If you leave them off, nothing is sent.</p>
     </div>
 
     <div class="card" style="padding:32px;display:grid;gap:30px;max-width:860px">
@@ -74,12 +74,12 @@
 
       <div>
         <h3>How to turn it off</h3>
-        <p class="sub" style="color:var(--grey);margin:10px 0 0">Open Settings and turn off crash reports. Turning them off stops all new reports. A report that was already on its way when you turned them off may still arrive.</p>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">In the Heffy version that includes crash reports, open Settings > Privacy and turn off crash reports. Turning them off stops all new reports. A report that was already on its way when you turned them off may still arrive.</p>
       </div>
 
       <div>
         <h3>How long it is kept</h3>
-        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. After 90 days the server deletes it automatically. Each saved report holds only the six fields above. The server does not store your IP address with the report.</p>
+        <p class="sub" style="color:var(--grey);margin:10px 0 0">We keep each crash report for 90 days. Cleanup runs once a day, so a report older than 90 days is deleted at the next daily run, up to about a day later. Cloudflare D1 recovery can keep copies of deleted rows for its recovery window. The saved row has the six report fields above plus a row ID and the time the server received it. The server does not store your IP address with the report.</p>
       </div>
     </div>
   </div>
@@ -93,7 +93,6 @@
   </div>
 </footer>
 
-<script src="../assets/ch/manifest.js" defer></script>
 <script src="../assets/app.js" defer></script>
 </body>
 </html>
