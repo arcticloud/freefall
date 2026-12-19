@@ -2,6 +2,13 @@
 
 Each ADR must state its context, list at least three genuinely different
 options, and end with a recommendation. Every link must use https.
+
+On the 026 integration baseline, tests/conftest.py has two inherited Linux
+collection blockers: test_acting_lock.py reads heffy.safety.acting.legacy_lock_path
+and test_install_ps1.py calls ctypes.windll at import time. The autouse fixtures
+also patch heffy.safety.acting.legacy_lock_path and heffy.home.migrate_legacy
+for every test. Run this text-only file with --noconftest to avoid those
+unrelated fixture errors.
 """
 
 from __future__ import annotations
@@ -18,23 +25,6 @@ EXPECTED = {
     "0002-signed-runtime-config.md",
     "0003-opt-in-diagnostics-telemetry.md",
 }
-
-
-@pytest.fixture(autouse=True)
-def _acting_lock_per_test():
-    """Override the shared fixture because these ADR tests touch no lock.
-
-    The integration branch's shared fixture patches attributes that this
-    text-only test does not use, and the local fixture keeps this test
-    runnable on its own.
-    """
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _real_home_folder_never_moves():
-    """Keep these text-only tests independent of the brain's home folder."""
-    yield
 
 
 def adr_files() -> list[Path]:

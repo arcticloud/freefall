@@ -2,7 +2,8 @@
 
 Status: Accepted. The owner decided to send anonymous crash reports only after explicit opt-in, with
 the checkbox in onboarding unchecked by default, to the project's own server, covered by a privacy
-policy.
+policy. Each report has exactly six fields: `app_version`, `os_build`, `arch`, `error_code`, the
+redacted `stack`, and a random `report_id`, and reports are kept for 90 days.
 
 ## Context
 
@@ -45,39 +46,40 @@ problem.
 ### Option 2: Opt-in anonymous crash reports to the project's own server (chosen)
 
 Onboarding gets one checkbox that is unchecked by default, and Settings gets the same switch later.
-Only when the user ticks it does Heffy send a small allowlisted payload to the project's own HTTPS
-endpoint. The payload contains app version, Windows build and architecture, an error code, the
-install or update stage, and anonymized timing or counts. It never contains screen content, voice,
-clipboard text, typed text, window titles, API keys or file paths beyond coarse stage names. Events
-wait in a bounded offline queue, opt-out stops sending and clears the queue, and with the checkbox off
-there are zero network requests. A privacy policy describes exactly what is sent, why and for how
-long it is kept.
+Only when the user ticks it does Heffy send an anonymous crash report to the project's own HTTPS
+endpoint. The report has exactly six fields: `app_version`, `os_build`, `arch`, `error_code`, the
+error `stack` after Heffy redacts keys and other secrets, and a random `report_id` UUID that the app
+makes for that report. The server stores the six fields for 90 days and deletes older reports
+automatically. The report never contains screen content, voice, clipboard text, typed text, window
+titles, API keys, file contents or the IP address. With the checkbox off there are zero network
+requests. A privacy policy describes exactly what is sent, why it is kept and the 90-day retention.
+Local queuing, retry behaviour and clearing any waiting report on opt-out are implementation choices
+for the client task unless already settled there.
 
-- **What it costs.** The project must run a small own server or static collector, keep its HTTPS
-  endpoint and certificate, store and delete received reports, publish a privacy policy, and maintain
-  the allowlisted schema and tests. The code needs an onboarding checkbox, a Settings switch, a
-  bounded queue, retry logic, an allowlisted host in `src/heffy/net.py` and
-  `src/heffy/safety/egress.py`, and an opt-out path that clears queued data. Documentation updates are
-  needed in `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, the privacy policy and the PR template.
-- **What it protects against.** It gives the team real visibility into crash and failure rates, update
-  stages and Windows versions while keeping the default install fully private. Because the server is
-  the project's own and the schema is an allowlist, it avoids a third-party SDK and limits accidental
-  data collection. The privacy test can assert that no secret, screen, voice, clipboard or typed text
-  field exists in the payload.
+- **What it costs.** The project must run its own server or collector, keep its HTTPS endpoint and
+  certificate, store and delete reports after 90 days, publish a privacy policy, and maintain the
+  six-field schema and tests. The code needs an onboarding checkbox, a Settings switch, an allowlisted
+  host in `src/heffy/net.py` and `src/heffy/safety/egress.py`, redaction of the error stack, a random
+  report id, and tests for the opt-in path. Documentation updates are needed in `README.md`,
+  `SECURITY.md`, `CONTRIBUTING.md`, the privacy policy and the PR template.
+- **What it protects against.** It gives the team real visibility into crash and failure rates, Windows
+  builds and architectures while keeping the default install fully private. Because the server is the
+  project's own and the schema is an exact six-field allowlist, it avoids a third-party SDK and limits
+  accidental data collection. The privacy test can assert that the payload contains exactly those six
+  fields and no secret, screen, voice, clipboard or typed text field.
 - **What the user sees (Rule zero).** The onboarding checkbox is unchecked by default, so a normal user
   can finish setup without clicking it and without any extra wait or question beyond the step that
   already exists. With it unchecked, nothing changes and no network request is made. A user who opts
   in sees plain language about what is sent, and can turn it off in Settings at any time even offline.
-- **What changes in code and CI.** New diagnostics client code builds only allowlisted events, stores
-  them in a bounded local queue, sends them over HTTPS to the single allowed host, and deletes the
-  queue when the user opts out. The onboarding UI in `clients/windows-app/ui/app.js` and the settings
-  model in `clients/windows-app/src/contracts.rs` gain the opt-in field with default false, and the
-  protected settings copy in `clients/windows-app/src/seal.rs` may carry the choice so an external
-  edit cannot turn it on. `SECURITY.md`, `README.md` and `CONTRIBUTING.md` rule 4 are updated to say
-  the default is still no remote data and telemetry is opt-in only. Tests use a fake HTTPS or HTTP
-  server on 127.0.0.1, prove zero requests when off, prove persistence of opt-in and opt-out offline,
-  check queue behaviour and assert the payload contains no secret, screen, voice, clipboard or typed
-  text fields.
+- **What changes in code and CI.** New diagnostics client code builds only the six allowlisted fields,
+  sends the report over HTTPS to the single allowed host, and redacts secrets from the stack before
+  sending. The onboarding UI in `clients/windows-app/ui/app.js` and the settings model in
+  `clients/windows-app/src/contracts.rs` gain the opt-in field with default false, and the protected
+  settings copy in `clients/windows-app/src/seal.rs` may carry the choice so an external edit cannot
+  turn it on. `SECURITY.md`, `README.md` and `CONTRIBUTING.md` rule 4 are updated to say the default is
+  still no remote data and telemetry is opt-in only. Tests use a fake server on 127.0.0.1, prove zero
+  requests when off, prove persistence of opt-in and opt-out offline, and assert the payload has the
+  six fields and no secret, screen, voice, clipboard or typed text fields.
 
 ### Option 3: Opt-out telemetry on by default with a managed third-party crash service
 
@@ -105,9 +107,10 @@ reports go to a hosted crash or analytics service with a dashboard and grouping.
 ## Recommendation
 
 Accept Option 2, the owner's decision: anonymous crash reports are sent only after an explicit opt-in,
-with the onboarding checkbox unchecked by default, to the project's own server, and a privacy policy
-explains the data. It gives the team useful failure and update visibility without changing the default
-no-network behaviour, it keeps the payload under an allowlist the project controls, and it does not add
-a third-party crash SDK or send data before consent. Option 1 is the fallback if the team does not want
-to run even a small collector, and Option 3 gives the most data but breaks the current default privacy
-promise and adds a vendor.
+with the onboarding checkbox unchecked by default, to the project's own server, with exactly the six
+fields `app_version`, `os_build`, `arch`, `error_code`, redacted `stack` and random `report_id`, kept for
+90 days, and covered by a privacy policy. It gives the team useful failure visibility without changing
+the default no-network behaviour, it keeps the payload under an exact allowlist the project controls,
+and it does not add a third-party crash SDK or send data before consent. Option 1 is the fallback if
+the team does not want to run even a small collector, and Option 3 gives the most data but breaks the
+current default privacy promise and adds a vendor.

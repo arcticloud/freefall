@@ -47,7 +47,9 @@ distribution.
 
 The open question is which signing provider and identity the owner chooses and which CI secret or
 account must be created. The issue is tracked as issue #4 at
-https://github.com/arcticloud/heffy/issues/4.
+https://github.com/arcticloud/heffy/issues/4. At the time of writing, `gh release view` for
+`arcticloud/heffy` reports "release not found" and `gh release list` returns no published release, so
+Heffy has no published release yet even though `README.md` points at the releases page.
 
 ## Options
 
@@ -60,8 +62,10 @@ SignPath Foundation page states that its services are free of charge for open so
 open source licence with no commercial dual licensing for all components, no proprietary components
 except system libraries, active maintenance, an existing release in the form to be signed, public
 documentation, no hacking tools, and signing only the project's own binaries built from its own source
-and build scripts (https://signpath.org/terms). The official application form asks for the repository,
-homepage, download page, privacy policy when user data is collected, build system, and reputation
+and build scripts (https://signpath.org/terms). The terms page also lists "Released" as a condition:
+the project must already be released in the form that should be signed
+(https://signpath.org/terms). The official application form asks for the repository, homepage,
+download page, privacy policy when user data is collected, build system, and reputation
 (https://signpath.org/apply).
 
 - **What it costs.** There is no per-signature price stated on the official SignPath Foundation pages,
@@ -70,7 +74,9 @@ homepage, download page, privacy policy when user data is collected, build syste
   signing policy that matches the release build, and adding the required statement on the download page
   that the project uses SignPath Foundation. The certificate is issued to SignPath Foundation, so the
   publisher name Windows shows is SignPath Foundation rather than Heffy, and SignPath reserves the right
-  to pause or revoke the certificate if its rules are violated.
+  to pause or revoke the certificate if its rules are violated. The official terms also require an
+  existing release in the form to be signed, and Heffy has no published release yet, so SignPath is a
+  follow-up path after the first public release rather than the path for the 0.2.6 launch.
 - **What it protects against.** It protects the MSI and launchers from tampering after signing, gives
   users a verified publisher name instead of an unknown publisher, and keeps the private key in
   SignPath's HSM instead of a runner or a maintainer's token. SignPath policy checks which repository,
@@ -98,8 +104,10 @@ manages certificate lifecycle inside FIPS 140-3 level 3 certified HSMs, supports
 developer tools and external timestamp services, and does not send the file itself to the service
 (https://learn.microsoft.com/en-us/azure/trusted-signing/overview). The quickstart says the owner
 needs a Microsoft Entra tenant, an Azure subscription, an Artifact Signing account, identity validation
-and a certificate profile. Public Trust certificates are available to organizations in several listed
-countries, and individual developers must be in the United States or Canada
+and a certificate profile. The quickstart says Public Trust certificates are available to
+organizations in the United States, Canada, the European Union, the United Kingdom, Australia, New
+Zealand, Japan, South Korea, Singapore, Switzerland, Norway and Israel, while individual developers
+must be in the United States or Canada
 (https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart). The official pricing page lists
 a Basic tier with 5,000 signatures a month and a Premium tier with 100,000 signatures a month, and
 says displayed prices are estimates that depend on agreement, date and currency
@@ -169,15 +177,17 @@ says EV certificates no longer bypass SmartScreen and may still matter for enter
 
 ## Recommendation
 
-Choose SignPath Foundation first if Heffy passes its open source eligibility check, because the
-official page states the service is free of charge for OSS projects, it keeps the private key in an HSM
-with repository and build policy checks, and it avoids both a monthly Azure bill and a hardware token
-on a runner. Heffy is MIT licensed and open source, so the main checks are the release and
-documentation conditions and the rule about bundled components. If the owner wants Windows to show
-Heffy's own validated identity, wants faster setup without a foundation application, and is in an
-eligible country, Azure Artifact Signing is the second choice because the build script already
-supports it and Microsoft manages certificate lifecycle. A directly owned OV or EV certificate is the
-third choice for an owner who wants full control of the publisher identity and accepts the token or
-HSM and runner work. Whichever route the owner picks, engineering should make signing mandatory in the
-release workflow, remove the `--allow-unsigned` path from the release steps, and document one pinned
-signer identity for verification.
+For the 0.2.6 launch path, choose Azure Artifact Signing first if the owner is in an eligible country
+for a Public Trust certificate, because the build script already supports the dlib and metadata flow,
+Microsoft manages certificate lifecycle in an HSM, and Microsoft's official pages state a starting
+price of 9.99 USD per month plus the Basic tier quota of 5,000 signatures a month. SignPath Foundation
+is a follow-up after the first public release, not the 0.2.6 launch path, because the official terms
+require the project to be already released in the form to be signed and `gh release view` currently
+finds no published release for Heffy. Once Heffy has a published release, apply to SignPath Foundation,
+which states that its services are free of charge for OSS projects; Heffy is MIT licensed and open
+source, so the remaining checks are the documentation, own-binary and bundled-component conditions. A
+directly owned OV or EV certificate is the fallback for an owner who is outside the Azure Public Trust
+countries or wants full control of the publisher identity, and it accepts the token or HSM and runner
+work. Whichever route the owner picks, engineering should make signing mandatory in the release
+workflow, remove the `--allow-unsigned` path from the release steps, and document one pinned signer
+identity for verification.
