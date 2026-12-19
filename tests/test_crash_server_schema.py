@@ -62,6 +62,9 @@ def test_privacy_page_exists_and_is_linked_from_the_footer_only() -> None:
     assert PRIVACY.is_file()
     page = PRIVACY.read_text(encoding="utf-8").lower()
     for phrase in (
+        "setup checkbox",
+        "during setup",
+        "in settings",
         "what is sent",
         "what is never sent",
         "how to turn it off",
