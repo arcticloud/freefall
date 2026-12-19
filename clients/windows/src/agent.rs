@@ -67,11 +67,17 @@ pub const USAGE: &str = "\
 
 /// `None`: not an agent command (the session client's own flags follow).
 pub fn parse(args: &[String]) -> Option<Result<Agent, String>> {
+    parse_with_cwd(args, None)
+}
+
+/// Parse agent commands, resolving a relative `diagnostics export --out`
+/// against `cwd` only after the command and its options are recognized.
+pub fn parse_with_cwd(args: &[String], cwd: Option<&Path>) -> Option<Result<Agent, String>> {
     let (first, rest) = args.split_first()?;
     match first.as_str() {
         "mcp" => Some(parse_mcp(rest)),
         "doctor" => Some(parse_doctor(rest)),
-        "diagnostics" => Some(parse_diagnostics(rest)),
+        "diagnostics" => Some(parse_diagnostics(rest, cwd)),
         _ => None,
     }
 }
@@ -104,7 +110,18 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
     Ok(Agent::PrintConfig(client))
 }
 
-fn parse_diagnostics(rest: &[String]) -> Result<Agent, String> {
+fn resolve_out(value: &str, cwd: Option<&Path>) -> String {
+    // `~` paths are expanded by Python against the user's home; leave them as written.
+    if value.starts_with('~') || Path::new(value).is_absolute() {
+        return value.to_string();
+    }
+    match cwd {
+        Some(folder) => folder.join(value).to_string_lossy().into_owned(),
+        None => value.to_string(),
+    }
+}
+
+fn parse_diagnostics(rest: &[String], cwd: Option<&Path>) -> Result<Agent, String> {
     let Some((command, arguments)) = rest.split_first() else {
         return Err("diagnostics needs a command: export".into());
     };
@@ -112,41 +129,25 @@ fn parse_diagnostics(rest: &[String]) -> Result<Agent, String> {
         return Err(format!("unknown diagnostics command {command}: use export"));
     }
     let mut args = vec!["diagnostics".to_string(), "export".to_string()];
-    args.extend(arguments.iter().cloned());
-    Ok(Agent::Diagnostics(args))
-}
-
-/// Resolve a relative `--out` path against the folder the program started in.
-/// Windows startup hardening changes the current folder to System32, so
-/// `heffy-cli diagnostics export --out FILE` resolves `FILE` from the saved
-/// starting folder before the bundled Python runs.
-pub fn absolute_out_args(args: Vec<String>, cwd: Option<&Path>) -> Vec<String> {
-    let Some(cwd) = cwd else {
-        return args;
-    };
-    let mut out = args;
-    let mut index = 0;
-    while index < out.len() {
-        let arg = out[index].clone();
+    let mut it = arguments.iter();
+    while let Some(arg) = it.next() {
         if arg == "--out" {
-            if let Some(value) = out.get_mut(index + 1) {
-                let path = Path::new(value);
-                if !value.is_empty() && !path.is_absolute() {
-                    *value = cwd.join(path).to_string_lossy().into_owned();
-                }
+            let value = it.next().ok_or("--out needs a path")?;
+            if value.is_empty() || (value.starts_with('-') && value != "-") {
+                return Err("--out needs a path".into());
             }
-            index += 2;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--out=") {
-            let path = Path::new(value);
-            if !value.is_empty() && !path.is_absolute() {
-                out[index] = format!("--out={}", cwd.join(path).display());
+            args.push("--out".into());
+            args.push(resolve_out(value, cwd));
+        } else if let Some(value) = arg.strip_prefix("--out=") {
+            if value.is_empty() || (value.starts_with('-') && value != "-") {
+                return Err("--out needs a path".into());
             }
+            args.push(format!("--out={}", resolve_out(value, cwd)));
+        } else {
+            args.push(arg.clone());
         }
-        index += 1;
     }
-    out
+    Ok(Agent::Diagnostics(args))
 }
 
 fn parse_doctor(rest: &[String]) -> Result<Agent, String> {
@@ -482,27 +483,57 @@ mod tests {
     }
 
     #[test]
-    fn relative_diagnostics_out_paths_are_resolved_before_startup_hardening() {
+    fn relative_diagnostics_out_paths_are_resolved_after_parsing_diagnostics_only() {
         let cwd = std::env::temp_dir().join("heffy-diagnostics-start-folder");
         let expected_file = cwd.join("bundle.zip").to_string_lossy().into_owned();
         assert_eq!(
-            absolute_out_args(s(&["diagnostics", "export", "--out", "bundle.zip"]), Some(&cwd)),
-            s(&["diagnostics", "export", "--out", expected_file.as_str()])
+            parse_with_cwd(&s(&["diagnostics", "export", "--out", "bundle.zip"]), Some(&cwd)),
+            Some(Ok(Agent::Diagnostics(s(&[
+                "diagnostics",
+                "export",
+                "--out",
+                expected_file.as_str()
+            ]))))
         );
         let expected_equals = format!("--out={}", cwd.join("nested/bundle.zip").display());
         assert_eq!(
-            absolute_out_args(s(&["diagnostics", "export", "--out=nested/bundle.zip"]), Some(&cwd)),
-            s(&["diagnostics", "export", expected_equals.as_str()])
+            parse_with_cwd(&s(&["diagnostics", "export", "--out=nested/bundle.zip"]), Some(&cwd)),
+            Some(Ok(Agent::Diagnostics(s(&[
+                "diagnostics",
+                "export",
+                expected_equals.as_str()
+            ]))))
         );
         let absolute = std::env::temp_dir().join("already.zip").to_string_lossy().into_owned();
         assert_eq!(
-            absolute_out_args(s(&["diagnostics", "export", "--out", absolute.as_str()]), Some(&cwd)),
-            s(&["diagnostics", "export", "--out", absolute.as_str()])
+            parse_with_cwd(&s(&["diagnostics", "export", "--out", absolute.as_str()]), Some(&cwd)),
+            Some(Ok(Agent::Diagnostics(s(&[
+                "diagnostics",
+                "export",
+                "--out",
+                absolute.as_str()
+            ]))))
         );
         assert_eq!(
-            absolute_out_args(s(&["diagnostics", "export", "--out", "bundle.zip"]), None),
-            s(&["diagnostics", "export", "--out", "bundle.zip"])
+            parse_with_cwd(&s(&["diagnostics", "export", "--out", "~/bundle.zip"]), Some(&cwd)),
+            Some(Ok(Agent::Diagnostics(s(&[
+                "diagnostics",
+                "export",
+                "--out",
+                "~/bundle.zip"
+            ]))))
         );
+        assert_eq!(
+            parse_with_cwd(&s(&["diagnostics", "export", "--out"]), Some(&cwd)),
+            Some(Err("--out needs a path".into()))
+        );
+        assert_eq!(
+            parse_with_cwd(&s(&["diagnostics", "export", "--out="]), Some(&cwd)),
+            Some(Err("--out needs a path".into()))
+        );
+        // Session arguments are not rewritten even when their text contains `--out`.
+        assert_eq!(parse_with_cwd(&s(&["--out", "bundle.zip"]), Some(&cwd)), None);
+        assert_eq!(parse_with_cwd(&s(&["--text", "--out"]), Some(&cwd)), None);
     }
 
     #[test]

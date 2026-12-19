@@ -26,6 +26,7 @@ FAKE_PASSWORD = "S3cr3tPassw0rd"
 FAKE_CARD = "4111111111111111"
 FAKE_CARD_GROUPED = "4111 1111 1111 1111"
 FAKE_VERCEL = "v" + "ck_" + "AbCdEfGhIjKlMnOpQrStUvWx"
+FAKE_GROQ = "g" + "sk_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 FAKE_OPENROUTER = "s" + "k-or-v1-" + "QrStUvWxYz0123456789AbCd"
 FAKE_JWT = "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "AbCdEfGhIjKlMnOpQrStUv"
 
@@ -51,6 +52,10 @@ def fake_home(tmp_path, monkeypatch):
     user_config = home / ".config" / "heffy" / "config.toml"
     monkeypatch.setattr(config_module, "CWD_CONFIG", cwd_config)
     monkeypatch.setattr(config_module, "CONFIG_PATHS", [user_config, cwd_config])
+    from heffy import home as home_module
+
+    monkeypatch.setattr(diagnostics_export, "_read_protected_settings", lambda: None)
+    monkeypatch.setattr(home_module, "require_normal_user", lambda: None)
     return local / "Heffy", tmp_path
 
 
@@ -114,20 +119,34 @@ def test_export_bundle_writes_facts_settings_doctor_and_logs(fake_home, monkeypa
 def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, monkeypatch):
     local, tmp = fake_home
     block_network(monkeypatch)
+    from heffy import net
+
+    monkeypatch.setattr(net, "_proxy", "")
     for name in list(os.environ):
-        if name.endswith(("_API_KEY", "_KEY", "_TOKEN", "_SECRET")):
+        if name.endswith(("_API_KEY", "_KEY", "_TOKEN", "_SECRET")) or name.lower().endswith("_proxy"):
             monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC)
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_GOOGLE)
-    monkeypatch.setenv("VERCEL_API_KEY", FAKE_VERCEL)
-    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OPENROUTER)
+    fake_secrets = [
+        FAKE_OPENAI,
+        FAKE_ANTHROPIC,
+        FAKE_GOOGLE,
+        FAKE_GROQ,
+        FAKE_VERCEL,
+        FAKE_OPENROUTER,
+        FAKE_JWT,
+        FAKE_BEARER,
+        FAKE_PASSWORD,
+        FAKE_CARD,
+        FAKE_CARD_GROUPED,
+    ]
+    for secret in fake_secrets:
+        assert all(secret not in value for value in os.environ.values()), secret
     log_text = "\n".join(
         [
             "app started",
             f"openai key {FAKE_OPENAI}",
             f"anthropic key {FAKE_ANTHROPIC}",
             f"google key {FAKE_GOOGLE}",
+            f"groq key {FAKE_GROQ}",
             f"vercel gateway {FAKE_VERCEL}",
             f"openrouter gateway {FAKE_OPENROUTER}",
             f"session jwt {FAKE_JWT}",
@@ -164,6 +183,7 @@ def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, mon
         FAKE_OPENAI,
         FAKE_ANTHROPIC,
         FAKE_GOOGLE,
+        FAKE_GROQ,
         FAKE_BEARER,
         FAKE_VERCEL,
         FAKE_OPENROUTER,
@@ -178,10 +198,35 @@ def test_no_fake_secret_of_any_provider_format_appears_in_the_zip(fake_home, mon
     for name, content in files.items():
         for secret in secrets:
             assert secret not in content, f"{secret} leaked into {name}"
+    labels = [
+        "app started",
+        "openai key",
+        "anthropic key",
+        "google key",
+        "groq key",
+        "vercel gateway",
+        "openrouter gateway",
+        "session jwt",
+        "Authorization: Bearer",
+        "login password",
+        "quoted password",
+        "paid with card",
+        "grouped card",
+    ]
+    for kind in ("app", "brain", "update"):
+        content = files[f"logs/{kind}.txt"]
+        for label in labels:
+            assert label in content, f"{label} missing from logs/{kind}.txt"
     assert "[redacted]" in files["logs/app.txt"]
-    assert "app started" in files["logs/app.txt"]
     json.loads(files["settings-redacted.json"])
     json.loads(files["facts.json"])
+
+
+def test_redact_matches_bare_groq_key_without_environment_value():
+    from heffy.redact import redact
+
+    assert FAKE_GROQ not in redact(f"groq key {FAKE_GROQ} rejected")
+    assert "groq key" in redact(f"groq key {FAKE_GROQ} rejected")
 
 
 def test_settings_mask_secret_fields_even_without_a_known_shape():
@@ -209,18 +254,121 @@ def test_settings_mask_secret_fields_even_without_a_known_shape():
     assert FAKE_OPENAI not in json.dumps(redacted)
 
 
-def test_missing_logs_folder_and_missing_update_result_still_work(tmp_path, monkeypatch):
-    block_network(monkeypatch)
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    monkeypatch.setenv("HEFFY_DATA_DIR", str(tmp_path / "home" / ".heffy"))
-    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp_path / "home" / ".heffy"))
+def test_settings_urls_are_exported_as_origins_only():
+    redacted = diagnostics_export.redact_settings(
+        {
+            "brain_url": "ws://user:pass@127.0.0.1:8799/v1/session?token=secret",
+            "stt_base_url": "https://speech.example/private/path?key=secret",
+            "provider_base_url": "https://gateway.example/openai/secret-path",
+            "base_urls": {"openai": "https://api.example/v1?key=" + FAKE_OPENAI},
+            "proxy": "http://user:secret@proxy.example:3128/",
+            "webhook": "https://user:secret@hook.example/private?token=secret",
+            "custom_providers": [
+                {"name": "mine", "base_url": "https://custom.example/v1/secret?token=abc", "model": "m"}
+            ],
+        }
+    )
+    assert redacted["brain_url"] == "ws://127.0.0.1:8799"
+    assert redacted["stt_base_url"] == "https://speech.example"
+    assert redacted["provider_base_url"] == "https://gateway.example"
+    assert redacted["base_urls"]["openai"] == "https://api.example"
+    assert redacted["proxy"] == "http://proxy.example:3128"
+    assert redacted["webhook"] == "https://hook.example"
+    assert redacted["custom_providers"][0]["base_url"] == "https://custom.example"
+    assert FAKE_OPENAI not in json.dumps(redacted)
+    for value in redacted.values():
+        if isinstance(value, str):
+            assert "secret" not in value and "?" not in value
 
-    out = export_bundle(tmp_path / "empty.zip", {}, cfg=cfg)
+
+def test_protected_settings_reader_uses_the_label_as_dpapi_entropy(monkeypatch):
+    import sys
+    import types
+
+    calls = {}
+
+    cred_module = types.ModuleType("win32cred")
+    cred_module.CRED_TYPE_GENERIC = 1
+
+    def cred_read(target, kind):
+        calls["target"] = target
+        calls["kind"] = kind
+        return {"CredentialBlob": b"protected-blob"}
+
+    cred_module.CredRead = cred_read
+
+    crypt_module = types.ModuleType("win32crypt")
+
+    def unprotect(blob, entropy, reserved, prompt, flags):
+        calls.update(blob=blob, entropy=entropy, reserved=reserved, prompt=prompt, flags=flags)
+        return None, json.dumps({"provider": "fake:protected"}).encode("utf-8")
+
+    crypt_module.CryptUnprotectData = unprotect
+    monkeypatch.setitem(sys.modules, "win32cred", cred_module)
+    monkeypatch.setitem(sys.modules, "win32crypt", crypt_module)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("HEFFY_KEYCHAIN_SERVICE", "dev.heffy.test")
+
+    result = diagnostics_export._read_protected_settings()
+
+    assert result == {"provider": "fake:protected"}
+    assert calls["target"] == "dev.heffy.test/SETTINGS_SAFETY"
+    assert calls["kind"] == 1
+    assert calls["blob"] == b"protected-blob"
+    assert calls["entropy"] == b"heffy settings safety v1"
+    assert calls["flags"] == 1
+
+
+def test_update_result_accepts_utf8_bom_and_masks_structured_fields(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    payload = json.dumps({"status": "ok", "password": FAKE_PASSWORD, "note": f"Bearer {FAKE_BEARER}"})
+    (local / "update-result.json").write_bytes(b"\xef\xbb\xbf" + payload.encode("utf-8"))
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "bom-update.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    result = json.loads(files["update-result.json"])
+    assert result["status"] == "ok"
+    assert result["password"] == "[redacted]"
+    for name, content in files.items():
+        assert FAKE_PASSWORD not in content, name
+        assert FAKE_BEARER not in content, name
+
+
+def test_malformed_update_result_emits_fixed_status_without_raw_text(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    (local / "update-result.json").write_text(
+        '{"status":"ok","password":"' + FAKE_PASSWORD + '","broken":',
+        encoding="utf-8",
+    )
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "bad-update.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    result = json.loads(files["update-result.json"])
+    assert result == {"status": "invalid_json"}
+    for name, content in files.items():
+        assert FAKE_PASSWORD not in content, name
+
+
+def test_missing_logs_folder_and_missing_update_result_still_work(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    shutil.rmtree(local / "logs", ignore_errors=True)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "empty.zip", {}, cfg=cfg)
 
     files = zip_text(out)
     assert {"facts.json", "settings-redacted.json", "doctor.txt"} <= set(files)
     assert not any(name.startswith("logs/") for name in files)
     assert "update-result.json" not in files
+    settings = json.loads(files["settings-redacted.json"])
+    assert settings["settings_source"] == "standalone_python"
 
 
 def test_each_log_keeps_only_its_last_2000_redacted_lines(fake_home, monkeypatch):
@@ -257,6 +405,80 @@ def test_total_size_is_capped_and_keeps_the_newest_log_lines(fake_home, monkeypa
         total = sum(info.file_size for info in z.infolist())
         assert total <= 20_000
         assert "brain line 0099" in z.read("logs/brain.txt").decode("utf-8")
+
+
+def test_each_log_source_keeps_its_own_tail_before_the_zip_cap(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    (local / "logs" / "brain.log").write_text("first source line\n", encoding="utf-8")
+    data_logs = tmp / "home" / ".heffy" / "logs"
+    data_logs.mkdir(parents=True)
+    (data_logs / "brain.log").write_text("".join(f"second {i:04d}\n" for i in range(2005)), encoding="utf-8")
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "per-source.zip", {}, cfg=cfg)
+
+    content = zip_text(out)["logs/brain.txt"]
+    assert "first source line" in content
+    assert "second 0004" not in content
+    assert "second 0005" in content and "second 2004" in content
+    assert content.count("second ") == 2000
+
+
+def test_brain_log_keeps_only_status_and_safe_fields_from_failure_records(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    (local / "logs" / "brain.log").write_text(
+        "\n".join(
+            [
+                "task t1 error: Model call failed (openai:gpt): private note about user screen",
+                "task t2 timeout: Task exceeded its time limit",
+                "task t3 refused: acting_lock",
+                "task t4 failed: ValueError: private customer name",
+                "task t5 origin wake: heard after the wake word, confirmations on",
+                "--- the brain listens on port 9022",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "safe-brain-log.zip", {}, cfg=cfg)
+
+    content = zip_text(out)["logs/brain.txt"]
+    assert "task t1 error" in content and "private note" not in content
+    assert "Model call failed" not in content
+    assert "task t2 timeout" in content and "Task exceeded" not in content
+    assert "task t3 refused: acting_lock" in content
+    assert "task t4 failed" in content and "private customer" not in content
+    assert "task t5 origin wake" in content
+    assert "--- the brain listens on port 9022" in content
+
+
+def test_a_link_above_the_local_data_root_is_rejected(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    outside_parent = tmp / "outside-parent"
+    (outside_parent / "Heffy" / "logs").mkdir(parents=True)
+    (outside_parent / "Heffy" / "logs" / "app.log").write_text(
+        "ABOVE-ROOT-SECRET " + FAKE_OPENAI + "\n", encoding="utf-8"
+    )
+    link_parent = tmp / "link-parent"
+    make_directory_link(link_parent, outside_parent)
+    monkeypatch.setenv("LOCALAPPDATA", str(link_parent))
+    safe_logs = tmp / "home" / ".heffy" / "logs"
+    safe_logs.mkdir(parents=True)
+    (safe_logs / "brain.log").write_text("inside brain line\n", encoding="utf-8")
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "above-root.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    assert "inside brain line" in files["logs/brain.txt"]
+    assert not any(name == "logs/app.txt" for name in files)
+    for name, content in files.items():
+        assert "ABOVE-ROOT-SECRET" not in content, name
 
 
 def test_a_junction_to_an_outside_folder_with_same_named_files_is_skipped(fake_home, monkeypatch):
@@ -527,10 +749,10 @@ def test_a_symlink_alias_to_private_history_inside_the_folder_is_skipped(fake_ho
 
 def test_cli_diagnostics_export_prints_the_saved_path(fake_home, monkeypatch, capsys):
     local, tmp = fake_home
-    from heffy import doctor_report
+    from heffy import home
 
     block_network(monkeypatch)
-    monkeypatch.setattr(doctor_report, "_elevated", lambda: False)
+    monkeypatch.setattr(home, "require_normal_user", lambda: None)
     (local / "logs" / "app.log").write_text("app started\n", encoding="utf-8")
     out = tmp / "from-cli.zip"
 
@@ -604,17 +826,66 @@ def test_export_uses_redacted_desktop_settings_and_the_app_selected_port(fake_ho
 
     files = zip_text(out)
     snapshot = json.loads(files["settings-redacted.json"])
-    assert snapshot["settings_source"] == "desktop_app"
+    assert snapshot["settings_source"] == "desktop_app_persisted_unverified"
+    assert snapshot["settings_verified"] is False
+    assert "unverified" in snapshot["note"]
     assert snapshot["provider"] == "openrouter:secret-model"
-    assert snapshot["brain_url"] == "ws://127.0.0.1:8799/v1/session"
+    assert snapshot["brain_url"] == "ws://127.0.0.1:8799"
     assert snapshot["effective_stt"] == "parakeet:v3"
     assert "api_key" not in snapshot and "unknown_secret" not in snapshot
-    assert snapshot["custom_providers"][0]["base_url"] == "https://api.example/v1?key=[redacted]"
+    assert "countdown" not in snapshot
+    assert snapshot["custom_providers"][0]["base_url"] == "https://api.example"
     assert seen and seen[0] == ("openrouter:secret-model", 9001)
     for name, content in files.items():
         assert FAKE_OPENAI not in content, name
         assert FAKE_PASSWORD not in content, name
         assert FAKE_BEARER not in content, name
+
+
+def test_protected_desktop_settings_copy_wins_over_roaming_settings_file(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    (app_folder / "settings.json").write_text(
+        json.dumps(
+            {
+                "provider": "fake:file",
+                "confirm_risky": False,
+                "drive_consent": True,
+                "wake_on": False,
+                "wake_word": "FileWord",
+                "text_size": "large",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        diagnostics_export,
+        "_read_protected_settings",
+        lambda: {
+            "provider": "fake:protected",
+            "confirm_risky": True,
+            "drive_consent": False,
+            "wake_on": True,
+            "wake_word": "ProtectedWord",
+            "wake_sensitivity": "high",
+        },
+    )
+    cfg = Config(provider="fake:standalone", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "protected.zip", {}, cfg=cfg)
+
+    snapshot = json.loads(zip_text(out)["settings-redacted.json"])
+    assert snapshot["settings_source"] == "desktop_app_protected"
+    assert snapshot["settings_verified"] is True
+    assert snapshot["provider"] == "fake:protected"
+    assert snapshot["confirm_risky"] is True
+    assert snapshot["drive_consent"] is False
+    assert snapshot["wake_on"] is True
+    assert snapshot["wake_word"] == "ProtectedWord"
+    assert snapshot["wake_sensitivity"] == "high"
+    assert snapshot["text_size"] == "large"
 
 
 def test_doctor_uses_the_actual_moved_brain_port_when_available(fake_home, monkeypatch):

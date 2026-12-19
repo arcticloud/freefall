@@ -275,6 +275,8 @@ def test_heffy_brain_cmd_works_by_name_from_path():
         "Push-Location -LiteralPath $env:TEMP",
         "Pop-Location",
         "$Want = Join-Path $BinDir $Name",
+        "runas.exe",
+        "/trustlevel:0x20000",
         "heffy-cli.exe diagnostics export --out $DiagName",
         "relative --out stays in the starting folder",
     ):
@@ -371,11 +373,8 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     publishes = [(p.get("Dialog"), p.get("Control"), p.get("Event"), p) for p in ui.findall(f"{W}Publish")]
 
     def publish(dialog, control, event, **attrs):
-        return [
-            p
-            for d, c, e, p in publishes
-            if (d, c, e) == (dialog, control, event) and all(p.get(k) == v for k, v in attrs.items())
-        ]
+        return [p for d, c, e, p in publishes if (d, c, e) == (dialog, control, event)
+                and all(p.get(k) == v for k, v in attrs.items())]
 
     assert publish("LicenseAgreementDlg", "Next", "NewDialog", Value="OptionsDlg")
     assert publish("OptionsDlg", "Back", "NewDialog", Value="LicenseAgreementDlg")
@@ -402,19 +401,11 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     # all the actions are deferred and impersonated. An upgrade skips neither
     # the saved options nor the Run value, while a full uninstall removes both.
     deferred_sets = [
-        p
-        for p in pkg.findall(f"{W}SetProperty")
-        if p.get("Before")
-        in {
-            "SaveStartWithWindows",
-            "SaveDesktopShortcut",
-            "SaveStartMenuShortcut",
-            "SaveOpenAfterInstall",
-            "WriteRunValue",
-            "DeleteRunValue",
-            "RemoveRunValue",
-            "RemoveOptions",
-            "SaveMachineChoice",
+        p for p in pkg.findall(f"{W}SetProperty")
+        if p.get("Before") in {
+            "SaveStartWithWindows", "SaveDesktopShortcut", "SaveStartMenuShortcut",
+            "SaveOpenAfterInstall", "WriteRunValue", "DeleteRunValue",
+            "RemoveRunValue", "RemoveOptions", "SaveMachineChoice",
         }
     ]
     sets = {p.get("Action"): p for p in deferred_sets}
@@ -463,16 +454,13 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     value = machine_set.get("Value")
     assert "HKLM\\Software\\Heffy\\Installer\\Users\\[UserSID]" in value
     assert "/v Choice " in value
-    assert "v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]" in value
+    assert 'v1|[STARTWITHWINDOWS]|[ProductCode][Date][Time]|[CHOICECONFIRMED]' in value
     assert "SetSaveChoiceStampData" not in sets and "SetSaveMachineStartWithWindowsData" not in sets
     (machine_ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == "SaveMachineChoice"]
     assert machine_ca.get("DllEntry") == "WixQuietExec" and machine_ca.get("Execute") == "deferred"
     assert machine_ca.get("Impersonate") == "no" and machine_ca.get("Return") == "ignore"
-    assert [
-        c.get("Id")
-        for c in pkg.findall(f"{W}CustomAction")
-        if c.get("Id") in ("SaveChoiceStamp", "SaveMachineStartWithWindows")
-    ] == []
+    assert [c.get("Id") for c in pkg.findall(f"{W}CustomAction") if c.get("Id") in
+            ("SaveChoiceStamp", "SaveMachineStartWithWindows")] == []
     # A cleared check box clears its property (null), so each option is
     # normalized to an explicit 0 or 1 before its deferred command is built.
     normalizers = {
@@ -502,10 +490,12 @@ def test_the_options_page_and_upgrades_keep_the_choices():
     # ProductCode means Installed is false during its install.
     fresh = "(NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE)"
     assert sets["SetWriteRunData"].get("Condition") == (
-        f'NOT REMOVE~="ALL" AND STARTWITHWINDOWS = "1" AND (CHOICECONFIRMED = "1" OR {fresh})'
+        'NOT REMOVE~="ALL" AND STARTWITHWINDOWS = "1" AND '
+        f'(CHOICECONFIRMED = "1" OR {fresh})'
     )
     assert sets["SetDeleteRunData"].get("Condition") == (
-        f'NOT REMOVE~="ALL" AND STARTWITHWINDOWS <> "1" AND (CHOICECONFIRMED = "1" OR {fresh})'
+        'NOT REMOVE~="ALL" AND STARTWITHWINDOWS <> "1" AND '
+        f'(CHOICECONFIRMED = "1" OR {fresh})'
     )
     for ca_id in ("WriteRunValue", "DeleteRunValue", "RemoveOptions"):
         (ca,) = [c for c in pkg.findall(f"{W}CustomAction") if c.get("Id") == ca_id]
@@ -567,13 +557,11 @@ def test_an_unconfirmed_major_upgrade_leaves_the_run_value_alone():
     CHOICECONFIRMED=0; it must not pass the first-install guard. A confirmed
     options page and a genuinely fresh install still change the Run value."""
     pkg = wxs().find(f"{W}Package")
-    sets = {
-        p.get("Action"): p
-        for p in pkg.findall(f"{W}SetProperty")
-        if p.get("Action") in {"SetWriteRunData", "SetDeleteRunData"}
-    }
+    sets = {p.get("Action"): p for p in pkg.findall(f"{W}SetProperty") if p.get("Action") in {"SetWriteRunData", "SetDeleteRunData"}}
     by_action = {
-        c.get("Action"): c for seq in pkg.findall(f"{W}InstallExecuteSequence") for c in seq.findall(f"{W}Custom")
+        c.get("Action"): c
+        for seq in pkg.findall(f"{W}InstallExecuteSequence")
+        for c in seq.findall(f"{W}Custom")
     }
     fresh = "(NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT UPGRADINGPRODUCTCODE)"
     for set_action, ca_id, choice in (

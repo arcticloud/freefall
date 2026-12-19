@@ -132,46 +132,50 @@ _DESKTOP_BOOL_FIELDS = (
 )
 _DESKTOP_OPTIONAL_BOOL_FIELDS = ("update_auto",)
 _DESKTOP_NUMBER_FIELDS = ("countdown", "voice_rate")
-_DESKTOP_DEFAULTS: dict[str, Any] = {
-    "provider": "openrouter:google/gemini-3.1-flash-lite",
-    "decider": "local",
-    "brain_url": "ws://127.0.0.1:8765/v1/session",
-    "auto_start_brain": True,
-    "mode": "dry-run",
-    "capture_mode": "full",
-    "private_app": None,
-    "drive_consent": False,
-    "confirm_risky": True,
-    "countdown": 12.0,
-    "show_buddy": True,
-    "text_size": "default",
-    "font": "system",
-    "follow_cursor": True,
-    "drawing_on": True,
-    "see_heffy": False,
-    "live_provider": "gemini-live:gemini-4-live",
-    "voice_on": False,
-    "voice_engine": "system",
-    "voice_name": None,
-    "voice_rate": 1.0,
-    "voice_local": False,
-    "voice_language": "auto",
-    "speech_model": None,
-    "stt": "openai:gpt-4o-mini-transcribe",
-    "stt_base_url": "",
-    "memory_enabled": True,
-    "update_daily_check": False,
-    "update_auto": None,
-    "disclosure_accepted": False,
-    "onboarded": False,
-    "launch_at_login": False,
-    "wake_on": False,
-    "provider_base_url": "",
-    "custom_providers": [],
-    "start_mode_chosen": False,
-    "background_hint_dismissed": False,
-}
+_URL_FIELD_NAMES = frozenset(
+    {
+        "url",
+        "urls",
+        "base_url",
+        "base_urls",
+        "brain_url",
+        "stt_base_url",
+        "provider_base_url",
+        "proxy",
+        "dexter_url",
+        "endpoint",
+        "uri",
+    }
+)
 _PASSWORD_FIELD = re.compile(r'(?i)\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*')
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_TASK_FAILURE_LINES = re.compile(
+    r"^task\s+(\S+)\s+(error|max_turns|timeout|stuck|stopped|unverified|failed|refused)\s*:\s*(.*)$"
+)
+_PROTECTED_SETTINGS_TARGET = "dev.heffy.app/SETTINGS_SAFETY"
+_PROTECTED_SETTINGS_LABEL = b"heffy settings safety v1"
+_DESKTOP_SOURCE_PROTECTED = "desktop_app_protected"
+_DESKTOP_SOURCE_PERSISTED = "desktop_app_persisted_unverified"
+
+
+def _is_url_field(name: str) -> bool:
+    key = name.lower()
+    return key in _URL_FIELD_NAMES or key.endswith("_url") or key.endswith("_urls")
+
+
+def _origin_url(value: str) -> str:
+    """Scheme, host and port only: no userinfo, path, query or fragment."""
+    text = value.strip()
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "[url]"
+    if not parts.scheme or not host:
+        return "[url]"
+    shown = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{parts.scheme}://{shown}{f':{port}' if port else ''}"
 
 
 def local_data_dir() -> Path:
@@ -234,8 +238,10 @@ def _is_sensitive_field(name: str) -> bool:
     return "".join(parts) in _SENSITIVE_JOINED
 
 
-def _redact_scalar(value: Any) -> Any:
+def _redact_scalar(value: Any, *, url: bool = False) -> Any:
     if isinstance(value, str):
+        if url and _URL_SCHEME.match(value.strip()):
+            return _origin_url(value)
         return redact(value)
     if isinstance(value, bool) or value is None:
         return value
@@ -246,23 +252,25 @@ def _redact_scalar(value: Any) -> Any:
     return redact(str(value))
 
 
-def _redact_structure(value: Any, field: str | None = None) -> Any:
+def _redact_structure(value: Any, field: str | None = None, *, url: bool = False) -> Any:
     if field is not None and _is_sensitive_field(field) and value not in (None, "", [], {}):
         return _MASK
+    name = "" if field is None else str(field)
     if isinstance(value, dict):
         out: dict[str, Any] = {}
+        child_url = url or name.lower() in {"base_urls", "urls"}
         for key, item in value.items():
             key_text = redact(str(key))
-            out[key_text] = _redact_structure(item, str(key))
+            out[key_text] = _redact_structure(item, str(key), url=child_url)
         return out
     if isinstance(value, (list, tuple)):
-        return [_redact_structure(item) for item in value]
-    return _redact_scalar(value)
+        return [_redact_structure(item, url=url) for item in value]
+    return _redact_scalar(value, url=url or _is_url_field(name))
 
 
 def redact_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """A settings dict with key/token/password/card fields masked and text scrubbed."""
-    redacted = _redact_structure(settings)
+    """A settings dict with key/token/password/card fields masked, URLs cut to origins, text scrubbed."""
+    redacted = _redact_structure(settings, url=True)
     return redacted if isinstance(redacted, dict) else {}
 
 
@@ -336,12 +344,14 @@ def _is_reparse(info: os.stat_result) -> bool:
 
 
 def _trusted_root(root: Path) -> Path | None:
-    try:
-        info = root.lstat()
-    except OSError:
-        return None
-    if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
-        return None
+    """A real directory whose whole ancestor chain is free of links/junctions."""
+    for node in (root, *root.parents):
+        try:
+            info = node.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
+            return None
     return root
 
 
@@ -377,18 +387,86 @@ def _parent_folders_safe(root: Path, path: Path) -> bool:
     return True
 
 
+def _open_under_root(root: Path, expected: Path) -> int | None:
+    """Open `expected` by walking verified directory handles from `root`."""
+    try:
+        parts = expected.relative_to(root).parts
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    dir_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    file_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        before = root.lstat()
+    except OSError:
+        return None
+    try:
+        current = os.open(root, dir_flags)
+    except OSError:
+        return None
+    try:
+        opened_root = os.fstat(current)
+        if not stat.S_ISDIR(opened_root.st_mode) or not _same_file(before, opened_root):
+            return None
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=current)
+            except OSError:
+                return None
+            os.close(current)
+            current = next_fd
+            if not stat.S_ISDIR(os.fstat(current).st_mode):
+                return None
+        try:
+            return os.open(parts[-1], file_flags, dir_fd=current)
+        except OSError:
+            return None
+    finally:
+        try:
+            os.close(current)
+        except OSError:
+            pass
+
+
 def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | None:
     """Open `path` once as a regular, single-link file under a real root.
 
-    Rejects redirected roots/folders (symlinks or Windows junctions), directory
-    links, reparse-point files and multiply linked files. Containment is checked
-    against the non-resolved root and the opened handle is the one callers read.
+    Rejects redirected roots/ancestors/folders (symlinks or Windows junctions),
+    directory links, reparse-point files and multiply linked files. On POSIX,
+    reads are anchored to verified directory handles (openat with O_NOFOLLOW).
+    Containment is checked against the non-resolved root and the opened handle
+    is the one callers read.
     """
     expected = _absolute(path)
+    use_dir_fd = os.name != "nt" and os.open in getattr(os, "supports_dir_fd", set())
     for raw_root in roots:
         root = _trusted_root(_absolute(raw_root))
         if root is None or not expected.is_relative_to(root):
             continue
+        if use_dir_fd:
+            fd = _open_under_root(root, expected)
+            if fd is None:
+                continue
+            try:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_nlink", 1) > 1:
+                    os.close(fd)
+                    continue
+                real_root = Path(os.path.realpath(root))
+                real_path = Path(os.path.realpath(expected))
+                if not _within(real_path, real_root) or real_path.name.casefold() != expected.name.casefold():
+                    os.close(fd)
+                    continue
+                return os.fdopen(fd, "rb"), opened
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
         if not _parent_folders_safe(root, expected):
             continue
         try:
@@ -451,43 +529,51 @@ def _read_small(path: Path, roots: list[Path], limit: int) -> bytes | None:
         handle.close()
 
 
-def _vetted_desktop_snapshot(raw: Any) -> dict[str, Any] | None:
+def _vetted_desktop_snapshot(
+    raw: Any,
+    *,
+    source: str = _DESKTOP_SOURCE_PERSISTED,
+    verified: bool = False,
+    note: str = "Persisted desktop settings.json values only; effective settings are unverified.",
+) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     out: dict[str, Any] = {
-        "settings_source": "desktop_app",
-        "note": "Vetted, redacted snapshot of the desktop app's effective settings (with app defaults).",
+        "settings_source": source,
+        "settings_verified": verified,
+        "note": note,
     }
-    for key, default in _DESKTOP_DEFAULTS.items():
-        if key == "custom_providers":
-            continue
-        out[key] = default
     for key in _DESKTOP_STRING_FIELDS:
-        value = raw.get(key)
-        if isinstance(value, str) and len(value) <= 2048:
-            out[key] = value
-    for key in _DESKTOP_OPTIONAL_STRING_FIELDS:
-        value = raw.get(key)
-        if isinstance(value, str) and len(value) <= 2048:
-            out[key] = value
-        elif value is None and key in raw:
-            out[key] = None
-    for key in _DESKTOP_BOOL_FIELDS:
-        value = raw.get(key)
-        if isinstance(value, bool):
-            out[key] = value
-    for key in _DESKTOP_OPTIONAL_BOOL_FIELDS:
-        value = raw.get(key)
-        if isinstance(value, bool):
-            out[key] = value
-        elif value is None and key in raw:
-            out[key] = None
-    for key in _DESKTOP_NUMBER_FIELDS:
-        value = raw.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            number = float(value)
-            if -1_000_000 < number < 1_000_000:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, str) and len(value) <= 2048:
                 out[key] = value
+    for key in _DESKTOP_OPTIONAL_STRING_FIELDS:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, str) and len(value) <= 2048:
+                out[key] = value
+            elif value is None:
+                out[key] = None
+    for key in _DESKTOP_BOOL_FIELDS:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, bool):
+                out[key] = value
+    for key in _DESKTOP_OPTIONAL_BOOL_FIELDS:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, bool):
+                out[key] = value
+            elif value is None:
+                out[key] = None
+    for key in _DESKTOP_NUMBER_FIELDS:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                number = float(value)
+                if -1_000_000 < number < 1_000_000:
+                    out[key] = value
     providers = raw.get("custom_providers")
     if isinstance(providers, list):
         vetted: list[dict[str, str]] = []
@@ -502,35 +588,91 @@ def _vetted_desktop_snapshot(raw: Any) -> dict[str, Any] | None:
             if entry:
                 vetted.append(entry)
         out["custom_providers"] = vetted
-    if isinstance(out.get("voice_local"), bool):
-        if out["voice_local"]:
-            out["effective_stt"] = out.get("speech_model") or "parakeet:v3"
-        else:
-            out["effective_stt"] = out.get("stt") or ""
+    if out.get("voice_local") is True:
+        speech_model = out.get("speech_model")
+        if isinstance(speech_model, str) and speech_model:
+            out["effective_stt"] = speech_model
+    elif out.get("voice_local") is False:
+        stt = out.get("stt")
+        out["effective_stt"] = stt if isinstance(stt, str) else ""
     return redact_settings(out)
+
+
+def _read_protected_settings() -> dict[str, Any] | None:
+    """The desktop app's protected settings copy in Windows Credential Manager."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import win32cred
+        import win32crypt
+
+        service = os.environ.get("HEFFY_KEYCHAIN_SERVICE") or "dev.heffy.app"
+        cred = win32cred.CredRead(f"{service}/SETTINGS_SAFETY", win32cred.CRED_TYPE_GENERIC)
+        blob = cred.get("CredentialBlob")
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            return None
+        _description, plain = win32crypt.CryptUnprotectData(bytes(blob), _PROTECTED_SETTINGS_LABEL, None, None, 1)
+        value = json.loads(bytes(plain).decode("utf-8"))
+        return value if isinstance(value, dict) else None
+    except Exception:
+        return None
 
 
 def _desktop_snapshot() -> dict[str, Any] | None:
     folder = _absolute(app_data_dir())
     raw = _read_small(folder / "settings.json", [folder], _MAX_SNAPSHOT_BYTES)
-    if raw is None:
-        return None
-    try:
-        value = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeError, ValueError):
-        return {"settings_source": "desktop_app", "note": "Desktop settings.json could not be parsed."}
-    return _vetted_desktop_snapshot(value)
+    persisted: dict[str, Any] | None = None
+    persisted_bad = False
+    if raw is not None:
+        try:
+            value = json.loads(raw.decode("utf-8-sig"))
+            if isinstance(value, dict):
+                persisted = value
+            else:
+                persisted_bad = True
+        except (UnicodeError, ValueError):
+            persisted_bad = True
+    protected = _read_protected_settings()
+    if protected is not None:
+        combined = {**(persisted or {}), **protected}
+        return _vetted_desktop_snapshot(
+            combined,
+            source=_DESKTOP_SOURCE_PROTECTED,
+            verified=True,
+            note=(
+                "Vetted, redacted snapshot from the desktop app's protected settings copy "
+                "(with non-protected values from settings.json)."
+            ),
+        )
+    if persisted is not None:
+        return _vetted_desktop_snapshot(
+            persisted,
+            source=_DESKTOP_SOURCE_PERSISTED,
+            verified=False,
+            note=(
+                "Persisted desktop settings.json values; the desktop app's protected copy "
+                "was unavailable, so effective settings are unverified."
+            ),
+        )
+    if persisted_bad:
+        return {
+            "settings_source": _DESKTOP_SOURCE_PERSISTED,
+            "settings_verified": False,
+            "note": "Desktop settings.json could not be parsed; effective desktop settings are unverified.",
+        }
+    return None
 
 
 def _standalone_settings(cfg) -> dict[str, Any]:
     out = redact_settings(cfg.public_dict())
     out["settings_source"] = "standalone_python"
+    out["settings_verified"] = False
     out["note"] = "Standalone Python configuration, not the desktop app's effective settings."
     return out
 
 
 def _effective_config(cfg, snapshot: dict[str, Any] | None):
-    if not snapshot or snapshot.get("settings_source") != "desktop_app":
+    if not snapshot or not str(snapshot.get("settings_source") or "").startswith("desktop_app"):
         return cfg
     effective = copy.copy(cfg)
     for field in ("provider", "decider", "stt", "live_provider", "stt_base_url", "stt_language"):
@@ -560,13 +702,14 @@ def _port_from_url(url: Any) -> int | None:
     return None
 
 
-def _control_endpoint_port() -> int | None:
+def _control_endpoint() -> tuple[int, str] | None:
+    """Read and validate the Windows loopback control endpoint once."""
     try:
         from .home import home_dir
     except Exception:
         return None
     home = _absolute(home_dir())
-    if not home.is_dir():
+    if _trusted_root(home) is None:
         return None
     try:
         files = list(home.glob("control-*.json"))
@@ -583,15 +726,26 @@ def _control_endpoint_port() -> int | None:
         if raw is None:
             continue
         try:
-            endpoint = json.loads(raw.decode("utf-8"))
+            endpoint = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeError, ValueError):
             continue
         if isinstance(endpoint, dict):
             port = endpoint.get("port")
             token = endpoint.get("token")
-            if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 and isinstance(token, str):
-                return port
+            if (
+                isinstance(port, int)
+                and not isinstance(port, bool)
+                and 1 <= port <= 65535
+                and isinstance(token, str)
+                and 1 <= len(token) <= 512
+            ):
+                return port, token
     return None
+
+
+def _control_endpoint_port() -> int | None:
+    endpoint = _control_endpoint()
+    return None if endpoint is None else endpoint[0]
 
 
 _LOG_PORT = re.compile(r"--- the brain listens on port (\d+)")
@@ -610,10 +764,13 @@ def _port_from_logs(logs_text: dict[str, str]) -> int | None:
     return None
 
 
-def _doctor_port(snapshot: dict[str, Any] | None, logs_text: dict[str, str] | None = None) -> int:
-    endpoint_port = _control_endpoint_port()
-    if endpoint_port is not None:
-        return endpoint_port
+def _doctor_port(
+    snapshot: dict[str, Any] | None,
+    logs_text: dict[str, str] | None = None,
+    endpoint: tuple[int, str] | None = None,
+) -> int:
+    if endpoint is not None:
+        return endpoint[0]
     log_port = _port_from_logs(logs_text or {})
     if log_port is not None:
         return log_port
@@ -661,14 +818,51 @@ def _offline_chatgpt_model(result: dict[str, Any], captured: dict[str, Any]) -> 
     result["fixes"] = fixes
 
 
-def _doctor_text(cfg, max_bytes: int | None = None, *, port: int | None = None) -> bytes:
+def _windows_health(port: int, token: str) -> dict[str, Any] | None:
+    """Ask the validated Windows control endpoint for health without reopening its file."""
+    import asyncio
+
+    async def request() -> dict[str, Any] | None:
+        try:
+            async with asyncio.timeout(5):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=1 << 20)
+        except (OSError, TimeoutError):
+            return None
+        try:
+            writer.write(json.dumps({"op": "health", "token": token}).encode() + b"\n")
+            await writer.drain()
+            async with asyncio.timeout(5):
+                line = await reader.readline()
+            answer = json.loads(line)
+            return answer if isinstance(answer, dict) else {"error": "malformed answer"}
+        except (OSError, ValueError, TimeoutError):
+            return {"error": "no answer"}
+        finally:
+            writer.close()
+
+    return asyncio.run(request())
+
+
+def _doctor_text(
+    cfg,
+    max_bytes: int | None = None,
+    *,
+    port: int | None = None,
+    endpoint: tuple[int, str] | None = None,
+) -> bytes:
     from . import doctor_report
 
     port = 8765 if port is None else port
     captured: dict[str, Any] = {}
 
     def ask(brain_port: int):
-        answer = doctor_report.ask_brain(brain_port)
+        if sys.platform == "win32":
+            if endpoint is not None and endpoint[0] == brain_port:
+                answer = _windows_health(brain_port, endpoint[1])
+            else:
+                answer = None
+        else:
+            answer = doctor_report.ask_brain(brain_port)
         captured["answer"] = answer
         return answer
 
@@ -684,8 +878,9 @@ def _doctor_text(cfg, max_bytes: int | None = None, *, port: int | None = None) 
         return True
 
     offline = {"ask": lambda _port: None, "port_open": lambda _port: False}
+    verified_windows_endpoint = sys.platform != "win32" or endpoint is not None
     try:
-        if _sockets_available():
+        if _sockets_available() and verified_windows_endpoint:
             result = doctor_report.report(cfg, port, ask=ask, check=check_without_refresh, plan=offline_plan)
         else:
             result = doctor_report.report(cfg, port, check=check_without_refresh, plan=offline_plan, **offline)
@@ -766,11 +961,24 @@ def _ambiguous_password_record(line: str) -> bool:
     return False
 
 
+def _safe_task_log_line(line: str) -> str:
+    """Keep only the task id and status from free-form failure records."""
+    match = _TASK_FAILURE_LINES.match(line)
+    if not match:
+        return line
+    task_id, status, detail = match.groups()
+    if status == "refused":
+        code = detail.strip()
+        if code in ("acting_lock", "agent_acting"):
+            return f"task {task_id} {status}: {code}"
+    return f"task {task_id} {status}"
+
+
 def _logs_text(roots: list[Path]) -> dict[str, str]:
     out: dict[str, str] = {}
     for kind, paths in _log_candidates(roots).items():
         seen: set[tuple[int, int]] = set()
-        lines: list[str] = []
+        blocks: list[str] = []
         for path in paths:
             opened = _open_input(path, roots)
             if opened is None:
@@ -782,19 +990,17 @@ def _logs_text(roots: list[Path]) -> dict[str, str]:
                 continue
             seen.add(identity)
             try:
-                lines.extend(_tail_lines(handle, info.st_size))
+                source_lines = _tail_lines(handle, info.st_size)
             except OSError:
                 continue
             finally:
                 handle.close()
-        if not seen:
-            continue
-        tail = [line for line in lines[-LOG_LINE_LIMIT:] if not _ambiguous_password_record(line)]
-        redacted_lines = [redact(line) for line in tail]
-        text = "\n".join(redacted_lines)
-        if redacted_lines:
-            text += "\n"
-        out[kind] = text
+            safe = [_safe_task_log_line(line) for line in source_lines if not _ambiguous_password_record(line)]
+            redacted_lines = [redact(line) for line in safe]
+            if redacted_lines:
+                blocks.append("\n".join(redacted_lines))
+        if blocks:
+            out[kind] = "\n".join(blocks) + "\n"
     return out
 
 
@@ -814,11 +1020,10 @@ def _update_result(local_dir: Path, roots: list[Path]) -> Any | None:
         handle.close()
     if len(raw) > MAX_TOTAL_BYTES:
         return {"truncated": True, "original_bytes": len(raw)}
-    text = raw.decode("utf-8", errors="replace")
     try:
-        return json.loads(text)
-    except (TypeError, ValueError):
-        return {"raw": text}
+        return json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeError, TypeError, ValueError):
+        return {"status": "invalid_json"}
 
 
 def _truncate_tail(text: str, max_bytes: int) -> bytes:
@@ -934,7 +1139,8 @@ def export_bundle(
     settings_value = snapshot if snapshot is not None else _standalone_settings(cfg)
     doctor_cfg = _effective_config(cfg, snapshot)
     logs_text = _logs_text(roots)
-    doctor_port = _doctor_port(snapshot, logs_text)
+    endpoint = _control_endpoint()
+    doctor_port = _doctor_port(snapshot, logs_text, endpoint)
 
     update_value = _update_result(local, roots)
     metadata_count = 3 + (1 if update_value is not None else 0)
@@ -945,7 +1151,7 @@ def export_bundle(
     entries: list[tuple[str, bytes]] = [
         ("facts.json", _fit_json(_facts(extra_facts), meta_budget)),
         ("settings-redacted.json", _fit_json(settings_value, meta_budget)),
-        ("doctor.txt", _doctor_text(doctor_cfg, meta_budget, port=doctor_port)),
+        ("doctor.txt", _doctor_text(doctor_cfg, meta_budget, port=doctor_port, endpoint=endpoint)),
     ]
     if update_value is not None:
         entries.append(("update-result.json", _fit_json(update_value, meta_budget)))

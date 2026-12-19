@@ -79,10 +79,9 @@ pub fn main() -> i32 {
         eprintln!("{e}");
         return 1;
     }
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let args = agent::absolute_out_args(raw_args, started_in.as_deref());
+    let args: Vec<String> = std::env::args().skip(1).collect();
     // `mcp`, `doctor` and `diagnostics export`: Heffy for coding agents (agent.rs).
-    if let Some(command) = agent::parse(&args) {
+    if let Some(command) = agent::parse_with_cwd(&args, started_in.as_deref()) {
         return match command {
             Ok(command) => agent::run(command, &std::env::current_exe().unwrap_or_default()),
             Err(e) => {
