@@ -112,7 +112,11 @@ pub fn failure_report(kind: StartKind, elevated: bool) -> Report {
     if kind == StartKind::InteractiveGui {
         return Report::Dialog;
     }
-    if elevated { Report::Log(EXIT_ELEVATED) } else { Report::Log(EXIT_FAILED) }
+    if elevated {
+        Report::Log(EXIT_ELEVATED)
+    } else {
+        Report::Log(EXIT_FAILED)
+    }
 }
 
 /// An elevated start: `None` means the interactive GUI (relaunch unelevated
@@ -201,7 +205,10 @@ fn main() {
         if args.len() == 1 && home_acl::repair().is_ok() {
             std::process::exit(0);
         }
-        std::process::exit(finish_failure("The Heffy folder permission repair failed.", failure_report(kind, false)));
+        std::process::exit(finish_failure(
+            "The Heffy folder permission repair failed.",
+            failure_report(kind, false),
+        ));
     }
     #[cfg(windows)]
     let elevated = match home_acl::is_elevated() {
@@ -311,8 +318,14 @@ mod start_tests {
             ("brainhost.rs", include_str!("brainhost.rs")),
             ("clients/windows/src/main.rs", include_str!("../../windows/src/main.rs")),
             ("clients/windows/src/lib.rs", include_str!("../../windows/src/lib.rs")),
-            ("clients/windows/src/agent.rs", include_str!("../../windows/src/agent.rs")),
-            ("clients/windows/src/brain.rs", include_str!("../../windows/src/brain.rs")),
+            (
+                "clients/windows/src/agent.rs",
+                include_str!("../../windows/src/agent.rs"),
+            ),
+            (
+                "clients/windows/src/brain.rs",
+                include_str!("../../windows/src/brain.rs"),
+            ),
         ] {
             assert!(!source.contains(box_call), "{name} must not show a message box");
         }

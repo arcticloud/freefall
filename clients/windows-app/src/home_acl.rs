@@ -35,7 +35,7 @@ mod win {
     use heffy_windows::trust::{self, SYSTEM_SIDS, Security};
     use windows::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WAIT_OBJECT_0};
     use windows::Win32::Security::{
-        AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES,
+        AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
         SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE,
         TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, TokenPrimary,
     };
@@ -459,7 +459,10 @@ mod win {
         fn a_command_line_argument_is_quoted_the_way_windows_parses_it() {
             use std::ffi::OsStr;
             assert_eq!(quote_arg(OsStr::new("--fake")), "--fake");
-            assert_eq!(quote_arg(OsStr::new(r"C:\Program Files\Heffy\bin\heffy.exe")), r#""C:\Program Files\Heffy\bin\heffy.exe""#);
+            assert_eq!(
+                quote_arg(OsStr::new(r"C:\Program Files\Heffy\bin\heffy.exe")),
+                r#""C:\Program Files\Heffy\bin\heffy.exe""#
+            );
             assert_eq!(quote_arg(OsStr::new(r"C:\Heffy\")), r"C:\Heffy\");
             assert_eq!(quote_arg(OsStr::new(r"C:\Heffy dir\")), r#""C:\Heffy dir\\""#);
             assert_eq!(quote_arg(OsStr::new(r#"a "b" c"#)), r#""a \"b\" c""#);
